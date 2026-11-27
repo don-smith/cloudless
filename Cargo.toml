@@ -21,6 +21,7 @@ rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+blake3 = "=1.8.7"
 base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
 getrandom = { version = "=0.4.3", features = ["std"] }
 iroh = "=1.2.0"

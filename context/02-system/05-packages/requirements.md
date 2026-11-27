@@ -184,3 +184,15 @@ Draft deletion SHALL remove its head and all revision manifests atomically, pres
 All live revision and local operation references SHALL protect plaintext through one reference-reconciliation path. Unreferenced files SHALL keep the existing 24-hour grace, activation and hourly collection, with failed cleanup retryable after restart. History SHALL NOT be pruned automatically. Storage can grow without a lifetime bound; deletion promises neither secure erasure nor backup erasure. The guarded UI routes SHALL support exact revision reading, opening, restoration and full-history deletion; visible controls are qualified separately.
 
 Traces to: `TEAM-R06`, `TEAM-R07`.
+
+## TEAM.SYS.PKG-R25 — Retained scoped blobs
+
+Core SHALL own bounded sealed blobs under the existing Package-and-Workspace Content Key authority (ADR 0051). Blob operations SHALL NOT create a new Content Key. Import SHALL accept a safe regular-file handle with expected plaintext SHA-256 and size, at most 16 MiB. Core SHALL authenticate the complete version-1 envelope, scope, key identity, segment order and lengths, and plaintext SHA-256 before publishing or returning bytes. Even an empty file SHALL have an authenticated segment. The maximum encoded envelope SHALL be 16,789,602 bytes. Filesystem and cryptographic work SHALL run outside the runtime state lock and asynchronous executor threads.
+
+The `teamarness.synchronization.blobs` 1.0 contract SHALL define `put`, `retain`, `release`, bounded `status`, `read` and coalescible status invalidations. The grant SHALL fix scope. Owners SHALL be opaque scoped names of at most 128 UTF-8 bytes. Retain SHALL atomically replace at most 1,000 descriptors for one owner; put SHALL associate its result before returning. Release SHALL affect only that owner's references and demand. Another owner or an active read lease SHALL prevent collection. Desired state SHALL survive process replacement and restart. Read SHALL return at most 512 KiB per call; status SHALL accept at most 256 descriptors. Closed states and reasons SHALL match the versioned schema.
+
+Core SHALL reuse locally known verified content through a private keyed index, never an absent or corrupt index hit. Independent random seals MAY have different IDs. Publication SHALL use private staging, file synchronization, atomic rename, directory synchronization and a short database transaction. Recovery SHALL never report partial or unauthenticated content as present. Unlink failures SHALL remain durably retryable. At most four imports SHALL run concurrently and blob temporary files SHALL reserve capacity within 256 MiB. Pressure SHALL refuse new work rather than evict retained complete content. Shutdown SHALL close admission and drain owned blocking work, including work whose asynchronous waiter was cancelled.
+
+This storage requirement does not by itself qualify networking, Host grants, SDK access or Content Views. Those seams are delivered and verified separately. Retention has no lifetime quota and promises neither secure erasure nor future peer availability.
+
+Traces to: `TEAM-R06`, `TEAM-R07`.

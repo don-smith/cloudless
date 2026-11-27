@@ -157,6 +157,11 @@ async fn external_consumers_cannot_cross_the_runtime_boundary() {
     let target = temporary_directory();
     let cases = [
         ("secret_key.rs", "SecretKey"),
+        ("blob_internals.rs", "synchronization"),
+        (
+            "blob_raw_identity.rs",
+            "tuple struct constructor `BlobId` is private",
+        ),
         ("agent_secret_key.rs", "agent_secret_key"),
         ("raw_secret_bytes.rs", "secret_key"),
         ("serialized_secret.rs", "serialize_secret_key"),

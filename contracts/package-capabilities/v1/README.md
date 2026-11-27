@@ -12,6 +12,16 @@ A different shape is a **new family**, declared and negotiated beside the existi
 
 See ADR 0018, Package seam versioning, for the policy, including the deprecation window intended for the first breaking change.
 
+## `teamarness.synchronization.blobs` 1.0
+
+The closed [blob schema](blobs.schema.json) fixes `put`, `retain`, `release`, `status`, `read` and a coalescible `subscribe` invalidation. The [envelope reference](blobs-format.md) fixes encoding, KDF labels and independent vectors. Core storage is implemented; Host negotiation, SDK access and peer transfer are subsequent sharing phases, not qualified by the storage tests.
+
+The grant supplies Workspace and Package scope. Owners contain 1–128 UTF-8 bytes with no NUL. `put` imports a safe Package-relative regular file with expected SHA-256 and size into an owner; it returns a descriptor. `retain` atomically replaces up to 1,000 descriptors for one owner, with durable `fetch` intent. `release` removes only that owner. Both return `{}`. A retained absent descriptor is not a claim that bytes exist locally.
+
+`status` accepts at most 256 descriptors and returns one result per input. `present` requires complete authentication. `unavailable` means a completed peer search found no holder, not permanent loss; storage and integrity errors use `failed`. Storage-only fetch intent remains `queued` until the transfer worker runs. `read` returns standard padded base64 for at most 512 KiB of authenticated plaintext at the requested offset. `subscribe` carries `{kind:"changed"}` invalidations, not durable transitions; re-query after reconnect.
+
+Another owner or active read lease prevents collection. A corrupt or missing reuse candidate is never a successful hit. No blob operation creates a Content Key: activate the existing immutable-record scope first. Retained content has no automatic lifetime quota. Local release is neither secure erasure nor a remote deletion.
+
 ## `teamarness.package-ports` 3.0
 
 The closed [3.0 schema](package-ports-3.0.schema.json) adds Person access beside unchanged 2.0. Both majors remain supported with no removal scheduled here (ADR 0044). Negotiation matches family, then major, then the highest common minor. A grant's major controls wire validation. Unknown families return `capability_unavailable`; unsupported majors return `capability_version_unsupported`. Process Protocol 1.0, UI Host version, and Provider contract versions do not change.

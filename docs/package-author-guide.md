@@ -292,6 +292,14 @@ Core clears the binding when this Installation removes the Agent, and `current` 
 
 For a Provider, accept `ports::PortActor::Agent { principal, identity }` where your contract allows it and pass `principal` to `RecordLog::append_with_principal`; refuse the kind with your own code where it does not. Do not store bindings and do not select a signer from request content.
 
+## Retain sealed file content
+
+Core implements scoped sealed-blob storage under ADR 0051. The [blobs 1.0 reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-10) fixes the future Package capability shapes; Host/SDK access and transfer are separate implementation phases and are not yet available to a Package.
+
+Assign an opaque retention owner to each independently removable domain object or pending operation. Core atomically imports a verified file into its owner and replaces one owner's desired descriptor set on retain. Releasing an owner does not remove another owner's bytes. Persist desired state before reconciling Core ownership so a failed call conservatively retains extra content rather than deleting needed bytes.
+
+Imports use the existing Content Key, never a Package-supplied key or a new key authority. Individual plaintext files are at most 16 MiB; range reads are at most 512 KiB. A missing or corrupt reuse-index candidate is not present. Retention can grow without a lifetime limit; temporary-space pressure refuses new work instead of pruning retained files. Removing the last local owner may make content unavailable elsewhere and does not promise secure erasure.
+
 ## Show content in a nested frame
 
 Use `teamarness.content-views` 1.0 to show web content your Package did not write, for example a set of HTML, CSS, script, image and media files that an Agent produced. The Host serves the files from your Package Data Directory and the Shell isolates them from your Package UI. Your Backend answers no request per file. The [capability reference](../contracts/package-capabilities/v1/README.md#teamarnesscontent-views-10) is normative for the request shape, path rules, bounds, error codes and media-type allowlist. ADR 0034 records the design.

@@ -22,6 +22,7 @@ use crate::invitation::{InvitationClaim, InvitationToken};
 /// those values nor private test dependencies can be obtained by callers.
 pub struct CoreRuntime {
     peer_sessions: Arc<crate::synchronization::PeerSessions>,
+    blobs: Arc<crate::synchronization::blobs::BlobStore>,
     public_identity: PublicIdentity,
     state: Arc<Mutex<RuntimeState>>,
     clock: Arc<dyn Clock>,
@@ -195,6 +196,13 @@ impl CoreRuntime {
         .await
         .map_err(fault!(CoreError::Storage(StorageError::Database)))?;
         let (connection, secret_key, display_name, memberships, recovery, ownership) = opened?;
+        let blob_directory = config.private_data_directory().to_path_buf();
+        let blobs = tokio::task::spawn_blocking(move || {
+            crate::synchronization::blobs::BlobStore::open(&blob_directory)
+        })
+        .await
+        .map_err(fault!(CoreError::Storage(StorageError::Io)))?
+        .map_err(fault!(CoreError::Storage(StorageError::Io)))?;
         #[cfg(not(test))]
         let _ = recovery;
         let public_identity = PublicIdentity(secret_key.public());
@@ -339,6 +347,7 @@ impl CoreRuntime {
         );
         Ok(Self {
             peer_sessions,
+            blobs,
             public_identity,
             state,
             clock,
@@ -374,6 +383,11 @@ impl CoreRuntime {
         // shared network teardown.
         let drain_deadline = tokio::time::Instant::now()
             + crate::synchronization::limits::SchedulerLimits::CURRENT.shutdown_grace;
+        let blobs = Arc::clone(&self.blobs);
+        tokio::task::spawn_blocking(move || blobs.shutdown())
+            .await
+            .map_err(fault!(crate::ShutdownError::Transport))?
+            .map_err(fault!(crate::ShutdownError::Transport))?;
         self.peer_sessions.close_work();
         self.sync_worker.shutdown().await;
         self.transport
@@ -422,6 +436,9 @@ impl Drop for CoreRuntime {
     }
 }
 
+mod blobs;
+#[cfg(test)]
+mod blobs_tests;
 mod identity;
 mod membership;
 mod onboarding;

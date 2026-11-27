@@ -89,6 +89,9 @@ pub fn membership_subscriptions_opened_for_tests(workspace: WorkspaceId) -> usiz
     runtime::membership_subscriptions_opened(workspace)
 }
 
+pub use synchronization::blobs::{
+    BlobDescriptor, BlobError, BlobId, BlobReason, BlobState, BlobStatus,
+};
 pub use synchronization::{
     Cursor, ImmutableRecord, InitialReplayBoundary, OpenedRecord, OrderKey, RecordAvailability,
     RecordEvent, RecordId, RecordPage, RecordSubscription, RecordSubscriptionChanges,

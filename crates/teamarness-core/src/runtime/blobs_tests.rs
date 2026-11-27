@@ -1,0 +1,195 @@
+use super::*;
+use crate::synchronization::blobs::Boundary;
+use crate::{BlobError, BlobState};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+fn directory() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "teamarness-runtime-blob-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+// Verifies: TEAM.SYS.PKG-R25
+#[tokio::test]
+async fn release_during_import_does_not_resurrect_the_replaced_owner() {
+    let dir = directory();
+    let core = Arc::new(
+        CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
+            .await
+            .unwrap(),
+    );
+    let workspace = core.create_workspace("Released").unwrap().id();
+    core.append_record(workspace, "dev.test.blobs", "test", b"key authority")
+        .unwrap();
+    fs::write(dir.join("source"), b"late").unwrap();
+    let source = File::open(dir.join("source")).unwrap();
+    let (entered, resume) = core.blobs.pause_for_test(Boundary::StageSync);
+    let worker = Arc::clone(&core);
+    let import = tokio::spawn(async move {
+        worker
+            .put_blob(
+                workspace,
+                "dev.test.blobs",
+                "operation",
+                source,
+                Sha256::digest(b"late").into(),
+                4,
+            )
+            .await
+    });
+    tokio::task::spawn_blocking(move || entered.recv().unwrap())
+        .await
+        .unwrap();
+    core.release_blobs(workspace, "dev.test.blobs", "operation")
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(import.await.unwrap(), Err(BlobError::Closed));
+    assert_eq!(fs::read_dir(dir.join("blobs")).unwrap().count(), 0);
+    core.shutdown().await.unwrap();
+    drop(core);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R25
+#[tokio::test]
+async fn erased_workspace_fences_an_admitted_import_before_late_publication() {
+    let dir = directory();
+    let core = Arc::new(
+        CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
+            .await
+            .unwrap(),
+    );
+    let workspace = core.create_workspace("Gone").unwrap().id();
+    core.append_record(workspace, "dev.test.blobs", "test", b"key authority")
+        .unwrap();
+    fs::write(dir.join("source"), b"late").unwrap();
+    let source = File::open(dir.join("source")).unwrap();
+    let (entered, resume) = core.blobs.pause_for_test(Boundary::StageSync);
+    let worker = Arc::clone(&core);
+    let import = tokio::spawn(async move {
+        worker
+            .put_blob(
+                workspace,
+                "dev.test.blobs",
+                "operation",
+                source,
+                Sha256::digest(b"late").into(),
+                4,
+            )
+            .await
+    });
+    tokio::task::spawn_blocking(move || entered.recv().unwrap())
+        .await
+        .unwrap();
+    // Staging holds no runtime lock. Erase commits while the importer is paused.
+    core.delete_workspace(workspace).unwrap();
+    resume.send(()).unwrap();
+    assert!(import.await.unwrap().is_err());
+    {
+        let state = core.state.lock().unwrap();
+        for table in [
+            "blob_scopes",
+            "blob_owners",
+            "blob_files",
+            "blob_owner_versions",
+        ] {
+            assert_eq!(
+                state
+                    .connection
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(dir.join("blobs")).unwrap().count(), 0);
+    core.shutdown().await.unwrap();
+    drop(core);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R25
+#[tokio::test]
+async fn cancelled_import_waiter_cannot_release_shutdowns_blocking_write_fence() {
+    let dir = directory();
+    let core = Arc::new(
+        CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
+            .await
+            .unwrap(),
+    );
+    let workspace = core.create_workspace("Kept").unwrap().id();
+    core.append_record(workspace, "dev.test.blobs", "test", b"key authority")
+        .unwrap();
+    fs::write(dir.join("source"), b"keep").unwrap();
+    let source = File::open(dir.join("source")).unwrap();
+    let (entered, resume) = core.blobs.pause_for_test(Boundary::StageSync);
+    let worker = Arc::clone(&core);
+    let import = tokio::spawn(async move {
+        worker
+            .put_blob(
+                workspace,
+                "dev.test.blobs",
+                "operation",
+                source,
+                Sha256::digest(b"keep").into(),
+                4,
+            )
+            .await
+    });
+    tokio::task::spawn_blocking(move || entered.recv().unwrap())
+        .await
+        .unwrap();
+    import.abort();
+    assert!(import.await.unwrap_err().is_cancelled());
+    let worker = Arc::clone(&core);
+    let shutdown = tokio::spawn(async move { worker.shutdown().await.unwrap() });
+    assert!(!shutdown.is_finished());
+    resume.send(()).unwrap();
+    shutdown.await.unwrap();
+    assert_eq!(
+        core.release_blobs(workspace, "dev.test.blobs", "operation")
+            .await,
+        Err(BlobError::Closed)
+    );
+    drop(core);
+    let core = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
+        .await
+        .unwrap();
+    let descriptor = {
+        let state = core.state.lock().unwrap();
+        state
+            .connection
+            .query_row("SELECT id,sha256,size FROM blob_files", [], |r| {
+                Ok(crate::BlobDescriptor {
+                    id: crate::BlobId(r.get::<_, Vec<u8>>(0)?.try_into().unwrap()),
+                    sha256: r.get::<_, Vec<u8>>(1)?.try_into().unwrap(),
+                    size: r.get(2)?,
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        core.blob_status(workspace, "dev.test.blobs", vec![descriptor])
+            .await
+            .unwrap()[0]
+            .state,
+        BlobState::Present
+    );
+    assert_eq!(
+        core.read_blob(workspace, "dev.test.blobs", descriptor, 0, 4)
+            .await
+            .unwrap(),
+        b"keep"
+    );
+    core.shutdown().await.unwrap();
+    drop(core);
+    fs::remove_dir_all(dir).unwrap();
+}

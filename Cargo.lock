@@ -7497,6 +7497,7 @@ dependencies = [
 name = "teamarness-core"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "curve25519-dalek 5.0.0",
  "futures-util",
  "getrandom 0.4.3",
