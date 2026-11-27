@@ -75,6 +75,8 @@ pub enum ExhibitsError {
     RevisionConflict {
         current: u64,
     },
+    IncarnationConflict,
+    OperationConflict,
     InvalidId,
     InvalidTitle,
     InvalidPath {
@@ -110,6 +112,8 @@ impl ExhibitsError {
         match self {
             Self::MissingFiles(_) => "exhibits.missing_files",
             Self::RevisionConflict { .. } => "exhibits.revision_conflict",
+            Self::IncarnationConflict => "exhibits.incarnation_conflict",
+            Self::OperationConflict => "exhibits.operation_conflict",
             Self::InvalidId => "exhibits.invalid_id",
             Self::InvalidTitle => "exhibits.invalid_title",
             Self::InvalidPath { .. } => "exhibits.invalid_path",

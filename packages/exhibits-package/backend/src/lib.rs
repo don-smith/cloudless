@@ -15,3 +15,5 @@ pub mod guide;
 pub mod store;
 
 pub use backend::{CONTRACT, DraftChange, ExhibitsActive, router, router_with_clock};
+
+mod draft_views;

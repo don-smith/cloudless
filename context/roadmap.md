@@ -223,7 +223,7 @@ Don approved local integration: reconcile main's documentation into alignment, l
 
 Follow-ups are tracked in the Backlog: *Agent › Agent Document tools and live-revise check (TEAM-DQ10)*; *Agent › Agent Chat versus the Host-owned Configuration view*; *Exhibits › Exhibits file tooling*; and *Shell & Core › Published contract-identity grammar mismatch (SM-003, package-ports 2.0 schema)*. Historical Documents `StaleMount`, Core async-boundary stall and name-convergence timeout remain unexplained; passing checks do not establish their cause or repair.
 
-### Exhibits Package (slice 1 delivered; slice 2 planned)
+### Exhibits Package (slice 1 delivered; slice 2 in progress)
 
 Slice 1 was implemented on 2026-10-25 on branch `don-smith/link_and_show`, workstream `exhibits-package`. It passed Verify and was integrated into `main` on 2026-10-25. The developer's manual checks are deferred until an Agent can publish Exhibits. An Agent, or any Port Consumer acting for a Person, authors an Exhibit: a multi-page, interactive web experience whose files are all bundled. The bundled Exhibits Package (`dev.teamarness.exhibits`, on-demand activation) stores Drafts in its Package Data Directory and provides the `dev.teamarness.exhibits` 1.0 Port Contract: chunked, content-addressed uploads, atomic Draft updates with revision checks, paged list and read, and a `runtime.guide` query that publishes the enforced limits (`TEAM.SYS.PKG-R18`). Its UI lists Exhibits newest first and shows the selected Draft in a nested frame, replacing it when a newer revision arrives.
 
@@ -233,7 +233,9 @@ Two generic seams carry the content, and neither names Exhibits. The Host capabi
 
 **Depends on:** Package interface, Agent Package (ADR 0030 actor).
 
-**Slice 2 (planned):** a Person takes an immutable Snapshot of a Draft to share it with the Workspace. Snapshots are manifest records on the immutable record log. Their files travel through a new Core-native blob capability family (`teamarness.synchronization.blobs`) as content-addressed, Content-Key-sealed blobs. Slice 2 also adds Snapshot history, continuing from any Snapshot, and local remove and restore. Teaching the standalone Agent Package to call the Exhibits Ports is a separate workstream in that Package's repository. Tracked in the Backlog as *Exhibits › Add sharing*.
+**Sharing implementation (in progress, 2026-11-27):** workstream `exhibit-sharing`, branch `exhibit-sharing`, follows accepted ADRs 0051/0052. The first phase adds durable local Draft history, exact revision reads, guarded restore and safe full-history deletion (`TEAM.SYS.PKG-R22`), with additive Ports 1.3. Every successful update remains local and retained until deletion. Migration exposes only the previously known revision. Person-facing controls, sharing, cumulative qualification and native/manual observations remain pending; this is not a passing overall Verify.
+
+**Slice 2 (remaining planned scope):** a Person takes an immutable Snapshot of a Draft to share it with the Workspace. Snapshots are manifest records on the immutable record log. Their files travel through a new Core-native blob capability family (`teamarness.synchronization.blobs`) as content-addressed, Content-Key-sealed blobs. Slice 2 also adds Snapshot history, continuing from any Snapshot, and local remove and restore. Teaching the standalone Agent Package to call the Exhibits Ports is a separate workstream in that Package's repository. Tracked in the Backlog as *Exhibits › Add sharing*.
 
 ### Agent Package (complete, verified locally)
 

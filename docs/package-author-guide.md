@@ -339,6 +339,12 @@ Content can run inline scripts, script files, inline styles, stylesheets and Web
 
 The Exhibits Package (`packages/exhibits-package/`) follows this pattern. It reuses one frame across revisions and opens a new view when a newer revision arrives.
 
+Exhibits Ports 1.3 adds local history without changing shipped 1.2 Ports. `draft.history` returns at most 64 summaries with `incarnation`, `head`, `earliestRevision` and `highWater`. Pass `nextBefore` as `before` to continue the same history prefix. `draft.revision.read` names an exact incarnation and revision and pages at most 256 files. These queries neither fetch nor publish content. Migration retains only the known manifest, so earlier revision numbers might be unavailable.
+
+`draft.restore` requires `incarnation`, `sourceRevision`, `expectedRevision` and a fresh 32-hex `operationId`. It creates a new head and preserves intervening revisions. Retry an uncertain restore with exactly the same payload and actor; the receipt returns the original revision, including after deletion, without recreating a Draft. Changed-payload reuse fails with `exhibits.operation_conflict`. An old incarnation cannot address a recreated Draft. Legacy `draft.update` still has optional `expectedRevision`; even a successful no-op retains a revision.
+
+The Backend UI contract also exposes history, exact revision read/open, restore and guarded `draft.delete`. New visible controls are separate work. Deletion removes all local history, closes affected Content Views and preserves other Drafts and published content. Older views remain valid across ordinary updates. Unreferenced plaintext keeps its 24-hour grace and is collected at activation or hourly; failed cleanup is retried. Retained history can grow without bound. Neither deletion nor collection promises secure erasure or backup erasure.
+
 ## Capabilities and local data
 
 Declare only the capabilities you call. Teamarness provides Workspace context, canonical membership with membership transitions and historical membership checks, Workspace Principals, the Agent Binding, content views, domain-separated signing, and the immutable record log for Package-defined synchronized records. Each is a capability **family** with a version: a Package declares a family and the versions it accepts, and the Host grants one. Grants bind one Package Identity, Workspace, Installation, and process generation. A Package cannot select another scope. Private keys, Core database handles, Core types, raw secret bytes, and Iroh handles never cross this interface.

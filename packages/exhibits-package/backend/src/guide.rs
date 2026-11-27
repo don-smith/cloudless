@@ -126,8 +126,21 @@ page by default (`maxBytes` up to {MAX_WRITE_BYTES}). While `nextOffset` is pres
 back as `offset` for the rest. If you are a model, always read text this way.
 - **Binary files:** `file.read` returns one {CHUNK_BYTES}-byte chunk as base64, for a program \
 that decodes it. `file.text` refuses binary files with `exhibits.not_text`.
-- `draft.delete` removes a Draft. Its files are kept for 24 hours, so recreating it soon \
-needs no upload.
+- `draft.history` returns at most 64 local revision summaries. Pass `nextBefore` as `before` \
+for the same incarnation and high-water prefix. `earliestRevision` is the first available \
+revision: migration cannot recover history discarded by an older version.
+- `draft.revision.read` names `exhibitId`, `incarnation` and an exact `revision`. Read its \
+files at most 256 per page using `nextOffset`. It does not follow the head or publish.
+- `draft.restore` copies `sourceRevision` into a new head, preserving all history. Supply \
+`incarnation`, `expectedRevision` and a fresh 32-hex `operationId`. Exact retries with the \
+same actor and payload return the original result, even after deletion, without recreating \
+content. Changed-payload reuse fails with `exhibits.operation_conflict`; a deleted/recreated \
+Draft rejects old incarnations. Restore stays private and never publishes.
+- `draft.delete` removes the Draft and all its local revisions, closing affected views first. \
+Other Drafts and published content are preserved. Unreferenced plaintext keeps its 24-hour \
+grace, then collection runs at activation and hourly, retrying failed cleanup. There is no \
+automatic history pruning, secure-erasure or backup-erasure promise. Storage grows until \
+you delete Drafts; storage failures refuse new revisions without losing committed history.
 
 To revise an Exhibit you did not just write:
 

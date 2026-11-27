@@ -61,6 +61,9 @@ This index is the one place that lists every decision's status, its supersession
 | [0049](0049-installation-local-workspace-rename.md) | Installation-local Workspace rename | accepted (2026-11-27) | 0005 (part: immutable local Workspace name) | – | In the ADR | Workstream `workspace-settings-ui`; desktop only |
 | [0050](0050-sole-creator-workspace-deletion.md) | Sole-creator Workspace deletion | accepted (2026-11-27) | – | – | In the ADR | Workstream `workspace-settings-ui`; answers `TEAM-DQ9` for deletion only; desktop only |
 
+| [0051](0051-core-native-sealed-blobs.md) | Core-native sealed blobs and additive blob Content Views | accepted (2026-11-27) | – | – | In the ADR | Workstream `exhibit-sharing`; Core storage/transfer and content-views 1.1 `open_blobs`; no implementation claim |
+| [0052](0052-exhibit-sharing-lifecycle.md) | Exhibit publication, local history, and Snapshot lifecycle | accepted (2026-11-27) | – | – | In the ADR | Workstream `exhibit-sharing`; local revisions, Person publication, Member archive, historical attribution, and retention |
+
 ### Parallel-branch numbering reconciliation
 
 At the 2026-10-24 Documents integration, the Workspace Principals and Package ports decisions already occupied 0023–0026 on `main`. The Documents branch had independently assigned 0023–0025. Its Documents, qualified replay, and import-failure decisions are indexed here as 0027–0029, respectively; older `workspace-documents` workstream artifacts retain their original branch-local numbers. The Documents author-presentation and Package-port wording was aligned with the already accepted 0023 and 0026 contracts.

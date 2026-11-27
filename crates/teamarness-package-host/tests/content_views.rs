@@ -538,3 +538,36 @@ async fn a_declaring_packages_mounts_report_nested_content() {
     let opened = Opened::new().await;
     assert!(open_mount(&opened.host).await.1);
 }
+
+// Verifies: TEAM.SYS.PKG-R22 — ended tokens refuse new reads, without ending sibling views.
+#[tokio::test]
+async fn close_interleaves_with_large_reads_without_reviving_the_token_or_closing_siblings() {
+    let opened = Opened::new().await;
+    let bytes = vec![b'x'; 16 * 1024 * 1024];
+    let file = opened.write("large.txt", "content/large", &bytes);
+    let (view, _) = opened.open("large.txt", vec![file.clone()]).await.unwrap();
+    let (sibling, _) = opened.open("large.txt", vec![file]).await.unwrap();
+    let host = opened.host.clone();
+    let token = view.clone();
+    let read = tokio::spawn(async move {
+        host.execute(PackageHostCommand::ReadContent(ReadContent {
+            token,
+            path: "large.txt".into(),
+        }))
+        .await
+    });
+    let closed = opened.call("close", json!({"view":view.as_str()})).await;
+    assert_eq!(closed.get("closed"), Some(&PackageValue::Boolean(true)));
+    // A result already delivered before close is outside the guarantee. The deterministic
+    // admitted-read/close/completion ordering is tested inside content_views::tests.
+    match read.await.unwrap() {
+        Ok(PackageHostOutcome::Content { bytes: served, .. }) => assert_eq!(served, bytes),
+        Err(error) => assert_eq!(error.code, PackageErrorCode::ContentNotFound),
+        other => panic!("unexpected read result: {other:?}"),
+    }
+    assert_eq!(
+        opened.read(&view, "large.txt").await.unwrap_err(),
+        PackageErrorCode::ContentNotFound
+    );
+    assert_eq!(opened.read(&sibling, "large.txt").await.unwrap().0, bytes);
+}

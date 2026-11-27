@@ -124,7 +124,9 @@ Canonical terminology for the Teamarness domain. When a term appears in requirem
 | Term | Definition |
 |---|---|
 | **Exhibit** | A named, multi-page, interactive web experience (HTML, CSS, JavaScript, images, media, and WebAssembly, all bundled) that an Agent or a Person authors through the Exhibits Package's Ports and a Person views inside Teamarness in a Content View. Its Exhibit ID has at most 48 characters: runs of lowercase letters and digits separated by single hyphens. Its title is a separate display string of at most 120 characters |
-| **Draft** | An Exhibit's revisable, Installation-local state: a title, an entry page and a complete file list, stored in the Exhibits Package Data Directory and never replicated. Each update replaces the whole Draft atomically and increments its revision. A Person and a bound Workspace Agent can both update a Draft |
+| **Draft** | An Exhibit's revisable, Installation-local state: a title, an entry page and a complete file list, stored in the Exhibits Package Data Directory and never replicated. Each successful update atomically advances the head and retains an immutable local revision, even when unchanged. A Person and a bound Workspace Agent can both update or restore a Draft. Deletion removes its entire local history, not published Snapshots |
+| **Draft Revision** | An immutable local Draft manifest with its revision number, author, time, operation and complete file references. Every successful revision survives restart until Draft deletion. Restore copies an older revision into a new head without erasing history. Migration starts history at the previously known current revision |
+| **Draft Incarnation** | An internal local identity distinguishing deletion and recreation of the same Exhibit ID. History cursors and new guarded commands identify it as well as the revision |
 | **Snapshot** | An immutable, shared copy of an Exhibit that a Person takes from a Draft so other Members can view it and continue from it. Only a Person takes a Snapshot, never an Agent. The term is defined now; Exhibits slice 2 delivers it, and slice 1 has Drafts only |
 
 ## Backlog

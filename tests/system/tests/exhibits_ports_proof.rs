@@ -302,7 +302,16 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
         .expect("the real Exhibits Package appears in the authoring catalog");
     let provided = serde_json::to_value(&provider.provided).unwrap();
     assert_eq!(provided[0]["identity"], EXHIBITS);
-    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 10);
+    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 13);
+    for operation in ["draft.history", "draft.revision.read", "draft.restore"] {
+        assert!(
+            provided[0]["ports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|port| port["name"] == operation)
+        );
+    }
 
     prove(
         &host,
@@ -407,6 +416,64 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
     )
     .await;
     assert_eq!(opened["revision"], 3);
+    let history = ui(
+        &exhibits,
+        "draft.history",
+        json!({"exhibitId":"fixture-revision-1"}),
+    )
+    .await;
+    assert_eq!(history["earliestRevision"], 1);
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 3);
+    let exact =
+        json!({"exhibitId":"fixture-revision-1","incarnation":history["incarnation"],"revision":1});
+    let old = ui(&exhibits, "draft.revision.open", exact.clone()).await;
+    assert_eq!(old["revision"], 1);
+    let read = ui(&exhibits, "draft.revision.read", exact).await;
+    assert_eq!(read["revision"], 1);
+    assert!(!read["files"].as_array().unwrap().is_empty());
+    let restored=ui(&exhibits,"draft.restore",json!({"exhibitId":"fixture-revision-1","incarnation":history["incarnation"],"sourceRevision":1,"expectedRevision":3,"operationId":"a".repeat(32)})).await;
+    assert_eq!(restored["revision"], 4);
+    assert_eq!(
+        ui(
+            &exhibits,
+            "draft.history",
+            json!({"exhibitId":"fixture-revision-1"})
+        )
+        .await["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let deleted=ui(&exhibits,"draft.delete",json!({"exhibitId":"fixture-revision-1","incarnation":history["incarnation"],"expectedRevision":4,"operationId":"b".repeat(32)})).await;
+    assert_eq!(deleted["deleted"], true);
+    for ended in [&opened, &old] {
+        let url = ended["url"].as_str().unwrap();
+        let (token, entry) = url
+            .strip_prefix("teamarness-content://localhost/")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        assert!(
+            host.execute(PackageHostCommand::ReadContent(ReadContent {
+                token: ContentViewToken::new(token).unwrap(),
+                path: entry.to_owned()
+            }))
+            .await
+            .is_err(),
+            "deletion ended every historical view"
+        );
+    }
+    assert_eq!(
+        ui(
+            &exhibits,
+            "exhibit.open",
+            json!({"exhibitId":"fixture-media"})
+        )
+        .await["revision"],
+        1
+    );
+
     assert!(
         consumer
             .request_fails(

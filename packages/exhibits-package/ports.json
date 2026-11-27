@@ -1,6 +1,16 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "incarnation": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "operationId": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "historyCursor": {"type":"string","minLength":1,"maxLength":128},
+    "historyRequest": {"type":"object","additionalProperties":false,"required":["exhibitId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"before":{"$ref":"#/$defs/historyCursor"}}},
+    "revisionRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","revision"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"revision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"offset":{"type":"integer","minimum":0,"maximum":1000}}},
+    "restoreRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","sourceRevision","expectedRevision","operationId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"sourceRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"expectedRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "guardedDeleteRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","expectedRevision","operationId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"expectedRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "revisionSummary": {"type":"object","additionalProperties":false,"required":["revision","title","updatedAt","updatedBy","operation"],"properties":{"revision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"title":{"$ref":"#/$defs/title"},"updatedAt":{"$ref":"#/$defs/timestamp"},"updatedBy":{"$ref":"#/$defs/actor"},"operation":{"type":"string","enum":["update","restore","migration"]},"sourceRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807}}},
+    "historyPage": {"type":"object","additionalProperties":false,"required":["incarnation","head","earliestRevision","highWater","revisions"],"properties":{"incarnation":{"$ref":"#/$defs/incarnation"},"head":{"type":"integer","minimum":1,"maximum":9223372036854775807},"earliestRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"highWater":{"type":"integer","minimum":1,"maximum":9223372036854775807},"revisions":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/revisionSummary"}},"nextBefore":{"$ref":"#/$defs/historyCursor"}}},
+    "revisionManifest": {"type":"object","additionalProperties":false,"required":["exhibitId","title","entry","revision","updatedAt","updatedBy","fileCount","files","incarnation"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"title":{"$ref":"#/$defs/title"},"entry":{"$ref":"#/$defs/path"},"revision":{"$ref":"#/$defs/revision"},"updatedAt":{"$ref":"#/$defs/timestamp"},"updatedBy":{"$ref":"#/$defs/actor"},"fileCount":{"type":"integer","minimum":1,"maximum":1000},"files":{"type":"array","maxItems":256,"items":{"$ref":"#/$defs/file"}},"nextOffset":{"type":"integer","minimum":1,"maximum":1000},"incarnation":{"$ref":"#/$defs/incarnation"}}},
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "exhibitId": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "minLength": 1, "maxLength": 48 },
     "title": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -38,9 +48,12 @@
       } }
   },
   "contracts": [{
-    "identity": "dev.teamarness.exhibits", "major": 1, "minor": 2,
+    "identity": "dev.teamarness.exhibits", "major": 1, "minor": 3,
     "description": "Author Exhibits: static multi-page websites (HTML, CSS, JavaScript, images, media, WebAssembly) that a Person views inside Teamarness. Store each file (file.write for text, file.put for binary), then create or replace a Draft that names them; read text back with file.text. Call runtime.guide first.",
     "ports": [
+      {"name":"draft.history","kind":"query","description":"Read Installation-local revision history, newest first, at most 64 summaries. The cursor fixes incarnation and high-water; concurrent updates do not enter later pages. earliestRevision is the migration boundary, not lost history. Queries publish nothing.","request":{"$ref":"#/$defs/historyRequest"},"response":{"$ref":"#/$defs/historyPage"}},
+      {"name":"draft.revision.read","kind":"query","description":"Read an exact local incarnation and revision, at most 256 files from offset. Does not follow the current head, fetch, or publish. Deletion/recreation refuses old incarnations.","request":{"$ref":"#/$defs/revisionRequest"},"response":{"$ref":"#/$defs/revisionManifest"}},
+      {"name":"draft.restore","kind":"command","description":"Restore sourceRevision into a new local revision without erasing history or publishing. Requires incarnation and expectedRevision. Supply a fresh 32-hex operationId per deliberate command; exact retries return the original revision, even after deletion, without recreating content. Changed-payload reuse is refused.","request":{"$ref":"#/$defs/restoreRequest"},"response":{"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":{"$ref":"#/$defs/revision"}}}},
       { "name": "runtime.guide", "kind": "query", "description": "Read this first. Returns how to author an Exhibit as Markdown, plus the enforced limits, the allowed extensions with their media types (lowercase extensions only) and the Exhibit ID pattern. Exhibits bundle every file: no CDN or network, relative links only, one entry page, no workers or nested frames.",
         "request": { "type": "object", "additionalProperties": false },
         "response": { "type": "object", "additionalProperties": false, "required": ["markdown", "limits", "mediaTypes", "idPattern"], "properties": {

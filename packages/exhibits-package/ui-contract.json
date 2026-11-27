@@ -1,6 +1,22 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "incarnation": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "operationId": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "historyCursor": {"type":"string","minLength":1,"maxLength":128},
+    "historyRequest": {"type":"object","additionalProperties":false,"required":["exhibitId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"before":{"$ref":"#/$defs/historyCursor"}}},
+    "revisionRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","revision"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"revision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"offset":{"type":"integer","minimum":0,"maximum":1000}}},
+    "restoreRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","sourceRevision","expectedRevision","operationId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"sourceRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"expectedRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "guardedDeleteRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","expectedRevision","operationId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"expectedRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "revisionSummary": {"type":"object","additionalProperties":false,"required":["revision","title","updatedAt","updatedBy","operation"],"properties":{"revision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"title":{"$ref":"#/$defs/title"},"updatedAt":{"$ref":"#/$defs/timestamp"},"updatedBy":{"$ref":"#/$defs/actor"},"operation":{"type":"string","enum":["update","restore","migration"]},"sourceRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807}}},
+    "historyPage": {"type":"object","additionalProperties":false,"required":["incarnation","head","earliestRevision","highWater","revisions"],"properties":{"incarnation":{"$ref":"#/$defs/incarnation"},"head":{"type":"integer","minimum":1,"maximum":9223372036854775807},"earliestRevision":{"type":"integer","minimum":1,"maximum":9223372036854775807},"highWater":{"type":"integer","minimum":1,"maximum":9223372036854775807},"revisions":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/revisionSummary"}},"nextBefore":{"$ref":"#/$defs/historyCursor"}}},
+    "revisionManifest": {"type":"object","additionalProperties":false,"required":["exhibitId","title","entry","revision","updatedAt","updatedBy","fileCount","files","incarnation"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"title":{"$ref":"#/$defs/title"},"entry":{"$ref":"#/$defs/path"},"revision":{"$ref":"#/$defs/revision"},"updatedAt":{"$ref":"#/$defs/timestamp"},"updatedBy":{"$ref":"#/$defs/actor"},"fileCount":{"type":"integer","minimum":1,"maximum":1000},"files":{"type":"array","maxItems":256,"items":{"$ref":"#/$defs/file"}},"nextOffset":{"type":"integer","minimum":1,"maximum":1000},"incarnation":{"$ref":"#/$defs/incarnation"}}},
+    "title": {"type":"string","minLength":1,"maxLength":120},
+    "timestamp": {"type":"string","minLength":1,"maxLength":32},
+    "actor": {"type":"object","additionalProperties":false,"required":["kind","identity"],"properties":{"kind":{"type":"string","enum":["person","agent"]},"identity":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
+    "file": {"type":"object","additionalProperties":false,"required":["path","sha256","size","mediaType"],"properties":{"path":{"$ref":"#/$defs/path"},"sha256":{"$ref":"#/$defs/sha256"},"size":{"type":"integer","minimum":0,"maximum":16777216},"mediaType":{"type":"string","minLength":1,"maxLength":64}}},
+    "path": {"type":"string","minLength":1,"maxLength":256},
+    "sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
     "exhibitId": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "minLength": 1, "maxLength": 48 },
     "revision": { "type": "integer", "minimum": 1 },
     "summary": {
@@ -45,6 +61,11 @@
     }
   },
   "requests": {
+    "draft.history": {"request":{"$ref":"#/$defs/historyRequest"},"response":{"$ref":"#/$defs/historyPage"}},
+    "draft.revision.read": {"request":{"$ref":"#/$defs/revisionRequest"},"response":{"$ref":"#/$defs/revisionManifest"}},
+    "draft.restore": {"request":{"$ref":"#/$defs/restoreRequest"},"response":{"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":{"$ref":"#/$defs/revision"}}}},
+    "draft.revision.open": {"request":{"$ref":"#/$defs/revisionRequest"},"response":{"$ref":"#/$defs/opened"}},
+    "draft.delete": {"request":{"$ref":"#/$defs/guardedDeleteRequest"},"response":{"type":"object","additionalProperties":false,"required":["deleted"],"properties":{"deleted":{"type":"boolean"}}}},
     "exhibit.list": {
       "request": {
         "type": "object",

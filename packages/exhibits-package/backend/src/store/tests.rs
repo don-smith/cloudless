@@ -698,7 +698,7 @@ fn garbage_collection_keeps_referenced_and_recent_content_and_deletes_stale() {
         .unwrap();
 
     fixture.advance(GC_GRACE_MS / 2);
-    // Releasing `released` now starts its grace period now, not at upload.
+    // The old revision continues retaining `released` after a head update.
     fixture
         .update("keep", &[("index.html", &referenced)], Some(1))
         .unwrap();
@@ -740,11 +740,11 @@ fn garbage_collection_keeps_referenced_and_recent_content_and_deletes_stale() {
         report,
         GcReport {
             partials_removed: 1,
-            files_removed: 1
+            files_removed: 0
         }
     );
     assert!(fixture.complete(&referenced));
-    assert!(!fixture.complete(&released));
+    assert!(fixture.complete(&released));
     assert!(!fixture.partial(&recent_sha));
     assert_eq!(fixture.store.read("keep", 0).unwrap().revision, 2);
 }
@@ -794,4 +794,245 @@ fn the_store_reopens_with_its_drafts() {
     )
     .unwrap();
     assert_eq!(reopened.read("again", 0).unwrap().revision, 1);
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn revision_history_survives_restart_and_restore_adds_a_revision() {
+    let f = fixture();
+    let one = f.upload(b"one");
+    let two = f.upload(b"two");
+    f.update("history", &[("index.html", &one)], None).unwrap();
+    let incarnation = f.store.history("history", None).unwrap().incarnation;
+    f.update("history", &[("index.html", &two)], Some(1))
+        .unwrap();
+    let store = ExhibitStore::open(&f.root, f.store.clock.clone()).unwrap();
+    assert_eq!(
+        store
+            .read_revision("history", &incarnation, 1, 0)
+            .unwrap()
+            .files[0]
+            .sha256,
+        one
+    );
+    assert_eq!(
+        store.restore("history", &incarnation, 1, 2, &"a".repeat(32), &author()),
+        Ok(3)
+    );
+    assert_eq!(store.read("history", 0).unwrap().files[0].sha256, one);
+    assert_eq!(store.history("history", None).unwrap().revisions.len(), 3);
+    assert_eq!(
+        store.restore("history", &incarnation, 2, 2, &"b".repeat(32), &author()),
+        Err(ExhibitsError::RevisionConflict { current: 3 })
+    );
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn migration_keeps_only_the_known_v1_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Connection::open(dir.path().join("exhibits.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../migrations/0001_exhibits.sql"))
+        .unwrap();
+    db.execute_batch("INSERT INTO drafts VALUES ('legacy','Legacy','index.html',7,1,2,'person','key'); PRAGMA user_version=1;").unwrap();
+    db.execute(
+        "INSERT INTO draft_files VALUES ('legacy','index.html',?1,3)",
+        [sha(b"old")],
+    )
+    .unwrap();
+    drop(db);
+    let store = ExhibitStore::open(dir.path(), Arc::new(|| START)).unwrap();
+    let history = store.history("legacy", None).unwrap();
+    assert_eq!(history.earliest_revision, 7);
+    assert_eq!(
+        history
+            .revisions
+            .iter()
+            .map(|r| r.revision)
+            .collect::<Vec<_>>(),
+        vec![7]
+    );
+    assert_eq!(
+        store.read_revision("legacy", &history.incarnation, 6, 0),
+        Err(ExhibitsError::NotFound)
+    );
+    assert_eq!(
+        store
+            .read_revision("legacy", &history.incarnation, 7, 0)
+            .unwrap()
+            .files[0]
+            .sha256,
+        sha(b"old")
+    );
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn restore_receipts_survive_deletion_and_reject_changed_payloads() {
+    let f = fixture();
+    let hash = f.upload(b"page");
+    f.update("a", &[("index.html", &hash)], None).unwrap();
+    let inc = f.store.history("a", None).unwrap().incarnation;
+    let op = "a".repeat(32);
+    assert_eq!(f.store.restore("a", &inc, 1, 1, &op, &author()), Ok(2));
+    let reopened = ExhibitStore::open(&f.root, f.store.clock.clone()).unwrap();
+    assert_eq!(reopened.restore("a", &inc, 1, 1, &op, &author()), Ok(2));
+    assert_eq!(f.store.restore("a", &inc, 1, 1, &op, &author()), Ok(2));
+    assert_eq!(
+        f.store.restore("a", &inc, 1, 2, &op, &author()),
+        Err(ExhibitsError::OperationConflict)
+    );
+    f.store.delete("a", None).unwrap();
+    assert_eq!(f.store.restore("a", &inc, 1, 1, &op, &author()), Ok(2));
+    assert_eq!(f.store.read("a", 0), Err(ExhibitsError::NotFound));
+    f.update("a", &[("index.html", &hash)], None).unwrap();
+    assert_eq!(
+        f.store.restore("a", &inc, 1, 1, &"b".repeat(32), &author()),
+        Err(ExhibitsError::IncarnationConflict)
+    );
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn history_high_water_is_stable_and_gc_counts_every_revision_and_draft() {
+    let f = fixture();
+    let old = f.upload(b"old");
+    let new = f.upload(b"new");
+    f.update("a", &[("index.html", &old)], None).unwrap();
+    for _ in 0..65 {
+        f.update("a", &[("index.html", &new)], None).unwrap();
+    }
+    let first = f.store.history("a", None).unwrap();
+    assert_eq!(first.revisions.len(), 64);
+    f.update("a", &[("index.html", &new)], None).unwrap();
+    let last = f.store.history("a", first.next_before.as_deref()).unwrap();
+    assert_eq!(last.high_water, 66);
+    assert_eq!(
+        last.revisions
+            .iter()
+            .map(|r| r.revision)
+            .collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+    f.update("b", &[("index.html", &old)], None).unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage().unwrap().files_removed, 0);
+    f.store.delete("a", None).unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage().unwrap().files_removed, 1);
+    assert!(f.complete(&old));
+    assert!(!f.complete(&new));
+    f.store.delete("b", None).unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage().unwrap().files_removed, 1);
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn failed_revision_transaction_and_overflow_preserve_head_and_history() {
+    let f = fixture();
+    let hash = f.upload(b"old");
+    f.update("a", &[("index.html", &hash)], None).unwrap();
+    f.store.lock().execute_batch("CREATE TRIGGER refuse_history BEFORE INSERT ON draft_revisions BEGIN SELECT RAISE(ABORT,'disk failure'); END;").unwrap();
+    assert_eq!(
+        f.update("a", &[("index.html", &hash)], None),
+        Err(ExhibitsError::Storage)
+    );
+    assert_eq!(f.store.read("a", 0).unwrap().revision, 1);
+    assert_eq!(f.store.history("a", None).unwrap().revisions.len(), 1);
+    f.store
+        .lock()
+        .execute_batch(
+            "DROP TRIGGER refuse_history; UPDATE drafts SET revision=9223372036854775807;",
+        )
+        .unwrap();
+    assert_eq!(
+        f.update("a", &[("index.html", &hash)], None),
+        Err(ExhibitsError::Storage)
+    );
+    assert_eq!(f.store.read("a", 0).unwrap().revision, i64::MAX as u64);
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn failed_unlink_is_retryable_after_restart() {
+    let f = fixture();
+    let hash = f.upload(b"retry");
+    let path = f.root.join(CONTENT_DIRECTORY).join(&hash);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage(), Err(ExhibitsError::Storage));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"retry").unwrap();
+    let store = ExhibitStore::open(&f.root, f.store.clock.clone()).unwrap();
+    assert_eq!(store.collect_garbage().unwrap().files_removed, 1);
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn newer_schema_and_failed_migration_are_refused_without_partial_changes() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
+    assert!(matches!(
+        migration::apply(&mut db),
+        Err(migration::MigrationError::UnsupportedSchema(3))
+    ));
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../../migrations/0001_exhibits.sql"))
+        .unwrap();
+    db.execute_batch("PRAGMA user_version=1; CREATE TABLE revision_files (bad TEXT);")
+        .unwrap();
+    assert!(migration::apply(&mut db).is_err());
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(db.prepare("SELECT incarnation FROM drafts").is_err());
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn failed_commit_rolls_back_revision_head_and_restore_receipt() {
+    let f = fixture();
+    let hash = f.upload(b"old");
+    f.update("a", &[("index.html", &hash)], None).unwrap();
+    let inc = f.store.history("a", None).unwrap().incarnation;
+    f.store.lock().execute_batch("CREATE TABLE commit_failure (id TEXT REFERENCES drafts(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail_commit AFTER INSERT ON draft_revisions BEGIN INSERT INTO commit_failure VALUES ('absent'); END;").unwrap();
+    let op = "c".repeat(32);
+    assert_eq!(
+        f.store.restore("a", &inc, 1, 1, &op, &author()),
+        Err(ExhibitsError::Storage)
+    );
+    assert_eq!(f.store.read("a", 0).unwrap().revision, 1);
+    assert_eq!(f.store.history("a", None).unwrap().revisions.len(), 1);
+    f.store
+        .lock()
+        .execute_batch("DROP TRIGGER fail_commit;")
+        .unwrap();
+    assert_eq!(f.store.restore("a", &inc, 1, 1, &op, &author()), Ok(2));
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn durable_operation_references_use_the_same_gc_reconciliation() {
+    let f = fixture();
+    let hash = f.upload(b"captured");
+    f.store
+        .lock()
+        .execute(
+            "INSERT INTO operation_files VALUES ('operation',?1)",
+            [&hash],
+        )
+        .unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage().unwrap().files_removed, 0);
+    f.store
+        .lock()
+        .execute("DELETE FROM operation_files", [])
+        .unwrap();
+    f.store.collect_garbage().unwrap();
+    f.advance(GC_GRACE_MS + 1);
+    assert_eq!(f.store.collect_garbage().unwrap().files_removed, 1);
 }

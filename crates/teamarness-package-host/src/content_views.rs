@@ -251,19 +251,29 @@ impl ContentViews {
         })
     }
 
-    /// Records a read's verdict. A failure always sticks; a verification only replaces
-    /// `Unverified`, so a concurrent read cannot revive a failed file.
-    fn record_verdict(&self, token: &ContentViewToken, path: &str, verdict: Verdict) {
-        if let Some(file) = self
-            .table
-            .lock()
-            .unwrap()
-            .views
-            .get_mut(token)
-            .and_then(|view| view.files.get_mut(path))
-            && (verdict == Verdict::Failed || file.verdict == Verdict::Unverified)
-        {
-            file.verdict = verdict;
+    /// Linearizes delivery against close/eviction after blocking file work. No await follows.
+    fn finish_read(
+        &self,
+        token: &ContentViewToken,
+        path: &str,
+        read: Option<(Vec<u8>, Fingerprint)>,
+    ) -> Option<Vec<u8>> {
+        let mut table = self.table.lock().unwrap();
+        let file = table.views.get_mut(token)?.files.get_mut(path)?;
+        let Some((bytes, fingerprint)) = read else {
+            file.verdict = Verdict::Failed;
+            return None;
+        };
+        match file.verdict {
+            Verdict::Failed => None,
+            Verdict::Verified(known) if known != fingerprint => {
+                file.verdict = Verdict::Failed;
+                None
+            }
+            _ => {
+                file.verdict = Verdict::Verified(fingerprint);
+                Some(bytes)
+            }
         }
     }
 
@@ -490,7 +500,7 @@ impl PackageHost {
             .get(&target.owner.instance)
             .cloned();
         let live = match actor {
-            Some(actor) => actor.live_generation().await == Some(target.owner.generation),
+            Some(ref actor) => actor.live_generation().await == Some(target.owner.generation),
             None => false,
         };
         if !live {
@@ -498,19 +508,20 @@ impl PackageHost {
             return Err(not_found());
         }
         let media_type = target.file.media_type;
-        let first_read = target.file.verdict == Verdict::Unverified;
+        let owner = target.owner.clone();
         // Reading and hashing a content file is blocking file work.
         let read = tokio::task::spawn_blocking(move || target.read())
             .await
             .map_err(|_| not_found())?;
-        match &read {
-            None => views.record_verdict(&input.token, &input.path, Verdict::Failed),
-            Some((_, fingerprint)) if first_read => {
-                views.record_verdict(&input.token, &input.path, Verdict::Verified(*fingerprint))
-            }
-            Some(_) => {}
+        // Generation retirement may have started while file work was running.
+        if let Some(actor) = actor
+            && actor.live_generation().await != Some(owner.generation)
+        {
+            views.close_owner(&owner);
         }
-        let (bytes, _) = read.ok_or_else(not_found)?;
+        let bytes = views
+            .finish_read(&input.token, &input.path, read)
+            .ok_or_else(not_found)?;
         Ok(PackageHostOutcome::Content {
             bytes,
             media_type: media_type.to_owned(),
@@ -639,5 +650,23 @@ mod tests {
         views.close_instance(&owner(1).instance);
         assert_eq!(views.open_count(&owner(1)), 0);
         assert_eq!(views.open_count(&owner(2)), 0);
+    }
+    // Verifies: TEAM.SYS.PKG-R22.
+    #[test]
+    fn a_read_admitted_before_close_cannot_deliver_after_close() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("a"), b"a").unwrap();
+        let views = ContentViews::default();
+        let mut req = request("index.html", &[("index.html", "a")]);
+        req["files"][0]["sha256"] = json!(sha256(b"a"));
+        let opened = views
+            .open(owner(1), root.path(), parse_open(&req).unwrap())
+            .unwrap();
+        let token = ContentViewToken::new(opened["view"].as_str().unwrap()).unwrap();
+        let target = views.target(&token, "index.html").unwrap();
+        let read = target.read();
+        assert!(read.is_some());
+        assert!(views.close(&owner(1), &token));
+        assert!(views.finish_read(&token, "index.html", read).is_none());
     }
 }
