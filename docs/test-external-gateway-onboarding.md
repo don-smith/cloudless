@@ -51,7 +51,7 @@ done
 If you have already started, keep using the exact profile path recorded in the results sheet. Do not switch to the first-launch path below. To reopen an existing test, quit its running app yourself, then run:
 
 ```sh
-APP='/Users/don/orca/workspaces/teamarness/external_gateway/target/release/bundle/macos/Teamarness.app'
+APP='/replace/with/your/checkout/target/release/bundle/macos/Teamarness.app'
 PROFILE='/replace/with/your/recorded/test-profile-path'
 "$APP/Contents/MacOS/teamarness-desktop" --data-dir "$PROFILE"
 ```
@@ -64,7 +64,7 @@ For a first launch only:
 2. Use the built production app and Package below, not the fixture examples. For an acquired-artifact check, substitute the acquired paths and record the transfer route. The results sheet links the latest Verify artifact hashes. Do not use historical pre-correction Phase-8 hashes.
 
    ```sh
-   APP='/Users/don/orca/workspaces/teamarness/external_gateway/target/release/bundle/macos/Teamarness.app'
+   APP='/replace/with/your/checkout/target/release/bundle/macos/Teamarness.app'
    PKG='/Users/don/hypr/ai-course-root/teamarness-local-packages/external-gateway/dist/dev.teamarness.external-gateway'
    PROFILE="$HOME/Library/Application Support/Teamarness Verification/external-gateway"
    mkdir -p "$PROFILE"
