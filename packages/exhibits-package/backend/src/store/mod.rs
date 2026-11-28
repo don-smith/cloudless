@@ -11,6 +11,9 @@
 //! what makes "the last chunk assembles once" and "garbage collection never races an upload"
 //! true without more machinery. The filesystem is the truth for whether a file is complete.
 
+pub(crate) mod commands;
+#[cfg(test)]
+mod commands_tests;
 mod history;
 pub(crate) mod migration;
 pub(crate) mod shared;
@@ -69,7 +72,7 @@ pub enum Missing {
 }
 
 /// One file of a Draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DraftFile {
     pub path: String,
     pub sha256: String,
@@ -686,6 +689,7 @@ impl ExhibitStore {
         validate_id(id)?;
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(fault("begin_delete"))?;
+        commands::ensure_no_publication(&transaction, id)?;
         let current = current_revision(&transaction, id)?;
         if current == 0 {
             return Ok(false);

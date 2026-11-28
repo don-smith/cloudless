@@ -1,6 +1,6 @@
 use rusqlite::{Connection, TransactionBehavior};
 
-const LATEST_SCHEMA_VERSION: i64 = 3;
+const LATEST_SCHEMA_VERSION: i64 = 4;
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_exhibits.sql");
 
 /// Why the schema could not be brought to the latest version.
@@ -43,6 +43,11 @@ pub(super) fn apply(connection: &mut Connection) -> Result<(), MigrationError> {
     if current < 3 {
         transaction
             .execute_batch(include_str!("../../migrations/0003_snapshots.sql"))
+            .map_err(MigrationError::Storage)?;
+    }
+    if current < 4 {
+        transaction
+            .execute_batch(include_str!("../../migrations/0004_commands.sql"))
             .map_err(MigrationError::Storage)?;
     }
     transaction

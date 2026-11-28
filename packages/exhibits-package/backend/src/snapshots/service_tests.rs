@@ -425,3 +425,115 @@ async fn one_failed_owner_does_not_block_an_unrelated_roots_background_work() {
     );
     f.harness.dispose().await.unwrap();
 }
+
+#[tokio::test]
+async fn removed_open_and_continuation_require_restore_and_passive_status_never_prefers() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = event(
+        1,
+        &DomainRecord::Snapshot(super::tests::snapshot())
+            .encode()
+            .unwrap(),
+    );
+    let mut f = start(dir.path(), vec![r.clone()], Arc::new(Mutex::new(false))).await;
+    f.log.stream().send(r).await;
+    wait_call(&f, 1).await;
+    let _=f.blobs.clone().calls(|method,p|match method {
+        "status"=>Ok(json!({"blobs":p["blobs"].as_array().unwrap().iter().map(|b|json!({"blob":b,"state":"unavailable","reason":"no_peer"})).collect::<Vec<_>>()})),
+        "retain"|"release"|"prefer_fetch"=>Ok(json!({})),other=>panic!("unexpected {other}"),
+    });
+    let id = format!("{:064x}", 1);
+    let status = f
+        .harness
+        .request("snapshot.status", json!({"snapshotId":id}))
+        .await
+        .unwrap();
+    assert_eq!(status["ready"], false);
+    assert_eq!(status["states"][0]["state"], "unavailable");
+    assert!(
+        !f.blobs
+            .recorded_calls()
+            .iter()
+            .any(|c| c.method == "prefer_fetch")
+    );
+    f.harness
+        .request(
+            "snapshot.remove",
+            json!({"snapshotId":id,"operationId":"a".repeat(32)}),
+        )
+        .await
+        .unwrap();
+    let before = f.blobs.recorded_calls().len();
+    for (name, payload) in [
+        ("snapshot.open", json!({"snapshotId":id})),
+        (
+            "snapshot.continue",
+            json!({"snapshotId":id,"exhibitId":"copy","expectedRevision":0,"operationId":"b".repeat(32)}),
+        ),
+    ] {
+        assert_eq!(
+            f.harness.request(name, payload).await.unwrap_err().code(),
+            "exhibits.locally_removed"
+        );
+    }
+    assert_eq!(f.blobs.recorded_calls().len(), before);
+    let restored = f
+        .harness
+        .request(
+            "snapshot.restore",
+            json!({"snapshotId":id,"operationId":"c".repeat(32)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored["ready"], false);
+    assert_eq!(restored["locallyRemoved"], false);
+    let calls = f.blobs.recorded_calls();
+    let preference = calls
+        .iter()
+        .position(|c| c.method == "prefer_fetch")
+        .unwrap();
+    assert_eq!(calls[preference - 1].method, "retain");
+    f.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_owner_failure_cannot_block_an_explicit_retained_snapshot_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut other = super::tests::snapshot();
+    other.nonce = [2; 16];
+    let records = vec![
+        event(
+            1,
+            &DomainRecord::Snapshot(super::tests::snapshot())
+                .encode()
+                .unwrap(),
+        ),
+        event(2, &DomainRecord::Snapshot(other).encode().unwrap()),
+    ];
+    let mut f = start(dir.path(), records.clone(), Arc::new(Mutex::new(false))).await;
+    for (n, r) in records.into_iter().enumerate() {
+        f.log.stream().send(r).await;
+        wait_call(&f, n + 1).await;
+    }
+    let db = rusqlite::Connection::open(dir.path().join("exhibits.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE snapshot_owners SET dirty=1 WHERE snapshot_id=?1",
+        [format!("{:064x}", 1)],
+    )
+    .unwrap();
+    let _=f.blobs.clone().calls(|method,p|{
+        if method=="retain" && p["owner"]==format!("snapshot:{:064x}",1){return Err(BackendError::new("storage_error",true,json!({})))}
+        if method=="status" {return Ok(json!({"blobs":p["blobs"].as_array().unwrap().iter().map(|b|json!({"blob":b,"state":"unavailable","reason":"no_peer"})).collect::<Vec<_>>()}))}
+        Ok(json!({}))
+    });
+    assert!(
+        f.harness
+            .request(
+                "snapshot.restore",
+                json!({"snapshotId":format!("{:064x}",2),"operationId":"d".repeat(32)})
+            )
+            .await
+            .is_ok()
+    );
+    f.harness.dispose().await.unwrap();
+}

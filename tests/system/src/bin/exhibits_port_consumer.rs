@@ -66,6 +66,14 @@ struct PublishRequest {
     delay_ms: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortRequest {
+    operation: String,
+    kind: String,
+    payload: Value,
+}
+
 /// The longest `fixture.publish` delay, matching `ui-contract.json`.
 const MAX_DELAY_MS: u64 = 60_000;
 
@@ -133,6 +141,36 @@ async fn main() -> ExitCode {
             proof: Arc::new(Mutex::new(ProofState::Idle)),
         })
     })
+    .request(
+        "ports.enable",
+        |c: Context<Consumer>, _: Empty| async move {
+            c.state().ports.enable(CONTRACT, 1).await?;
+            Ok(json!({}))
+        },
+    )
+    .request(
+        "port.call",
+        |c: Context<Consumer>, r: PortRequest| async move {
+            let access = teamarness_package_sdk::ports::PortAccess::Declared;
+            let result = if r.kind == "query" {
+                c.state()
+                    .ports
+                    .query(access, CONTRACT, 1, &r.operation, r.payload)
+                    .await
+            } else {
+                c.state()
+                    .ports
+                    .command(access, CONTRACT, 1, &r.operation, r.payload)
+                    .await
+            };
+            match result {
+                Ok(value) => Ok(json!({"ok":true,"value":value})),
+                Err(e) => Ok(
+                    json!({"ok":false,"code":provider_code(&e),"uncertain":e.outcome_uncertain()}),
+                ),
+            }
+        },
+    )
     .request(
         "fixture.publish",
         |context: Context<Consumer>, request: PublishRequest| async move {

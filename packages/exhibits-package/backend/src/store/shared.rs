@@ -117,7 +117,7 @@ impl ExhibitStore {
     }
     pub(crate) fn shared_owner_work(&self, after: &str) -> Result<Vec<OwnerWork>, ExhibitsError> {
         let conn = self.lock();
-        let mut q=conn.prepare("SELECT snapshot_id,removed,policy_version FROM snapshot_owners WHERE dirty=1 AND snapshot_id>?1 ORDER BY snapshot_id LIMIT 32").map_err(fault("owner_work_prepare"))?;
+        let mut q=conn.prepare("SELECT snapshot_id,removed,policy_version FROM snapshot_owners WHERE dirty=1 AND close_pending=0 AND snapshot_id>?1 ORDER BY snapshot_id LIMIT 32").map_err(fault("owner_work_prepare"))?;
         q.query_map([after], |r| {
             Ok(OwnerWork {
                 id: r.get(0)?,

@@ -52,10 +52,12 @@ pub(super) fn capture_head(
         [id],
     )
     .map_err(fault("capture_revision_files"))?;
+    tx.execute("INSERT OR IGNORE INTO draft_lineage(incarnation) SELECT incarnation FROM drafts WHERE id=?1",[id]).map_err(fault("capture_lineage_head"))?;
+    tx.execute("INSERT INTO revision_lineage SELECT d.incarnation,d.revision,l.snapshot_id,l.root_id,l.snapshot_id,l.root_id FROM drafts d JOIN draft_lineage l ON d.incarnation=l.incarnation WHERE d.id=?1",[id]).map_err(fault("capture_revision_lineage"))?;
     Ok(())
 }
 
-fn incarnation_of(db: &Connection, id: &str) -> Result<String, ExhibitsError> {
+pub(super) fn incarnation_of(db: &Connection, id: &str) -> Result<String, ExhibitsError> {
     db.query_row("SELECT incarnation FROM drafts WHERE id=?1", [id], |r| {
         r.get(0)
     })
@@ -64,7 +66,7 @@ fn incarnation_of(db: &Connection, id: &str) -> Result<String, ExhibitsError> {
     .ok_or(ExhibitsError::NotFound)
 }
 
-fn guard(
+pub(super) fn guard(
     db: &Connection,
     id: &str,
     incarnation: &str,
@@ -80,13 +82,27 @@ fn guard(
     Ok(())
 }
 
-fn receipt(db: &Connection, op: &str, payload: &str) -> Result<Option<String>, ExhibitsError> {
+pub(super) fn receipt(
+    db: &Connection,
+    op: &str,
+    payload: &str,
+) -> Result<Option<String>, ExhibitsError> {
     if op.len() != 32
         || !op
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err(ExhibitsError::InvalidRequest);
+    }
+    let intent: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM command_intents WHERE operation_id=?1)",
+            [op],
+            |r| r.get(0),
+        )
+        .map_err(fault("receipt_intent_conflict"))?;
+    if intent {
+        return Err(ExhibitsError::OperationConflict);
     }
     let found: Option<(String, String)> = db
         .query_row(
@@ -102,7 +118,7 @@ fn receipt(db: &Connection, op: &str, payload: &str) -> Result<Option<String>, E
         None => Ok(None),
     }
 }
-fn save_receipt(
+pub(super) fn save_receipt(
     tx: &Transaction<'_>,
     op: &str,
     payload: &str,
@@ -278,6 +294,8 @@ impl ExhibitStore {
         )
         .map_err(fault("restore_files"))?;
         capture_head(&tx, id, "restore", Some(source))?;
+        tx.execute("UPDATE revision_lineage SET (snapshot_id,root_id,provenance_snapshot,provenance_root)=(SELECT snapshot_id,root_id,provenance_snapshot,provenance_root FROM revision_lineage WHERE incarnation=?1 AND revision=?2) WHERE incarnation=?1 AND revision=?3",params![incarnation,to_i64(source),to_i64(revision)]).map_err(fault("restore_revision_lineage"))?;
+        tx.execute("UPDATE draft_lineage SET branch=branch+1,(snapshot_id,root_id)=(SELECT snapshot_id,root_id FROM revision_lineage WHERE incarnation=?1 AND revision=?2) WHERE incarnation=?1",params![incarnation,to_i64(source)]).map_err(fault("restore_lineage"))?;
         reconcile_references(&tx, now)?;
         save_receipt(&tx, operation_id, &payload, &revision.to_string())?;
         tx.commit().map_err(fault("commit_restore"))?;
@@ -293,6 +311,7 @@ impl ExhibitStore {
     ) -> Result<(), ExhibitsError> {
         validate_id(id)?;
         let db = self.lock();
+        super::commands::ensure_no_publication(&db, id)?;
         if let Some(incarnation) = incarnation {
             guard(&db, id, incarnation, expected)
         } else {
@@ -349,6 +368,7 @@ impl ExhibitStore {
             return Ok(result == "true");
         }
         guard(&tx, id, incarnation, Some(expected))?;
+        super::commands::ensure_no_publication(&tx, id)?;
         tx.execute("DELETE FROM drafts WHERE id=?1", [id])
             .map_err(fault("guarded_delete"))?;
         reconcile_references(&tx, (self.clock)())?;
@@ -358,7 +378,7 @@ impl ExhibitStore {
     }
 }
 
-fn revision_manifest(
+pub(super) fn revision_manifest(
     db: &Connection,
     incarnation: &str,
     revision: u64,

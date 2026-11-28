@@ -5,12 +5,37 @@ export type Actor = {
   readonly "kind": "person" | "agent";
 };
 
+export type ArchiveRequest = {
+  readonly "archived": boolean;
+  readonly "operationId": OperationId;
+  readonly "snapshotId": SnapshotId;
+};
+
 export type BlobId = string;
 
 export type Change = {
   readonly "deleted": boolean;
   readonly "exhibitId": ExhibitId;
   readonly "revision": number;
+};
+
+export type ContentStatus = {
+  readonly "locallyRemoved": boolean;
+  readonly "ready": boolean;
+  readonly "snapshotId": SnapshotId;
+  readonly "states": readonly ({
+    readonly "count": number;
+    readonly "reason": "none" | "key_missing" | "no_peer" | "storage" | "integrity" | "capacity" | "cancelled";
+    readonly "state": "absent" | "waiting_for_key" | "queued" | "fetching" | "present" | "unavailable" | "failed";
+  })[];
+};
+
+export type ContinueRequest = {
+  readonly "exhibitId": ExhibitId;
+  readonly "expectedRevision": number;
+  readonly "incarnation"?: Incarnation;
+  readonly "operationId": OperationId;
+  readonly "snapshotId": SnapshotId;
 };
 
 export type ExhibitId = string;
@@ -54,6 +79,17 @@ export type Opened = {
 
 export type OperationId = string;
 
+export type OperationRequest = {
+  readonly "operationId": OperationId;
+};
+
+export type OperationStatus = {
+  readonly "errorCode"?: string;
+  readonly "operationId": OperationId;
+  readonly "recordId"?: SnapshotId;
+  readonly "state": "captured" | "ready" | "admitted" | "committed" | "complete" | "cancelled";
+};
+
 export type Page = {
   readonly "exhibits": readonly Summary[];
   readonly "nextBefore"?: string;
@@ -63,12 +99,24 @@ export type Path = string;
 
 export type ProjectionHighWater = string;
 
+export type PublishRequest = {
+  readonly "exhibitId": ExhibitId;
+  readonly "incarnation": Incarnation;
+  readonly "operationId": OperationId;
+  readonly "revision": Revision;
+};
+
 export type RestoreRequest = {
   readonly "exhibitId": ExhibitId;
   readonly "expectedRevision": number;
   readonly "incarnation": Incarnation;
   readonly "operationId": OperationId;
   readonly "sourceRevision": number;
+};
+
+export type RetentionRequest = {
+  readonly "operationId": OperationId;
+  readonly "snapshotId": SnapshotId;
 };
 
 export type Revision = number;
@@ -141,6 +189,18 @@ export type SnapshotManifest = {
   readonly "title": Title;
 };
 
+export type SnapshotOpened = {
+  readonly "locallyRemoved": boolean;
+  readonly "ready": boolean;
+  readonly "snapshotId": SnapshotId;
+  readonly "states": readonly ({
+    readonly "count": number;
+    readonly "reason": "none" | "key_missing" | "no_peer" | "storage" | "integrity" | "capacity" | "cancelled";
+    readonly "state": "absent" | "waiting_for_key" | "queued" | "fetching" | "present" | "unavailable" | "failed";
+  })[];
+  readonly "url"?: string;
+};
+
 export type SnapshotPage = {
   readonly "highWater": ProjectionHighWater;
   readonly "nextBefore"?: string;
@@ -150,6 +210,10 @@ export type SnapshotPage = {
 
 export type SnapshotReadQuery = {
   readonly "offset"?: number;
+  readonly "snapshotId": SnapshotId;
+};
+
+export type SnapshotRequest = {
   readonly "snapshotId": SnapshotId;
 };
 
@@ -197,13 +261,29 @@ export type ExhibitsContract = {
     readonly "exhibit.open": { readonly request: {
         readonly "exhibitId": ExhibitId;
       }; readonly response: Opened };
+    readonly "snapshot.archive": { readonly request: ArchiveRequest; readonly response: OperationStatus };
+    readonly "snapshot.continue": { readonly request: ContinueRequest; readonly response: {
+        readonly "revision": Revision;
+      } };
     readonly "snapshot.list": { readonly request: SnapshotListQuery; readonly response: SnapshotPage };
+    readonly "snapshot.open": { readonly request: SnapshotRequest; readonly response: SnapshotOpened };
     readonly "snapshot.preferences": { readonly request: {
         readonly "showArchived"?: boolean;
       }; readonly response: {
         readonly "showArchived": boolean;
       } };
+    readonly "snapshot.publication.cancel": { readonly request: OperationRequest; readonly response: OperationStatus };
+    readonly "snapshot.publication.pending": { readonly request: {
+        readonly "exhibitId": ExhibitId;
+      }; readonly response: {
+        readonly "publication": null | OperationStatus;
+      } };
+    readonly "snapshot.publication.status": { readonly request: OperationRequest; readonly response: OperationStatus };
+    readonly "snapshot.publish": { readonly request: PublishRequest; readonly response: OperationStatus };
     readonly "snapshot.read": { readonly request: SnapshotReadQuery; readonly response: SnapshotManifest };
+    readonly "snapshot.remove": { readonly request: RetentionRequest; readonly response: ContentStatus };
+    readonly "snapshot.restore": { readonly request: RetentionRequest; readonly response: ContentStatus };
+    readonly "snapshot.status": { readonly request: SnapshotRequest; readonly response: ContentStatus };
   };
   readonly subscriptions: {
     readonly "exhibits.changed": { readonly request: Record<string, never>; readonly event: Change };

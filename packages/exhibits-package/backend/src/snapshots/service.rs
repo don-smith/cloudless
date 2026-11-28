@@ -4,7 +4,10 @@ use crate::{domain::ExhibitsError, store::ExhibitStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use teamarness_package_sdk::capabilities::{
     blobs::{BlobDescriptor, Blobs},
@@ -15,17 +18,21 @@ use teamarness_package_sdk::{BackendError, CapabilityClient, Initialization};
 use tokio::sync::{Notify, broadcast};
 
 pub(crate) struct Shared {
-    state: Arc<State>,
+    pub(super) state: Arc<State>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    log: RecordLog,
+    pub(super) log: RecordLog,
     principals: Principals,
-    blobs: Blobs,
+    pub(super) blobs: Blobs,
 }
-struct State {
-    store: ExhibitStore,
-    projection: Mutex<Projection>,
-    wake: Notify,
-    changes: broadcast::Sender<()>,
+pub(super) struct State {
+    pub(super) store: ExhibitStore,
+    pub(super) projection: Mutex<Projection>,
+    pub(super) wake: Notify,
+    pub(super) changes: broadcast::Sender<()>,
+    pub(super) actions: tokio::sync::Mutex<()>,
+    pub(super) generation: String,
+    pub(super) qualified: AtomicBool,
+    pub(super) opened: AtomicBool,
 }
 impl RecordLogSink for State {
     fn committed_cursor(&self) -> Result<Option<Cursor>, BackendError> {
@@ -41,6 +48,13 @@ impl RecordLogSink for State {
     }
     fn on_state(&self, _: &SyncState) {
         self.wake.notify_one();
+    }
+    fn on_qualified_replay(&self, _: &record_log::ReplayEnd) {
+        self.qualified.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+    fn on_replay_invalidated(&self) {
+        self.qualified.store(false, Ordering::Release);
     }
     fn on_session_error(&self, e: &BackendError) {
         eprintln!("exhibits record session failed: code={}", e.code());
@@ -60,12 +74,18 @@ impl Shared {
         let log = RecordLog::from_initialization(init, client.clone())?;
         let principals = Principals::from_initialization(init, client.clone())?;
         let blobs = Blobs::from_initialization(init, client)?;
+        store.shared_generation_start()?;
+        let generation = store.command_generation()?;
         let (changes, _) = broadcast::channel(32);
         let state = Arc::new(State {
             store,
             projection: Mutex::new(Projection::default()),
             wake: Notify::new(),
             changes,
+            actions: tokio::sync::Mutex::new(()),
+            generation,
+            qualified: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
         });
         let shared = Self {
             state,
@@ -91,7 +111,8 @@ impl Shared {
         self.stop();
         let state = self.state.clone();
         let principals = self.principals.clone();
-        let session = tokio::spawn(record_log::run_session(
+        self.state.qualified.store(false, Ordering::Release);
+        let session = tokio::spawn(record_log::run_session_from_start(
             self.log.clone(),
             state.clone(),
             teamarness_package_sdk::CancellationToken::new(),
@@ -121,11 +142,30 @@ impl Shared {
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         });
+        let s = state.clone();
+        let blobs = self.blobs.clone();
+        let content = tokio::spawn(async move {
+            let mut backoff = Duration::from_millis(100);
+            loop {
+                if let Ok(mut sub) = blobs.subscribe().await {
+                    while let Some(result) = sub.next().await {
+                        if result.is_err() {
+                            break;
+                        }
+                        let _ = s.changes.send(());
+                        backoff = Duration::from_millis(100);
+                    }
+                    sub.close().await;
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
         state.wake.notify_one();
         self.tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend([session, work, authors]);
+            .extend([session, work, authors, content]);
     }
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.state.changes.subscribe()
@@ -158,11 +198,11 @@ impl Shared {
         .map_err(Into::into)
     }
 }
-fn task_error(e: tokio::task::JoinError) -> BackendError {
+pub(super) fn task_error(e: tokio::task::JoinError) -> BackendError {
     eprintln!("exhibits shared task failed: {e}");
     ExhibitsError::Storage.into()
 }
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ExhibitsError> + Send + 'static,
 ) -> Result<T, BackendError> {
     tokio::task::spawn_blocking(f)
@@ -174,7 +214,13 @@ async fn work_loop(state: Arc<State>, log: RecordLog, principals: Principals, bl
     let mut backoff = Duration::from_millis(100);
     loop {
         state.wake.notified().await;
-        match refresh(&state, &log, &principals, &blobs).await {
+        let outcome = async {
+            let refresh = refresh(&state, &log, &principals, &blobs).await;
+            let recovery = super::commands::recover_intents(&state, &log, &blobs).await;
+            refresh.and(recovery)
+        }
+        .await;
+        match outcome {
             Ok(()) => backoff = Duration::from_millis(100),
             Err(e) => {
                 eprintln!("exhibits shared reconciliation failed: code={}", e.code());
@@ -191,6 +237,8 @@ async fn refresh(
     principals: &Principals,
     blobs: &Blobs,
 ) -> Result<(), BackendError> {
+    state.opened.store(false, Ordering::Release);
+    let mut all_opened = true;
     let mut after = 0;
     loop {
         let store = state.store.clone();
@@ -228,15 +276,16 @@ async fn refresh(
                             attribution: AuthorResolution::Unknown,
                         }
                     }
-                    Some(record_log::OpenResult::WaitingForHistoryAccess) => continue,
-                    _ => Opened {
-                        id: row.id.clone(),
-                        order: row.order,
-                        author: row.author.clone(),
-                        purpose: row.purpose,
-                        domain: Err(ExhibitsError::InvalidRequest),
-                        attribution: AuthorResolution::Ambiguous,
-                    },
+                    Some(record_log::OpenResult::WaitingForHistoryAccess) => {
+                        all_opened = false;
+                        continue;
+                    }
+                    _ => {
+                        // A metadata mismatch did not authenticate this durable input. It
+                        // cannot certify absence of an earlier admitted publication.
+                        all_opened = false;
+                        continue;
+                    }
                 }
             };
             if input.domain.is_ok() {
@@ -264,6 +313,15 @@ async fn refresh(
             .await?;
         }
     }
+    state.opened.store(all_opened, Ordering::Release);
+    let _actions = state.actions.lock().await;
+    reconcile_owners(state, blobs, None).await
+}
+pub(super) async fn reconcile_owners(
+    state: &Arc<State>,
+    blobs: &Blobs,
+    only: Option<&str>,
+) -> Result<(), BackendError> {
     let mut after = String::new();
     let mut first_error = None;
     loop {
@@ -275,6 +333,9 @@ async fn refresh(
         }
         for w in work {
             after = w.id.clone();
+            if only.is_some_and(|id| id != w.id) {
+                continue;
+            }
             let result = if w.removed {
                 blobs.release(&owner(&w.id)).await
             } else {

@@ -274,6 +274,41 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
             shared_changes(&c)
         },
     )
+    .request("snapshot.publish", snapshot_publish)
+    .request("snapshot.publication.status", publication_status)
+    .request(
+        "snapshot.publication.pending",
+        |c: Context<ExhibitsActive>, r: OpenRequest| async move {
+            c.state().shared.publication_pending(r.exhibit_id).await
+        },
+    )
+    .request("snapshot.publication.cancel", publication_cancel)
+    .request("snapshot.open", snapshot_open)
+    .request("snapshot.status", snapshot_status)
+    .request("snapshot.remove", snapshot_remove_ui)
+    .request("snapshot.restore", snapshot_restore_ui)
+    .request("snapshot.continue", snapshot_continue_ui)
+    .request("snapshot.archive", snapshot_archive_ui)
+    .port_request(CONTRACT, "snapshot.status", "query", snapshot_status_port)
+    .port_request(CONTRACT, "snapshot.remove", "command", snapshot_remove_port)
+    .port_request(
+        CONTRACT,
+        "snapshot.restore",
+        "command",
+        snapshot_restore_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.continue",
+        "command",
+        snapshot_continue_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.archive",
+        "command",
+        snapshot_archive_port,
+    )
     .request("draft.history", draft_history)
     .request("draft.revision.read", revision_read)
     .request("draft.revision.open", revision_open)
@@ -926,4 +961,171 @@ fn shared_changes(
         }
     });
     Ok(subscription)
+}
+
+fn person(state: &ExhibitsActive) -> Author {
+    Author {
+        kind: "person",
+        identity: state.installation.clone(),
+    }
+}
+async fn snapshot_publish(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::PublishRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.publish(r, person(&state)).await })
+        .await
+        .map_err(task_error)?
+}
+async fn publication_status(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    c.state()
+        .shared
+        .publication_status(r, person(c.state()))
+        .await
+}
+async fn publication_cancel(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.cancel(r, person(&state)).await })
+        .await
+        .map_err(task_error)?
+}
+async fn snapshot_status(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    c.state().shared.content_status(r).await
+}
+async fn snapshot_status_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    snapshot_status(c, r).await
+}
+async fn snapshot_open(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        state
+            .shared
+            .open_snapshot(r, &state.views, &state.draft_views)
+            .await
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn retention_command(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+    removed: bool,
+    a: Author,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        state
+            .shared
+            .retention(r, removed, a, &state.views, &state.draft_views)
+            .await
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn snapshot_remove_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    retention_command(c, r, true, a).await
+}
+async fn snapshot_restore_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    retention_command(c, r, false, a).await
+}
+async fn snapshot_remove_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    retention_command(c, r, true, actor_author(a)).await
+}
+async fn snapshot_restore_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    retention_command(c, r, false, actor_author(a)).await
+}
+async fn continue_command(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ContinueRequest,
+    a: Author,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&r.exhibit_id).await;
+        let id = r.exhibit_id.clone();
+        let result = state.shared.continue_snapshot(r, a).await?;
+        state.changed(
+            &id,
+            result["revision"].as_u64().ok_or(ExhibitsError::Storage)?,
+            false,
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn snapshot_continue_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ContinueRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    continue_command(c, r, a).await
+}
+async fn snapshot_continue_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::ContinueRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    continue_command(c, r, actor_author(a)).await
+}
+async fn snapshot_archive_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ArchiveRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.archive(r, person(&state), None).await })
+        .await
+        .map_err(task_error)?
+}
+async fn snapshot_archive_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::ArchiveRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    let principal = match &a {
+        PortActor::Agent { principal, .. } => Some(principal.clone()),
+        _ => None,
+    };
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.archive(r, actor_author(a), principal).await })
+        .await
+        .map_err(task_error)?
 }

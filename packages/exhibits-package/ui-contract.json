@@ -1,6 +1,15 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "snapshotRequest": {"type":"object","additionalProperties":false,"required":["snapshotId"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"}}},
+    "operationRequest": {"type":"object","additionalProperties":false,"required":["operationId"],"properties":{"operationId":{"$ref":"#/$defs/operationId"}}},
+    "publishRequest": {"type":"object","additionalProperties":false,"required":["exhibitId","incarnation","revision","operationId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"revision":{"$ref":"#/$defs/revision"},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "operationStatus": {"type":"object","additionalProperties":false,"required":["operationId","state"],"properties":{"operationId":{"$ref":"#/$defs/operationId"},"state":{"type":"string","enum":["captured","ready","admitted","committed","complete","cancelled"]},"recordId":{"$ref":"#/$defs/snapshotId"},"errorCode":{"type":"string","minLength":1,"maxLength":128}}},
+    "retentionRequest": {"type":"object","additionalProperties":false,"required":["snapshotId","operationId"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "archiveRequest": {"type":"object","additionalProperties":false,"required":["snapshotId","archived","operationId"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"archived":{"type":"boolean"},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "continueRequest": {"type":"object","additionalProperties":false,"required":["snapshotId","exhibitId","expectedRevision","operationId"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"exhibitId":{"$ref":"#/$defs/exhibitId"},"incarnation":{"$ref":"#/$defs/incarnation"},"expectedRevision":{"type":"integer","minimum":0,"maximum":9223372036854775807},"operationId":{"$ref":"#/$defs/operationId"}}},
+    "contentStatus": {"type":"object","additionalProperties":false,"required":["snapshotId","locallyRemoved","ready","states"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"locallyRemoved":{"type":"boolean"},"ready":{"type":"boolean"},"states":{"type":"array","maxItems":49,"items":{"type":"object","additionalProperties":false,"required":["state","reason","count"],"properties":{"state":{"enum":["absent","waiting_for_key","queued","fetching","present","unavailable","failed"]},"reason":{"enum":["none","key_missing","no_peer","storage","integrity","capacity","cancelled"]},"count":{"type":"integer","minimum":1,"maximum":1000}}}}}},
+    "snapshotOpened": {"type":"object","additionalProperties":false,"required":["snapshotId","locallyRemoved","ready","states"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"locallyRemoved":{"type":"boolean"},"ready":{"type":"boolean"},"states":{"type":"array","maxItems":49,"items":{"type":"object","additionalProperties":false,"required":["state","reason","count"],"properties":{"state":{"enum":["absent","waiting_for_key","queued","fetching","present","unavailable","failed"]},"reason":{"enum":["none","key_missing","no_peer","storage","integrity","capacity","cancelled"]},"count":{"type":"integer","minimum":1,"maximum":1000}}}},"url":{"type":"string","minLength":1,"maxLength":1024}}},
     "blobId": {"type":"string","pattern":"^[0-9a-f]{64}$"},
     "signingKey": {"type":"string","pattern":"^[0-9a-f]{64}$"},
     "projectionHighWater": {"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -72,6 +81,16 @@
     }
   },
   "requests": {
+    "snapshot.publication.pending": {"request":{"type":"object","additionalProperties":false,"required":["exhibitId"],"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"}}},"response":{"type":"object","additionalProperties":false,"required":["publication"],"properties":{"publication":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/operationStatus"}]}}}},
+    "snapshot.status": {"request":{"$ref":"#/$defs/snapshotRequest"},"response":{"$ref":"#/$defs/contentStatus"}},
+    "snapshot.archive": {"request":{"$ref":"#/$defs/archiveRequest"},"response":{"$ref":"#/$defs/operationStatus"}},
+    "snapshot.continue": {"request":{"$ref":"#/$defs/continueRequest"},"response":{"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":{"$ref":"#/$defs/revision"}}}},
+    "snapshot.remove": {"request":{"$ref":"#/$defs/retentionRequest"},"response":{"$ref":"#/$defs/contentStatus"}},
+    "snapshot.restore": {"request":{"$ref":"#/$defs/retentionRequest"},"response":{"$ref":"#/$defs/contentStatus"}},
+    "snapshot.publish": {"request":{"$ref":"#/$defs/publishRequest"},"response":{"$ref":"#/$defs/operationStatus"}},
+    "snapshot.publication.status": {"request":{"$ref":"#/$defs/operationRequest"},"response":{"$ref":"#/$defs/operationStatus"}},
+    "snapshot.publication.cancel": {"request":{"$ref":"#/$defs/operationRequest"},"response":{"$ref":"#/$defs/operationStatus"}},
+    "snapshot.open": {"request":{"$ref":"#/$defs/snapshotRequest"},"response":{"$ref":"#/$defs/snapshotOpened"}},
     "snapshot.list": {"request":{"$ref":"#/$defs/snapshotListQuery"},"response":{"$ref":"#/$defs/snapshotPage"}},
     "snapshot.read": {"request":{"$ref":"#/$defs/snapshotReadQuery"},"response":{"$ref":"#/$defs/snapshotManifest"}},
     "snapshot.preferences": {"request":{"type":"object","additionalProperties":false,"properties":{"showArchived":{"type":"boolean"}}},"response":{"type":"object","additionalProperties":false,"required":["showArchived"],"properties":{"showArchived":{"type":"boolean"}}}},

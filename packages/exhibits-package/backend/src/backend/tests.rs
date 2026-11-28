@@ -202,8 +202,13 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
             ("file.write", "command"),
             ("files.missing", "query"),
             ("runtime.guide", "query"),
+            ("snapshot.archive", "command"),
+            ("snapshot.continue", "command"),
             ("snapshot.list", "query"),
             ("snapshot.read", "query"),
+            ("snapshot.remove", "command"),
+            ("snapshot.restore", "command"),
+            ("snapshot.status", "query"),
             ("snapshots.changed", "event"),
         ]
         .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
@@ -1160,7 +1165,7 @@ fn port_contract_1_3_is_additive_over_1_2() {
         include_bytes!("../../tests/fixtures/ports-1.2.json"),
         include_bytes!("../../../ports.json"),
         (2, 3),
-        6,
+        11,
         &[],
     );
 }
@@ -1403,4 +1408,46 @@ fn sharing_manifest_requires_eager_projection_and_explicit_blob_minor() {
             "{identity}"
         );
     }
+}
+
+// Verifies: TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24.
+#[tokio::test]
+async fn snapshot_ports_refuse_wrong_person_actors_before_policy_or_shared_effects() {
+    let mut s = start().await;
+    let actor = json!({"kind":"person","identity":"f".repeat(64)});
+    let id = "e".repeat(64);
+    let op = "d".repeat(32);
+    for (name, request) in [
+        ("snapshot.status", json!({"snapshotId":id})),
+        (
+            "snapshot.archive",
+            json!({"snapshotId":id,"archived":true,"operationId":op}),
+        ),
+        (
+            "snapshot.continue",
+            json!({"snapshotId":id,"exhibitId":"copy","expectedRevision":0,"operationId":op}),
+        ),
+        ("snapshot.remove", json!({"snapshotId":id,"operationId":op})),
+        (
+            "snapshot.restore",
+            json!({"snapshotId":id,"operationId":op}),
+        ),
+    ] {
+        assert_eq!(
+            s.port(name, &actor, request).await.unwrap_err().code(),
+            "exhibits.actor_unauthorized"
+        );
+    }
+    assert!(
+        s.harness.request("snapshot.list", json!({})).await.unwrap()["snapshots"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !ports().contracts[0]
+            .ports
+            .iter()
+            .any(|p| p.name == "snapshot.publish")
+    );
 }
