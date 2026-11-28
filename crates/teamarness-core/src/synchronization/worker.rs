@@ -1282,6 +1282,36 @@ mod tests {
         assert!(!matches!(outcome, SessionOutcome::Completed { .. }));
     }
 
+    #[test]
+    fn membership_dial_errors_are_unreachable_but_session_and_protocol_failures_are_not() {
+        let fixture = Fixture::open("membership-dial-classification");
+        let key = JobKey::Membership {
+            workspace: fixture.workspace,
+            peer: fixture.peer,
+        };
+        assert_eq!(
+            membership_outcome(
+                &key,
+                Err(MembershipSessionError::Transport(
+                    "membership peer dial timed out".into()
+                ))
+            ),
+            SessionOutcome::Unreachable
+        );
+        for error in [
+            MembershipSessionError::Timeout,
+            MembershipSessionError::Protocol("invalid frame".into()),
+            MembershipSessionError::Invalid,
+        ] {
+            assert_eq!(
+                membership_outcome(&key, Err(error)),
+                SessionOutcome::Failed,
+                "post-connect/session and protocol failures are not a no-peer observation"
+            );
+        }
+        fixture.finish();
+    }
+
     /// A scripted runner. Only the session is scripted: the scheduler, the
     /// driver, the durable loads and the real storage under them are real.
     struct FakeRunner {

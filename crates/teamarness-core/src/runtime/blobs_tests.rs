@@ -291,3 +291,58 @@ async fn blob_record_and_key_sessions_share_actual_limits_without_blocking_membe
     drop((a, b));
     fs::remove_dir_all(root).unwrap();
 }
+
+// Verifies: TEAM.SYS.TRANS-R09. A membership dial that never connects must not
+// leave a stopped sole holder indefinitely blocking the completed blob search.
+#[tokio::test]
+async fn membership_dial_timeout_does_not_starve_blob_search_after_the_only_peer_stops() {
+    let root = directory();
+    let a = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(root.join("a")))
+        .await
+        .unwrap();
+    let b = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(root.join("b")))
+        .await
+        .unwrap();
+    a.pause_sync_scheduler_for_tests(true);
+    b.pause_sync_scheduler_for_tests(true);
+    a.remember_loopback_peer_for_tests(&b);
+    b.remember_loopback_peer_for_tests(&a);
+    let w = a.create_workspace("Stopped peer demand").unwrap().id();
+    b.join_workspace(&a.create_workspace_invitation(w).await.unwrap())
+        .await
+        .unwrap();
+    let package = "dev.test.dead-holder";
+    a.append_record(w, package, "seed", b"scope authority")
+        .unwrap();
+    let blob = crate::BlobDescriptor {
+        id: "42".repeat(32).parse().unwrap(),
+        sha256: [0; 32],
+        size: 1,
+    };
+    b.shutdown().await.unwrap();
+    drop(b);
+    a.retain_blobs(w, package, "demand", vec![blob], true)
+        .await
+        .unwrap();
+    a.pause_sync_scheduler_for_tests(false);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let mut changed = a.subscribe_blob_status(w, package).unwrap();
+            if a.blob_status(w, package, vec![blob]).await.unwrap()[0].state
+                == BlobState::Unavailable
+            {
+                return;
+            }
+            changed.changed().await.unwrap();
+        }
+    })
+    .await;
+    let status = a.blob_status(w, package, vec![blob]).await.unwrap()[0];
+    a.shutdown().await.unwrap();
+    drop(a);
+    fs::remove_dir_all(root).unwrap();
+    assert!(
+        result.is_ok(),
+        "a real completed membership dial failure must let durable blob search report no holder, rather than stall forever: {status:?}"
+    );
+}
