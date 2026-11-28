@@ -45,6 +45,11 @@ export function buildExhibitsFixtureConsumer() {
 export async function prepareExhibitsFixtureConsumer(dataDirectory, { backend = DEFAULT_CONSUMER_BACKEND } = {}) {
   const packageDirectory = join(dataDirectory, PACKAGE_DIRECTORY);
   const manifest = JSON.parse(await readFile(join(source, "teamarness.package.json"), "utf8"));
+  // Keep the original 1.0 system-consumer template frozen; native sharing opts in explicitly.
+  const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "dev.teamarness.exhibits");
+  exhibits.minMinor = 3;
+  exhibits.maxMinor = 3;
+  exhibits.ports.push({ name: "snapshot.archive", kind: "command" });
   const backendBytes = await readFile(backend);
   const entrypoint = await readFile(join(source, "ui/index.js"));
   const contract = await readFile(join(source, "ui-contract.json"));

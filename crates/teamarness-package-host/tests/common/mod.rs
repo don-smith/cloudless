@@ -158,11 +158,19 @@ pub fn write_node_package_with_capabilities(
             "fixture.saturation": {"request": {}, "event": {}}
         }
     });
+    contract["requests"]["fixture.capability_stream_open"] = serde_json::json!({
+        "request":{"type":"object","additionalProperties":false,"required":["capability"],
+          "properties":{"capability":{"type":"string","minLength":1,"maxLength":128,
+            "pattern":"^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"}}},
+        "response":{"oneOf":[
+          {"type":"object","additionalProperties":false,"required":["streamId"],"properties":{"streamId":{"type":"string"}}},
+          {"type":"object","additionalProperties":false,"required":["error"],"properties":{"error":{"const":"capability_not_granted"}}}
+        ]}
+    });
     for operation in [
-        "fixture.blobs_open",
-        "fixture.blobs_events",
-        "fixture.blobs_credit",
-        "fixture.blobs_close",
+        "fixture.capability_stream_events",
+        "fixture.capability_stream_credit",
+        "fixture.capability_stream_close",
     ] {
         contract["requests"][operation] = serde_json::json!({"request":{},"response":{}});
     }

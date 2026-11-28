@@ -68,6 +68,12 @@ Only the local Person uses the Exhibits UI to share an exact incarnation/revisio
 
 Protected transfer is not rendered-content network denial. DELTA-015 remains open: navigation and WebRTC can disclose content or viewer input. There is no secure-erasure, future availability or replication guarantee.
 
+## Person workflow and private history
+
+Ask the Person to select the Draft or an exact historical revision in Exhibits, then use **Share selected revision**. Draft creation through Ports never shares. **Follow current Draft** resumes live head viewing; historical selections stay pinned. Pending publication is recoverable after restart and only pre-admission work can cancel. The UI reports local commitment, not peer receipt. Shared results are grouped by root with conflicts and concurrent results retained, and author keys remain inspectable for former members. **Show archived** is viewer-local. **Continue as private Draft** permits archived retained sources without unarchive; explicitly confirm replacement to preserve existing history. Removed sources require **Restore on this Installation** first. **Check content status** is passive; explicit open and Restore request scheduling, not guaranteed bytes.
+
+Every successful local revision stays until full Draft deletion; migration only knows its current revision. Unbounded history/retention may exhaust storage. Deletion confirms all local history, preserves other Drafts and Snapshots, and retains the 24-hour unreferenced-file grace. No secure-erasure or backup-erasure claim is made. An uncertain action must retain its exact operation identity and payload, not become a fresh deliberate action.
+
 ## Rules for content
 
 - Bundle every file the Exhibit uses. Do not load anything from a CDN or another site: \

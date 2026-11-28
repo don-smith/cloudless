@@ -80,7 +80,7 @@ impl Opened {
     async fn events_at_least(&self, count: usize) -> Value {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let result = self.ui("fixture.blobs_events", json!({})).await;
+                let result = self.ui("fixture.capability_stream_events", json!({})).await;
                 if result["events"]
                     .as_array()
                     .is_some_and(|v| v.len() >= count)
@@ -254,7 +254,41 @@ async fn minor_zero_refuses_new_operations_but_keeps_original_blob_calls() {
 #[tokio::test]
 async fn blob_subscriptions_respect_credit_coalesce_and_requery_after_reconnect() {
     let opened = Opened::new(1).await;
-    opened.ui("fixture.blobs_open", json!({})).await;
+    assert_eq!(
+        opened
+            .ui(
+                "fixture.capability_stream_open",
+                json!({"capability":"org.ungranted.capability"})
+            )
+            .await,
+        json!({"error":"capability_not_granted"})
+    );
+    for payload in [
+        json!({}),
+        json!({"capability":"invalid/identity"}),
+        json!({"capability":BLOBS,"grant":"forged"}),
+    ] {
+        let refused = opened
+            .host
+            .execute(Command::UiRequest(UiRequest {
+                mount: opened.mount.clone(),
+                request: UiRequestId::new("invalid-stream-open").unwrap(),
+                operation: "fixture.capability_stream_open".into(),
+                payload: serde_json::from_value::<PackageValue>(payload).unwrap(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code,
+            teamarness_package_host::PackageErrorCode::UiContractViolation
+        );
+    }
+    opened
+        .ui(
+            "fixture.capability_stream_open",
+            json!({"capability":BLOBS}),
+        )
+        .await;
     opened.events_at_least(1).await;
     let blob = json!({"blobId":"a".repeat(64),"sha256":"b".repeat(64),"size":1});
     for index in 1..32 {
@@ -283,14 +317,16 @@ async fn blob_subscriptions_respect_credit_coalesce_and_requery_after_reconnect(
         );
     }
     assert_eq!(
-        opened.ui("fixture.blobs_events", json!({})).await["events"]
+        opened
+            .ui("fixture.capability_stream_events", json!({}))
+            .await["events"]
             .as_array()
             .unwrap()
             .len(),
         32
     );
     opened
-        .ui("fixture.blobs_credit", json!({"amount":32}))
+        .ui("fixture.capability_stream_credit", json!({"amount":32}))
         .await;
     let events = opened.events_at_least(33).await;
     assert!(
@@ -300,8 +336,15 @@ async fn blob_subscriptions_respect_credit_coalesce_and_requery_after_reconnect(
             .iter()
             .all(|e| *e == json!({"kind":"changed"}))
     );
-    opened.ui("fixture.blobs_close", json!({})).await;
-    opened.ui("fixture.blobs_open", json!({})).await;
+    opened
+        .ui("fixture.capability_stream_close", json!({}))
+        .await;
+    opened
+        .ui(
+            "fixture.capability_stream_open",
+            json!({"capability":BLOBS}),
+        )
+        .await;
     opened.events_at_least(34).await;
     let result = opened.call(BLOBS, "status", json!({"blobs":[blob]})).await;
     assert_eq!(result["blobs"][0]["state"], "waiting_for_key");

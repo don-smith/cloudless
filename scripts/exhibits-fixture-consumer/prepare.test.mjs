@@ -35,6 +35,11 @@ test("prepares a local consumer Package whose manifest sizes and digests match i
     const manifest = JSON.parse(await readFile(join(prepared.packageDirectory, "teamarness.package.json"), "utf8"));
     assert.equal(manifest.identity, EXHIBITS_FIXTURE_CONSUMER_IDENTITY);
     assert.equal(manifest.backends[0].target, nativeBackendTarget());
+    const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "dev.teamarness.exhibits");
+    assert.equal(exhibits.minMinor, 3);
+    assert.equal(exhibits.maxMinor, 3);
+    assert.ok(exhibits.ports.some(({ name }) => name === "snapshot.archive"));
+    assert.ok(!exhibits.ports.some(({ name }) => name === "snapshot.publish"));
     assert.ok(manifest.capabilities.some(({ identity }) => identity === "teamarness.content-views"));
     for (const declared of [manifest.backends[0], manifest.ui.entrypoint]) {
       const bytes = await readFile(join(prepared.packageDirectory, declared.path));
@@ -46,8 +51,8 @@ test("prepares a local consumer Package whose manifest sizes and digests match i
     const fixtures = JSON.parse(contract.toString("utf8")).$defs.fixture.enum;
     assert.deepEqual(fixtures, ["revision-1", "revision-2", "media", "isolation-probe"]);
     const ui = await readFile(join(prepared.packageDirectory, "ui/index.js"), "utf8");
-    for (const label of ["Publish revision 1", "Publish revision 2", "Publish media", "Publish second Exhibit",
-      "Publish isolation probe", "Open unsandboxed frame probe"]) {
+    for (const label of ["Create private revision 1", "Create private revision 2", "Create private media", "Create second private Exhibit",
+      "Create private isolation probe", "Open unsandboxed frame probe", "Bind fixture Agent", "Enable Agent Exhibits Ports", "Archive selected Snapshot as Agent", "Unarchive selected Snapshot as Agent"]) {
       assert.ok(ui.includes(`"${label}"`), label);
     }
     assert.equal((await stat(join(prepared.packageDirectory, manifest.backends[0].path))).mode & 0o777, 0o700);
@@ -73,4 +78,17 @@ test("registers the consumer as trusted native code and keeps other local regist
     assert.equal(registrations[1].overrideApplication, false);
     assert.equal((await stat(path)).mode & 0o777, 0o600);
   });
+});
+
+// Native execution remains Don-owned; this pure source guard keeps the smoke's shared path
+// and authority separation reachable without running Accessibility on Linux.
+test("packaged smoke shares through Person UI and observes blob-backed rendering, media and isolation", async () => {
+  const smoke = await readFile(new URL("../smoke-packaged-app.mjs", import.meta.url), "utf8");
+  for (const label of ["Share selected revision", "Open shared Snapshot: Exhibit fixture (revision 1)",
+    "Open shared Snapshot: Exhibit isolation probe", "Open shared Snapshot: Exhibit media fixture",
+    "blob-backed Snapshot rendering", "blob-backed Snapshot isolation", "blob-backed media seek"]) {
+    assert.ok(smoke.includes(label), label);
+  }
+  const template = JSON.parse(await readFile(new URL("../../tests/system/exhibits-consumer/teamarness.package.json", import.meta.url), "utf8"));
+  assert.ok(!template.consumedPorts.flatMap(({ ports }) => ports).some(({ name }) => name === "snapshot.publish"));
 });

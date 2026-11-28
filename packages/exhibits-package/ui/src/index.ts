@@ -4,6 +4,7 @@ import exhibitsCss from "./styles.css?raw";
 import "./styles.css";
 import type { PackageMountContext, PackageSubscription, PackageUnmount } from "@teamarness/package-ui-sdk";
 import type { Change, ExhibitsContract, Summary } from "./contract.generated";
+import { ExhibitsWorkflows } from "./workflows";
 
 export type { ExhibitsContract };
 
@@ -58,6 +59,8 @@ class ExhibitsView {
   private readonly list: HTMLElement;
   private readonly viewer: HTMLElement;
   private frame: HTMLIFrameElement | null = null;
+  readonly shared = element("nav", "exhibits-shared");
+  readonly details = element("section", "exhibits-details");
 
   constructor(
     root: ShadowRoot,
@@ -76,7 +79,12 @@ class ExhibitsView {
     this.list.setAttribute("aria-label", "Exhibits");
     this.viewer = element("section", "exhibits-viewer");
     this.viewer.setAttribute("aria-label", "Exhibit viewer");
-    body.append(this.list, this.viewer);
+    const main = element("div", "exhibits-main");
+    main.append(this.details, this.viewer);
+    const sidebar = element("aside", "exhibits-sidebar");
+    this.list.className = "exhibits-drafts";
+    sidebar.append(element("h2", undefined, "Local Drafts"), this.list, this.shared);
+    body.append(sidebar, main);
     page.append(header, body);
     root.append(page);
     this.page = page;
@@ -180,6 +188,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   let list: ListState = { kind: "loading" };
   let viewer: ViewerState = { kind: "none" };
   let selected: string | undefined;
+  let followingHead = true;
   let listGeneration = 0;
   let openGeneration = 0;
   let pendingOpen: string | undefined;
@@ -219,7 +228,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const select = (exhibitId: string) => {
     selected = exhibitId;
+    followingHead = true;
     void open(exhibitId);
+    void workflows.selectDraft(exhibitId);
   };
 
   /** Re-reads the first page; when the open Draft moved past the shown revision, re-opens it. */
@@ -229,7 +240,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
       const page = await client.request("exhibit.list", {});
       if (disposed || generation !== listGeneration) return;
       list = { kind: "ready", exhibits: page.exhibits, nextBefore: page.nextBefore };
-      if (viewer.kind === "open") {
+      if (followingHead && viewer.kind === "open") {
         const shown = viewer;
         const listed = page.exhibits.find((exhibit) => exhibit.id === shown.exhibitId);
         if (listed && listed.revision > shown.revision && pendingOpen !== shown.exhibitId) void open(shown.exhibitId);
@@ -258,13 +269,14 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const onChange = (change: Change) => {
     if (disposed) return;
+    void workflows.draftChanged(change.exhibitId, change.deleted);
     if (selected === change.exhibitId) {
       if (change.deleted) {
         ++openGeneration;
         pendingOpen = undefined;
         viewer = { kind: "deleted", exhibitId: change.exhibitId };
         render();
-      } else if (viewer.kind !== "open" || change.revision > viewer.revision) {
+      } else if (followingHead && (viewer.kind !== "open" || change.revision > viewer.revision)) {
         void open(change.exhibitId);
       }
     }
@@ -311,14 +323,26 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     older: () => void older(),
   });
 
+  const workflows = new ExhibitsWorkflows(client, view.details, view.shared, {
+    pin: () => { followingHead = false; ++openGeneration; pendingOpen = undefined; },
+    show: (exhibitId, revision, url) => { viewer = { kind: "open", exhibitId, revision, url }; render(); },
+    clear: () => { ++openGeneration; followingHead = false; viewer = { kind: "none" }; selected = undefined; render(); },
+    selectDraft: select,
+    refreshDrafts: refresh,
+  });
+
+  const closeSubscription = async () => { await subscription?.close(); };
+
   try {
     render();
     // Subscribe before the first list, so a change in between is not missed.
     await follow();
+    await workflows.start();
     await refresh();
   } catch (error) {
     disposed = true;
     if (retryTimer) clearTimeout(retryTimer);
+    await Promise.allSettled([workflows.dispose(), closeSubscription()]);
     view.dispose();
     cleanupStyles();
     cleanupKit();
@@ -329,10 +353,12 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     if (disposed) return;
     disposed = true;
     if (retryTimer) clearTimeout(retryTimer);
-    view.dispose();
     try {
-      await subscription?.close();
+      const closed = await Promise.allSettled([workflows.dispose(), closeSubscription()]);
+      const failed = closed.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
     } finally {
+      view.dispose();
       cleanupStyles();
       cleanupKit();
     }
