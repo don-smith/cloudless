@@ -350,3 +350,70 @@ async fn retained_blobs_round_trip_reuse_and_survive_restart() {
     drop(core);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn status_subscription_invalidates_without_creating_demand_or_a_content_key() {
+    let root = directory();
+    let core = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&root))
+        .await
+        .unwrap();
+    let workspace = core.create_workspace("Invalidation").unwrap().id();
+    let mut changes = core
+        .subscribe_blob_status(workspace, "neutral.changes")
+        .unwrap();
+    let blob = BlobDescriptor {
+        id: "a".repeat(64).parse().unwrap(),
+        sha256: [1; 32],
+        size: 1,
+    };
+    assert_eq!(
+        core.blob_status(workspace, "neutral.changes", vec![blob])
+            .await
+            .unwrap()[0]
+            .state,
+        BlobState::WaitingForKey
+    );
+    core.retain_blobs(workspace, "neutral.changes", "owner", vec![blob], false)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        core.blob_status(workspace, "neutral.changes", vec![blob])
+            .await
+            .unwrap()[0]
+            .state,
+        BlobState::WaitingForKey
+    );
+    core.append_record(workspace, "neutral.changes", "test", b"key")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        core.blob_status(workspace, "neutral.changes", vec![blob])
+            .await
+            .unwrap()[0]
+            .state,
+        BlobState::Absent
+    );
+    core.prefer_blob_fetch(workspace, "neutral.changes", "owner")
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    core.release_blobs(workspace, "neutral.changes", "owner")
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    core.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

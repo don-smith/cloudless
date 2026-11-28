@@ -26,6 +26,42 @@ pub enum PrincipalKind {
     Agent,
 }
 
+/// Historical attribution only; never current membership or signing authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorResolution {
+    Resolved {
+        principal_id: PrincipalId,
+        kind: PrincipalKind,
+    },
+    Unknown,
+    Ambiguous,
+}
+
+pub(crate) fn resolve_author(
+    projection: &WorkspaceProjection,
+    identity: PublicIdentity,
+) -> AuthorResolution {
+    let mut claims = projection
+        .historical_principal_anchors()
+        .into_iter()
+        .filter(|(_, key, _)| *key == identity)
+        .map(|(anchor, _, agent)| match agent {
+            Some(_) => (
+                derive_agent(projection.workspace_id(), anchor),
+                PrincipalKind::Agent,
+            ),
+            None => (
+                derive(projection.workspace_id(), anchor),
+                PrincipalKind::Person,
+            ),
+        });
+    match (claims.next(), claims.next()) {
+        (None, _) => AuthorResolution::Unknown,
+        (Some((principal_id, kind)), None) => AuthorResolution::Resolved { principal_id, kind },
+        _ => AuthorResolution::Ambiguous,
+    }
+}
+
 /// Opaque Workspace-local identifier, independent of an Installation key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrincipalId([u8; 32]);

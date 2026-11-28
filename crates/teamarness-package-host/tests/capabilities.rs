@@ -1312,40 +1312,40 @@ async fn rejects_cross_workspace_cross_installation_and_stale_generation_grants(
 fn capability_contracts_are_dependency_neutral_and_have_no_unapproved_family() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../contracts/package-capabilities/v1");
-    for name in [
-        "workspace-context.schema.json",
-        "membership.schema.json",
-        "principals.schema.json",
-        "agent-binding.schema.json",
-        "content-views.schema.json",
-        "signing.schema.json",
-        "immutable-record-log.schema.json",
-        "signing-envelope.golden.json",
-    ] {
-        let bytes = std::fs::read(root.join(name)).unwrap();
-        let value = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
-        if name.ends_with(".schema.json") {
+    let mut contract = String::new();
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|name| name.to_str()) != Some("json") {
+            continue;
+        }
+        // Wire schemas and frozen/golden values are the Package boundary. The
+        // Core-private envelope/transport references are implementation docs,
+        // not Package fields; they intentionally name the existing transport.
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        let value = serde_json::from_str::<serde_json::Value>(&bytes).unwrap();
+        if path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(".schema.json")
+        {
             jsonschema::options()
                 .with_draft(jsonschema::Draft::Draft202012)
                 .build(&value)
                 .unwrap();
         }
-    }
-    let mut contract = String::new();
-    for entry in std::fs::read_dir(&root).unwrap() {
-        let path = entry.unwrap().path();
-        if matches!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some(
-                "immutable-record-log.schema.json"
-                    | "immutable-record-log-1.1.schema.json"
-                    | "immutable-record-log.test.mjs"
-                    | "README.md"
-            )
-        ) {
-            continue;
-        }
-        contract.push_str(&std::fs::read_to_string(path).unwrap());
+        // Only these two accepted capability family namespaces may name
+        // synchronization. Their definitions are still checked for every
+        // private dependency below (the record schemas were formerly skipped).
+        contract.push_str(
+            &bytes
+                .replace(
+                    "teamarness.synchronization.immutable-record-log",
+                    "teamarness.record-log",
+                )
+                .replace("teamarness.synchronization.blobs", "teamarness.blobs"),
+        );
     }
     let lowercase = contract.to_ascii_lowercase();
     for forbidden in [

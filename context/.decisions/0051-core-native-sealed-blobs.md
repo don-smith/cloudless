@@ -84,3 +84,9 @@ The Shell's content scheme, policy, mount opt-in, and media-range behavior do no
 ### Provenance (non-versioned)
 
 Workstream `exhibit-sharing`, accepted amended Scope, compatibility research, and `design/20261127T152220Z_exhibit-sharing.md`. Don selected additive `open_blobs` and two ADRs on 2026-11-27. Core-native storage and rejection of convergent encryption preserve the earlier Exhibits design.
+
+## Additive refinement — 2026-11-28
+
+Don accepted the bounded `exhibit-sharing` design correction `design/20261128T055426Z_explicit-blob-fetch-priority.md` and its linked execution amendment. Blobs 1.1 adds `{method:"prefer_fetch",owner}` returning the existing empty acknowledgment. The owner must already be retained in the grant's scope; preference cannot create ownership, infer it from descriptors, or resurrect a released owner. Duplicate unchanged preference coalesces. Frozen 1.0 and background retain(fetch=true) remain unchanged, and 1.0 grants reject the new operation. SDK calls require negotiated minor 1 without fallback.
+
+Packages explicitly request preference before waiting/opening or copying verified bytes for continuation. Restore first reconciles retained state; locally removed content requires explicit Restore, never implicit reacquisition by open/continuation. Acknowledgment is scheduling intent, not presence, replication or peer receipt. Passive status/read/open_blobs never enable fetch. Content-views remains owner-free 1.1, with no new owner vocabulary. Generation retirement drains admitted preference/import/release work after waiter cancellation. The original ciphertext, retention, transport, authority and Shell-policy decisions above are unchanged. New Exhibits requires blobs 1.1; later Package/system phases qualify those explicit action call sites.

@@ -16,6 +16,8 @@ use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use crate::protocol::{CapabilityFailure, HostStreamSender, PortQueryStream, StreamEnd};
 use crate::{InstallationPublicIdentity, PackageErrorCode, PackageIdentity, WorkspaceId};
 
+pub(crate) mod blobs;
+
 const SIGNING_CONTEXT: &str = "package-signing/v1";
 // Every bound below is the Host's half of one capability schema. `capability_limits_match_contract_schemas`
 // reads the schema files and fails when the two drift.
@@ -232,6 +234,7 @@ enum CapabilityKind {
     ImmutableRecordLog,
     PackagePorts,
     ContentViews,
+    Blobs,
     #[cfg(test)]
     Neutral,
 }
@@ -489,7 +492,9 @@ impl GenerationCapabilities {
                 self.workspace_context(method, object, started).await
             }
             CapabilityKind::Membership => self.membership(method, object, started).await,
-            CapabilityKind::Principals => self.principals(method, object, started).await,
+            CapabilityKind::Principals => {
+                self.principals(method, object, grant.minor, started).await
+            }
             CapabilityKind::AgentBinding => self.agent_binding(method, object, started).await,
             CapabilityKind::Signing => self.signing(method, object, started).await,
             CapabilityKind::ImmutableRecordLog => {
@@ -497,7 +502,11 @@ impl GenerationCapabilities {
                     .await
             }
             CapabilityKind::PackagePorts => Err(PackageErrorCode::CapabilityRequestInvalid),
-            CapabilityKind::ContentViews => self.content_views(method, object).await,
+            CapabilityKind::ContentViews => {
+                self.content_views(method, object, grant.minor, started)
+                    .await
+            }
+            CapabilityKind::Blobs => self.blobs(method, object, grant.minor, started).await,
             #[cfg(test)]
             CapabilityKind::Neutral => Ok(json!({"neutral":true})),
         }
@@ -615,6 +624,40 @@ impl GenerationCapabilities {
         let core_workspace =
             teamarness_core::WorkspaceId::from_str(self.scope.workspace_id.as_str())
                 .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
+        if grant.descriptor.kind == CapabilityKind::Blobs {
+            exact_fields(object, &["grant", "method"])?;
+            if method != "subscribe" {
+                return Err(PackageErrorCode::CapabilityRequestInvalid.into());
+            }
+            let core = self.core.clone();
+            let package = self.scope.package_identity.as_str().to_owned();
+            let changes = self
+                .blob_work(Arc::new(AtomicBool::new(false)), move || {
+                    core.subscribe_blob_status(core_workspace, &package)
+                        .map_err(blobs::blob_error)
+                })
+                .await?;
+            let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
+            let mut streams = self.streams.lock().await;
+            if streams.len() >= 32 || streams.contains_key(&stream_id) {
+                return Err(PackageErrorCode::Overloaded.into());
+            }
+            streams.insert(stream_id.clone(), commands);
+            drop(streams);
+            if let Err(code) = output.ready(&stream_id).await {
+                self.streams.lock().await.remove(&stream_id);
+                return Err(code.into());
+            }
+            tokio::spawn(blobs::run_stream(
+                changes,
+                stream_id,
+                receiver,
+                output,
+                self.streams.clone(),
+                self.cancelled.subscribe(),
+            ));
+            return Ok(());
+        }
         let after_epoch =
             if grant.descriptor.kind == CapabilityKind::Membership && method == "subscribe" {
                 exact_fields(object, &["grant", "method", "afterEpoch"])?;
@@ -838,12 +881,41 @@ impl GenerationCapabilities {
         &self,
         method: &str,
         object: &Map<String, Value>,
+        minor: u16,
         started: Arc<AtomicBool>,
     ) -> Result<Value, PackageErrorCode> {
         let workspace = teamarness_core::WorkspaceId::from_str(self.scope.workspace_id.as_str())
             .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
         let core = Arc::clone(&self.core);
         match method {
+            "resolve_author" if minor >= 1 => {
+                blobs::validate("principals", minor, "resolveAuthorCall", object)?;
+                let identities = object["identities"]
+                    .as_array()
+                    .expect("validated identities")
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .expect("identity string")
+                            .parse::<PublicIdentity>()
+                            .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.limiter.run(started, move || {
+                    let authors = core.resolve_authors(workspace, &identities).map_err(binding_error)?;
+                    let authors = identities.iter().zip(authors).map(|(key, resolution)| {
+                        use teamarness_core::{AuthorResolution, PrincipalKind};
+                        let (status, id, kind) = match resolution {
+                            AuthorResolution::Resolved { principal_id, kind } => ("resolved", Some(principal_id.to_string()), Some(match kind { PrincipalKind::Person => "person", PrincipalKind::Agent => "agent" })),
+                            AuthorResolution::Unknown => ("unknown", None, None),
+                            AuthorResolution::Ambiguous => ("ambiguous", None, None),
+                        };
+                        json!({"identity":key.to_string(),"status":status,"principalId":id,"kind":kind})
+                    }).collect::<Vec<_>>();
+                    Ok(json!({"authors":authors}))
+                }).await?
+            }
             "current" => {
                 exact_fields(object, &["method"])?;
                 self.limiter
@@ -1002,6 +1074,8 @@ impl GenerationCapabilities {
         &self,
         method: &str,
         object: &Map<String, Value>,
+        minor: u16,
+        started: Arc<AtomicBool>,
     ) -> Result<Value, PackageErrorCode> {
         let owner = crate::content_views::ViewOwner {
             instance: crate::PackageInstanceKey::new(
@@ -1011,14 +1085,24 @@ impl GenerationCapabilities {
             generation: self.generation,
         };
         match method {
+            "open_blobs" if minor >= 1 => {
+                blobs::validate("content-views", minor, "openBlobsCall", object)?;
+                let request = crate::content_views::parse_open_blobs(object)?;
+                let views = self.scope.content_views.clone();
+                let core = self.core.clone();
+                self.blob_work(started, move || {
+                    let handle = tokio::runtime::Handle::current();
+                    handle.block_on(views.open_blobs(owner, core, request))
+                })
+                .await
+            }
             "open" => {
                 let request = crate::content_views::parse_open(object)?;
                 let views = Arc::clone(&self.scope.content_views);
                 let root = self.scope.data_directory.clone();
                 // Resolving every source is blocking file work.
-                tokio::task::spawn_blocking(move || views.open(owner, &root, request))
+                self.blob_work(started, move || views.open(owner, &root, request))
                     .await
-                    .map_err(|_| PackageErrorCode::CapabilityUnavailable)?
             }
             "close" => {
                 exact_fields(object, &["method", "view"])?;
@@ -1591,7 +1675,7 @@ impl Registry {
             family: CapabilityFamily::new("teamarness.principals"),
             major: 1,
             min_minor: 0,
-            max_minor: 0,
+            max_minor: 1,
             kind: CapabilityKind::Principals,
         });
         registry.register(Descriptor {
@@ -1624,7 +1708,7 @@ impl Registry {
             family: CapabilityFamily::new(crate::content_views::FAMILY),
             major: 1,
             min_minor: 0,
-            max_minor: 0,
+            max_minor: 1,
             kind: CapabilityKind::ContentViews,
         });
         registry.register(Descriptor {
@@ -1633,6 +1717,13 @@ impl Registry {
             min_minor: 0,
             max_minor: 1,
             kind: CapabilityKind::ImmutableRecordLog,
+        });
+        registry.register(Descriptor {
+            family: CapabilityFamily::new("teamarness.synchronization.blobs"),
+            major: 1,
+            min_minor: 0,
+            max_minor: 1,
+            kind: CapabilityKind::Blobs,
         });
         registry
     }

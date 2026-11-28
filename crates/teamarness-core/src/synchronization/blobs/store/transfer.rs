@@ -51,6 +51,7 @@ impl BlobStore {
         }
         Self::reconcile_demand(&tx, scope)?;
         tx.commit()?;
+        self.status_changed(scope);
         Ok(true)
     }
     pub(crate) fn next_download(
@@ -100,6 +101,7 @@ impl BlobStore {
             params![scope.as_slice(), !foreground],
         )?;
         conn.execute("UPDATE blob_downloads SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM blob_downloads),state=CASE WHEN state='failed' THEN state ELSE 'fetching' END WHERE scope=?1 AND id=?2",params![scope.as_slice(),download.blob.id.0.as_slice()])?;
+        self.status_changed(scope);
         Ok(Some((download, lease)))
     }
     pub(super) fn current(conn: &Connection, d: Download) -> Result<bool, BlobError> {
@@ -265,6 +267,7 @@ impl BlobStore {
                 self.collect_locked(&conn)?;
             }
         }
+        self.status_changed(d.scope);
         result
     }
     pub(crate) fn finish_attempt(
@@ -304,6 +307,7 @@ impl BlobStore {
             )?;
             self.account_partials(&conn)?;
         }
+        self.status_changed(d.scope);
         Ok(())
     }
     fn pass_complete(
@@ -354,6 +358,7 @@ impl BlobStore {
                 break;
             }
             let tx = conn.transaction()?;
+            let mut changed_scopes = std::collections::BTreeSet::new();
             for (scope, id, generation) in rows {
                 after = Some((scope.clone(), id.clone()));
                 let scope: [u8; 32] = scope.try_into().map_err(|_| BlobError::Integrity)?;
@@ -372,9 +377,14 @@ impl BlobStore {
                 } else {
                     ("queued", "none")
                 };
-                tx.execute("UPDATE blob_downloads SET state=?3,reason=?4 WHERE scope=?1 AND id=?2 AND state!='failed'",params![scope.as_slice(),id.0.as_slice(),state,reason])?;
+                if tx.execute("UPDATE blob_downloads SET state=?3,reason=?4 WHERE scope=?1 AND id=?2 AND state!='failed' AND (state!=?3 OR reason!=?4)",params![scope.as_slice(),id.0.as_slice(),state,reason])? > 0 {
+                    changed_scopes.insert(scope);
+                }
             }
             tx.commit()?;
+            for scope in changed_scopes {
+                self.status_changed(scope);
+            }
         }
         Ok(())
     }

@@ -31,6 +31,7 @@ pub(crate) struct BlobStore {
     files: Mutex<Connection>,
     admission: Mutex<Admission>,
     drained: Condvar,
+    heads: Mutex<Option<crate::synchronization::record_subscription::SharedRecordHeads>>,
     pub(crate) changed: tokio::sync::Notify,
     #[cfg(any(test, feature = "test-hooks"))]
     fault: Mutex<Option<Boundary>>,
@@ -130,6 +131,7 @@ impl BlobStore {
             files: Mutex::new(connection),
             admission: Mutex::new(Admission::default()),
             drained: Condvar::new(),
+            heads: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
             #[cfg(any(test, feature = "test-hooks"))]
             fault: Mutex::new(None),
@@ -138,6 +140,20 @@ impl BlobStore {
         });
         store.recover()?;
         Ok(store)
+    }
+    pub(crate) fn set_status_heads(
+        &self,
+        heads: crate::synchronization::record_subscription::SharedRecordHeads,
+    ) {
+        *self.heads.lock().expect("blob status heads") = Some(heads);
+    }
+    fn status_changed(&self, scope: [u8; 32]) {
+        if let Some(heads) = self.heads.lock().expect("blob status heads").as_ref()
+            && let Some(head) =
+                crate::synchronization::record_subscription::lookup_head(heads, scope)
+        {
+            head.bump_revision();
+        }
     }
     fn checkpoint(&self, boundary: Boundary) -> Result<(), BlobError> {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -394,6 +410,7 @@ impl BlobStore {
         staging.commit_admitted = true;
         tx.commit()?;
         staging.committed = true;
+        self.status_changed(scope);
         self.checkpoint(Boundary::Commit)?;
         Ok(blob)
     }
@@ -423,6 +440,7 @@ impl BlobStore {
         Self::reconcile_demand(&tx, scope)?;
         tx.commit()?;
         self.changed.notify_waiters();
+        self.status_changed(scope);
         self.cleanup_partials(&conn)?;
         self.collect_locked(&conn)
     }

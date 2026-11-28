@@ -294,13 +294,15 @@ For a Provider, accept `ports::PortActor::Agent { principal, identity }` where y
 
 ## Retain sealed file content
 
-Core implements scoped sealed-blob storage under ADR 0051. The [blobs 1.0 reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-10) fixes the future Package capability shapes; Core peer transfer now uses the existing Endpoint with current Installation membership, creator-origin and key checks. Host/SDK access remains a subsequent phase and is not yet available to a Package.
+Declare `teamarness.synchronization.blobs` major 1, minor 1 for scoped imports, retention, transfer, status, reads and explicit fetch preference (ADR 0051). The [capability reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-11) defines both supported minors. Use SDK `capabilities::blobs::Blobs::from_initialization`; all scope comes from the grant, never a caller Workspace, actor or Core path. Imports are relative to your Package Data Directory, regular files only, with size and SHA-256 checked.
 
 Assign an opaque retention owner to each independently removable domain object or pending operation. Core atomically imports a verified file into its owner and replaces one owner's desired descriptor set on retain. Releasing an owner does not remove another owner's bytes. Persist desired state before reconciling Core ownership so a failed call conservatively retains extra content rather than deleting needed bytes.
 
 Imports use the existing Content Key, never a Package-supplied key or a new key authority. Individual plaintext files are at most 16 MiB; range reads are at most 512 KiB. A missing or corrupt reuse-index candidate is not present. Retention can grow without a lifetime limit; temporary-space pressure refuses new work instead of pruning retained files. Removing the last local owner may make content unavailable elsewhere and does not promise secure erasure.
 
-Core fetch intent survives restart. Missing content can be queued, fetching or unavailable after the current eligible-peer search; unavailable is not permanent loss. Offline peer observations do not erase demand, and a later authenticated connection wakes another pass. Storage/integrity/capacity failures are distinct. The largest envelope resumes over multiple 8 MiB sessions under the shared record/key/blob limits; temporary receiving files share the import cap. Releasing the last owner cancels demand without remote deletion. Queries and passive reads never create fetching or ownership. Core's explicit foreground preference applies only to an already retained owner; it is not an additional blobs 1.0 wire operation.
+Core fetch intent survives restart. Missing content can be queued, fetching or unavailable after the current eligible-peer search; unavailable is not permanent loss. Offline peer observations do not erase demand, and a later authenticated connection wakes another pass. Storage/integrity/capacity failures are distinct. The largest envelope resumes over multiple 8 MiB sessions under the shared record/key/blob limits; temporary receiving files share the import cap. Releasing the last owner cancels demand without remote deletion. Queries and passive reads never create fetching or ownership. Use minor-1 `prefer_fetch(owner)` only for an already retained owner's explicit open, Restore or continuation. Retain with `fetch:true` stays background; no passive status/read/refresh/open_blobs request enables fetch. Persist/reconcile retention before preference. Removed sources require explicit Restore; do not silently reacquire on open or continuation. The empty acknowledgment is scheduling intent, not presence or replication. Minor 0 refuses preference; the SDK never falls back. Initial/coalesced invalidations mean bounded re-query (up to 256 descriptors), including after reconnect. Generations drain actual Core work even if the caller times out; reconcile desired ownership after an uncertain acknowledgment rather than assuming nothing happened.
+
+For historical records, declare `teamarness.principals` minor 1 and call SDK `Principals::resolve_author` with up to 256 keys. Results preserve input order: resolved Principal ID/kind, unknown (retry after anchors arrive), or ambiguous (fail closed). Former Persons and Agents remain attributable; this grants no current append permission. Keep using current/lookup for the current roster.
 
 ## Show content in a nested frame
 
@@ -313,6 +315,8 @@ Declare the family in the manifest:
 ```
 
 The declaration is also your Package UI's only opt-in to nesting. The Host reports `nestedContent: true` on your UI mounts, and the Shell gives those mounts `frame-src teamarness-content:` in place of `frame-src 'none'`. No other frame policy changes. A Package that does not declare the family cannot frame content.
+
+For verified Core content, negotiate content-views minor 1 and call `ContentViews::open_blobs` with `BlobContentFile {path,blob_id,sha256,size}` entries. It is owner-free and only accepts present content: request preference separately, wait via bounded blob status, then open. No persistent Host plaintext cache is created. File and blob views share the same token lifetime, close/read checks, media policy and 32-view cap. Native rendering qualification remains distinct from Host byte tests.
 
 ### Open a view and frame it
 

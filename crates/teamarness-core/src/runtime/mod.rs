@@ -214,6 +214,7 @@ impl CoreRuntime {
         // subscriber without taking the runtime state lock.
         let record_heads: crate::synchronization::record_subscription::SharedRecordHeads =
             Arc::default();
+        blobs.set_status_heads(Arc::clone(&record_heads));
         let health = crate::synchronization::SyncHealthRegistry::new(Arc::clone(&record_heads));
         health.set_peer_wake(Arc::clone(&sync_wake));
         let state = Arc::new(Mutex::new(RuntimeState {
@@ -452,6 +453,7 @@ impl Drop for CoreRuntime {
 
 mod blob_transfer;
 mod blobs;
+pub use blobs::BlobStatusSubscription;
 #[cfg(test)]
 mod blobs_tests;
 mod identity;

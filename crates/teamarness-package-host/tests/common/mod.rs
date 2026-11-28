@@ -158,6 +158,15 @@ pub fn write_node_package_with_capabilities(
             "fixture.saturation": {"request": {}, "event": {}}
         }
     });
+    for operation in [
+        "fixture.blobs_open",
+        "fixture.blobs_events",
+        "fixture.blobs_credit",
+        "fixture.blobs_close",
+    ] {
+        contract["requests"][operation] = serde_json::json!({"request":{},"response":{}});
+    }
+
     contract["requests"]["fixture.process_version"] =
         serde_json::json!({"request":{},"response":{}});
     contract["requests"]["fixture.port_release"] = serde_json::json!({"request":{},"response":{}});

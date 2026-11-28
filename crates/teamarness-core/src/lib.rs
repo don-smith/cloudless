@@ -53,8 +53,8 @@ pub use membership::MembershipOperationId;
 pub use membership::test_authoring;
 pub use onboarding::WorkspaceInvitation;
 pub use principals::{
-    PersonNameError, PrincipalId, PrincipalKind, WorkspacePerson, WorkspacePersonId,
-    WorkspacePrincipal,
+    AuthorResolution, PersonNameError, PrincipalId, PrincipalKind, WorkspacePerson,
+    WorkspacePersonId, WorkspacePrincipal,
 };
 /// Test observation hooks. See the `test-hooks` feature.
 #[cfg(feature = "test-hooks")]
@@ -64,10 +64,10 @@ pub use runtime::RuntimeStateHold;
 #[doc(hidden)]
 pub use runtime::{AgentAddFaultForTests, MembershipApplyOutcomeForTests};
 pub use runtime::{
-    CoreRuntime, CoreRuntimeConfig, MemberSnapshot, MembershipChange, MembershipEpoch,
-    MembershipRole, MembershipSnapshot, MembershipSnapshotDigest, MembershipSubscription,
-    MembershipTransition, MembershipVersion, PublicIdentity, PublicSignature, SigningContext,
-    WorkspaceId, WorkspaceSummary,
+    BlobStatusSubscription, CoreRuntime, CoreRuntimeConfig, MemberSnapshot, MembershipChange,
+    MembershipEpoch, MembershipRole, MembershipSnapshot, MembershipSnapshotDigest,
+    MembershipSubscription, MembershipTransition, MembershipVersion, PublicIdentity,
+    PublicSignature, SigningContext, WorkspaceId, WorkspaceSummary,
 };
 /// How many records subscriptions have decoded for one scope since the process
 /// began. See the `test-hooks` feature.

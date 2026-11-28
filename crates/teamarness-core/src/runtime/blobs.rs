@@ -5,6 +5,16 @@ use crate::synchronization::{ContentKey, blobs::BlobStore};
 use crate::{BlobDescriptor, BlobError, BlobStatus};
 use std::fs::File;
 
+/// Coalescible scope invalidations. Requery bounded status on open/reconnect;
+/// notifications carry no retention authority and no content descriptors.
+pub struct BlobStatusSubscription {
+    changes: tokio::sync::watch::Receiver<crate::synchronization::record_subscription::HeadState>,
+}
+impl BlobStatusSubscription {
+    pub async fn changed(&mut self) -> Result<(), BlobError> {
+        self.changes.changed().await.map_err(|_| BlobError::Closed)
+    }
+}
 fn context(
     state: &Mutex<RuntimeState>,
     local: PublicIdentity,
@@ -57,6 +67,20 @@ fn context(
     Ok((scope, key))
 }
 impl CoreRuntime {
+    /// Subscribes without making a scope key or requesting content.
+    pub fn subscribe_blob_status(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+    ) -> Result<BlobStatusSubscription, BlobError> {
+        let (scope, _) = context(&self.state, self.public_identity, workspace, package)?;
+        let state = self.state.lock().map_err(|_| BlobError::Closed)?;
+        let head = crate::synchronization::record_subscription::scope_head(&state, scope);
+        Ok(BlobStatusSubscription {
+            changes: head.subscribe(),
+        })
+    }
+
     /// Imports an already safely opened regular file into one scoped owner.
     /// This never creates a Content Key; initialize the existing record scope first.
     pub async fn put_blob(

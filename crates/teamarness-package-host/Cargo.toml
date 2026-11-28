@@ -24,7 +24,7 @@ teamarness-package-protocol = { path = "../teamarness-package-protocol" }
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix.workspace = true
+nix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysinfo.workspace = true
