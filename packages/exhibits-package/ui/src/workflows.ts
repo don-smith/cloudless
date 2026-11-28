@@ -25,6 +25,8 @@ function codeOf(error: unknown): string {
 /** Owns exact workflow selection; async replies may update only the selection that issued them. */
 export class ExhibitsWorkflows {
   private generation = 0;
+  // Same-selection reads race independently of selection; accepted actions retire older reads too.
+  private draftRefreshGeneration = 0;
   private disposed = false;
   private draft: { id: string; history: HistoryPage; revision: number; pinned: boolean } | undefined;
   private publication: OperationStatus | null = null;
@@ -312,12 +314,13 @@ export class ExhibitsWorkflows {
     if (!draft || draft.id !== id) return;
     if (deleted) { ++this.generation; this.draft = undefined; this.details.replaceChildren(); return; }
     const generation = this.generation;
+    const refreshGeneration = ++this.draftRefreshGeneration;
     try {
       const [history, pending] = await Promise.all([
         this.client.request("draft.history", { exhibitId: id }),
         this.client.request("snapshot.publication.pending", { exhibitId: id }),
       ]);
-      if (!this.current(generation)) return;
+      if (!this.currentDraftRefresh(generation, refreshGeneration)) return;
       if (history.incarnation !== draft.history.incarnation) {
         this.actions.clear();
         this.draft = undefined;
@@ -329,11 +332,15 @@ export class ExhibitsWorkflows {
       this.publication = pending.publication;
       this.render();
     } catch (error) {
-      if (this.current(generation)) { this.message = `History refresh failed: ${codeOf(error)}`; this.render(); }
+      if (this.currentDraftRefresh(generation, refreshGeneration)) { this.message = `History refresh failed: ${codeOf(error)}`; this.render(); }
     }
   }
 
   private current(generation: number): boolean { return !this.disposed && generation === this.generation; }
+
+  private currentDraftRefresh(generation: number, refreshGeneration: number): boolean {
+    return this.current(generation) && refreshGeneration === this.draftRefreshGeneration;
+  }
 
   private async run(action: () => Promise<void>): Promise<void> {
     if (this.busy || this.disposed) return;
@@ -342,6 +349,7 @@ export class ExhibitsWorkflows {
     try { await action(); }
     catch (error) {
       if (this.current(generation)) {
+        ++this.draftRefreshGeneration;
         this.message = `Action not confirmed: ${codeOf(error)}. Retry uses the same operation identity; do not start another share.`;
         this.retry = action;
       }
@@ -371,8 +379,13 @@ export class ExhibitsWorkflows {
       revisions.append(row);
     }
     if (history.nextBefore) revisions.append(button("Older revisions", () => void this.run(async () => {
-      const page = await this.client.request("draft.history", { exhibitId: draft.id, before: history.nextBefore });
-      if (this.current(generation)) draft.history = { ...page, revisions: [...history.revisions, ...page.revisions] };
+      const refreshGeneration = ++this.draftRefreshGeneration;
+      try {
+        const page = await this.client.request("draft.history", { exhibitId: draft.id, before: history.nextBefore });
+        if (this.currentDraftRefresh(generation, refreshGeneration)) draft.history = { ...page, revisions: [...history.revisions, ...page.revisions] };
+      } catch (error) {
+        if (this.currentDraftRefresh(generation, refreshGeneration)) throw error;
+      }
     })));
     content.append(revisions, button("Follow current Draft", () => this.actions.selectDraft(draft.id)));
     const pending = this.publication && !["complete", "cancelled"].includes(this.publication.state);
@@ -380,7 +393,7 @@ export class ExhibitsWorkflows {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, revision: draft.revision, operationId: operationId() };
       void this.run(async () => {
         const result = await this.client.request("snapshot.publish", request);
-        if (this.current(generation)) this.publication = result;
+        if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
       });
     });
     share.disabled = this.busy || !!pending || !!this.retry;
@@ -393,11 +406,11 @@ export class ExhibitsWorkflows {
       if (pending) {
         content.append(button("Check publication", () => void this.run(async () => {
           const result = await this.client.request("snapshot.publication.status", { operationId: publication.operationId });
-          if (this.current(generation)) this.publication = result;
+          if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
         })));
         if (["captured", "ready"].includes(publication.state)) content.append(button("Cancel before admission", () => void this.run(async () => {
           const result = await this.client.request("snapshot.publication.cancel", { operationId: publication.operationId });
-          if (this.current(generation)) this.publication = result;
+          if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
         })));
       }
     }
@@ -405,7 +418,7 @@ export class ExhibitsWorkflows {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, expectedRevision: history.head, sourceRevision: draft.revision, operationId: operationId() };
       void this.run(async () => {
         await this.client.request("draft.restore", request);
-        if (this.current(generation)) { this.message = "Restored as a new private revision; intervening history is preserved."; await this.draftChanged(draft.id, false); }
+        if (this.current(generation)) { ++this.draftRefreshGeneration; this.message = "Restored as a new private revision; intervening history is preserved."; await this.draftChanged(draft.id, false); }
       });
     }));
     const remove = button("Delete local Draft and all history…", () => { this.deleting = true; this.render(); });
@@ -418,7 +431,7 @@ export class ExhibitsWorkflows {
           const request = { exhibitId: draft.id, incarnation: history.incarnation, expectedRevision: history.head, operationId: operationId() };
           void this.run(async () => {
             await this.client.request("draft.delete", request);
-            if (this.current(generation)) { this.actions.clear(); this.draft = undefined; this.details.replaceChildren(node("p", "Local Draft and history deleted.")); await this.actions.refreshDrafts(); }
+            if (this.current(generation)) { ++this.draftRefreshGeneration; this.actions.clear(); this.draft = undefined; this.details.replaceChildren(node("p", "Local Draft and history deleted.")); await this.actions.refreshDrafts(); }
           });
         }));
     }

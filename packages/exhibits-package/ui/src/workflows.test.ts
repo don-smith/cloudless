@@ -310,3 +310,160 @@ it("does not replace a newer saved archive filter with an older delayed save rep
   release?.({ showArchived: true }); await settle();
   expect(h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')?.checked).toBe(false);
 });
+
+function deferred() {
+  let resolve!: (value: PackageValue) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<PackageValue>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+const headHistory = (head: number): HistoryPage => ({ ...history, head, highWater: head,
+  revisions: [{ ...history.revisions[0]!, revision: head }, history.revisions[1]!] });
+function control(root: ShadowRoot, label: string) {
+  const result = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+  if (!result) throw new Error(`Missing button: ${label}`);
+  return result;
+}
+
+for (const fifoHistory of [false, true]) {
+  for (const pinned of [false, true]) {
+    it(`keeps latest same-Draft history and Share aligned with the viewer (FIFO history=${fifoHistory}, pinned=${pinned})`, async () => {
+      const reads = [deferred(), deferred()]; const pending = [deferred(), deferred()];
+      let head = 4; let histories = 0; let publications = 0;
+      const h = await setup({
+        "draft.history": () => histories++ === 0 ? history : fifoHistory ? headHistory(head) : reads[histories - 2]!.promise,
+        "snapshot.publication.pending": () => publications++ === 0 ? { publication: null } : pending[publications - 2]!.promise,
+        "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+        "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
+        "draft.restore": () => { throw { code: "revision_conflict" }; },
+      });
+      await h.click("Private demo"); if (pinned) await h.click("View revision 3");
+      head = 5; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
+      head = 6; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
+      reads[1]!.resolve(headHistory(6)); pending[1]!.resolve({ publication: null }); await settle();
+      reads[0]!.resolve(headHistory(5)); pending[0]!.resolve({ publication: null }); await settle();
+      expect(h.root.textContent).toContain(`Local Draft · revision ${pinned ? 3 : 6}`);
+      expect(h.root.textContent).toContain("View revision 6");
+      expect(h.root.textContent).not.toContain("View revision 5");
+      expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain(pinned ? "/old/" : "/head6/");
+      await h.click("Share selected revision");
+      expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: pinned ? 3 : 6 });
+      await h.click("Restore selected revision as new head"); await h.click("Retry exact action");
+      expect(h.calls("draft.restore")[0]).toMatchObject({ expectedRevision: 6, sourceRevision: pinned ? 3 : 6 });
+      expect(h.calls("draft.restore")[1]).toEqual(h.calls("draft.restore")[0]);
+    });
+  }
+}
+
+it("does not regress latest pending controls or surface an obsolete refresh error", async () => {
+  const reads = [deferred(), deferred(), deferred(), deferred()]; let count = 0;
+  const operationId = "b".repeat(32);
+  const h = await setup({ "draft.history": () => count++ === 0 ? history : reads[count - 2]!.promise,
+    "snapshot.publication.pending": () => ({ publication: count >= 3 ? { operationId, state: "admitted" } : null }) });
+  await h.click("Private demo");
+  const change = async () => { await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 6, deleted: false }); await settle(); };
+  await change(); await change(); reads[1]!.resolve(headHistory(6)); await settle();
+  reads[0]!.resolve(headHistory(5)); await settle();
+  expect(h.root.textContent).toContain("Publication admitted");
+  expect(control(h.root, "Share selected revision").disabled).toBe(true);
+  expect(control(h.root, "Delete local Draft and all history…").disabled).toBe(true);
+  await change(); await change(); reads[3]!.resolve(headHistory(7)); await settle();
+  reads[2]!.reject({ code: "obsolete" }); await settle();
+  expect(h.root.textContent).not.toContain("obsolete");
+  expect(h.root.textContent).toContain("Local Draft · revision 7");
+});
+
+for (const action of ["Share selected revision", "Check publication", "Cancel before admission", "Restore selected revision as new head", "Confirm full-history deletion"]) {
+  for (const staleError of [false, true]) {
+    it(`retires older refresh ${staleError ? "errors" : "replies"} when ${action} completes`, async () => {
+      const stale = deferred(); let reads = 0;
+      const operationId = "b".repeat(32);
+      const status = { operationId, state: "captured" };
+      const h = await setup({
+        "draft.history": () => reads++ === 0 ? history : reads === 2 ? stale.promise : headHistory(7),
+        "snapshot.publication.pending": () => ({ publication: ["Check publication", "Cancel before admission"].includes(action) ? status : null }),
+        "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
+        "snapshot.publication.status": () => ({ operationId, state: "complete" }),
+        "snapshot.publication.cancel": () => ({ operationId, state: "cancelled" }),
+        "draft.restore": () => ({ revision: 7 }), "draft.delete": () => ({ deleted: true }),
+      });
+      await h.click("Private demo");
+      await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
+      if (action === "Confirm full-history deletion") await h.click("Delete local Draft and all history…");
+      await h.click(action);
+      if (staleError) stale.reject({ code: "obsolete" }); else stale.resolve(headHistory(5)); await settle();
+      expect(h.root.textContent).not.toContain("obsolete");
+      expect(h.root.textContent).not.toContain("Local Draft · revision 5");
+      if (action === "Share selected revision" || action === "Check publication") expect(h.root.textContent).toContain("Committed locally");
+      if (action === "Cancel before admission") expect(h.root.textContent).toContain("Publication cancelled");
+      if (action === "Restore selected revision as new head") expect(h.root.textContent).toContain("Local Draft · revision 7");
+      if (action === "Confirm full-history deletion") expect(h.root.textContent).toContain("Local Draft and history deleted");
+    });
+  }
+}
+
+for (const retire of ["selection", "deletion", "disposal"]) {
+  it(`retires same-Draft refreshes on ${retire}`, async () => {
+    const stale = deferred(); let reads = 0;
+    const h = await setup({ "draft.history": () => reads++ === 0 ? history : stale.promise });
+    await h.click("Private demo");
+    await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
+    if (retire === "selection") await h.click("Shared demo");
+    if (retire === "deletion") await h.fake.emit("exhibits.changed", { exhibitId: "demo", deleted: true });
+    if (retire === "disposal") await h.cleanup();
+    stale.resolve(headHistory(5)); await settle();
+    expect(h.root.textContent).not.toContain("Local Draft · revision 5");
+    if (retire === "disposal") expect(h.root.childElementCount).toBe(0);
+  });
+}
+
+for (const failed of [false, true]) {
+  it(`retires refreshes admitted during an action before its ${failed ? "uncertain error" : "successful result"}`, async () => {
+    const result = deferred(); const stale = deferred(); let reads = 0;
+    const h = await setup({
+      "draft.history": () => reads++ === 0 ? history : stale.promise,
+      "snapshot.publish": () => result.promise,
+    });
+    await h.click("Private demo"); await h.click("Share selected revision");
+    await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
+    if (failed) result.reject({ code: "outcome_unknown" });
+    else result.resolve({ operationId: "b".repeat(32), state: "complete" });
+    await settle(); stale.resolve(headHistory(5)); await settle();
+    expect(h.root.textContent).toContain("Local Draft · revision 4");
+    expect(h.root.textContent).toContain(failed ? "outcome_unknown" : "Committed locally");
+    expect(control(h.root, "Share selected revision").disabled).toBe(failed);
+    if (failed) {
+      await h.click("Retry exact action");
+      expect(h.calls("snapshot.publish")[1]).toEqual(h.calls("snapshot.publish")[0]);
+    }
+  });
+}
+
+for (const staleError of [false, true]) {
+  it(`does not let an older history page ${staleError ? "error hide" : "undo"} a newer same-Draft refresh`, async () => {
+    const page = deferred(); let reads = 0;
+    const h = await setup({ "draft.history": (p) => (p as { before?: string }).before ? page.promise : reads++ === 0 ? { ...history, nextBefore: "cursor" } : headHistory(6) });
+    await h.click("Private demo"); await h.click("View revision 3"); await h.click("Older revisions");
+    await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 6, deleted: false }); await settle();
+    if (staleError) page.reject({ code: "obsolete" });
+    else page.resolve({ ...history, revisions: [{ ...history.revisions[1]!, revision: 2 }] });
+    await settle();
+    expect(h.root.textContent).not.toContain("obsolete");
+    expect(h.root.textContent).toContain("View revision 6");
+    expect(h.root.textContent).not.toContain("View revision 2");
+    expect(h.root.textContent).toContain("Local Draft · revision 3");
+  });
+}
+
+it("keeps a refresh newer than the post-restore read alive after the action finishes", async () => {
+  const restored = deferred(); const latest = deferred(); let reads = 0;
+  const h = await setup({
+    "draft.history": () => reads++ === 0 ? history : reads === 2 ? restored.promise : latest.promise,
+    "draft.restore": () => ({ revision: 5 }),
+  });
+  await h.click("Private demo"); await h.click("Restore selected revision as new head");
+  await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 6, deleted: false }); await settle();
+  restored.resolve(headHistory(5)); await settle();
+  latest.resolve(headHistory(6)); await settle();
+  expect(h.root.textContent).toContain("Local Draft · revision 6");
+});

@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { STAGING_ROOT, readBundledPackages, repositoryRoot } from "./bundled-packages.mjs";
 import { waitForDesktopCleanup } from "./packaged-app-cleanup.mjs";
+import { waitForPublication as observePublication } from "./smoke-publication.mjs";
 import { compareDeclaredPackageBytes } from "./package-directory.mjs";
 import { prepareUiIsolationProbe } from "./ui-isolation-probe/prepare.mjs";
 import { checkVersion } from "./release/version.mjs";
@@ -390,6 +391,24 @@ async function exhibitsLaunch(dataDirectory) {
       }
       return visible?.includes(text);
     }, label));
+    const waitForPublication = (label) => atStage(label, () => observePublication({
+      contents,
+      waitFor,
+      checkPublication: async () => {
+        const result = spawnSync("osascript", ["-e", accessibilityScript(childPid, `
+          set selectedContent to my subroleDescendant(appUi, "AXLandmarkMain")
+          set packageInterface to my namedDescendant(selectedContent, "Package interface", "AXGroup")
+          set target to my namedDescendant(packageInterface, "Check publication", "AXButton")
+          if enabled of target then
+            click target
+            return "checked"
+          end if
+          return "busy"
+        `)], { encoding: "utf8" });
+        if (result.status !== 0) diagnostics.lastAccessibilityFailure = appleScriptFailure(result);
+        return result.status === 0 && result.stdout.trim() === "checked";
+      },
+    }, label));
     // Waits for a probe or fixture verdict, then requires `PASS <name>` for every expected check.
     const waitForVerdict = (verdict, checks, label) => atStage(label, () => waitFor(() => {
       const visible = contents();
@@ -432,7 +451,7 @@ async function exhibitsLaunch(dataDirectory) {
     await clickInPackage("Exhibit isolation probe", "Exhibits isolation probe Draft");
     await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "Exhibits content isolation probe");
     await clickInPackage("Share selected revision", "Person shares isolation probe");
-    await waitForText("Committed locally", "local isolation Snapshot commit (not peer receipt)");
+    await waitForPublication("local isolation Snapshot commit (not peer receipt)");
     await clickInPackage("Open shared Snapshot: Exhibit isolation probe", "blob-backed Snapshot isolation");
     await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "blob-backed Snapshot isolation");
     await clickInPackage("Exhibit fixture (revision 1)", "Exhibits revision 1 Draft");
@@ -440,12 +459,12 @@ async function exhibitsLaunch(dataDirectory) {
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "Exhibits revision 1 rendering");
 
     await clickInPackage("Share selected revision", "Person shares selected revision 1");
-    await waitForText("Committed locally", "local Snapshot commit (not peer receipt)");
+    await waitForPublication("local Snapshot commit (not peer receipt)");
     await clickInPackage("Open shared Snapshot: Exhibit fixture (revision 1)", "blob-backed Snapshot rendering");
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "blob-backed Snapshot rendering");
     await clickInPackage("Exhibit media fixture", "private media Draft");
     await clickInPackage("Share selected revision", "Person shares media");
-    await waitForText("Committed locally", "local media Snapshot commit");
+    await waitForPublication("local media Snapshot commit");
     await clickInPackage("Open shared Snapshot: Exhibit media fixture", "blob-backed media seek");
     await waitForVerdict("PASS media-seek", ["media-seek"], "blob-backed media seek");
 
