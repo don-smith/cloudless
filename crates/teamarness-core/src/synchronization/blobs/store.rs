@@ -9,6 +9,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod transfer;
+
 const TEMP_CAP: u64 = 256 * 1024 * 1024;
 const IMPORT_CAP: usize = 4;
 #[derive(Default)]
@@ -18,6 +20,8 @@ struct Admission {
     imports: usize,
     temporary: u64,
     stranded: u64,
+    partials: u64,
+    receiving: std::collections::BTreeSet<([u8; 32], BlobId)>,
 }
 /// Filesystem leases and SQLite changes share this lock, not RuntimeState's
 /// lock. A read holds a lease through authentication and range copying; a
@@ -27,12 +31,13 @@ pub(crate) struct BlobStore {
     files: Mutex<Connection>,
     admission: Mutex<Admission>,
     drained: Condvar,
-    #[cfg(test)]
+    pub(crate) changed: tokio::sync::Notify,
+    #[cfg(any(test, feature = "test-hooks"))]
     fault: Mutex<Option<Boundary>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pause: Mutex<Option<Pause>>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 struct Pause {
     boundary: Boundary,
     entered: std::sync::mpsc::Sender<()>,
@@ -125,16 +130,17 @@ impl BlobStore {
             files: Mutex::new(connection),
             admission: Mutex::new(Admission::default()),
             drained: Condvar::new(),
-            #[cfg(test)]
+            changed: tokio::sync::Notify::new(),
+            #[cfg(any(test, feature = "test-hooks"))]
             fault: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             pause: Mutex::new(None),
         });
         store.recover()?;
         Ok(store)
     }
     fn checkpoint(&self, boundary: Boundary) -> Result<(), BlobError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         {
             let pause = {
                 let mut pending = self.pause.lock().unwrap();
@@ -157,7 +163,7 @@ impl BlobStore {
         let _ = boundary;
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn pause_for_test(
         &self,
         boundary: Boundary,
@@ -171,13 +177,23 @@ impl BlobStore {
         });
         (observed, resume)
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn fail_write_for_test(&self) {
+        *self.fault.lock().unwrap() = Some(Boundary::StageWrite);
+    }
     fn reserve(self: &Arc<Self>, bytes: u64) -> Result<Reservation, BlobError> {
         let mut state = self.admission.lock().map_err(|_| BlobError::Closed)?;
         if state.closed {
             return Err(BlobError::Closed);
         }
         if (bytes != 0 && state.imports >= IMPORT_CAP)
-            || bytes > TEMP_CAP.saturating_sub(state.temporary.saturating_add(state.stranded))
+            || bytes
+                > TEMP_CAP.saturating_sub(
+                    state
+                        .temporary
+                        .saturating_add(state.stranded)
+                        .saturating_add(state.partials),
+                )
         {
             return Err(BlobError::Capacity);
         }
@@ -404,7 +420,10 @@ impl BlobStore {
         for blob in blobs {
             Self::attach(&tx, scope, owner, *blob, fetch)?;
         }
+        Self::reconcile_demand(&tx, scope)?;
         tx.commit()?;
+        self.changed.notify_waiters();
+        self.cleanup_partials(&conn)?;
         self.collect_locked(&conn)
     }
     pub(crate) fn read(
@@ -447,7 +466,17 @@ impl BlobStore {
                     match self.load(key,scope,*blob) { Ok(_)=>(BlobState::Present,BlobReason::None),Err(BlobError::Integrity)=>(BlobState::Failed,BlobReason::Integrity),Err(_)=>(BlobState::Failed,BlobReason::Storage) }
                 } else {
                     let fetch:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND id=?2 AND fetch=1)",params![scope.as_slice(),blob.id.0.as_slice()],|r|r.get(0))?;
-                    if fetch {(BlobState::Queued,BlobReason::None)} else {(BlobState::Absent,BlobReason::None)}
+                    if fetch {
+                        let status:Option<(String,String)>=conn.query_row("SELECT state,reason FROM blob_downloads WHERE scope=?1 AND id=?2",params![scope.as_slice(),blob.id.0.as_slice()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+                        match status.as_ref().map(|(s,r)|(s.as_str(),r.as_str())) {
+                            Some(("fetching",_))=>(BlobState::Fetching,BlobReason::None),
+                            Some(("unavailable",_))=>(BlobState::Unavailable,BlobReason::NoPeer),
+                            Some(("failed","integrity"))=>(BlobState::Failed,BlobReason::Integrity),
+                            Some(("failed","capacity"))=>(BlobState::Failed,BlobReason::Capacity),
+                            Some(("failed",_))=>(BlobState::Failed,BlobReason::Storage),
+                            _=>(BlobState::Queued,BlobReason::None)
+                        }
+                    } else {(BlobState::Absent,BlobReason::None)}
                 }
             } else {(BlobState::WaitingForKey,BlobReason::KeyMissing)};
             Ok(BlobStatus{blob:*blob,state,reason})
@@ -490,6 +519,9 @@ impl BlobStore {
     }
     fn recover(&self) -> Result<(), BlobError> {
         let conn = self.files.lock().map_err(|_| BlobError::Storage)?;
+        // Reconcile durable offsets before trusting resumable files. A failed
+        // offset commit can leave a tail; rename-before-commit can leave no part.
+        self.recover_partials(&conn)?;
         // Unknown complete names are rename-before-row leftovers. No completed
         // call can reference them. Retained rows are never inferred released.
         for entry in fs::read_dir(&self.root)? {
@@ -511,6 +543,15 @@ impl BlobStore {
                 } else {
                     return Err(BlobError::Storage);
                 }
+            } else if let Some(token) = name
+                .strip_suffix(".part")
+                .and_then(crate::encoding::hex_decode_fixed::<16>)
+            {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blob_downloads WHERE token=?1 AND reserved>0)",
+                    [token.as_slice()],
+                    |r| r.get::<_, bool>(0),
+                )?
             } else if name
                 .strip_suffix(".tmp")
                 .is_some_and(|stem| stem.parse::<BlobId>().is_ok())
@@ -524,6 +565,12 @@ impl BlobStore {
             }
         }
         File::open(&self.root)?.sync_all()?;
+        // A fetching row is resumable, not evidence that a session survived.
+        conn.execute(
+            "UPDATE blob_downloads SET state='queued' WHERE state='fetching'",
+            [],
+        )?;
+        self.cleanup_partials(&conn)?;
         self.collect_locked(&conn)
     }
 }

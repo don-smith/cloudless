@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::diag::fault;
 use crate::error::StorageError;
 
-const LATEST_SCHEMA_VERSION: i64 = 21;
+const LATEST_SCHEMA_VERSION: i64 = 22;
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_core.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_workspaces_membership.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_invitations.sql");
@@ -27,6 +27,7 @@ const MIGRATION_0019: &str = include_str!("../../migrations/0019_agent_binding_b
 const MIGRATION_0020: &str = include_str!("../../migrations/0020_local_workspace_lifecycle.sql");
 
 const MIGRATION_0021: &str = include_str!("../../migrations/0021_blobs.sql");
+const MIGRATION_0022: &str = include_str!("../../migrations/0022_blob_transfer.sql");
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), StorageError> {
     // A batch may rebuild a table that other tables reference (0016 does), and
@@ -157,6 +158,11 @@ fn apply_batches(connection: &mut Connection) -> Result<(), StorageError> {
     if current_version < 21 {
         transaction
             .execute_batch(MIGRATION_0021)
+            .map_err(fault!(StorageError::Migration))?;
+    }
+    if current_version < 22 {
+        transaction
+            .execute_batch(MIGRATION_0022)
             .map_err(fault!(StorageError::Migration))?;
     }
     transaction

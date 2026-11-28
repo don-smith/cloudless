@@ -105,13 +105,36 @@ impl CoreRuntime {
         let package = package.to_owned();
         let owner = owner.to_owned();
         let lease = store.begin_work()?;
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let (scope, _) = context(&state, local, workspace, &package)?;
             store.retain(scope, &owner, &blobs, fetch)
         })
         .await
-        .map_err(|_| BlobError::Closed)?
+        .map_err(|_| BlobError::Closed)?;
+        if result.is_ok() {
+            self.sync_worker.wake();
+        }
+        result
+    }
+    /// Prefers explicit foreground work for an already retained scoped owner.
+    /// This cannot create ownership; passive reads/status never call it.
+    pub async fn prefer_blob_fetch(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        owner: &str,
+    ) -> Result<(), BlobError> {
+        let owner = owner.to_owned();
+        let result = self
+            .blob_call(workspace, package, move |store, scope, _| {
+                store.foreground(scope, &owner)
+            })
+            .await;
+        if result == Ok(true) {
+            self.sync_worker.wake();
+        }
+        result.map(|_| ())
     }
     /// Releases one owner, retaining all other desired sets.
     pub async fn release_blobs(

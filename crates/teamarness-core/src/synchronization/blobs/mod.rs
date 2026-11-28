@@ -2,9 +2,10 @@
 //! hides envelope authentication, filesystem publication and retained ownership.
 use super::ContentKey;
 mod format;
+pub(crate) mod protocol;
 mod store;
 pub(crate) use store::BlobStore;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) use store::Boundary;
 #[cfg(test)]
 mod format_tests;

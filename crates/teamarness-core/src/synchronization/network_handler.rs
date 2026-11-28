@@ -750,7 +750,7 @@ async fn refusal_from_close(connection: &Connection, error: FrameError) -> LogSe
 }
 
 /// Releases one inbound slot and one per-peer slot when a session ends.
-struct InboundSlot {
+pub(crate) struct InboundSlot {
     per_peer: Arc<Mutex<HashMap<PublicIdentity, usize>>>,
     active: Arc<AtomicUsize>,
     peer: PublicIdentity,
@@ -841,7 +841,10 @@ impl LogSyncHandler {
     }
 
     /// Takes an inbound slot and a per-peer slot, or names which bound refused.
-    fn take_slot(&self, peer: PublicIdentity) -> Result<InboundSlot, (u8, &'static [u8])> {
+    pub(crate) fn take_slot(
+        &self,
+        peer: PublicIdentity,
+    ) -> Result<InboundSlot, (u8, &'static [u8])> {
         let permit = Arc::clone(&self.inbound)
             .try_acquire_owned()
             .map_err(|_| (CLOSE_OVERLOADED, b"package sync overloaded".as_slice()))?;

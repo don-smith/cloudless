@@ -23,6 +23,8 @@ use crate::invitation::{InvitationClaim, InvitationToken};
 pub struct CoreRuntime {
     peer_sessions: Arc<crate::synchronization::PeerSessions>,
     blobs: Arc<crate::synchronization::blobs::BlobStore>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    blob_services: crate::synchronization::blobs::protocol::BlobServices,
     public_identity: PublicIdentity,
     state: Arc<Mutex<RuntimeState>>,
     clock: Arc<dyn Clock>,
@@ -213,6 +215,7 @@ impl CoreRuntime {
         let record_heads: crate::synchronization::record_subscription::SharedRecordHeads =
             Arc::default();
         let health = crate::synchronization::SyncHealthRegistry::new(Arc::clone(&record_heads));
+        health.set_peer_wake(Arc::clone(&sync_wake));
         let state = Arc::new(Mutex::new(RuntimeState {
             connection,
             clock: Arc::clone(&clock),
@@ -260,13 +263,14 @@ impl CoreRuntime {
         let session_limits = config.session_limits;
         #[cfg(not(test))]
         let session_limits = crate::synchronization::limits::SessionLimits::CURRENT;
+        let receiver = Arc::new(RuntimeSyncReceiver {
+            state: Arc::downgrade(&state),
+            clock: Arc::clone(&clock),
+            demand: Arc::clone(&demand),
+            health: Arc::clone(&health),
+        });
         let services = crate::synchronization::SyncServices {
-            receiver: Arc::new(RuntimeSyncReceiver {
-                state: Arc::downgrade(&state),
-                clock: Arc::clone(&clock),
-                demand: Arc::clone(&demand),
-                health: Arc::clone(&health),
-            }),
+            receiver: receiver.clone(),
             sessions: Arc::clone(&peer_sessions),
             health: Arc::clone(&health),
             limits: session_limits,
@@ -284,12 +288,20 @@ impl CoreRuntime {
             ));
         let (package_sync, log_sync) =
             crate::synchronization::client::package_sync_registration(services.clone());
-        // Only a test reads the inbound handler back; production just routes it.
-        #[cfg(not(test))]
-        let _ = log_sync;
+        let blob_services = crate::synchronization::blobs::protocol::BlobServices {
+            receiver,
+            store: Arc::clone(&blobs),
+            sessions: Arc::clone(&peer_sessions),
+            admission: Arc::clone(&log_sync),
+            limits: session_limits,
+            unreachable: Arc::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            response: Arc::default(),
+        };
         let protocols = vec![
             crate::membership_sync::membership_sync_registration(Arc::clone(&membership_replica)),
             package_sync,
+            crate::synchronization::blobs::protocol::registration(blob_services.clone()),
         ];
         #[cfg(any(test, feature = "test-hooks"))]
         let transport = if let Some(ready_immediately) = test_readiness {
@@ -329,10 +341,10 @@ impl CoreRuntime {
         let runner = crate::synchronization::worker::NetworkSessionRunner::new(
             Arc::clone(&network),
             services,
+            blob_services.clone(),
             Arc::clone(&membership_replica),
             Arc::clone(&demand),
             Arc::downgrade(&state),
-            public_identity,
             #[cfg(test)]
             Arc::clone(&session_reports),
         );
@@ -348,6 +360,8 @@ impl CoreRuntime {
         Ok(Self {
             peer_sessions,
             blobs,
+            #[cfg(any(test, feature = "test-hooks"))]
+            blob_services,
             public_identity,
             state,
             clock,
@@ -436,6 +450,7 @@ impl Drop for CoreRuntime {
     }
 }
 
+mod blob_transfer;
 mod blobs;
 #[cfg(test)]
 mod blobs_tests;

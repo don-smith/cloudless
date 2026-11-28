@@ -255,3 +255,369 @@ fn owner_replacement_is_atomic_and_read_leases_exclude_collection() {
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[test]
+fn download_promotion_io_failure_can_retry_without_losing_the_durable_range() {
+    let (dir, store) = fixture();
+    let bytes = b"retry verified encoded bytes";
+    let encoded = format::seal(&key(), [3; 32], [4; 16], bytes).unwrap();
+    let blob = BlobDescriptor {
+        id: BlobId(*blake3::hash(&encoded).as_bytes()),
+        sha256: Sha256::digest(bytes).into(),
+        size: bytes.len() as u64,
+    };
+    store.retain([3; 32], "fetch", &[blob], true).unwrap();
+    let peer = crate::PublicIdentity::from_bytes(
+        *iroh_base::SecretKey::from_bytes(&[9; 32])
+            .public()
+            .as_bytes(),
+    )
+    .unwrap();
+    let (d, lease) = store.next_download([3; 32], peer, 1).unwrap().unwrap();
+    store.receive_frame(d, 0, &encoded).unwrap();
+    *store.fault.lock().unwrap() = Some(Boundary::Rename);
+    assert!(matches!(
+        store.promote_download(&key(), d, |publish| publish()),
+        Err(BlobError::Storage)
+    ));
+    store
+        .promote_download(&key(), d, |publish| publish())
+        .expect("promotion failure preserves the retryable complete range");
+    assert_eq!(
+        store.read(&key(), [3; 32], blob, 0, bytes.len()).unwrap(),
+        bytes
+    );
+    drop(lease);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn descriptor(seed: u8, size: u64) -> BlobDescriptor {
+    BlobDescriptor {
+        id: BlobId([seed; 32]),
+        sha256: [seed; 32],
+        size,
+    }
+}
+fn peer(seed: u8) -> crate::PublicIdentity {
+    crate::PublicIdentity::from_bytes(
+        *iroh_base::SecretKey::from_bytes(&[seed; 32])
+            .public()
+            .as_bytes(),
+    )
+    .unwrap()
+}
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[test]
+fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background() {
+    let (dir, store) = fixture();
+    let shared = descriptor(10, 1);
+    let foreground = descriptor(11, 1);
+    let background = descriptor(12, 1);
+    store
+        .retain([3; 32], "background", &[shared, background], true)
+        .unwrap();
+    store
+        .retain([3; 32], "foreground", &[shared, foreground], false)
+        .unwrap();
+    store.foreground([3; 32], "foreground").unwrap();
+    let generation = store
+        .files
+        .lock()
+        .unwrap()
+        .query_row("SELECT generation FROM blob_wakes", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    store.foreground([3; 32], "foreground").unwrap();
+    assert_eq!(
+        store
+            .files
+            .lock()
+            .unwrap()
+            .query_row("SELECT generation FROM blob_wakes", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        generation,
+        "duplicate preference coalesces instead of restarting a pass"
+    );
+    let (first, lease) = store
+        .next_download([3; 32], peer(9), generation)
+        .unwrap()
+        .unwrap();
+    assert!([shared, foreground].contains(&first.blob));
+    store
+        .finish_attempt(
+            first,
+            peer(9),
+            generation,
+            &[peer(9)],
+            Some(BlobError::NotPresent),
+        )
+        .unwrap();
+    drop(lease);
+    drop(store);
+    let store = BlobStore::open(&dir).unwrap();
+    let (second, lease) = store
+        .next_download([3; 32], peer(9), generation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second.blob, background,
+        "background advances immediately after one foreground selection across restart"
+    );
+    drop(lease);
+    // Replacement of one owner cannot demote the shared descriptor needed by another.
+    store
+        .retain([3; 32], "background", &[shared, background], true)
+        .unwrap();
+    assert_eq!(
+        store
+            .files
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT MAX(foreground) FROM blob_owners WHERE id=?1",
+                [shared.id.0.as_slice()],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    store.retain([3; 32], "foreground", &[], false).unwrap();
+    assert!(!store.download_current(first).unwrap() || first.blob == shared);
+    assert_eq!(
+        store
+            .files
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM blob_downloads", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    store.retain([3; 32], "background", &[], false).unwrap();
+    assert!(!store.download_current(first).unwrap());
+    assert_eq!(
+        store.foreground([3; 32], "foreground"),
+        Err(BlobError::NotPresent)
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[test]
+fn download_owner_replacement_fences_late_frames_and_other_owners_keep_demand() {
+    let (dir, store) = fixture();
+    let blob = descriptor(14, 1);
+    store.retain([3; 32], "one", &[blob], true).unwrap();
+    store.retain([3; 32], "two", &[blob], true).unwrap();
+    let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    assert!(
+        matches!(
+            store.next_download([3; 32], peer(8), 1),
+            Err(BlobError::Capacity)
+        ),
+        "one owned receiver per descriptor even across peers"
+    );
+    store.retain([3; 32], "one", &[], false).unwrap();
+    assert!(store.download_current(d).unwrap());
+    store.receive_frame(d, 0, b"p").unwrap();
+    store.retain([3; 32], "two", &[], false).unwrap();
+    assert!(!store.download_current(d).unwrap());
+    assert_eq!(store.receive_frame(d, 1, b"q"), Err(BlobError::Closed));
+    drop(lease);
+    store.retain([3; 32], "one", &[blob], true).unwrap();
+    let (new, lease) = store.next_download([3; 32], peer(9), 2).unwrap().unwrap();
+    assert_ne!(new.token, d.token);
+    assert_eq!(store.receive_frame(d, 0, b"p"), Err(BlobError::Closed));
+    drop(lease);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R09
+#[test]
+fn partial_reservations_survive_restart_share_the_import_cap_and_never_collect_retained_files() {
+    let (dir, store) = fixture();
+    let kept = put(&store, &dir, "kept", b"keep").unwrap();
+    let blobs = (20..36)
+        .map(|seed| descriptor(seed, MAX_PLAIN))
+        .collect::<Vec<_>>();
+    store.retain([3; 32], "fetch", &blobs, true).unwrap();
+    for _ in 0..15 {
+        let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+        store.receive_frame(d, 0, b"p").unwrap();
+        drop(lease);
+    }
+    let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    assert_eq!(store.receive_frame(d, 0, b"p"), Err(BlobError::Capacity));
+    drop(lease);
+    assert_eq!(
+        store
+            .reserve(format::encoded_size(MAX_PLAIN).unwrap())
+            .err(),
+        Some(BlobError::Capacity)
+    );
+    drop(store);
+    let store = BlobStore::open(&dir).unwrap();
+    assert_eq!(
+        store
+            .reserve(format::encoded_size(MAX_PLAIN).unwrap())
+            .err(),
+        Some(BlobError::Capacity)
+    );
+    assert_eq!(store.read(&key(), [3; 32], kept, 0, 4).unwrap(), b"keep");
+    store.retain([3; 32], "fetch", &[], false).unwrap();
+    assert!(
+        store
+            .reserve(format::encoded_size(MAX_PLAIN).unwrap())
+            .is_ok()
+    );
+    assert_eq!(store.read(&key(), [3; 32], kept, 0, 4).unwrap(), b"keep");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[test]
+fn download_recovers_every_write_promotion_boundary_and_real_commit_failure() {
+    for boundary in [
+        Boundary::StageWrite,
+        Boundary::StageSync,
+        Boundary::Rename,
+        Boundary::DirectorySync,
+        Boundary::Commit,
+    ] {
+        let (dir, store) = fixture();
+        let bytes = b"recover download";
+        let encoded = format::seal(&key(), [3; 32], [4; 16], bytes).unwrap();
+        let blob = BlobDescriptor {
+            id: BlobId(*blake3::hash(&encoded).as_bytes()),
+            sha256: Sha256::digest(bytes).into(),
+            size: bytes.len() as u64,
+        };
+        store.retain([3; 32], "fetch", &[blob], true).unwrap();
+        let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+        *store.fault.lock().unwrap() = Some(boundary);
+        let result = store
+            .receive_frame(d, 0, &encoded)
+            .and_then(|()| store.promote_download(&key(), d, |publish| publish()));
+        assert_eq!(result, Err(BlobError::Storage));
+        drop(lease);
+        drop(store);
+        let store = BlobStore::open(&dir).unwrap();
+        if boundary == Boundary::Commit {
+            assert_eq!(
+                store.read(&key(), [3; 32], blob, 0, bytes.len()).unwrap(),
+                bytes
+            );
+        } else {
+            assert_ne!(
+                store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
+                BlobState::Present
+            );
+            let (d, lease) = store.next_download([3; 32], peer(9), 2).unwrap().unwrap();
+            if d.offset == 0 {
+                store.receive_frame(d, 0, &encoded).unwrap();
+            }
+            store
+                .promote_download(&key(), d, |publish| publish())
+                .unwrap();
+            drop(lease);
+            assert_eq!(
+                store.read(&key(), [3; 32], blob, 0, bytes.len()).unwrap(),
+                bytes
+            );
+        }
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let (dir, store) = fixture();
+    let encoded = format::seal(&key(), [3; 32], [4; 16], b"commit").unwrap();
+    let blob = BlobDescriptor {
+        id: BlobId(*blake3::hash(&encoded).as_bytes()),
+        sha256: Sha256::digest(b"commit").into(),
+        size: 6,
+    };
+    store.retain([3; 32], "fetch", &[blob], true).unwrap();
+    let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    store.receive_frame(d, 0, &encoded).unwrap();
+    store.files.lock().unwrap().execute_batch("CREATE TABLE download_parent(id INTEGER PRIMARY KEY);CREATE TABLE download_child(id INTEGER REFERENCES download_parent(id) DEFERRABLE INITIALLY DEFERRED);CREATE TRIGGER download_bad_commit AFTER INSERT ON blob_files BEGIN INSERT INTO download_child VALUES(1);END;").unwrap();
+    assert_eq!(
+        store.promote_download(&key(), d, |publish| publish()),
+        Err(BlobError::Storage)
+    );
+    assert_ne!(
+        store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
+        BlobState::Present
+    );
+    store
+        .files
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER download_bad_commit;")
+        .unwrap();
+    store
+        .promote_download(&key(), d, |publish| publish())
+        .unwrap();
+    drop(lease);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[test]
+fn pass_accounting_excludes_observed_unreachable_peers_but_keeps_reachable_alternates_and_failures()
+{
+    let (dir, store) = fixture();
+    let blob = descriptor(41, 1);
+    store.retain([3; 32], "demand", &[blob], true).unwrap();
+    let ws: Vec<u8> = store
+        .files
+        .lock()
+        .unwrap()
+        .query_row("SELECT workspace_id FROM blob_scopes", [], |r| r.get(0))
+        .unwrap();
+    let ws = crate::WorkspaceId::from_bytes(ws.try_into().unwrap());
+    let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    store
+        .finish_attempt(
+            d,
+            peer(9),
+            1,
+            &[peer(9), peer(8)],
+            Some(BlobError::NotPresent),
+        )
+        .unwrap();
+    drop(lease);
+    store.reconcile_peer_pass(ws, &[peer(9), peer(8)]).unwrap();
+    assert_eq!(
+        store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
+        BlobState::Queued
+    );
+    store.reconcile_peer_pass(ws, &[peer(9)]).unwrap();
+    assert_eq!(
+        store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
+        BlobState::Unavailable
+    );
+    store.reconcile_peer_pass(ws, &[peer(9), peer(8)]).unwrap();
+    assert_eq!(
+        store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
+        BlobState::Queued
+    );
+    store
+        .finish_attempt(d, peer(8), 1, &[peer(9), peer(8)], Some(BlobError::Storage))
+        .unwrap();
+    store.reconcile_peer_pass(ws, &[]).unwrap();
+    let status = store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0];
+    assert_eq!(
+        (status.state, status.reason),
+        (BlobState::Failed, BlobReason::Storage)
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}

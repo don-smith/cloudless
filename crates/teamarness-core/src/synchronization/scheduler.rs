@@ -31,6 +31,12 @@ pub(crate) enum JobKey {
         package: String,
         peer: PublicIdentity,
     },
+    Blobs {
+        scope: [u8; 32],
+        workspace: WorkspaceId,
+        package: String,
+        peer: PublicIdentity,
+    },
     ScopeKeyDemand {
         scope: [u8; 32],
         workspace: WorkspaceId,
@@ -44,7 +50,8 @@ impl JobKey {
         match self {
             Self::Membership { peer, .. }
             | Self::Records { peer, .. }
-            | Self::ScopeKeyDemand { peer, .. } => *peer,
+            | Self::ScopeKeyDemand { peer, .. }
+            | Self::Blobs { peer, .. } => *peer,
         }
     }
 
@@ -52,7 +59,8 @@ impl JobKey {
         match self {
             Self::Membership { workspace, .. }
             | Self::Records { workspace, .. }
-            | Self::ScopeKeyDemand { workspace, .. } => *workspace,
+            | Self::ScopeKeyDemand { workspace, .. }
+            | Self::Blobs { workspace, .. } => *workspace,
         }
     }
 
@@ -64,6 +72,8 @@ impl JobKey {
     pub(crate) const fn kind(&self) -> &'static str {
         if self.is_membership() {
             "membership"
+        } else if matches!(self, Self::Blobs { .. }) {
+            "blobs"
         } else {
             "records"
         }
@@ -945,5 +955,67 @@ mod tests {
             SchedulerLimits::CURRENT.outbound_sessions,
             crate::network::MAX_OUTBOUND_PEERS
         );
+    }
+    // Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R09
+    #[test]
+    fn failing_blob_peers_leave_slots_and_progress_for_membership_records_and_keys() {
+        let base = Instant::now();
+        let mut core = core();
+        let blob = |seed| JobKey::Blobs {
+            scope: [seed; 32],
+            workspace: workspace(),
+            package: "dev.test.blobs".into(),
+            peer: identity(seed),
+        };
+        let mut jobs = (1..=4).map(|seed| due(blob(seed), 1)).collect::<Vec<_>>();
+        jobs.extend([
+            due(records(5, "dev.test.records"), 1),
+            due(demand(6), 1),
+            due(membership(5), 1),
+        ]);
+        let mut seen = BTreeSet::new();
+        for round in 0..6 {
+            let now = base + Duration::from_secs(300 * round);
+            core.replace_due(jobs.clone(), now);
+            let mut dispatched = Vec::new();
+            while let Some(job) = core.next_dispatch(now) {
+                dispatched.push(job.key);
+            }
+            assert!(dispatched.len() <= 4);
+            if round >= 2 {
+                assert!(
+                    dispatched
+                        .iter()
+                        .filter(|job| matches!(job, JobKey::Blobs { .. }))
+                        .count()
+                        <= 2
+                );
+            }
+            for key in dispatched {
+                seen.insert(key.clone());
+                core.complete(
+                    &key,
+                    if matches!(key, JobKey::Blobs { .. }) {
+                        SessionOutcome::Failed
+                    } else {
+                        SessionOutcome::Completed { truncated: false }
+                    },
+                    now,
+                );
+            }
+            // Membership consumed above must allow the same peer's record job,
+            // without waiting for failing blob peers to become reachable.
+            while let Some(job) = core.next_dispatch(now) {
+                seen.insert(job.key.clone());
+                core.complete(
+                    &job.key,
+                    SessionOutcome::Completed { truncated: false },
+                    now,
+                );
+            }
+        }
+        assert!(seen.contains(&membership(5)));
+        assert!(seen.contains(&records(5, "dev.test.records")));
+        assert!(seen.contains(&demand(6)));
     }
 }

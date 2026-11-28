@@ -294,11 +294,13 @@ For a Provider, accept `ports::PortActor::Agent { principal, identity }` where y
 
 ## Retain sealed file content
 
-Core implements scoped sealed-blob storage under ADR 0051. The [blobs 1.0 reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-10) fixes the future Package capability shapes; Host/SDK access and transfer are separate implementation phases and are not yet available to a Package.
+Core implements scoped sealed-blob storage under ADR 0051. The [blobs 1.0 reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-10) fixes the future Package capability shapes; Core peer transfer now uses the existing Endpoint with current Installation membership, creator-origin and key checks. Host/SDK access remains a subsequent phase and is not yet available to a Package.
 
 Assign an opaque retention owner to each independently removable domain object or pending operation. Core atomically imports a verified file into its owner and replaces one owner's desired descriptor set on retain. Releasing an owner does not remove another owner's bytes. Persist desired state before reconciling Core ownership so a failed call conservatively retains extra content rather than deleting needed bytes.
 
 Imports use the existing Content Key, never a Package-supplied key or a new key authority. Individual plaintext files are at most 16 MiB; range reads are at most 512 KiB. A missing or corrupt reuse-index candidate is not present. Retention can grow without a lifetime limit; temporary-space pressure refuses new work instead of pruning retained files. Removing the last local owner may make content unavailable elsewhere and does not promise secure erasure.
+
+Core fetch intent survives restart. Missing content can be queued, fetching or unavailable after the current eligible-peer search; unavailable is not permanent loss. Offline peer observations do not erase demand, and a later authenticated connection wakes another pass. Storage/integrity/capacity failures are distinct. The largest envelope resumes over multiple 8 MiB sessions under the shared record/key/blob limits; temporary receiving files share the import cap. Releasing the last owner cancels demand without remote deletion. Queries and passive reads never create fetching or ownership. Core's explicit foreground preference applies only to an already retained owner; it is not an additional blobs 1.0 wire operation.
 
 ## Show content in a nested frame
 

@@ -193,3 +193,101 @@ async fn cancelled_import_waiter_cannot_release_shutdowns_blocking_write_fence()
     drop(core);
     fs::remove_dir_all(dir).unwrap();
 }
+
+// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R09
+#[tokio::test]
+async fn blob_record_and_key_sessions_share_actual_limits_without_blocking_membership() {
+    use crate::synchronization::{LogSessionError, Refusal};
+    let root = directory();
+    let a = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(root.join("a")))
+        .await
+        .unwrap();
+    let b = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(root.join("b")))
+        .await
+        .unwrap();
+    a.sync_worker.pause_for_test(true);
+    b.sync_worker.pause_for_test(true);
+    a.remember_peer_address_for_test(b.transport.endpoint_address());
+    b.remember_peer_address_for_test(a.transport.endpoint_address());
+    let ws = a.create_workspace("Shared limits").unwrap().id();
+    b.join_workspace(&a.create_workspace_invitation(ws).await.unwrap())
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&a.blob_services.admission, &a.log_sync));
+    assert_eq!(a.blob_services.limits.inbound_sessions, 8);
+    assert_eq!(a.blob_services.limits.inbound_sessions_per_peer, 2);
+    assert_eq!(crate::membership_sync::MAX_MEMBERSHIP_HANDLERS, 8);
+    let mut inbound = Vec::new();
+    for seed in 1..=4 {
+        let peer =
+            PublicIdentity::from_bytes(*SecretKey::from_bytes(&[seed; 32]).public().as_bytes())
+                .unwrap();
+        inbound.push(a.log_sync.take_slot(peer).unwrap());
+        inbound.push(a.blob_services.admission.take_slot(peer).unwrap());
+        assert!(a.log_sync.take_slot(peer).is_err());
+    }
+    assert_eq!(a.log_sync.active_for_test(), 8);
+    assert!(
+        a.blob_services
+            .admission
+            .take_slot(b.public_identity)
+            .is_err()
+    );
+    let mut outbound = Vec::new();
+    for _ in 0..4 {
+        outbound.push(
+            a.network
+                .run_outbound((), |_, permit| async move { Ok(permit) })
+                .await
+                .unwrap(),
+        );
+    }
+    let blob = crate::BlobDescriptor {
+        id: "ab".repeat(32).parse().unwrap(),
+        sha256: [1; 32],
+        size: 1,
+    };
+    a.retain_blobs(ws, "dev.test.limits", "demand", vec![blob], true)
+        .await
+        .unwrap();
+    assert_eq!(
+        a.fetch_blob_session_for_tests(ws, "dev.test.limits", b.public_identity)
+            .await,
+        Err(BlobError::Capacity)
+    );
+    let records = crate::synchronization::client::send_log_sync(
+        &a.network,
+        &a.sync_services,
+        b.transport.endpoint_address(),
+        Arc::clone(&a.sync_services.receiver),
+        ws,
+        "dev.test.limits".into(),
+        b.public_identity,
+    )
+    .await;
+    assert_eq!(
+        records,
+        Err(LogSessionError::Refused(Refusal::Unavailable)),
+        "record/key and blob clients contend for the same four real permits"
+    );
+    assert!(
+        b.membership_session_for_test(a.transport.endpoint_address(), ws, a.public_identity)
+            .await
+            .is_ok(),
+        "full primary ingress leaves the existing membership pool available"
+    );
+    assert!(
+        a.membership_session_for_test(b.transport.endpoint_address(), ws, b.public_identity)
+            .await
+            .is_ok(),
+        "full primary outbound leaves the existing extra budget available"
+    );
+    drop(inbound);
+    drop(outbound);
+    // This test has no key/authority bypass: held slots refuse before the normal
+    // network gate. Successful transfer is covered by real membership tests.
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+    drop((a, b));
+    fs::remove_dir_all(root).unwrap();
+}
