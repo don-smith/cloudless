@@ -13,6 +13,7 @@
 
 mod history;
 pub(crate) mod migration;
+pub(crate) mod shared;
 pub use history::{DraftHistory, RevisionSummary};
 #[cfg(test)]
 mod tests;

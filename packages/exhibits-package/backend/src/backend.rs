@@ -47,6 +47,7 @@ pub struct ExhibitsActive {
     views: ContentViews,
     draft_views: crate::draft_views::DraftViews,
     installation: String,
+    shared: crate::snapshots::Shared,
     changes: broadcast::Sender<DraftChange>,
     collector: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -153,7 +154,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
         let capabilities = activation.capabilities().clone();
         let cancellation = activation.cancellation().clone();
         async move {
-            let views = ContentViews::from_initialization(&initialization, capabilities)
+            let views = ContentViews::from_initialization(&initialization, capabilities.clone())
                 .map_err(|cause| capability_error("content-views", &cause))?;
             let directory = initialization.data_directory().path().to_owned();
             let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
@@ -162,6 +163,8 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
                 Ok(store)
             })
             .await?;
+            let shared =
+                crate::snapshots::Shared::start(store.clone(), &initialization, capabilities)?;
             let (changes, _) = broadcast::channel(CHANGE_BUFFER);
             let collector = tokio::spawn(collect_periodically(store.clone()));
             Ok(ExhibitsActive {
@@ -169,6 +172,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
                 views,
                 draft_views: crate::draft_views::DraftViews::default(),
                 installation: initialization.installation().identity.clone(),
+                shared,
                 changes,
                 collector: Mutex::new(Some(collector)),
             })
@@ -176,6 +180,21 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     })
     .on_dispose(|state: Arc<ExhibitsActive>| async move {
         state.stop_collector();
+        state.shared.stop();
+        Ok(())
+    })
+    .on_suspend(|state: Arc<ExhibitsActive>| async move {
+        state.stop_collector();
+        state.shared.stop();
+        Ok(())
+    })
+    .on_resume(|state: Arc<ExhibitsActive>| async move {
+        state.shared.resume();
+        *state
+            .collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(tokio::spawn(collect_periodically(state.store.clone())));
         Ok(())
     })
     .port_request(
@@ -207,6 +226,54 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     .port_request(CONTRACT, "draft.history", "query", draft_history_port)
     .port_request(CONTRACT, "draft.revision.read", "query", revision_read_port)
     .port_request(CONTRACT, "draft.restore", "command", draft_restore_port)
+    .port_request(
+        CONTRACT,
+        "snapshot.list",
+        "query",
+        |c: Context<ExhibitsActive>, a: PortActor, r: crate::snapshots::ListQuery| async move {
+            authorize(&c, &a)?;
+            c.state().shared.list(r).await
+        },
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.read",
+        "query",
+        |c: Context<ExhibitsActive>, a: PortActor, r: crate::snapshots::ReadQuery| async move {
+            authorize(&c, &a)?;
+            c.state().shared.read(r).await
+        },
+    )
+    .request(
+        "snapshot.list",
+        |c: Context<ExhibitsActive>, r: crate::snapshots::ListQuery| async move {
+            c.state().shared.list(r).await
+        },
+    )
+    .request(
+        "snapshot.read",
+        |c: Context<ExhibitsActive>, r: crate::snapshots::ReadQuery| async move {
+            c.state().shared.read(r).await
+        },
+    )
+    .request(
+        "snapshot.preferences",
+        |c: Context<ExhibitsActive>, r: PreferencesRequest| async move {
+            c.state().shared.preferences(r.show_archived).await
+        },
+    )
+    .subscription(
+        "snapshots.changed",
+        |c: Context<ExhibitsActive>, _: Empty| async move { shared_changes(&c) },
+    )
+    .port_event(
+        CONTRACT,
+        "snapshots.changed",
+        |c: Context<ExhibitsActive>, a: PortActor| async move {
+            authorize(&c, &a)?;
+            shared_changes(&c)
+        },
+    )
     .request("draft.history", draft_history)
     .request("draft.revision.read", revision_read)
     .request("draft.revision.open", revision_open)
@@ -840,3 +907,23 @@ async fn revision_read(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreferencesRequest {
+    show_archived: Option<bool>,
+}
+fn shared_changes(
+    c: &Context<ExhibitsActive>,
+) -> Result<teamarness_package_sdk::EventSubscription, BackendError> {
+    let mut changes = c.state().shared.subscribe();
+    let (sender, subscription) = event_channel(32);
+    tokio::spawn(async move {
+        while let Ok(()) = changes.recv().await {
+            if sender.send(json!({})).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(subscription)
+}

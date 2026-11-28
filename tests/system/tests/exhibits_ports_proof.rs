@@ -180,13 +180,22 @@ async fn prove(host: &PackageHost, workspace: &str, prefix: &str, expected_autho
         assert_eq!(report["ok"], false, "{report}");
         assert_eq!(report["details"]["code"], "port_not_enabled");
         assert_eq!(report["details"]["uncertain"], false);
+        // Eager projection exists without a UI; default-denied Agent calls still have no
+        // unauthorized Draft/content effect. Backend absence is no longer the policy.
+        let (mount, _) = mount(host, &key(EXHIBITS, workspace)).await;
+        let provider = ConversationClient {
+            host,
+            mount: &mount,
+        };
+        assert_eq!(
+            ui(&provider, "exhibit.list", json!({})).await,
+            json!({"exhibits":[]})
+        );
         assert!(
-            host.snapshot()
-                .await
-                .instances
-                .iter()
-                .filter(|i| i.key == key(EXHIBITS, workspace))
-                .all(|i| i.process_generation.is_none())
+            ui(&provider, "snapshot.list", json!({})).await["snapshots"]
+                .as_array()
+                .unwrap()
+                .is_empty()
         );
         return;
     }
@@ -302,7 +311,7 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
         .expect("the real Exhibits Package appears in the authoring catalog");
     let provided = serde_json::to_value(&provider.provided).unwrap();
     assert_eq!(provided[0]["identity"], EXHIBITS);
-    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 13);
+    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 16);
     for operation in ["draft.history", "draft.revision.read", "draft.restore"] {
         assert!(
             provided[0]["ports"]
@@ -500,4 +509,303 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
 
     shutdown(host).await;
     core.shutdown().await.unwrap();
+}
+
+// Independent wire builder: verifies the frozen Package codec through real Core sealing,
+// credited process replay, historical principals, and eager owner registration (no UI mount).
+fn shared_snapshot_bytes(
+    author: &str,
+    nonce: u8,
+    base: Option<&str>,
+    files: usize,
+    blob_seed: u64,
+) -> Vec<u8> {
+    fn hash(out: &mut Vec<u8>, text: &str) {
+        for pair in text.as_bytes().as_chunks::<2>().0 {
+            out.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+        }
+    }
+    fn text(out: &mut Vec<u8>, text: &str) {
+        out.extend((text.len() as u16).to_be_bytes());
+        out.extend(text.as_bytes());
+    }
+    let mut bytes = b"TEXHB\x01\x01".to_vec();
+    hash(&mut bytes, author);
+    bytes.extend([nonce; 16]);
+    if let Some(base) = base {
+        bytes.push(1);
+        hash(&mut bytes, base);
+        hash(&mut bytes, base);
+    } else {
+        bytes.push(0);
+    }
+    text(&mut bytes, &"a".repeat(48));
+    text(&mut bytes, &"🦀".repeat(120));
+    let path = |n| format!("{n:04}{}.html", "x".repeat(119));
+    text(&mut bytes, &path(0));
+    bytes.extend((files as u16).to_be_bytes());
+    for n in 0..files {
+        text(&mut bytes, &path(n));
+        hash(&mut bytes, &format!("{:064x}", blob_seed + n as u64));
+        bytes.extend([0x44; 32]);
+        bytes.extend(0u64.to_be_bytes());
+    }
+    bytes
+}
+async fn wait_for_eager_blob(
+    core: &teamarness_core::CoreRuntime,
+    workspace: teamarness_core::WorkspaceId,
+    id: u64,
+) {
+    let descriptor = teamarness_core::BlobDescriptor {
+        id: format!("{id:064x}").parse().unwrap(),
+        sha256: [0x44; 32],
+        size: 0,
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let mut changed = core.subscribe_blob_status(workspace, EXHIBITS).unwrap();
+            let state = core
+                .blob_status(workspace, EXHIBITS, vec![descriptor])
+                .await
+                .unwrap()[0]
+                .state;
+            if state != teamarness_core::BlobState::Absent {
+                return;
+            }
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("eager no-UI projection retains its scoped descriptors");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_agent_snapshots() {
+    let root = tempfile::tempdir().unwrap();
+    let application = stage_application(root.path());
+    let core = open_core(Addressing::Loopback, &root.path().join("core")).await;
+    let workspace = core.create_workspace("Shared projection").unwrap().id();
+    let person = core.public_identity().to_string();
+    let first = core
+        .append_record(
+            workspace,
+            EXHIBITS,
+            "exhibit.snapshot",
+            &shared_snapshot_bytes(&person, 1, None, 1, 5000),
+        )
+        .unwrap();
+    let max = shared_snapshot_bytes(
+        &person,
+        2,
+        Some(&first.record_id().to_string()),
+        1000,
+        10000,
+    );
+    assert_eq!(max.len(), 202784);
+    let largest = core
+        .append_record(workspace, EXHIBITS, "exhibit.snapshot", &max)
+        .unwrap();
+    assert!(largest.sealed_record().len() > max.len());
+    assert!(largest.sealed_record().len() < 262144);
+    let agent = core.add_agent(workspace, "Archivist").unwrap();
+    core.bind_agent_package(workspace, agent, "test.archivist")
+        .unwrap();
+    let agent_key = core.principal(workspace, agent).unwrap().unwrap().keys()[0].to_string();
+    let rejected = core
+        .append_record_as_principal(
+            workspace,
+            EXHIBITS,
+            "exhibit.snapshot",
+            &shared_snapshot_bytes(&agent_key, 3, None, 1, 6000),
+            Some(agent),
+        )
+        .unwrap();
+    let mut archive = b"TEXHB\x01\x02".to_vec();
+    for hash in [&agent_key, &largest.record_id().to_string()] {
+        for pair in hash.as_bytes().as_chunks::<2>().0 {
+            archive.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+        }
+    }
+    archive.push(1);
+    archive.extend([0x55; 16]);
+    core.append_record_as_principal(
+        workspace,
+        EXHIBITS,
+        "exhibit.snapshot.archive",
+        &archive,
+        Some(agent),
+    )
+    .unwrap();
+    core.remove_agent(workspace, agent).unwrap();
+    let host = open_host(&application, root.path().join("host"), core.clone()).await;
+    wait_for_eager_blob(&core, workspace, 10000).await;
+    assert_eq!(
+        core.blob_status(
+            workspace,
+            EXHIBITS,
+            vec![teamarness_core::BlobDescriptor {
+                id: format!("{:064x}", 6000).parse().unwrap(),
+                sha256: [0x44; 32],
+                size: 0
+            }]
+        )
+        .await
+        .unwrap()[0]
+            .state,
+        teamarness_core::BlobState::Absent
+    );
+    // A second real Installation supplies a Person-authored record under normal admission.
+    let peer = open_core(Addressing::Loopback, &root.path().join("peer")).await;
+    peer.join_workspace(&support::harness::create_invitation(&core, workspace).await)
+        .await
+        .unwrap();
+    support::harness::introduce(Addressing::Loopback, &[&core, &peer]);
+    let _records = peer.subscribe_records(workspace, EXHIBITS, None).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let mut changes = peer.subscribe_blob_status(workspace, EXHIBITS).unwrap();
+            if peer
+                .blob_status(
+                    workspace,
+                    EXHIBITS,
+                    vec![teamarness_core::BlobDescriptor {
+                        id: format!("{:064x}", 7000).parse().unwrap(),
+                        sha256: [0x44; 32],
+                        size: 0,
+                    }],
+                )
+                .await
+                .unwrap()[0]
+                .state
+                != teamarness_core::BlobState::WaitingForKey
+            {
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("member obtains existing key");
+    let former = peer
+        .append_record(
+            workspace,
+            EXHIBITS,
+            "exhibit.snapshot",
+            &shared_snapshot_bytes(&peer.public_identity().to_string(), 4, None, 1, 7000),
+        )
+        .unwrap();
+    wait_for_eager_blob(&core, workspace, 7000).await;
+    core.revoke_member(workspace, peer.public_identity())
+        .unwrap();
+    shutdown(host).await;
+    let host = open_host(&application, root.path().join("host"), core.clone()).await;
+    let (mount, _) = mount(&host, &key(EXHIBITS, &workspace.to_string())).await;
+    let client = ConversationClient {
+        host: &host,
+        mount: &mount,
+    };
+    let sub = UiSubscriptionId::new("projection-rebuilt").unwrap();
+    host.execute(PackageHostCommand::OpenUiSubscription(OpenUiSubscription {
+        mount: mount.clone(),
+        subscription: sub.clone(),
+        operation: "snapshots.changed".into(),
+        payload: object(json!({})),
+    }))
+    .await
+    .unwrap();
+    let mut changes = host
+        .subscribe(PackageHostSubscriptionSelector::UiEvents {
+            mount: mount.clone(),
+            subscription: sub,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let page = ui(&client, "snapshot.list", json!({"showArchived":true})).await;
+            if page["snapshots"].as_array().unwrap().len() == 3 {
+                let rows = page["snapshots"].as_array().unwrap();
+                assert!(
+                    rows.iter()
+                        .any(|s| s["snapshotId"] == former.record_id().to_string())
+                );
+                assert!(
+                    !rows
+                        .iter()
+                        .any(|s| s["snapshotId"] == rejected.record_id().to_string())
+                );
+                assert!(
+                    rows.iter()
+                        .find(|s| s["snapshotId"] == largest.record_id().to_string())
+                        .unwrap()["archived"]
+                        .as_bool()
+                        .unwrap()
+                );
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("historical Person and Agent records rehydrate after restart");
+    let page = ui(
+        &client,
+        "snapshot.read",
+        json!({"snapshotId":largest.record_id().to_string()}),
+    )
+    .await;
+    assert_eq!(page["files"].as_array().unwrap().len(), 256);
+    assert!(serde_json::to_vec(&page).unwrap().len() < 262144);
+    shutdown(host).await;
+    peer.shutdown().await.unwrap();
+    core.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eager_empty_member_startup_demands_history_without_minting_a_competing_key() {
+    let root = tempfile::tempdir().unwrap();
+    let application = stage_application(root.path());
+    let creator = open_core(Addressing::Loopback, &root.path().join("creator")).await;
+    let workspace = creator.create_workspace("No scope key yet").unwrap().id();
+    let member = open_core(Addressing::Loopback, &root.path().join("member")).await;
+    member
+        .join_workspace(&support::harness::create_invitation(&creator, workspace).await)
+        .await
+        .unwrap();
+    creator.shutdown().await.unwrap();
+    let host = open_host(&application, root.path().join("host"), member.clone()).await;
+    let mut state = host
+        .subscribe(PackageHostSubscriptionSelector::HostState {
+            after_revision: host.snapshot().await.revision,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if host.snapshot().await.instances.iter().any(|i| {
+                i.key == key(EXHIBITS, &workspace.to_string())
+                    && serde_json::to_value(i.lifecycle).unwrap() == "active"
+            }) {
+                break;
+            }
+            state.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("eager active member without UI");
+    let descriptor = teamarness_core::BlobDescriptor {
+        id: format!("{:064x}", 99).parse().unwrap(),
+        sha256: [0x44; 32],
+        size: 0,
+    };
+    assert_eq!(
+        member
+            .blob_status(workspace, EXHIBITS, vec![descriptor])
+            .await
+            .unwrap()[0]
+            .state,
+        teamarness_core::BlobState::WaitingForKey
+    );
+    shutdown(host).await;
+    member.shutdown().await.unwrap();
 }

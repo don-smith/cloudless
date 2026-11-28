@@ -66,7 +66,18 @@ async fn start_with_views(directory: tempfile::TempDir, views: ScriptedCapabilit
     .package_identity(CONTRACT)
     .installation(ALICE, "Alice")
     .data_directory(directory.path())
-    .capability("teamarness.content-views", views.clone())
+    .capability_minor("teamarness.content-views", views.clone(), 1)
+    .capability_minor(
+        "teamarness.synchronization.immutable-record-log",
+        ScriptedCapability::new(),
+        1,
+    )
+    .capability_minor("teamarness.principals", ScriptedCapability::new(), 1)
+    .capability_minor(
+        "teamarness.synchronization.blobs",
+        ScriptedCapability::new(),
+        1,
+    )
     .start()
     .await;
     harness.activate().await.unwrap();
@@ -191,6 +202,9 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
             ("file.write", "command"),
             ("files.missing", "query"),
             ("runtime.guide", "query"),
+            ("snapshot.list", "query"),
+            ("snapshot.read", "query"),
+            ("snapshots.changed", "event"),
         ]
         .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
     );
@@ -1146,7 +1160,7 @@ fn port_contract_1_3_is_additive_over_1_2() {
         include_bytes!("../../tests/fixtures/ports-1.2.json"),
         include_bytes!("../../../ports.json"),
         (2, 3),
-        3,
+        6,
         &[],
     );
 }
@@ -1359,4 +1373,34 @@ async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handl
         "exhibits.not_found"
     );
     s.harness.shutdown().await.unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R18, TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24.
+#[test]
+fn sharing_manifest_requires_eager_projection_and_explicit_blob_minor() {
+    let manifest: JsonValue =
+        serde_json::from_str(include_str!("../../../teamarness.package.json")).unwrap();
+    assert_eq!(manifest["activation"], "eager");
+    for identity in [
+        "teamarness.synchronization.blobs",
+        "teamarness.content-views",
+        "teamarness.principals",
+        "teamarness.synchronization.immutable-record-log",
+    ] {
+        let cap = manifest["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["identity"] == identity)
+            .unwrap();
+        assert_eq!(
+            (
+                cap["major"].as_u64(),
+                cap["minMinor"].as_u64(),
+                cap["maxMinor"].as_u64()
+            ),
+            (Some(1), Some(1), Some(1)),
+            "{identity}"
+        );
+    }
 }

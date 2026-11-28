@@ -5,6 +5,8 @@ export type Actor = {
   readonly "kind": "person" | "agent";
 };
 
+export type BlobId = string;
+
 export type Change = {
   readonly "deleted": boolean;
   readonly "exhibitId": ExhibitId;
@@ -59,6 +61,8 @@ export type Page = {
 
 export type Path = string;
 
+export type ProjectionHighWater = string;
+
 export type RestoreRequest = {
   readonly "exhibitId": ExhibitId;
   readonly "expectedRevision": number;
@@ -100,6 +104,69 @@ export type RevisionSummary = {
 
 export type Sha256 = string;
 
+export type SigningKey = string;
+
+export type SnapshotFile = {
+  readonly "blobId": BlobId;
+  readonly "path": Path;
+  readonly "sha256": Sha256;
+  readonly "size": number;
+};
+
+export type SnapshotId = string;
+
+export type SnapshotListQuery = {
+  readonly "before"?: string;
+  readonly "exhibitId"?: ExhibitId;
+  readonly "rootId"?: SnapshotId;
+  readonly "showArchived"?: boolean;
+};
+
+export type SnapshotManifest = {
+  readonly "archived": boolean;
+  readonly "author": SigningKey;
+  readonly "baseId"?: SnapshotId;
+  readonly "conflict": boolean;
+  readonly "defaultVisible": boolean;
+  readonly "entry": Path;
+  readonly "exhibitId": ExhibitId;
+  readonly "fileCount": number;
+  readonly "files": readonly SnapshotFile[];
+  readonly "historicalNewest": boolean;
+  readonly "locallyRemoved": boolean;
+  readonly "nextOffset"?: number;
+  readonly "orderKey": string;
+  readonly "rootId": SnapshotId;
+  readonly "snapshotId": SnapshotId;
+  readonly "title": Title;
+};
+
+export type SnapshotPage = {
+  readonly "highWater": ProjectionHighWater;
+  readonly "nextBefore"?: string;
+  readonly "showArchived": boolean;
+  readonly "snapshots": readonly SnapshotSummary[];
+};
+
+export type SnapshotReadQuery = {
+  readonly "offset"?: number;
+  readonly "snapshotId": SnapshotId;
+};
+
+export type SnapshotSummary = {
+  readonly "archived": boolean;
+  readonly "author": SigningKey;
+  readonly "conflict": boolean;
+  readonly "defaultVisible": boolean;
+  readonly "exhibitId": ExhibitId;
+  readonly "historicalNewest": boolean;
+  readonly "locallyRemoved": boolean;
+  readonly "orderKey": string;
+  readonly "rootId": SnapshotId;
+  readonly "snapshotId": SnapshotId;
+  readonly "title": Title;
+};
+
 export type Summary = {
   readonly "id": ExhibitId;
   readonly "kind": "draft";
@@ -130,8 +197,16 @@ export type ExhibitsContract = {
     readonly "exhibit.open": { readonly request: {
         readonly "exhibitId": ExhibitId;
       }; readonly response: Opened };
+    readonly "snapshot.list": { readonly request: SnapshotListQuery; readonly response: SnapshotPage };
+    readonly "snapshot.preferences": { readonly request: {
+        readonly "showArchived"?: boolean;
+      }; readonly response: {
+        readonly "showArchived": boolean;
+      } };
+    readonly "snapshot.read": { readonly request: SnapshotReadQuery; readonly response: SnapshotManifest };
   };
   readonly subscriptions: {
     readonly "exhibits.changed": { readonly request: Record<string, never>; readonly event: Change };
+    readonly "snapshots.changed": { readonly request: Record<string, never>; readonly event: Record<string, never> };
   };
 };

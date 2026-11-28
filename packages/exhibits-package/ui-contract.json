@@ -1,6 +1,17 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "blobId": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "signingKey": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "projectionHighWater": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "snapshotId": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "snapshotSummary": {"type":"object","additionalProperties":false,"required":["snapshotId","rootId","exhibitId","title","orderKey","author","archived","locallyRemoved","conflict","historicalNewest","defaultVisible"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"rootId":{"$ref":"#/$defs/snapshotId"},"exhibitId":{"$ref":"#/$defs/exhibitId"},"title":{"$ref":"#/$defs/title"},"orderKey":{"type":"string","pattern":"^[0-9a-f]{82}$"},"author":{"$ref":"#/$defs/signingKey"},"archived":{"type":"boolean"},"locallyRemoved":{"type":"boolean"},"conflict":{"type":"boolean"},"historicalNewest":{"type":"boolean"},"defaultVisible":{"type":"boolean"}}},
+    "snapshotFile": {"type":"object","additionalProperties":false,"required":["path","blobId","sha256","size"],"properties":{"path":{"$ref":"#/$defs/path"},"blobId":{"$ref":"#/$defs/blobId"},"sha256":{"$ref":"#/$defs/sha256"},"size":{"type":"integer","minimum":0,"maximum":16777216}}},
+    "snapshotListQuery": {"type":"object","additionalProperties":false,"properties":{"exhibitId":{"$ref":"#/$defs/exhibitId"},"rootId":{"$ref":"#/$defs/snapshotId"},"showArchived":{"type":"boolean"},"before":{"type":"string","minLength":1,"maxLength":128}}},
+    "snapshotReadQuery": {"type":"object","additionalProperties":false,"required":["snapshotId"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"offset":{"type":"integer","minimum":0,"maximum":1000}}},
+    "snapshotPage": {"type":"object","additionalProperties":false,"required":["snapshots","highWater","showArchived"],"properties":{"snapshots":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/snapshotSummary"}},"highWater":{"$ref":"#/$defs/projectionHighWater"},"showArchived":{"type":"boolean"},"nextBefore":{"type":"string","minLength":1,"maxLength":128}}},
+    "snapshotManifest": {"type":"object","additionalProperties":false,"required":["snapshotId","rootId","exhibitId","title","orderKey","author","archived","locallyRemoved","conflict","historicalNewest","defaultVisible","entry","fileCount","files"],"properties":{"snapshotId":{"$ref":"#/$defs/snapshotId"},"rootId":{"$ref":"#/$defs/snapshotId"},"exhibitId":{"$ref":"#/$defs/exhibitId"},"title":{"$ref":"#/$defs/title"},"orderKey":{"type":"string","pattern":"^[0-9a-f]{82}$"},"author":{"$ref":"#/$defs/signingKey"},"archived":{"type":"boolean"},"locallyRemoved":{"type":"boolean"},"conflict":{"type":"boolean"},"historicalNewest":{"type":"boolean"},"defaultVisible":{"type":"boolean"},"entry":{"$ref":"#/$defs/path"},"fileCount":{"type":"integer","minimum":1,"maximum":1000},"files":{"type":"array","maxItems":256,"items":{"$ref":"#/$defs/snapshotFile"}},"baseId":{"$ref":"#/$defs/snapshotId"},"nextOffset":{"type":"integer","minimum":1,"maximum":1000}}},
+
     "incarnation": {"type":"string","pattern":"^[0-9a-f]{32}$"},
     "operationId": {"type":"string","pattern":"^[0-9a-f]{32}$"},
     "historyCursor": {"type":"string","minLength":1,"maxLength":128},
@@ -61,6 +72,10 @@
     }
   },
   "requests": {
+    "snapshot.list": {"request":{"$ref":"#/$defs/snapshotListQuery"},"response":{"$ref":"#/$defs/snapshotPage"}},
+    "snapshot.read": {"request":{"$ref":"#/$defs/snapshotReadQuery"},"response":{"$ref":"#/$defs/snapshotManifest"}},
+    "snapshot.preferences": {"request":{"type":"object","additionalProperties":false,"properties":{"showArchived":{"type":"boolean"}}},"response":{"type":"object","additionalProperties":false,"required":["showArchived"],"properties":{"showArchived":{"type":"boolean"}}}},
+
     "draft.history": {"request":{"$ref":"#/$defs/historyRequest"},"response":{"$ref":"#/$defs/historyPage"}},
     "draft.revision.read": {"request":{"$ref":"#/$defs/revisionRequest"},"response":{"$ref":"#/$defs/revisionManifest"}},
     "draft.restore": {"request":{"$ref":"#/$defs/restoreRequest"},"response":{"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":{"$ref":"#/$defs/revision"}}}},
@@ -88,6 +103,7 @@
     }
   },
   "subscriptions": {
+    "snapshots.changed": {"request":{"type":"object","additionalProperties":false},"event":{"type":"object","additionalProperties":false}},
     "exhibits.changed": {
       "request": { "type": "object", "additionalProperties": false },
       "event": { "$ref": "#/$defs/change" }

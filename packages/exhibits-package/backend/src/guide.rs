@@ -52,6 +52,10 @@ An Exhibit is a small static website: HTML pages with their CSS, JavaScript, ima
 media and data files. A Person opens it inside Teamarness in an isolated frame. You write it as \
 a Draft and can replace the Draft as often as you like.
 
+## Shared history
+
+Drafts and local revisions remain private. `snapshot.list` reads shared Snapshot history in at most 64 summaries; `snapshot.read` reads one immutable Snapshot manifest in pages of at most 256 files. These queries never fetch, restore, retain or publish. Restart list pagination after a shared-state change; `nextBefore` binds the exact query and projected high-water. `snapshots.changed` is a payload-free invalidation, not a replayable history stream. There is no Snapshot creation Port: publication is a Person UI operation. Archived and locally removed manifests remain inspectable. Archive is shared; content removal and Show archived are local.
+
 ## Rules for content
 
 - Bundle every file the Exhibit uses. Do not load anything from a CDN or another site: \

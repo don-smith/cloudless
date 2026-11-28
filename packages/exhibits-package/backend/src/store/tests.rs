@@ -973,10 +973,10 @@ fn failed_unlink_is_retryable_after_restart() {
 #[test]
 fn newer_schema_and_failed_migration_are_refused_without_partial_changes() {
     let mut db = Connection::open_in_memory().unwrap();
-    db.pragma_update(None, "user_version", 3).unwrap();
+    db.pragma_update(None, "user_version", 4).unwrap();
     assert!(matches!(
         migration::apply(&mut db),
-        Err(migration::MigrationError::UnsupportedSchema(3))
+        Err(migration::MigrationError::UnsupportedSchema(4))
     ));
     let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../../migrations/0001_exhibits.sql"))

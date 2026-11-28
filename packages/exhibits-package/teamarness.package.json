@@ -41,7 +41,7 @@
     "path": "ports.json",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
   },
-  "activation": "on_demand",
+  "activation": "eager",
   "capabilities": [
     {
       "identity": "teamarness.workspace-context",
@@ -52,8 +52,26 @@
     {
       "identity": "teamarness.content-views",
       "major": 1,
-      "minMinor": 0,
-      "maxMinor": 0
+      "minMinor": 1,
+      "maxMinor": 1
+    },
+    {
+      "identity": "teamarness.synchronization.immutable-record-log",
+      "major": 1,
+      "minMinor": 1,
+      "maxMinor": 1
+    },
+    {
+      "identity": "teamarness.principals",
+      "major": 1,
+      "minMinor": 1,
+      "maxMinor": 1
+    },
+    {
+      "identity": "teamarness.synchronization.blobs",
+      "major": 1,
+      "minMinor": 1,
+      "maxMinor": 1
     }
   ],
   "extensions": {
