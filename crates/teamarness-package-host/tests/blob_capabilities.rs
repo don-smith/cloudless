@@ -812,3 +812,49 @@ async fn actual_replacement_waits_for_import_abandoned_by_crashed_process() {
         .unwrap();
     core.shutdown().await.unwrap();
 }
+
+// Regression: a blob Content View read once held a blocking worker while waiting for Core's own
+// blocking read, so concurrent reads that filled the pool waited on each other forever. This
+// drives the real `ReadContent` path with more concurrent reads than blocking workers. Two
+// workers is the smallest pool in which setup's blob `put` can run: that capability call
+// nests one Core blocking task, bounded Host-wide by `CoreCallLimiter`.
+#[test]
+fn concurrent_blob_content_reads_outnumbering_blocking_workers_complete() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let opened = Opened::new(1).await;
+        opened
+            .fixture
+            .core
+            .append_record(opened.workspace(), PACKAGE, "test", b"initialize key")
+            .unwrap();
+        let bytes = b"<h1>Concurrent</h1>";
+        let blob = opened.put("one", bytes).await;
+        let file = json!({"path":"index.html","blobId":blob["blobId"],"sha256":blob["sha256"],"size":blob["size"]});
+        let view = opened
+            .call(VIEWS, "open_blobs", json!({"entry":"index.html","files":[file]}))
+            .await;
+        assert!(view["view"].is_string(), "{view}");
+        let token = &view["view"];
+        let reads = async {
+            tokio::join!(
+                opened.read(token),
+                opened.read(token),
+                opened.read(token),
+                opened.read(token),
+            )
+        };
+        let (a, b, c, d) = tokio::time::timeout(std::time::Duration::from_secs(30), reads)
+            .await
+            .expect("blob content reads must not deadlock the blocking pool");
+        for read in [a, b, c, d] {
+            assert_eq!(read.unwrap(), bytes);
+        }
+        opened.fixture.core.shutdown().await.unwrap();
+    });
+}

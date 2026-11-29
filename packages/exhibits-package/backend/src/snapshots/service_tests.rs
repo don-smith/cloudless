@@ -537,3 +537,63 @@ async fn unrelated_owner_failure_cannot_block_an_explicit_retained_snapshot_acti
     );
     f.harness.dispose().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_opened_record_with_mismatched_metadata_is_not_projected() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = event(
+        1,
+        &DomainRecord::Snapshot(super::tests::snapshot())
+            .encode()
+            .unwrap(),
+    );
+    let mut f = start(dir.path(), vec![r.clone()], Arc::new(Mutex::new(false))).await;
+    let mismatched = r.clone();
+    let _ = f.log.clone().calls(move |_, _| {
+        Ok(json!({"results":[{"status":"ready","recordId":"ff".repeat(32),"orderKey":mismatched["orderKey"],"author":mismatched["author"],"purpose":mismatched["purpose"],"signature":mismatched["signature"],"canonical":mismatched["canonical"]}]}))
+    });
+    f.log.stream().send(r.clone()).await;
+    // Refresh is sequential, so a second open of the same input means the first pass finished
+    // without accepting it. An accepted input is cached and never opened again.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while f
+            .log
+            .recorded_calls()
+            .iter()
+            .filter(|c| c.method == "open")
+            .count()
+            < 2
+        {
+            f.log
+                .stream()
+                .send(json!({"kind":"state","availability":"current","pendingRecordCount":"0"}))
+                .await;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a mismatched input stays unopened and is retried");
+    assert!(
+        f.harness.request("snapshot.list", json!({})).await.unwrap()["snapshots"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a record whose opened metadata does not match is not authenticated"
+    );
+    assert!(f.blobs.recorded_calls().is_empty());
+    let ready = r.clone();
+    let _=f.log.clone().calls(move |_,_|Ok(json!({"results":[{"status":"ready","recordId":ready["recordId"],"orderKey":ready["orderKey"],"author":ready["author"],"purpose":ready["purpose"],"signature":ready["signature"],"canonical":ready["canonical"]}]})));
+    f.log
+        .stream()
+        .send(json!({"kind":"state","availability":"current","pendingRecordCount":"0"}))
+        .await;
+    wait_call(&f, 1).await;
+    assert_eq!(
+        f.harness.request("snapshot.list", json!({})).await.unwrap()["snapshots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.harness.dispose().await.unwrap();
+}
