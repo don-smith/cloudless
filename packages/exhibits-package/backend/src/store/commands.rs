@@ -186,17 +186,20 @@ impl ExhibitStore {
         intent(&db, &r.operation_id)?.ok_or(ExhibitsError::Storage)
     }
     /// Each revision of `incarnation` this Installation shared or is sharing, with `true` once
-    /// the Snapshot is committed. Cancelled publications are omitted.
+    /// the Snapshot is committed and its Snapshot ID once known. Cancelled publications are
+    /// omitted.
     pub(crate) fn revision_publications(
         &self,
         incarnation: &str,
-    ) -> Result<Vec<(u64, bool)>, ExhibitsError> {
+    ) -> Result<Vec<(u64, bool, Option<String>)>, ExhibitsError> {
         let db = self.lock();
         let mut statement = db
-            .prepare("SELECT revision, state IN ('committed','complete') FROM command_intents WHERE kind='publish' AND incarnation=?1 AND state<>'cancelled' AND revision IS NOT NULL")
+            .prepare("SELECT revision, state IN ('committed','complete'), record_id FROM command_intents WHERE kind='publish' AND incarnation=?1 AND state<>'cancelled' AND revision IS NOT NULL")
             .map_err(fault("revision_publications"))?;
         statement
-            .query_map([incarnation], |r| Ok((to_u64(r.get(0)?), r.get(1)?)))
+            .query_map([incarnation], |r| {
+                Ok((to_u64(r.get(0)?), r.get(1)?, r.get(2)?))
+            })
             .map_err(fault("revision_publications"))?
             .collect::<Result<_, _>>()
             .map_err(fault("revision_publications"))

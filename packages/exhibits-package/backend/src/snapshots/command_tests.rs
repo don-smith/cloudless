@@ -454,6 +454,11 @@ async fn person_ui_history_and_snapshots_carry_names_and_sharing_state_but_ports
     ui.validate_response("draft.history", &history).unwrap();
     assert_eq!(history["revisions"][0]["updatedBy"]["name"], "Dana");
     assert_eq!(history["revisions"][0]["shared"], "shared");
+    let list_first = f.h.request("snapshot.list", json!({})).await.unwrap();
+    assert_eq!(
+        history["revisions"][0]["snapshotId"],
+        list_first["snapshots"][0]["snapshotId"]
+    );
     let list = f.h.request("snapshot.list", json!({})).await.unwrap();
     ui.validate_response("snapshot.list", &list).unwrap();
     assert_eq!(list["snapshots"][0]["authorName"], "Dana");

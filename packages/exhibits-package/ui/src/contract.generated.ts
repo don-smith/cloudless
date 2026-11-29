@@ -146,6 +146,7 @@ export type RevisionSummary = {
   readonly "operation": "update" | "restore" | "migration";
   readonly "revision": number;
   readonly "shared"?: "pending" | "shared";
+  readonly "snapshotId"?: SnapshotId;
   readonly "sourceRevision"?: number;
   readonly "title": Title;
   readonly "updatedAt": Timestamp;

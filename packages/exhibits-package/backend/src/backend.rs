@@ -918,7 +918,7 @@ async fn draft_history(
     Ok(value)
 }
 /// `draft.history` for the Person UI: each revision also carries its author's current display
-/// name and, when this Installation shared it, whether that Snapshot is committed. Port
+/// name and, when this Installation shared it, whether that Snapshot is committed and its ID. Port
 /// responses stay unchanged.
 async fn draft_history_ui(
     c: Context<ExhibitsActive>,
@@ -930,7 +930,10 @@ async fn draft_history_ui(
         on_store(&c, move |s| s.revision_publications(&incarnation)),
         c.state().shared.names()
     );
-    let published: std::collections::HashMap<u64, bool> = published?.into_iter().collect();
+    let published: std::collections::HashMap<u64, (bool, Option<String>)> = published?
+        .into_iter()
+        .map(|(revision, shared, snapshot)| (revision, (shared, snapshot)))
+        .collect();
     for revision in value["revisions"].as_array_mut().into_iter().flatten() {
         if let Some(name) = revision["updatedBy"]["identity"]
             .as_str()
@@ -938,11 +941,14 @@ async fn draft_history_ui(
         {
             revision["updatedBy"]["name"] = json!(name);
         }
-        if let Some(shared) = revision["revision"]
+        if let Some((shared, snapshot)) = revision["revision"]
             .as_u64()
             .and_then(|n| published.get(&n))
         {
             revision["shared"] = json!(if *shared { "shared" } else { "pending" });
+            if let Some(snapshot) = snapshot {
+                revision["snapshotId"] = json!(snapshot);
+            }
         }
     }
     Ok(value)
