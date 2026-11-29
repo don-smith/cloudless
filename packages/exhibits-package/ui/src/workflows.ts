@@ -25,11 +25,19 @@ function codeOf(error: unknown): string {
 /** Owns exact workflow selection; async replies may update only the selection that issued them. */
 export class ExhibitsWorkflows {
   private generation = 0;
-  // Same-selection reads race independently of selection; accepted actions retire older reads too.
+  // Current history and publication observations have independent freshness.
   private draftRefreshGeneration = 0;
+  private publicationGeneration = 0;
+  private messageGeneration = 0;
+  private selectedDraftId: string | undefined;
+  private draftHead = 0;
+  private draftViewRevision: number | undefined;
+  private draftReadPending = false;
+  private requestedViewHead = 0;
   private disposed = false;
   private draft: { id: string; history: HistoryPage; revision: number; pinned: boolean } | undefined;
   private publication: OperationStatus | null = null;
+  private publicationKnown = false;
   private busy = false;
   private message = "";
   private retry: (() => Promise<void>) | undefined;
@@ -57,6 +65,7 @@ export class ExhibitsWorkflows {
       readonly clear: () => void;
       readonly selectDraft: (id: string) => void;
       readonly refreshDrafts: () => Promise<void>;
+      readonly refreshView: (id: string) => void;
     },
   ) {}
 
@@ -184,7 +193,7 @@ export class ExhibitsWorkflows {
 
   private async selectSnapshot(snapshot: SnapshotSummary): Promise<void> {
     const generation = ++this.generation;
-    this.draft = undefined; this.snapshot = snapshot; this.status = undefined; this.busy = false;
+    this.selectedDraftId = undefined; this.draft = undefined; this.snapshot = snapshot; this.status = undefined; this.busy = false;
     this.continuation = { exhibitId: snapshot.exhibitId, replace: false };
     this.message = ""; this.retry = undefined; this.actions.clear(); this.render(); this.renderShared();
     if (snapshot.locallyRemoved) return;
@@ -288,52 +297,85 @@ export class ExhibitsWorkflows {
   }
 
   async selectDraft(id: string): Promise<void> {
-    const generation = ++this.generation;
+    ++this.generation;
     this.snapshot = undefined; this.status = undefined; this.busy = false;
     this.renderShared();
-    this.draft = undefined; this.publication = null; this.message = ""; this.retry = undefined; this.deleting = false;
+    this.draft = undefined; this.publication = null; this.publicationKnown = false; this.message = ""; this.retry = undefined; this.deleting = false;
     this.details.replaceChildren(node("p", "Loading private history…"));
-    try {
-      const [history, pending] = await Promise.all([
-        this.client.request("draft.history", { exhibitId: id }),
-        this.client.request("snapshot.publication.pending", { exhibitId: id }),
-      ]);
-      if (!this.current(generation)) return;
-      this.draft = { id, history, revision: history.head, pinned: false };
-      this.publication = pending.publication;
-      this.render();
-    } catch (error) {
-      if (!this.current(generation)) return;
-      this.details.replaceChildren(node("p", `Private history could not be loaded: ${codeOf(error)}`),
-        button("Retry history", () => void this.selectDraft(id)));
+    this.selectedDraftId = id; this.draftHead = 0; this.draftViewRevision = undefined; this.requestedViewHead = 0;
+    await this.draftChanged(id, false);
+  }
+
+  draftViewChanged(id: string, revision?: number): void {
+    if (this.selectedDraftId !== id || this.disposed) return;
+    this.draftViewRevision = revision;
+    if (revision !== undefined) this.draftHead = Math.max(this.draftHead, revision);
+    if (this.draft && this.draft.history.head < this.draftHead && !this.draftReadPending) void this.draftChanged(id, false);
+    this.reconcileDraftView();
+    this.render();
+  }
+
+  private reconcileDraftView(): void {
+    const draft = this.draft;
+    if (!draft || draft.pinned || this.draftViewRevision === undefined) return;
+    if (draft.history.head > this.draftViewRevision && draft.history.head > this.requestedViewHead) {
+      this.requestedViewHead = draft.history.head;
+      this.actions.refreshView(draft.id);
     }
   }
 
-  async draftChanged(id: string, deleted: boolean): Promise<void> {
-    const draft = this.draft;
-    if (!draft || draft.id !== id) return;
-    if (deleted) { ++this.generation; this.draft = undefined; this.details.replaceChildren(); return; }
+  async draftChanged(id: string, deleted: boolean, revision = 0): Promise<void> {
+    if (this.selectedDraftId !== id || this.disposed) return;
+    if (deleted) { ++this.generation; this.selectedDraftId = undefined; this.draft = undefined; this.details.replaceChildren(); return; }
+    this.draftHead = Math.max(this.draftHead, revision);
+    const observedHead = this.draftHead;
+    this.draftReadPending = true;
+    this.render();
     const generation = this.generation;
     const refreshGeneration = ++this.draftRefreshGeneration;
-    try {
-      const [history, pending] = await Promise.all([
-        this.client.request("draft.history", { exhibitId: id }),
-        this.client.request("snapshot.publication.pending", { exhibitId: id }),
-      ]);
-      if (!this.currentDraftRefresh(generation, refreshGeneration)) return;
-      if (history.incarnation !== draft.history.incarnation) {
-        this.actions.clear();
-        this.draft = undefined;
-        this.details.replaceChildren(node("p", "This Draft was replaced. Select it again."));
-        return;
+    const publicationGeneration = ++this.publicationGeneration;
+    const messageGeneration = this.messageGeneration;
+    const [historyResult, pendingResult] = await Promise.allSettled([
+      this.client.request("draft.history", { exhibitId: id }),
+      this.client.request("snapshot.publication.pending", { exhibitId: id }),
+    ]);
+    if (!this.current(generation)) return;
+    const currentHistory = this.currentDraftRefresh(generation, refreshGeneration);
+    if (currentHistory) {
+      this.draftReadPending = false;
+      if (historyResult.status === "fulfilled") {
+        const history = historyResult.value;
+        const draft = this.draft;
+        if (draft && history.incarnation !== draft.history.incarnation) {
+          ++this.generation;
+          this.actions.clear();
+          this.selectedDraftId = undefined; this.draft = undefined;
+          this.details.replaceChildren(node("p", "This Draft was replaced. Select it again."));
+          return;
+        }
+        if (history.head < this.draftHead) {
+          // A view can observe a newer head after this read started, without another event.
+          if (observedHead < this.draftHead) void this.draftChanged(id, false);
+        } else {
+          this.draftHead = history.head;
+          if (draft) {
+            draft.history = history;
+            if (!draft.pinned) draft.revision = history.head;
+          } else this.draft = { id, history, revision: history.head, pinned: false };
+          this.reconcileDraftView();
+        }
+      } else if (messageGeneration === this.messageGeneration && !this.busy && !this.retry) {
+        if (this.draft) this.message = `History refresh failed: ${codeOf(historyResult.reason)}`;
+        else this.details.replaceChildren(node("p", `Private history could not be loaded: ${codeOf(historyResult.reason)}`),
+          button("Retry history", () => void this.selectDraft(id)));
       }
-      draft.history = history;
-      if (!draft.pinned) draft.revision = history.head;
-      this.publication = pending.publication;
-      this.render();
-    } catch (error) {
-      if (this.currentDraftRefresh(generation, refreshGeneration)) { this.message = `History refresh failed: ${codeOf(error)}`; this.render(); }
     }
+    if (publicationGeneration === this.publicationGeneration) {
+      this.publicationKnown = pendingResult.status === "fulfilled";
+      if (pendingResult.status === "fulfilled") this.publication = pendingResult.value.publication;
+      else if (messageGeneration === this.messageGeneration && !this.busy && !this.retry) this.message = `Publication status could not be refreshed: ${codeOf(pendingResult.reason)}. Follow current Draft to retry.`;
+    }
+    this.render();
   }
 
   private current(generation: number): boolean { return !this.disposed && generation === this.generation; }
@@ -342,19 +384,27 @@ export class ExhibitsWorkflows {
     return this.current(generation) && refreshGeneration === this.draftRefreshGeneration;
   }
 
+  private async runPublication(action: () => Promise<void>): Promise<void> {
+    const generation = this.generation;
+    await this.run(async () => {
+      try { await action(); }
+      catch (error) { if (this.current(generation)) ++this.publicationGeneration; throw error; }
+    });
+  }
+
   private async run(action: () => Promise<void>): Promise<void> {
     if (this.busy || this.disposed) return;
     const generation = this.generation;
+    ++this.messageGeneration;
     this.busy = true; this.message = "Working…"; this.retry = undefined; this.render();
     try { await action(); }
     catch (error) {
       if (this.current(generation)) {
-        ++this.draftRefreshGeneration;
         this.message = `Action not confirmed: ${codeOf(error)}. Retry uses the same operation identity; do not start another share.`;
         this.retry = action;
       }
     } finally {
-      if (this.current(generation)) { this.busy = false; this.render(); }
+      if (this.current(generation)) { ++this.messageGeneration; this.busy = false; this.render(); }
     }
   }
 
@@ -379,24 +429,27 @@ export class ExhibitsWorkflows {
       revisions.append(row);
     }
     if (history.nextBefore) revisions.append(button("Older revisions", () => void this.run(async () => {
-      const refreshGeneration = ++this.draftRefreshGeneration;
+      const refreshGeneration = this.draftRefreshGeneration;
       try {
         const page = await this.client.request("draft.history", { exhibitId: draft.id, before: history.nextBefore });
-        if (this.currentDraftRefresh(generation, refreshGeneration)) draft.history = { ...page, revisions: [...history.revisions, ...page.revisions] };
+        if (this.currentDraftRefresh(generation, refreshGeneration) && draft.history === history) draft.history = { ...page, revisions: [...history.revisions, ...page.revisions] };
       } catch (error) {
-        if (this.currentDraftRefresh(generation, refreshGeneration)) throw error;
+        if (this.currentDraftRefresh(generation, refreshGeneration) && draft.history === history) throw error;
       }
     })));
     content.append(revisions, button("Follow current Draft", () => this.actions.selectDraft(draft.id)));
+    const currentHeadReady = history.head >= this.draftHead;
+    // A captured operation can finish/retry while a new deliberate action waits for the displayed choice.
+    const chosenStateReady = this.publicationKnown && (draft.pinned || currentHeadReady) && this.draftViewRevision === draft.revision;
     const pending = this.publication && !["complete", "cancelled"].includes(this.publication.state);
     const share = button("Share selected revision", () => {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, revision: draft.revision, operationId: operationId() };
-      void this.run(async () => {
+      void this.runPublication(async () => {
         const result = await this.client.request("snapshot.publish", request);
-        if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
+        if (this.current(generation)) { ++this.publicationGeneration; this.publicationKnown = true; this.publication = result; }
       });
     });
-    share.disabled = this.busy || !!pending || !!this.retry;
+    share.disabled = !chosenStateReady || this.busy || !!pending || !!this.retry;
     content.append(share);
     if (this.publication) {
       const publication = this.publication;
@@ -404,36 +457,39 @@ export class ExhibitsWorkflows {
         ? "Committed locally — not guaranteed peer receipt or future availability."
         : `Publication ${publication.state}${publication.errorCode ? ` · ${publication.errorCode}` : ""}. Pending work is durable; admission may be unresolved.`));
       if (pending) {
-        content.append(button("Check publication", () => void this.run(async () => {
+        content.append(button("Check publication", () => void this.runPublication(async () => {
           const result = await this.client.request("snapshot.publication.status", { operationId: publication.operationId });
-          if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
+          if (this.current(generation)) { ++this.publicationGeneration; this.publicationKnown = true; this.publication = result; }
         })));
-        if (["captured", "ready"].includes(publication.state)) content.append(button("Cancel before admission", () => void this.run(async () => {
+        if (["captured", "ready"].includes(publication.state)) content.append(button("Cancel before admission", () => void this.runPublication(async () => {
           const result = await this.client.request("snapshot.publication.cancel", { operationId: publication.operationId });
-          if (this.current(generation)) { ++this.draftRefreshGeneration; this.publication = result; }
+          if (this.current(generation)) { ++this.publicationGeneration; this.publicationKnown = true; this.publication = result; }
         })));
       }
     }
-    content.append(button("Restore selected revision as new head", () => {
+    const restore = button("Restore selected revision as new head", () => {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, expectedRevision: history.head, sourceRevision: draft.revision, operationId: operationId() };
       void this.run(async () => {
         await this.client.request("draft.restore", request);
         if (this.current(generation)) { ++this.draftRefreshGeneration; this.message = "Restored as a new private revision; intervening history is preserved."; await this.draftChanged(draft.id, false); }
       });
-    }));
+    });
+    restore.disabled = !(chosenStateReady && currentHeadReady);
+    content.append(restore);
     const remove = button("Delete local Draft and all history…", () => { this.deleting = true; this.render(); });
-    remove.disabled = !!pending || !!this.retry || this.busy;
+    remove.disabled = !(chosenStateReady && currentHeadReady) || !!pending || !!this.retry || this.busy;
     content.append(remove);
     if (this.deleting && !pending) {
-      content.append(node("p", "Delete this entire local Draft and every revision? Published Snapshots and other Drafts stay. Unreferenced files have a 24-hour cleanup grace; this is not secure erasure."),
-        button("Cancel deletion", () => { this.deleting = false; this.render(); }),
-        button("Confirm full-history deletion", () => {
+      const confirm = button("Confirm full-history deletion", () => {
           const request = { exhibitId: draft.id, incarnation: history.incarnation, expectedRevision: history.head, operationId: operationId() };
           void this.run(async () => {
             await this.client.request("draft.delete", request);
-            if (this.current(generation)) { ++this.draftRefreshGeneration; this.actions.clear(); this.draft = undefined; this.details.replaceChildren(node("p", "Local Draft and history deleted.")); await this.actions.refreshDrafts(); }
+            if (this.current(generation)) { ++this.generation; this.selectedDraftId = undefined; this.actions.clear(); this.draft = undefined; this.details.replaceChildren(node("p", "Local Draft and history deleted.")); await this.actions.refreshDrafts(); }
           });
-        }));
+        });
+      confirm.disabled = !(chosenStateReady && currentHeadReady);
+      content.append(node("p", "Delete this entire local Draft and every revision? Published Snapshots and other Drafts stay. Unreferenced files have a 24-hour cleanup grace; this is not secure erasure."),
+        button("Cancel deletion", () => { this.deleting = false; this.render(); }), confirm);
     }
     if (this.message) { const message = node("p", this.message); message.setAttribute("role", "status"); content.append(message); }
     if (this.retry) { const retry = this.retry; content.append(button("Retry exact action", () => void this.run(retry))); }
