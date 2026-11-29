@@ -62,9 +62,12 @@ button { font: inherit; color: inherit; }
 .rev .st { width: 16px; display: inline-flex; color: var(--teamarness-color-text-muted); }
 .rev .st.shared { color: var(--teamarness-color-accent); }
 .rev .st.pending { color: var(--pending); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 .rev.archived { opacity: .55; }
 .tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 0 .3rem; border: 1px solid currentColor; color: var(--teamarness-color-accent); }
-.group-label { margin: .35rem 0 .1rem .5rem; font-size: 11px; color: var(--teamarness-color-text-muted); text-transform: uppercase; letter-spacing: .05em; }
+.group-label { margin: .35rem 0 .1rem .5rem; font-size: 11px; color: var(--teamarness-color-text-muted); font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; padding: .5rem .9rem; border-top: 1px solid var(--teamarness-color-border); color: var(--teamarness-color-text-muted); font-size: 11px; }
 .legend span { display: inline-flex; gap: .25rem; align-items: center; }
 .legend svg { width: 13px; height: 13px; }
@@ -163,7 +166,7 @@ button { font: inherit; color: inherit; }
     <h3>What changed</h3>
     <ol>
       <li><b>One list.</b> Each Exhibit appears once. Expanding it shows its revisions newest first: local Draft revisions and shared Snapshots together.</li>
-      <li><b>Shared indicator.</b> A cloud icon on a revision means it was shared. An Exhibit with any shared revision shows the cloud in its row.</li>
+      <li><b>Shared indicator.</b> A cloud icon on a revision means it was shared. A spinner means sharing is in progress, normally for a few seconds. An Exhibit with any shared revision shows the cloud in its row.</li>
       <li><b>No keys or IDs.</b> Authors show as names with a Person or Agent icon. No signing keys, Snapshot IDs, root IDs, or operation identities.</li>
       <li><b>Icon toolbar.</b> Two or three primary actions are visible. The rest sit in the ⋯ menu. Every icon has a tooltip and an accessible label.</li>
       <li><b>Compact header.</b> One title line plus one detail line, so no collapse control is needed.</li>
@@ -172,18 +175,16 @@ button { font: inherit; color: inherit; }
     <h3>Try</h3>
     <ul>
       <li>Select <i>Q4 Roadmap</i> rev 5 (shared) and rev 6 (an older local revision): the toolbar changes.</li>
-      <li>Open <i>Onboarding guide</i>: it was shared with you, and there is no local Draft.</li>
-      <li><i>Launch checklist</i> has a conflict warning.</li>
+      <li>Open <i>Onboarding guide</i>: Sam shared it and you have no local Draft, so its main action is Continue as my Draft.</li>
+      <li><i>Launch checklist</i> has a conflict warning, with each version labelled by who shared it.</li>
       <li>The eye icon in the sidebar header shows or hides archived items, as in Backlog and Documents.</li>
       <li>⋯ → Delete Draft shows the confirmation.</li>
     </ul>
     <h3>Open questions</h3>
     <ol>
       <li><span class="q">Names:</span> Authors resolve to Person or Agent names from Workspace membership. A former member with no name would show as "Former member". OK?</li>
-      <li><span class="q">Received Snapshots:</span> a Snapshot someone else shared, which you have no local Draft for, appears under the same Exhibit with "by Priya". Continuing it creates your local Draft. Is grouping by Exhibit right, or do you want "Shared with me" called out?</li>
       <li><span class="q">Exhibit ID entry:</span> "Continue into Draft" currently asks for an Exhibit ID. With IDs hidden, should continuing reuse the same Exhibit, or ask for a title only (ID derived)?</li>
-      <li><span class="q">Conflicts:</span> two independent first shares under one Exhibit appear as two groups ("Version A / Version B") inside the Exhibit, with a warning. Acceptable?</li>
-      <li><span class="q">Share confirmation:</span> Share is one click today. Keep that (with an undo-style "Sharing…" pending state), or add a confirm popover like Delete?</li>
+      <li><span class="q">Share confirmation:</span> Share is one click today, followed by a short "Sharing…" spinner. Keep that, or add a confirmation like Delete has?</li>
       <li><span class="q">Page title:</span> I moved the large "Exhibits" page header into the sidebar to reclaim height. OK to drop the full-width header?</li>
     </ol>
   </aside>
@@ -194,7 +195,7 @@ const P = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const I = {
   chev: P('<path d="m9 18 6-6-6-6"/>'),
   shared: P('<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="m9 14 2 2 4-4"/>'),
-  pending: P('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>'),
+  pending: P('<path d="M21 12a9 9 0 1 1-6.219-8.56"/>').replace('<svg ', '<svg class="spin" '),
   local: P('<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>'),
   warn: P('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'),
   share: P('<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>'),
@@ -239,8 +240,8 @@ const EXHIBITS = [
     { kind: "draft", rev: 1, by: archie, when: "5d ago", status: "local" },
   ]},
   { title: "Launch checklist", updated: "1w ago", conflict: true, groups: [
-    { label: "Version A", items: [{ kind: "snap", by: you, when: "1w ago", status: "shared", latest: true }] },
-    { label: "Version B", items: [{ kind: "snap", by: priya, when: "1w ago", status: "shared", latest: true }] },
+    { label: "Your version", items: [{ kind: "snap", by: you, when: "1w ago", status: "shared", latest: true }] },
+    { label: "Priya's version", items: [{ kind: "snap", by: priya, when: "1w ago", status: "shared", latest: true }] },
   ]},
   { title: "Old design notes", updated: "2mo ago", archived: true, items: [
     { kind: "snap", by: you, when: "2mo ago", status: "shared", archived: true, latest: true },
@@ -266,8 +267,8 @@ function renderList() {
     li.className = "exhibit" + (e.open ? " open" : "");
     li.innerHTML = `<button class="row" aria-expanded="${!!e.open}">
         <span class="chev">${I.chev}</span>
-        <span class="row-main"><div class="row-title">${e.title}</div><div class="row-meta">${e.updated}${all.some((i) => i.kind === "draft" || i.by === you) ? "" : " · shared with you"}</div></span>
-        <span class="badges">${e.conflict ? `<span class="warn" title="Two independent versions">${I.warn}</span>` : ""}${anyShared ? `<span class="shared" title="Has shared revisions">${I.shared}</span>` : `<span title="Only on this device">${I.local}</span>`}</span>
+        <span class="row-main"><div class="row-title">${e.title}</div><div class="row-meta">${e.updated}</div></span>
+        <span class="badges">${e.conflict ? `<span class="warn" title="Two separate versions">${I.warn}</span>` : ""}${anyShared ? `<span class="shared" title="Has shared revisions">${I.shared}</span>` : `<span title="Only on this device">${I.local}</span>`}</span>
       </button>`;
     li.querySelector(".row").onclick = () => { e.open = !e.open; renderList(); };
     const revs = document.createElement("ul");
@@ -312,7 +313,7 @@ function renderDetail() {
   const who = `${it.by.kind === "agent" ? I.agent : I.person}${it.by.name}${it.by.kind === "agent" ? " (Agent)" : ""}`;
   d.innerHTML = `<div class="detail-bar" style="position:relative">
       <div class="detail-title"><h2>${e.title}</h2>
-        <span class="sub">${label(it)} · <span class="st">${statusIcon(it) || I.local}</span>${statusTip(it)}</span></div>
+        <span class="sub">${isDraft ? `${label(it)} · ` : ""}<span class="st">${statusIcon(it) || I.local}</span>${statusTip(it)}</span></div>
       <div class="toolbar">${tools.join("")}</div>
       ${popup === "more" ? moreMenu(it) : ""}${popup === "delete" ? deletePopover() : ""}
     </div>
@@ -322,7 +323,7 @@ function renderDetail() {
       ${isDraft ? `<span>History from revision 1</span>` : ""}
     </div>
     ${it.status === "pending" ? `<div class="notice">${I.pending}<span>Sharing… This continues in the background, even after a restart.</span><button class="icon-btn" aria-label="Cancel sharing" data-tip="Cancel sharing">${I.x}</button></div>` : ""}
-    ${e.conflict ? `<div class="notice">${I.warn}<span>Two people shared this Exhibit independently. Both versions are kept. Continue one under a new name to share it again.</span></div>` : ""}
+    ${e.conflict ? `<div class="notice">${I.warn}<span>You and Priya each created and shared this Exhibit separately. Both versions are kept. Continue one under a new name to share it again.</span></div>` : ""}
     ${it.removed ? `<div class="notice">${I.cloudOff}<span>Removed from this device. Download it to view it again.</span></div>` : ""}`;
   d.querySelector(".act-more").onclick = () => { popup = popup === "more" ? null : "more"; renderDetail(); };
   d.querySelector(".act-share")?.addEventListener("click", () => { it.status = "pending"; render(); });
