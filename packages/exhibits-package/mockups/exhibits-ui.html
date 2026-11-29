@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exhibits UI mockup — unified list, icon actions, collapsible header</title>
+<!--
+  Static design mockup for collaboration. Not wired to the Package; all data is fake.
+  Open directly in a browser. Uses the Teamarness desktop theme tokens
+  (apps/teamarness-desktop/src/styles.css) and Lucide-style inline icons like theme-icons.ts.
+-->
+<style>
+:root {
+  --teamarness-color-background: #f4f7f6; --teamarness-color-panel: #ffffff; --teamarness-color-text: #17211f;
+  --teamarness-color-text-muted: #596864; --teamarness-color-border: #c5d0cd; --teamarness-color-accent: #0b725d;
+  --teamarness-color-danger: #b42318; --teamarness-color-focus: #075db7;
+  --teamarness-font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pending: #a15c07; --hover: rgba(11,114,93,.07);
+}
+:root[data-theme="dark"] {
+  --teamarness-color-background: #101817; --teamarness-color-panel: #182321; --teamarness-color-text: #e9f0ee;
+  --teamarness-color-text-muted: #a8b8b4; --teamarness-color-border: #40534f; --teamarness-color-accent: #7de2c4;
+  --teamarness-color-danger: #ffb6ad; --teamarness-color-focus: #8fc7ff; --pending: #f2b66d; --hover: rgba(125,226,196,.08);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: var(--teamarness-color-background); color: var(--teamarness-color-text); font: 14px/1.4 var(--teamarness-font-body); }
+svg { width: 16px; height: 16px; flex: none; }
+button { font: inherit; color: inherit; }
+
+/* Mockup chrome (not part of the design) */
+.mock-bar { display: flex; gap: 1rem; align-items: center; padding: .35rem .8rem; font-size: 12px; background: #2b2b2b; color: #ddd; }
+.mock-bar strong { color: #fff; }
+.mock-bar button { background: #444; border: 0; color: #eee; padding: .2rem .6rem; cursor: pointer; }
+.mock-bar .spacer { flex: 1; }
+
+/* Package frame */
+.app { flex: 1; display: flex; min-height: 0; }
+
+/* Sidebar: one list */
+.sidebar { flex: 0 0 18.5rem; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--teamarness-color-border); background: var(--teamarness-color-panel); }
+.sidebar-head { display: flex; align-items: center; gap: .25rem; padding: .55rem .5rem .55rem .9rem; border-bottom: 1px solid var(--teamarness-color-border); }
+.sidebar-head h1 { flex: 1; margin: 0; font-size: 1rem; }
+.list { flex: 1; overflow-y: auto; margin: 0; padding: .35rem; list-style: none; }
+.exhibit > .row { display: flex; align-items: center; gap: .35rem; width: 100%; padding: .45rem .4rem; border: 0; background: none; text-align: left; cursor: pointer; }
+.exhibit > .row:hover { background: var(--hover); }
+.chev { transition: transform .12s; color: var(--teamarness-color-text-muted); }
+.exhibit.open .chev { transform: rotate(90deg); }
+.row-main { flex: 1; min-width: 0; }
+.row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-meta { color: var(--teamarness-color-text-muted); font-size: 12px; }
+.badges { display: flex; gap: .2rem; color: var(--teamarness-color-text-muted); }
+.badges .shared { color: var(--teamarness-color-accent); }
+.badges .warn { color: var(--pending); }
+.revs { display: none; margin: 0 0 .35rem 1.35rem; padding: 0; list-style: none; border-left: 1px solid var(--teamarness-color-border); }
+.exhibit.open .revs { display: block; }
+.rev { display: flex; align-items: center; gap: .4rem; width: 100%; padding: .3rem .5rem; border: 0; border-left: 2px solid transparent; margin-left: -1px; background: none; text-align: left; cursor: pointer; font-size: 13px; }
+.rev:hover { background: var(--hover); }
+.rev[aria-current="true"] { border-left-color: var(--teamarness-color-accent); background: var(--hover); font-weight: 600; }
+.rev .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rev .when { color: var(--teamarness-color-text-muted); font-size: 12px; font-weight: 400; }
+.rev .st { width: 16px; display: inline-flex; color: var(--teamarness-color-text-muted); }
+.rev .st.shared { color: var(--teamarness-color-accent); }
+.rev .st.pending { color: var(--pending); }
+.rev.archived { opacity: .55; }
+.tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 0 .3rem; border: 1px solid currentColor; color: var(--teamarness-color-accent); }
+.group-label { margin: .35rem 0 .1rem .5rem; font-size: 11px; color: var(--teamarness-color-text-muted); text-transform: uppercase; letter-spacing: .05em; }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; padding: .5rem .9rem; border-top: 1px solid var(--teamarness-color-border); color: var(--teamarness-color-text-muted); font-size: 11px; }
+.legend span { display: inline-flex; gap: .25rem; align-items: center; }
+.legend svg { width: 13px; height: 13px; }
+
+/* Icon buttons */
+.icon-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; background: none; cursor: pointer; color: var(--teamarness-color-text-muted); }
+.icon-btn:hover { color: var(--teamarness-color-text); border-color: var(--teamarness-color-border); background: var(--hover); }
+.icon-btn:focus-visible, .rev:focus-visible, .row:focus-visible { outline: 3px solid var(--teamarness-color-focus); outline-offset: -1px; }
+.icon-btn.primary { color: var(--teamarness-color-accent); }
+.icon-btn.danger:hover { color: var(--teamarness-color-danger); }
+.icon-btn[aria-pressed="true"] { color: var(--teamarness-color-accent); border-color: var(--teamarness-color-accent); }
+.icon-btn:disabled { opacity: .35; cursor: default; background: none; border-color: transparent; }
+/* Tooltips stand in for native title text and carry what the long paragraphs used to say. */
+[data-tip]:hover::after, [data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: max-content; max-width: 16rem; padding: .3rem .5rem; font-size: 12px; font-weight: 400; line-height: 1.35; text-align: left; white-space: normal; background: var(--teamarness-color-text); color: var(--teamarness-color-panel); pointer-events: none; }
+.sidebar [data-tip]:hover::after { left: 0; right: auto; }
+
+/* Main */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.detail { flex: none; border-bottom: 1px solid var(--teamarness-color-border); background: var(--teamarness-color-panel); }
+.detail-bar { display: flex; align-items: center; gap: .5rem; padding: .4rem .5rem .4rem .9rem; min-height: 44px; }
+.detail-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: .5rem; }
+.detail-title h2 { margin: 0; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.detail-title .sub { color: var(--teamarness-color-text-muted); font-size: 12px; white-space: nowrap; display: inline-flex; gap: .3rem; align-items: center; }
+.detail-title .sub svg { width: 13px; height: 13px; }
+.toolbar { display: flex; gap: .1rem; align-items: center; }
+.toolbar .sep { width: 1px; height: 18px; background: var(--teamarness-color-border); margin: 0 .25rem; }
+.detail-body { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: 0 .9rem .6rem; color: var(--teamarness-color-text-muted); font-size: 12px; }
+.detail-body b { color: var(--teamarness-color-text); font-weight: 500; }
+.detail.collapsed .detail-body { display: none; }
+.detail.collapsed .detail-bar { min-height: 34px; padding-top: .15rem; padding-bottom: .15rem; }
+.notice { display: flex; gap: .5rem; align-items: center; margin: 0 .9rem .6rem; padding: .4rem .6rem; font-size: 12px; border-left: 3px solid var(--pending); background: var(--hover); }
+.notice.ok { border-left-color: var(--teamarness-color-accent); }
+.notice .icon-btn { width: 24px; height: 24px; margin-left: auto; }
+.detail.collapsed .notice { display: none; }
+
+/* Popover */
+.popover { position: absolute; right: .5rem; top: calc(100% - 4px); z-index: 30; width: 19rem; padding: .75rem; background: var(--teamarness-color-panel); border: 1px solid var(--teamarness-color-border); box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 13px; }
+.popover p { margin: 0 0 .6rem; }
+.popover .actions { display: flex; justify-content: flex-end; gap: .4rem; }
+.popover .actions button { padding: .3rem .7rem; border: 1px solid var(--teamarness-color-border); background: none; cursor: pointer; }
+.popover .actions .go { background: var(--teamarness-color-danger); border-color: var(--teamarness-color-danger); color: #fff; }
+.popover .actions .ok { background: var(--teamarness-color-accent); border-color: var(--teamarness-color-accent); color: var(--teamarness-color-panel); }
+.menu { position: absolute; right: .5rem; top: calc(100% - 4px); z-index: 30; min-width: 13rem; padding: .25rem 0; background: var(--teamarness-color-panel); border: 1px solid var(--teamarness-color-border); box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+.menu button { display: flex; gap: .55rem; align-items: center; width: 100%; padding: .4rem .75rem; border: 0; background: none; text-align: left; cursor: pointer; font-size: 13px; }
+.menu button:hover { background: var(--hover); }
+.menu button.danger { color: var(--teamarness-color-danger); }
+.menu hr { border: 0; border-top: 1px solid var(--teamarness-color-border); margin: .25rem 0; }
+
+/* Viewer */
+.viewer { flex: 1; min-height: 0; padding: .6rem; }
+.frame { height: 100%; overflow: auto; border: 1px solid var(--teamarness-color-border); background: #fff; color: #1b1b1b; padding: 2rem 2.5rem; font-family: Georgia, serif; }
+.frame h1 { margin-top: 0; font-size: 1.8rem; }
+.frame .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 1.5rem; }
+.frame .card { border: 1px solid #ddd; padding: 1rem; font-family: var(--teamarness-font-body); font-size: 13px; }
+.frame .card b { display: block; margin-bottom: .3rem; }
+
+/* Design notes drawer */
+.notes { flex: 0 0 22rem; overflow-y: auto; border-left: 1px solid var(--teamarness-color-border); background: var(--teamarness-color-panel); padding: .9rem 1rem; font-size: 13px; }
+.notes[hidden] { display: none; }
+.notes h3 { margin: 1rem 0 .35rem; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--teamarness-color-text-muted); }
+.notes h3:first-child { margin-top: 0; }
+.notes ol, .notes ul { margin: 0; padding-left: 1.1rem; }
+.notes li { margin: .3rem 0; }
+.notes .q { color: var(--pending); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="mock-bar">
+  <strong>MOCKUP</strong><span>Exhibits — unified list · icon actions · collapsible header. Fake data; click around.</span>
+  <span class="spacer"></span>
+  <button id="toggle-theme">Toggle dark</button>
+  <button id="toggle-notes">Hide design notes</button>
+</div>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h1>Exhibits</h1>
+      <button class="icon-btn" id="show-archived" aria-pressed="false" data-tip="Show archived (only on this device)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+      </button>
+      <button class="icon-btn" data-tip="Refresh">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+      </button>
+    </div>
+    <ul class="list" id="list"></ul>
+    <div class="legend">
+      <span><svg class="i-shared"></svg>Shared</span>
+      <span><svg class="i-pending"></svg>Sharing…</span>
+      <span><svg class="i-local"></svg>Only on this device</span>
+      <span><svg class="i-warn"></svg>Needs attention</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section class="detail" id="detail"></section>
+    <div class="viewer"><div class="frame" id="frame"></div></div>
+  </main>
+
+  <aside class="notes" id="notes">
+    <h3>What changed</h3>
+    <ol>
+      <li><b>One list.</b> Each Exhibit appears once. Expanding it shows its revisions newest first: local Draft revisions and shared Snapshots together.</li>
+      <li><b>Shared indicator.</b> A cloud icon on a revision means it was shared. An Exhibit with any shared revision shows the cloud in its row.</li>
+      <li><b>No keys or IDs.</b> Authors show as names with a Person or Agent icon. No signing keys, Snapshot IDs, root IDs, or operation identities.</li>
+      <li><b>Icon toolbar.</b> Two or three primary actions are visible. The rest sit in the ⋯ menu. Every icon has a tooltip and an accessible label.</li>
+      <li><b>Collapsible header.</b> The chevron at the far right of the header folds it to a single thin bar, giving the content more height. The choice persists per viewer.</li>
+      <li><b>Short status.</b> The long caveat paragraphs ("scheduling acknowledgment is not…") become tooltips or are removed. Notices appear only when something needs the Person's attention.</li>
+    </ol>
+    <h3>Try</h3>
+    <ul>
+      <li>Select <i>Q4 Roadmap</i> rev 5 (shared) and rev 6 (an older local revision): the toolbar changes.</li>
+      <li>Open <i>Onboarding guide</i>: it was shared with you, and there is no local Draft.</li>
+      <li><i>Launch checklist</i> has a conflict warning.</li>
+      <li>The archive icon in the sidebar header reveals archived items.</li>
+      <li>⋯ → Delete Draft shows the confirmation.</li>
+    </ul>
+    <h3>Open questions</h3>
+    <ol>
+      <li><span class="q">Names:</span> Authors resolve to Person or Agent names from Workspace membership. A former member with no name would show as "Former member". OK?</li>
+      <li><span class="q">Received Snapshots:</span> a Snapshot someone else shared, which you have no local Draft for, appears under the same Exhibit with "by Priya". Continuing it creates your local Draft. Is grouping by Exhibit right, or do you want "Shared with me" called out?</li>
+      <li><span class="q">Exhibit ID entry:</span> "Continue into Draft" currently asks for an Exhibit ID. With IDs hidden, should continuing reuse the same Exhibit, or ask for a title only (ID derived)?</li>
+      <li><span class="q">Conflicts:</span> two independent first shares under one Exhibit appear as two groups ("Version A / Version B") inside the Exhibit, with a warning. Acceptable?</li>
+      <li><span class="q">Share confirmation:</span> Share is one click today. Keep that (with an undo-style "Sharing…" pending state), or add a confirm popover like Delete?</li>
+      <li><span class="q">Page title:</span> I moved the large "Exhibits" page header into the sidebar to reclaim height. OK to drop the full-width header?</li>
+    </ol>
+  </aside>
+</div>
+
+<script>
+const P = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const I = {
+  chev: P('<path d="m9 18 6-6-6-6"/>'),
+  shared: P('<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="m9 14 2 2 4-4"/>'),
+  pending: P('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>'),
+  local: P('<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>'),
+  warn: P('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'),
+  share: P('<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>'),
+  restore: P('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'),
+  latest: P('<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/>'),
+  branch: P('<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'),
+  archive: P('<rect width="20" height="5" x="2" y="3"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>'),
+  trash: P('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
+  more: P('<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>'),
+  up: P('<path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/>'),
+  down: P('<path d="m7 6 5 5 5-5"/><path d="m7 13 5 5 5-5"/>'),
+  cloudOff: P('<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>'),
+  download: P('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>'),
+  person: P('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+  agent: P('<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>'),
+  x: P('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+};
+for (const [cls, key] of [["i-shared","shared"],["i-pending","pending"],["i-local","local"],["i-warn","warn"]])
+  document.querySelectorAll("svg." + cls).forEach((s) => s.outerHTML = I[key]);
+
+// kind: "draft" = local revision, "snap" = shared Snapshot.
+// A local revision that was shared appears once, marked shared (sharedAs links the two).
+const you = { name: "You", kind: "person" }, archie = { name: "Archie", kind: "agent" },
+      priya = { name: "Priya", kind: "person" }, sam = { name: "Sam", kind: "person" };
+const EXHIBITS = [
+  { title: "Q4 Roadmap", updated: "2h ago", open: true, items: [
+    { kind: "draft", rev: 7, head: true, by: archie, when: "2h ago", status: "local", note: "Added hiring section" },
+    { kind: "draft", rev: 6, by: archie, when: "5h ago", status: "pending", note: "Timeline tweaks" },
+    { kind: "draft", rev: 5, by: you, when: "yesterday", status: "shared", note: "Shared with team" },
+    { kind: "snap", by: priya, when: "yesterday", status: "shared", note: "Priya's continuation of rev 5" },
+    { kind: "draft", rev: 4, by: archie, when: "2d ago", status: "local" },
+    { kind: "draft", rev: 3, by: archie, when: "3d ago", status: "shared", archived: true },
+  ]},
+  { title: "Onboarding guide", updated: "3d ago", items: [
+    { kind: "snap", by: sam, when: "3d ago", status: "shared", latest: true },
+    { kind: "snap", by: sam, when: "1w ago", status: "shared", removed: true },
+  ]},
+  { title: "Pricing comparison", updated: "4d ago", items: [
+    { kind: "draft", rev: 3, head: true, by: archie, when: "4d ago", status: "local" },
+    { kind: "draft", rev: 2, by: archie, when: "4d ago", status: "local" },
+    { kind: "draft", rev: 1, by: archie, when: "5d ago", status: "local" },
+  ]},
+  { title: "Launch checklist", updated: "1w ago", conflict: true, groups: [
+    { label: "Version A", items: [{ kind: "snap", by: you, when: "1w ago", status: "shared", latest: true }] },
+    { label: "Version B", items: [{ kind: "snap", by: priya, when: "1w ago", status: "shared", latest: true }] },
+  ]},
+  { title: "Old design notes", updated: "2mo ago", archived: true, items: [
+    { kind: "snap", by: you, when: "2mo ago", status: "shared", archived: true, latest: true },
+  ]},
+];
+EXHIBITS.forEach((e, ei) => { e.groups ??= [{ items: e.items }]; e.groups.forEach((g) => g.items.forEach((it, ii) => it.id = `${ei}-${g.label ?? ""}-${ii}`)); });
+
+let selected = EXHIBITS[0].groups[0].items[0], selectedExhibit = EXHIBITS[0];
+let showArchived = false, collapsed = false, popup = null;
+
+const label = (it) => it.kind === "draft" ? `Revision ${it.rev}` : `Shared by ${it.by.name}`;
+const statusIcon = (it) => it.removed ? I.cloudOff : it.status === "shared" ? I.shared : it.status === "pending" ? I.pending : "";
+const statusTip = (it) => it.removed ? "Shared · removed from this device" : it.status === "shared" ? "Shared" : it.status === "pending" ? "Sharing…" : "Only on this device";
+
+function renderList() {
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (const e of EXHIBITS) {
+    if (e.archived && !showArchived) continue;
+    const all = e.groups.flatMap((g) => g.items);
+    const anyShared = all.some((i) => i.status === "shared");
+    const li = document.createElement("li");
+    li.className = "exhibit" + (e.open ? " open" : "");
+    li.innerHTML = `<button class="row" aria-expanded="${!!e.open}">
+        <span class="chev">${I.chev}</span>
+        <span class="row-main"><div class="row-title">${e.title}</div><div class="row-meta">${e.updated}${all.some((i) => i.kind === "draft" || i.by === you) ? "" : " · shared with you"}</div></span>
+        <span class="badges">${e.conflict ? `<span class="warn" title="Two independent versions">${I.warn}</span>` : ""}${anyShared ? `<span class="shared" title="Has shared revisions">${I.shared}</span>` : `<span title="Only on this device">${I.local}</span>`}</span>
+      </button>`;
+    li.querySelector(".row").onclick = () => { e.open = !e.open; renderList(); };
+    const revs = document.createElement("ul");
+    revs.className = "revs";
+    for (const g of e.groups) {
+      if (g.label) revs.insertAdjacentHTML("beforeend", `<li class="group-label">${g.label}</li>`);
+      for (const it of g.items) {
+        if (it.archived && !showArchived) continue;
+        const r = document.createElement("li");
+        r.innerHTML = `<button class="rev${it.archived ? " archived" : ""}" aria-current="${it === selected}">
+            <span class="st ${it.removed ? "" : it.status}" title="${statusTip(it)}">${statusIcon(it)}</span>
+            <span class="label">${label(it)}</span>
+            ${it.head || it.latest ? `<span class="tag">Latest</span>` : ""}
+            ${it.archived ? `<span title="Archived">${I.archive}</span>` : ""}
+            <span class="when">${it.when}</span>
+          </button>`;
+        r.querySelector("button").onclick = () => { selected = it; selectedExhibit = e; popup = null; render(); };
+        revs.append(r);
+      }
+    }
+    li.append(revs);
+    list.append(li);
+  }
+}
+
+const btn = (icon, tip, cls = "", disabled = false) => `<button class="icon-btn ${cls}" aria-label="${tip}" data-tip="${tip}"${disabled ? " disabled" : ""}>${icon}</button>`;
+
+function renderDetail() {
+  const it = selected, e = selectedExhibit, d = document.getElementById("detail");
+  d.className = "detail" + (collapsed ? " collapsed" : "");
+  const isDraft = it.kind === "draft";
+  const tools = [];
+  if (isDraft) {
+    tools.push(it.status === "local" ? btn(I.share, "Share this revision", "primary act-share")
+      : btn(I.share, it.status === "pending" ? "Sharing…" : "Already shared", "primary", true));
+    if (!it.head) tools.push(btn(I.restore, "Restore as latest revision (keeps history)"), btn(I.latest, "Jump to latest revision"));
+  } else {
+    tools.push(it.removed ? btn(I.download, "Download to this device", "primary") : btn(I.branch, "Continue as my Draft (doesn't share)", "primary"));
+  }
+  tools.push(`<span class="sep"></span>`, btn(I.more, "More actions", "act-more"),
+    btn(collapsed ? I.down : I.up, collapsed ? "Expand header" : "Collapse header", "act-collapse"));
+
+  const who = `${it.by.kind === "agent" ? I.agent : I.person}${it.by.name}${it.by.kind === "agent" ? " (Agent)" : ""}`;
+  d.innerHTML = `<div class="detail-bar" style="position:relative">
+      <div class="detail-title"><h2>${e.title}</h2>
+        <span class="sub">${label(it)} · <span class="st">${statusIcon(it) || I.local}</span>${statusTip(it)}</span></div>
+      <div class="toolbar">${tools.join("")}</div>
+      ${popup === "more" ? moreMenu(it) : ""}${popup === "delete" ? deletePopover() : ""}
+    </div>
+    <div class="detail-body">
+      <span>${isDraft ? "Edited" : "Shared"} by <b style="display:inline-flex;gap:.25rem;align-items:center">${who}</b> · ${it.when}</span>
+      ${it.note ? `<span>${it.note}</span>` : ""}
+      ${isDraft ? `<span>History from revision 1</span>` : ""}
+    </div>
+    ${it.status === "pending" ? `<div class="notice">${I.pending}<span>Sharing… This continues in the background, even after a restart.</span><button class="icon-btn" aria-label="Cancel sharing" data-tip="Cancel sharing">${I.x}</button></div>` : ""}
+    ${e.conflict ? `<div class="notice">${I.warn}<span>Two people shared this Exhibit independently. Both versions are kept. Continue one under a new name to share it again.</span></div>` : ""}
+    ${it.removed ? `<div class="notice">${I.cloudOff}<span>Removed from this device. Download it to view it again.</span></div>` : ""}`;
+  d.querySelector(".act-collapse").onclick = () => { collapsed = !collapsed; popup = null; renderDetail(); };
+  d.querySelector(".act-more").onclick = () => { popup = popup === "more" ? null : "more"; renderDetail(); };
+  d.querySelector(".act-share")?.addEventListener("click", () => { it.status = "pending"; render(); });
+  d.querySelector(".act-delete")?.addEventListener("click", () => { popup = "delete"; renderDetail(); });
+  d.querySelector(".act-cancel")?.addEventListener("click", () => { popup = null; renderDetail(); });
+}
+
+function moreMenu(it) {
+  const rows = [];
+  if (it.kind === "draft") {
+    rows.push(`<button>${I.branch}Duplicate as new Exhibit</button>`, `<hr>`, `<button class="danger act-delete">${I.trash}Delete Draft and its history…</button>`);
+  } else {
+    rows.push(`<button>${I.archive}${it.archived ? "Unarchive" : "Archive"} for everyone</button>`,
+      it.removed ? `<button>${I.download}Download to this device</button>` : `<button>${I.cloudOff}Remove from this device</button>`);
+  }
+  return `<div class="menu">${rows.join("")}</div>`;
+}
+function deletePopover() {
+  return `<div class="popover"><p><b>Delete this Draft and all its revisions?</b></p>
+    <p style="color:var(--teamarness-color-text-muted)">Shared revisions stay available to the team.</p>
+    <div class="actions"><button class="act-cancel">Cancel</button><button class="go act-cancel">Delete</button></div></div>`;
+}
+
+function renderFrame() {
+  const e = selectedExhibit, it = selected;
+  document.getElementById("frame").innerHTML = `<h1>${e.title}</h1>
+    <p><i>Exhibit content (sandboxed frame) — ${label(it)}.</i></p>
+    <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer posuere erat a ante venenatis dapibus posuere velit aliquet.</p>
+    <div class="grid"><div class="card"><b>Now</b>Ship sharing, fix UI density.</div><div class="card"><b>Next</b>Membership management.</div><div class="card"><b>Later</b>Hosted delivery.</div></div>
+    <p style="margin-top:2rem">Collapse the header (⌃ chevron at the right of the header) to give this content more room.</p>`;
+}
+
+function render() { renderList(); renderDetail(); renderFrame(); }
+document.getElementById("show-archived").onclick = (ev) => { showArchived = !showArchived; ev.currentTarget.setAttribute("aria-pressed", showArchived); renderList(); };
+document.getElementById("toggle-theme").onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "" : "dark"; };
+document.getElementById("toggle-notes").onclick = (ev) => { const n = document.getElementById("notes"); n.hidden = !n.hidden; ev.currentTarget.textContent = n.hidden ? "Show design notes" : "Hide design notes"; };
+document.addEventListener("click", (ev) => { if (popup && ev.target.isConnected && !ev.target.closest(".toolbar, .menu, .popover")) { popup = null; renderDetail(); } });
+render();
+</script>
+</body>
+</html>
