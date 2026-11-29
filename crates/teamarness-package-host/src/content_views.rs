@@ -354,47 +354,55 @@ impl ContentViews {
 }
 
 impl ReadTarget {
+    /// Reads a retained blob through Core, authenticating the complete bytes against the listed
+    /// SHA-256.
+    ///
+    /// Asynchronous: Core owns the blocking boundary for each range read, so no caller holds a
+    /// blocking worker while waiting for another one. Only hashing runs on a blocking worker.
+    /// `None` is every failure: the caller answers not-found without detail.
+    async fn read_blob(
+        &self,
+        blob: teamarness_core::BlobDescriptor,
+    ) -> Option<(Vec<u8>, ReadStamp)> {
+        if self.file.verdict == Verdict::Failed {
+            return None;
+        }
+        let core = self.core.as_ref()?;
+        let workspace = self.owner.instance.workspace_id.as_str().parse().ok()?;
+        let package = self.owner.instance.package_identity.as_str();
+        let mut bytes = Vec::with_capacity(blob.size as usize);
+        loop {
+            let chunk = core
+                .read_blob(workspace, package, blob, bytes.len() as u64, 512 * 1024)
+                .await
+                .ok()?;
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() as u64 == blob.size {
+                break;
+            }
+            if chunk.is_empty() || bytes.len() as u64 > blob.size {
+                return None;
+            }
+        }
+        let expected = self.file.sha256.clone();
+        tokio::task::spawn_blocking(move || (sha256(&bytes) == expected).then_some(bytes))
+            .await
+            .ok()?
+            .map(|bytes| (bytes, ReadStamp::Blob))
+    }
+
     /// Reads the file, checking its type, size and fingerprint on every read and its SHA-256
     /// on the first.
     ///
     /// The metadata comes from the opened handle, before and after the read, so the checks and
     /// the bytes refer to the same file and a change during the read is refused. Blocking.
     /// `None` is every failure: the caller answers not-found without detail.
-    fn read(&self) -> Option<(Vec<u8>, ReadStamp)> {
+    fn read_file(&self) -> Option<(Vec<u8>, ReadStamp)> {
         if self.file.verdict == Verdict::Failed {
             return None;
         }
-        let source = match &self.file.source {
-            Source::File(source) => source,
-            Source::Blob(blob) => {
-                let core = self.core.as_ref()?;
-                let workspace = self.owner.instance.workspace_id.as_str().parse().ok()?;
-                let package = self.owner.instance.package_identity.as_str();
-                let handle = tokio::runtime::Handle::current();
-                let mut bytes = Vec::with_capacity(blob.size as usize);
-                loop {
-                    let chunk = handle
-                        .block_on(core.read_blob(
-                            workspace,
-                            package,
-                            *blob,
-                            bytes.len() as u64,
-                            512 * 1024,
-                        ))
-                        .ok()?;
-                    bytes.extend_from_slice(&chunk);
-                    if bytes.len() as u64 == blob.size {
-                        break;
-                    }
-                    if chunk.is_empty() || bytes.len() as u64 > blob.size {
-                        return None;
-                    }
-                }
-                if sha256(&bytes) != self.file.sha256 {
-                    return None;
-                }
-                return Some((bytes, ReadStamp::Blob));
-            }
+        let Source::File(source) = &self.file.source else {
+            return None;
         };
         let mut handle = open_source(&self.root, source).ok()?;
         let metadata = handle.metadata().ok()?;
@@ -649,10 +657,19 @@ impl PackageHost {
         }
         let media_type = target.file.media_type;
         let owner = target.owner.clone();
-        // Reading and hashing a content file is blocking file work.
-        let read = tokio::task::spawn_blocking(move || target.read())
-            .await
-            .map_err(|_| not_found())?;
+        let blob = match &target.file.source {
+            Source::Blob(blob) => Some(*blob),
+            Source::File(_) => None,
+        };
+        let read = match blob {
+            // Core reads blobs on its own blocking workers; awaiting them here keeps this
+            // request from holding one worker while it waits for another.
+            Some(blob) => target.read_blob(blob).await,
+            // Reading and hashing a content file is blocking file work.
+            None => tokio::task::spawn_blocking(move || target.read_file())
+                .await
+                .map_err(|_| not_found())?,
+        };
         // Generation retirement may have started while file work was running.
         if let Some(actor) = actor
             && actor.live_generation().await != Some(owner.generation)
@@ -792,12 +809,19 @@ mod tests {
         assert_eq!(views.open_count(&owner(1)), 0);
         assert_eq!(views.open_count(&owner(2)), 0);
     }
-    #[tokio::test]
-    async fn blob_read_admitted_before_close_cannot_deliver_after_close() {
-        let root = tempfile::tempdir().unwrap();
+    /// A live blob view of the 4-byte blob `blob` under one Core, for blob read tests.
+    async fn blob_view(
+        root: &std::path::Path,
+    ) -> (
+        Arc<teamarness_core::CoreRuntime>,
+        ContentViews,
+        ViewOwner,
+        ContentViewToken,
+        teamarness_core::BlobDescriptor,
+    ) {
         let core = Arc::new(
             teamarness_core::CoreRuntime::open_loopback_for_tests(
-                teamarness_core::CoreRuntimeConfig::new(root.path()),
+                teamarness_core::CoreRuntimeConfig::new(root),
             )
             .await
             .unwrap(),
@@ -806,13 +830,13 @@ mod tests {
         let package = "dev.teamarness.fixture";
         core.append_record(workspace, package, "test", b"key")
             .unwrap();
-        fs::write(root.path().join("source"), b"blob").unwrap();
+        fs::write(root.join("source"), b"blob").unwrap();
         let blob = core
             .put_blob(
                 workspace,
                 package,
                 "view",
-                fs::File::open(root.path().join("source")).unwrap(),
+                fs::File::open(root.join("source")).unwrap(),
                 sha2::Sha256::digest(b"blob").into(),
                 4,
             )
@@ -836,14 +860,49 @@ mod tests {
             .await
             .unwrap();
         let token = ContentViewToken::new(view["view"].as_str().unwrap()).unwrap();
+        (core, views, owner, token, blob)
+    }
+
+    #[tokio::test]
+    async fn blob_read_admitted_before_close_cannot_deliver_after_close() {
+        let root = tempfile::tempdir().unwrap();
+        let (core, views, owner, token, blob) = blob_view(root.path()).await;
         let target = views.target(&token, "index.html").unwrap();
-        let read = tokio::task::spawn_blocking(move || target.read())
-            .await
-            .unwrap();
+        let read = target.read_blob(blob).await;
         assert!(read.is_some());
         assert!(views.close(&owner, &token));
         assert!(views.finish_read(&token, "index.html", read).is_none());
         core.shutdown().await.unwrap();
+    }
+
+    // Regression: blob reads once held a blocking worker while waiting for Core's own blocking
+    // read, so concurrent reads that filled the pool waited on each other forever. With a
+    // single blocking worker, any such nesting would hang.
+    #[test]
+    fn concurrent_blob_reads_complete_with_a_single_blocking_worker() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let (core, views, _owner, token, blob) = blob_view(root.path()).await;
+            let mut reads = tokio::task::JoinSet::new();
+            for _ in 0..8 {
+                let target = views.target(&token, "index.html").unwrap();
+                reads.spawn(async move { target.read_blob(blob).await });
+            }
+            let results =
+                tokio::time::timeout(std::time::Duration::from_secs(30), reads.join_all())
+                    .await
+                    .expect("blob reads must not deadlock the blocking pool");
+            for result in results {
+                assert_eq!(result.unwrap().0, b"blob");
+            }
+            core.shutdown().await.unwrap();
+        });
     }
 
     // Verifies: TEAM.SYS.PKG-R22.
@@ -859,7 +918,7 @@ mod tests {
             .unwrap();
         let token = ContentViewToken::new(opened["view"].as_str().unwrap()).unwrap();
         let target = views.target(&token, "index.html").unwrap();
-        let read = target.read();
+        let read = target.read_file();
         assert!(read.is_some());
         assert!(views.close(&owner(1), &token));
         assert!(views.finish_read(&token, "index.html", read).is_none());
