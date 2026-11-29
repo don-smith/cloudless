@@ -4,6 +4,7 @@ use crate::{domain::ExhibitsError, store::ExhibitStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -183,6 +184,41 @@ impl Shared {
             .await
             .map_err(task_error)?
             .map_err(Into::into)
+    }
+    /// Current Member display names keyed by signing key. UI responses only: Port responses
+    /// stay name-free. A failed lookup returns no names, and the UI shows a fallback.
+    pub async fn names(&self) -> HashMap<String, String> {
+        // Names are cosmetic: a slow or failed lookup must never hold up the list.
+        let Ok(Ok(snapshot)) =
+            tokio::time::timeout(Duration::from_secs(2), self.principals.current()).await
+        else {
+            return HashMap::new();
+        };
+        snapshot
+            .principals
+            .into_iter()
+            .filter_map(|p| p.name.map(|name| (p.keys, name)))
+            .flat_map(|(keys, name)| keys.into_iter().map(move |key| (key, name.clone())))
+            .collect()
+    }
+    /// `list` for the Person UI, with each Snapshot's `authorName` when the author is a current
+    /// named Member.
+    pub async fn list_named(&self, r: ListQuery) -> Result<Value, BackendError> {
+        let (mut page, names) = tokio::join!(self.list(r), self.names());
+        if let Ok(page) = &mut page
+            && let Some(snapshots) = page["snapshots"].as_array_mut()
+        {
+            snapshots.iter_mut().for_each(|s| name_author(s, &names));
+        }
+        page
+    }
+    /// `read` for the Person UI, with `authorName` as in [`Self::list_named`].
+    pub async fn read_named(&self, r: ReadQuery) -> Result<Value, BackendError> {
+        let (mut manifest, names) = tokio::join!(self.read(r), self.names());
+        if let Ok(manifest) = &mut manifest {
+            name_author(manifest, &names);
+        }
+        manifest
     }
     pub async fn preferences(&self, show: Option<bool>) -> Result<Value, BackendError> {
         let state = self.state.clone();
@@ -473,6 +509,11 @@ fn list(state: &State, r: ListQuery) -> Result<Value, ExhibitsError> {
         result["nextBefore"] = json!(format!("{high}:{end}"));
     }
     Ok(result)
+}
+fn name_author(snapshot: &mut Value, names: &HashMap<String, String>) {
+    if let Some(name) = snapshot["author"].as_str().and_then(|key| names.get(key)) {
+        snapshot["authorName"] = json!(name);
+    }
 }
 fn super_error(e: serde_json::Error) -> ExhibitsError {
     eprintln!("exhibits shared JSON failure: {e}");

@@ -247,13 +247,13 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     .request(
         "snapshot.list",
         |c: Context<ExhibitsActive>, r: crate::snapshots::ListQuery| async move {
-            c.state().shared.list(r).await
+            c.state().shared.list_named(r).await
         },
     )
     .request(
         "snapshot.read",
         |c: Context<ExhibitsActive>, r: crate::snapshots::ReadQuery| async move {
-            c.state().shared.read(r).await
+            c.state().shared.read_named(r).await
         },
     )
     .request(
@@ -309,7 +309,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
         "command",
         snapshot_archive_port,
     )
-    .request("draft.history", draft_history)
+    .request("draft.history", draft_history_ui)
     .request("draft.revision.read", revision_read)
     .request("draft.revision.open", revision_open)
     .request("draft.restore", draft_restore_ui)
@@ -914,6 +914,36 @@ async fn draft_history(
     let mut value = json!({"incarnation":h.incarnation,"head":h.head,"earliestRevision":h.earliest_revision,"highWater":h.high_water,"revisions":revisions});
     if let Some(next) = h.next_before {
         value["nextBefore"] = json!(next);
+    }
+    Ok(value)
+}
+/// `draft.history` for the Person UI: each revision also carries its author's current display
+/// name and, when this Installation shared it, whether that Snapshot is committed. Port
+/// responses stay unchanged.
+async fn draft_history_ui(
+    c: Context<ExhibitsActive>,
+    r: HistoryRequest,
+) -> Result<JsonValue, BackendError> {
+    let mut value = draft_history(c.clone(), r).await?;
+    let incarnation = value["incarnation"].as_str().unwrap_or_default().to_owned();
+    let (published, names) = tokio::join!(
+        on_store(&c, move |s| s.revision_publications(&incarnation)),
+        c.state().shared.names()
+    );
+    let published: std::collections::HashMap<u64, bool> = published?.into_iter().collect();
+    for revision in value["revisions"].as_array_mut().into_iter().flatten() {
+        if let Some(name) = revision["updatedBy"]["identity"]
+            .as_str()
+            .and_then(|key| names.get(key))
+        {
+            revision["updatedBy"]["name"] = json!(name);
+        }
+        if let Some(shared) = revision["revision"]
+            .as_u64()
+            .and_then(|n| published.get(&n))
+        {
+            revision["shared"] = json!(if *shared { "shared" } else { "pending" });
+        }
     }
     Ok(value)
 }

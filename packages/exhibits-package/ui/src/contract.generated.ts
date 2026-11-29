@@ -3,6 +3,7 @@
 export type Actor = {
   readonly "identity": string;
   readonly "kind": "person" | "agent";
+  readonly "name"?: string;
 };
 
 export type ArchiveRequest = {
@@ -144,6 +145,7 @@ export type RevisionRequest = {
 export type RevisionSummary = {
   readonly "operation": "update" | "restore" | "migration";
   readonly "revision": number;
+  readonly "shared"?: "pending" | "shared";
   readonly "sourceRevision"?: number;
   readonly "title": Title;
   readonly "updatedAt": Timestamp;
@@ -173,6 +175,7 @@ export type SnapshotListQuery = {
 export type SnapshotManifest = {
   readonly "archived": boolean;
   readonly "author": SigningKey;
+  readonly "authorName"?: string;
   readonly "baseId"?: SnapshotId;
   readonly "conflict": boolean;
   readonly "defaultVisible": boolean;
@@ -220,6 +223,7 @@ export type SnapshotRequest = {
 export type SnapshotSummary = {
   readonly "archived": boolean;
   readonly "author": SigningKey;
+  readonly "authorName"?: string;
   readonly "conflict": boolean;
   readonly "defaultVisible": boolean;
   readonly "exhibitId": ExhibitId;

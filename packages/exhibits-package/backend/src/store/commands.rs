@@ -185,6 +185,22 @@ impl ExhibitStore {
         tx.commit().map_err(fault("capture_commit"))?;
         intent(&db, &r.operation_id)?.ok_or(ExhibitsError::Storage)
     }
+    /// Each revision of `incarnation` this Installation shared or is sharing, with `true` once
+    /// the Snapshot is committed. Cancelled publications are omitted.
+    pub(crate) fn revision_publications(
+        &self,
+        incarnation: &str,
+    ) -> Result<Vec<(u64, bool)>, ExhibitsError> {
+        let db = self.lock();
+        let mut statement = db
+            .prepare("SELECT revision, state IN ('committed','complete') FROM command_intents WHERE kind='publish' AND incarnation=?1 AND state<>'cancelled' AND revision IS NOT NULL")
+            .map_err(fault("revision_publications"))?;
+        statement
+            .query_map([incarnation], |r| Ok((to_u64(r.get(0)?), r.get(1)?)))
+            .map_err(fault("revision_publications"))?
+            .collect::<Result<_, _>>()
+            .map_err(fault("revision_publications"))
+    }
     pub(crate) fn publication_lineage(
         &self,
         r: &PublishRequest,

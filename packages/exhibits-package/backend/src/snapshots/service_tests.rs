@@ -40,7 +40,7 @@ async fn start(
         }
         Ok(json!({}))
     });
-    let principals=ScriptedCapability::new().calls(|method,p|{assert_eq!(method,"resolve_author");Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
+    let principals=ScriptedCapability::new().calls(|method,p|{if method=="current"{return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[]}));}assert_eq!(method,"resolve_author");Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
     let views = ScriptedCapability::new();
     let mut harness = HarnessBuilder::new(crate::router().into_backend())
         .data_directory(directory)
@@ -339,7 +339,7 @@ async fn sealed_key_and_author_waits_retry_on_capability_invalidations_without_f
         wake.notify_one();
         Ok(json!({"results":[{"status":"waiting_for_history_access"}]}))
     });
-    let _=f.principals.clone().calls(|_,p|Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"unknown","principalId":null,"kind":null})).collect::<Vec<_>>()})));
+    let _=f.principals.clone().calls(|method,p|{if method=="current"{return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[]}));}Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"unknown","principalId":null,"kind":null})).collect::<Vec<_>>()}))});
     f.log.stream().send(r.clone()).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), attempted.notified())
         .await
@@ -371,7 +371,7 @@ async fn sealed_key_and_author_waits_retry_on_capability_invalidations_without_f
             .is_empty()
     );
     assert!(f.blobs.recorded_calls().is_empty());
-    let _=f.principals.clone().calls(|_,p|Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()})));
+    let _=f.principals.clone().calls(|method,p|{if method=="current"{return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[]}));}Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|id|json!({"identity":id,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
     f.principals.stream().opened().await;
     f.principals
         .stream()

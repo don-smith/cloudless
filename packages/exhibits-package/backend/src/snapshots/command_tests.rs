@@ -48,7 +48,7 @@ async fn start(
         assert!(matches!(method, "release" | "retain"));
         Ok(json!({}))
     });
-    let principals=ScriptedCapability::new().calls(|_,p|Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|i|json!({"identity":i,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()})));
+    let principals=ScriptedCapability::new().calls(|method,p|{if method=="current"{return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[{"principalId":"aa".repeat(32),"kind":"person","stewardPrincipalId":null,"keys":["11".repeat(32)],"name":"Dana","fingerprint":"dana"}]}));}Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|i|json!({"identity":i,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
     let mut h = HarnessBuilder::new(crate::router().into_backend())
         .data_directory(dir)
         .installation(&"11".repeat(32), "Person")
@@ -428,5 +428,47 @@ async fn failed_owner_handoff_keeps_operation_until_snapshot_owner_is_confirmed(
     qualify(&f, true).await;
     until(&mut f, "complete", None).await;
     assert_eq!(records.lock().unwrap().len(), 1);
+    f.h.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn person_ui_history_and_snapshots_carry_names_and_sharing_state_but_ports_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Arc::new(Mutex::new(vec![]));
+    let mut f = start(dir.path(), records.clone(), Arc::default()).await;
+    let request = draft(&mut f).await;
+    f.h.request("snapshot.publish", request).await.unwrap();
+    qualify(&f, true).await;
+    until(&mut f, "committed", None).await;
+    let appended = records.lock().unwrap()[0].clone();
+    f.log.stream().send(appended).await;
+    until(&mut f, "complete", None).await;
+    let ui = teamarness_package_contract::ui_contract::compile_ui_contract(include_bytes!(
+        "../../../ui-contract.json"
+    ))
+    .unwrap();
+    let history =
+        f.h.request("draft.history", json!({"exhibitId":"site"}))
+            .await
+            .unwrap();
+    ui.validate_response("draft.history", &history).unwrap();
+    assert_eq!(history["revisions"][0]["updatedBy"]["name"], "Dana");
+    assert_eq!(history["revisions"][0]["shared"], "shared");
+    let list = f.h.request("snapshot.list", json!({})).await.unwrap();
+    ui.validate_response("snapshot.list", &list).unwrap();
+    assert_eq!(list["snapshots"][0]["authorName"], "Dana");
+    let port = f
+        .h
+        .request(
+            "teamarness.port.query.v1",
+            json!({"contract":crate::CONTRACT,"major":1,"minor":3,"port":"draft.history","actor":{"kind":"person","identity":"11".repeat(32)},"request":{"exhibitId":"site"}}),
+        )
+        .await
+        .unwrap();
+    let revision = &port["$teamarnessPortValue"]["revisions"][0];
+    assert!(
+        revision["updatedBy"].get("name").is_none() && revision.get("shared").is_none(),
+        "{port}"
+    );
     f.h.dispose().await.unwrap();
 }
