@@ -137,3 +137,121 @@ test("publication smoke reports a publication error", () => scenario(stages[0], 
 test("publication smoke reports a status request error without replay or exact-action retry", () => scenario(stages[0], { statusError: true }));
 test("publication smoke reports cancellation instead of commitment", () => scenario(stages[0], { states: ["cancelled"] }));
 test("publication smoke bounds durable unresolved status by the existing deadline", () => scenario(stages[0], { states: ["admitted"] }));
+
+// Execute the production media selection/click/observer caller and wrappers, replacing
+// only native AX transport and time. The real mount/SDK owns every action and payload.
+const declarations = new Map(), initializers = new Map();
+let mediaSelection;
+function callerSources(node) {
+  if (ts.isFunctionDeclaration(node) && node.name) declarations.set(node.name.text, node.getText(smoke));
+  if (ts.isVariableDeclaration(node) && node.initializer) initializers.set(node.name.getText(smoke), node.initializer.getText(smoke));
+  if (ts.isBlock(node)) node.statements.forEach((statement, index) => {
+    if (statement.getText(smoke) === 'await clickInPackage("Exhibit media fixture", "private media Draft");') {
+      mediaSelection = node.statements.slice(index, index + 3).map((entry) => entry.getText(smoke)).join("\n");
+    }
+  });
+  ts.forEachChild(node, callerSources);
+}
+callerSources(smoke);
+assert.ok(mediaSelection);
+const callerSource = ["waitFor", "waitForAppleScript", "runAppleScript", "appleScriptFailure"].map((name) => {
+  assert.ok(declarations.has(name), name); return declarations.get(name);
+}).join("\n") + "\n" + ["waitForAccessible", "clickInPackage", "contents", "waitForPublication"].map((name) => {
+  assert.ok(initializers.has(name), name); return `const ${name} = ${initializers.get(name)};`;
+}).join("\n") + `\nreturn async () => { ${mediaSelection} };`;
+const makeMediaCaller = new Function("spawnSync", "Date", "setTimeout", "SmokeTimeoutError", "accessibilityScript", "observePublication", "atStage", "childPid", "diagnostics", callerSource);
+
+async function mediaReadiness(mode) {
+  let clock = 0, releaseOpen, observerStarted, clickUncertain = false;
+  const opening = new Promise((resolve) => { releaseOpen = resolve; });
+  const opened = { revision: 4, url: "teamarness-content://localhost/media-revision-4/index.html" };
+  const fake = createFakePackageClient({ requests: {
+    "exhibit.list": () => ({ exhibits: [{ id: "fixture-media", title: "Exhibit media fixture", revision: 4, kind: "draft", updatedAt: "now" }] }),
+    "exhibit.open": () => mode === "ready" || mode.startsWith("uncertain-") ? opened : opening,
+    "draft.history": () => ({ incarnation: "b".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [] }),
+    "snapshot.publication.pending": () => ({ publication: null }),
+    "snapshot.preferences": () => ({ showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
+    "snapshot.publish": (p) => ({ operationId: p.operationId, state: "captured" }),
+    "snapshot.publication.status": (p) => ({ operationId: p.operationId, state: "complete" }),
+  }, subscriptions: { "exhibits.changed": () => {}, "snapshots.changed": () => {} } });
+  const root = document.createElement("div").attachShadow({ mode: "open" });
+  const cleanup = await mount(createTestMountContext({ root, client: fake.client }));
+  await settle();
+  const find = (name) => [...root.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.querySelector(".exhibits-item-title")?.textContent ?? b.textContent).startsWith(name));
+  const clicks = [], disabledReads = [];
+  // DOM-backed AX transport, not native AppleScript/Accessibility execution.
+  const spawnSync = (program, args) => {
+    assert.equal(program, "osascript");
+    const script = args[1];
+    if (script.includes("return entire contents of packageInterface")) return { status: 0, stdout: root.textContent, stderr: "" };
+    const name = script.match(/set target to my namedDescendant(?:StartingWith)?\(packageInterface, "([^"]+)", "AXButton"\)/u)?.[1];
+    assert.ok(name, script);
+    const target = find(name);
+    if (!target) return script.includes("on error")
+      ? { status: 0, stdout: "not-ready", stderr: "" }
+      : { status: 1, stdout: "", stderr: "DOM AX adapter: target not found" };
+    if (target.disabled) disabledReads.push({ name, clock });
+    if (script.includes("return name of target")) return { status: 0, stdout: target.textContent, stderr: "" };
+    if (script.includes("click target")) {
+      if (script.includes("if enabled of target then") && target.disabled) return { status: 0, stdout: "not-ready", stderr: "" };
+      clicks.push({ name, clock, disabled: target.disabled, guarded: script.includes("if enabled of target then"), iframe: root.querySelector("iframe")?.getAttribute("src") });
+      target.click();
+      if (mode.startsWith("uncertain-") && name === "Share selected revision") {
+        clickUncertain = true;
+        return mode === "uncertain-click"
+          ? { status: 1, stdout: "", stderr: "transport reply lost after click" }
+          : { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 0, stdout: script.includes('return "clicked"') ? "clicked" : script.includes('return "checked"') ? "checked" : "", stderr: "" };
+    }
+    assert.fail(script);
+  };
+  const timer = (callback, ms) => {
+    assert.equal(ms, 200, "original polling interval"); clock += ms;
+    if (mode === "delayed-open" && clock === 1000) releaseOpen(opened);
+    void settle().then(callback);
+  };
+  const { waitForPublication: observePublication } = await import("./smoke-publication.mjs");
+  const caller = makeMediaCaller(spawnSync, { now: () => clock }, timer, class SmokeTimeoutError extends Error {}, (_pid, script) => script,
+    observePublication, async (label, action) => { if (label === "local media Snapshot commit") observerStarted = clock; return action(); }, 123, {});
+  let error;
+  try { await caller(); } catch (caught) { error = caught; }
+  await settle();
+  try {
+    const shares = clicks.filter((click) => click.name === "Share selected revision");
+    assert.ok(shares.every((click) => !click.disabled), "never click a disabled Share while actual view is pending");
+    const publishes = fake.calls.filter((call) => call.operation === "snapshot.publish");
+    const statuses = fake.calls.filter((call) => call.operation === "snapshot.publication.status");
+    assert.ok(disabledReads.length > 0 || mode === "ready" || mode.startsWith("uncertain-"));
+    if (mode === "never-ready") {
+      assert.match(error?.message ?? "", /Timed out waiting for Person shares media/);
+      assert.equal(clock, 20_000, "original finite initial-action deadline");
+      assert.equal(observerStarted, undefined, "do not observe a nonexistent operation");
+      assert.equal(shares.length, 0); assert.equal(publishes.length, 0); assert.equal(statuses.length, 0);
+    } else {
+      assert.equal(shares.length, 1, "one initial Share only");
+      assert.equal(publishes.length, 1);
+      assert.equal(shares[0].iframe, opened.url, "actual selected revision is displayed before capture");
+      assert.ok(shares[0].guarded, "enabled check and mutation share one AX invocation");
+      assert.deepEqual({ ...publishes[0].payload, operationId: "id" }, { exhibitId: "fixture-media", incarnation: "b".repeat(32), revision: 4, operationId: "id" });
+      if (mode.startsWith("uncertain-")) {
+        assert.ok(clickUncertain);
+        assert.match(error?.message ?? "", mode === "uncertain-click" ? /transport reply lost after click/ : /uncertain accessibility action acknowledgment; not replaying/);
+        assert.equal(statuses.length, 0, "stop on uncertain action; never poll it again");
+      } else {
+        assert.ifError(error); assert.ok(root.textContent.includes("Committed locally"));
+        assert.equal(statuses.length, 1); assert.equal(statuses[0].payload.operationId, publishes[0].payload.operationId);
+        assert.ok(clock - observerStarted < 20_000);
+        if (mode === "delayed-open") assert.ok(shares[0].clock >= 1000, "history/pending settle before deferred actual view");
+      }
+    }
+  } finally { releaseOpen(opened); await settle(); await cleanup(); }
+}
+
+test("packaged media selection waits for actual deferred view then captures and observes one operation", () => mediaReadiness("delayed-open"));
+test("packaged media selection immediately ready captures and observes one operation", () => mediaReadiness("ready"));
+test("packaged media selection never ready stops at the original finite deadline without a mutation", () => mediaReadiness("never-ready"));
+test("packaged media initial Share never replays an uncertain AX mutation", () => mediaReadiness("uncertain-click"));
+
+test("packaged media initial Share never replays a missing mutation acknowledgment", () => mediaReadiness("uncertain-ack"));

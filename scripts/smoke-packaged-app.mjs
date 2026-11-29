@@ -377,11 +377,26 @@ async function exhibitsLaunch(dataDirectory) {
         set selectedContent to my subroleDescendant(appUi, "AXLandmarkMain")
         set packageInterface to my namedDescendant(selectedContent, "Package interface", "AXGroup")
         set target to my namedDescendantStartingWith(packageInterface, "${name}", "AXButton")`;
-      await waitForAccessible(accessibilityScript(childPid, `${find}
-        return name of target`), label);
-      diagnostics.activeStage = label;
-      await runAppleScript(accessibilityScript(childPid, `${find}
-        click target`), label);
+      await atStage(label, () => waitFor(async () => {
+        diagnostics.activeStage = label;
+        // Only a missing/disabled control is safe to poll. An action error may
+        // follow a successful mutation, so runAppleScript must throw, not retry.
+        const result = await runAppleScript(accessibilityScript(childPid, `
+          try
+            ${find}
+          on error
+            return "not-ready"
+          end try
+          if enabled of target then
+            click target
+            return "clicked"
+          end if
+          return "not-ready"
+        `), label);
+        if (result === "clicked") return true;
+        if (result === "not-ready") return false;
+        throw new Error(`${label}: uncertain accessibility action acknowledgment; not replaying`);
+      }, label));
     };
     const waitForText = (text, label) => atStage(label, () => waitFor(() => {
       const visible = contents();
