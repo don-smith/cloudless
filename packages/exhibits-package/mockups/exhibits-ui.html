@@ -96,6 +96,8 @@ button { font: inherit; color: inherit; }
 .toolbar .sep { width: 1px; height: 18px; background: var(--teamarness-color-border); margin: 0 .25rem; }
 .detail-body { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: 0 .9rem .6rem; color: var(--teamarness-color-text-muted); font-size: 12px; }
 .detail-body b { color: var(--teamarness-color-text); font-weight: 500; }
+.byline, .byline b { display: inline-flex; align-items: center; gap: .25rem; }
+.byline svg { width: 14px; height: 14px; }
 .notice { display: flex; gap: .5rem; align-items: center; margin: 0 .9rem .6rem; padding: .4rem .6rem; font-size: 12px; border-left: 3px solid var(--pending); background: var(--hover); }
 .notice.ok { border-left-color: var(--teamarness-color-accent); }
 .notice .icon-btn { width: 24px; height: 24px; margin-left: auto; }
@@ -322,7 +324,7 @@ function renderDetail() {
       ${popup === "more" ? moreMenu(it) : ""}${popup === "delete" ? deletePopover() : ""}
     </div>
     <div class="detail-body">
-      <span>${isDraft ? "Edited" : "Shared"} by <b style="display:inline-flex;gap:.25rem;align-items:center">${who}</b> · ${it.when}</span>
+      <span class="byline">${isDraft ? "Edited" : "Shared"} by <b>${who}</b> · ${it.when}</span>
       ${it.note ? `<span>${it.note}</span>` : ""}
       ${isDraft ? `<span>History from revision 1</span>` : ""}
     </div>
