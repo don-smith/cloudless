@@ -180,12 +180,16 @@ button { font: inherit; color: inherit; }
       <li>The eye icon in the sidebar header shows or hides archived items, as in Backlog and Documents.</li>
       <li>⋯ → Delete Draft shows the confirmation.</li>
     </ul>
-    <h3>Open questions</h3>
+    <h3>Decisions (Don, 2026-11-30)</h3>
     <ol>
-      <li><span class="q">Names:</span> Authors resolve to Person or Agent names from Workspace membership. A former member with no name would show as "Former member". OK?</li>
-      <li><span class="q">Exhibit ID entry:</span> "Continue into Draft" currently asks for an Exhibit ID. With IDs hidden, should continuing reuse the same Exhibit, or ask for a title only (ID derived)?</li>
-      <li><span class="q">Share confirmation:</span> Share is one click today, followed by a short "Sharing…" spinner. Keep that, or add a confirmation like Delete has?</li>
-      <li><span class="q">Page title:</span> I moved the large "Exhibits" page header into the sidebar to reclaim height. OK to drop the full-width header?</li>
+      <li><b>Names:</b> show Person or Agent names from Workspace membership. Someone who has left shows as "Former member". The principals capability already returns names, and author lookup maps signing keys to members.</li>
+      <li><b>Continue as my Draft:</b> reuses the same Exhibit and never asks for an ID. In a conflict, the warning's "continue under a new name" is the only place a new Exhibit is created.</li>
+      <li><b>Share:</b> one click, followed by the "Sharing…" spinner. No confirmation.</li>
+      <li><b>Page header:</b> the full-width "Exhibits" header is dropped. The title lives in the sidebar.</li>
+      <li><b>Header collapse:</b> not needed. The header is compact.</li>
+      <li><b>Archive toggle:</b> the eye / eye-off icon, as in Backlog and Documents.</li>
+      <li><b>Received Snapshots:</b> grouped under their Exhibit, with no "shared with you" label.</li>
+      <li><b>Conflicts:</b> each version is labelled by who shared it ("Your version", "Priya's version").</li>
     </ol>
   </aside>
 </div>
@@ -334,7 +338,7 @@ function renderDetail() {
 function moreMenu(it) {
   const rows = [];
   if (it.kind === "draft") {
-    rows.push(`<button>${I.branch}Duplicate as new Exhibit</button>`, `<hr>`, `<button class="danger act-delete">${I.trash}Delete Draft and its history…</button>`);
+    rows.push(`<button>${I.branch}Copy to a new Exhibit</button>`, `<hr>`, `<button class="danger act-delete">${I.trash}Delete Draft and its history…</button>`);
   } else {
     rows.push(`<button>${I.archive}${it.archived ? "Unarchive" : "Archive"} for everyone</button>`,
       it.removed ? `<button>${I.download}Download to this device</button>` : `<button>${I.cloudOff}Remove from this device</button>`);
