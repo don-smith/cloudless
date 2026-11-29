@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Exhibits UI mockup — unified list, icon actions, collapsible header</title>
+<title>Exhibits UI mockup — unified list, icon actions, compact header</title>
 <!--
   Static design mockup for collaboration. Not wired to the Package; all data is fake.
   Open directly in a browser. Uses the Teamarness desktop theme tokens
@@ -93,12 +93,9 @@ button { font: inherit; color: inherit; }
 .toolbar .sep { width: 1px; height: 18px; background: var(--teamarness-color-border); margin: 0 .25rem; }
 .detail-body { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: 0 .9rem .6rem; color: var(--teamarness-color-text-muted); font-size: 12px; }
 .detail-body b { color: var(--teamarness-color-text); font-weight: 500; }
-.detail.collapsed .detail-body { display: none; }
-.detail.collapsed .detail-bar { min-height: 34px; padding-top: .15rem; padding-bottom: .15rem; }
 .notice { display: flex; gap: .5rem; align-items: center; margin: 0 .9rem .6rem; padding: .4rem .6rem; font-size: 12px; border-left: 3px solid var(--pending); background: var(--hover); }
 .notice.ok { border-left-color: var(--teamarness-color-accent); }
 .notice .icon-btn { width: 24px; height: 24px; margin-left: auto; }
-.detail.collapsed .notice { display: none; }
 
 /* Popover */
 .popover { position: absolute; right: .5rem; top: calc(100% - 4px); z-index: 30; width: 19rem; padding: .75rem; background: var(--teamarness-color-panel); border: 1px solid var(--teamarness-color-border); box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 13px; }
@@ -133,7 +130,7 @@ button { font: inherit; color: inherit; }
 </head>
 <body>
 <div class="mock-bar">
-  <strong>MOCKUP</strong><span>Exhibits — unified list · icon actions · collapsible header. Fake data; click around.</span>
+  <strong>MOCKUP</strong><span>Exhibits — unified list · icon actions · compact header. Fake data; click around.</span>
   <span class="spacer"></span>
   <button id="toggle-theme">Toggle dark</button>
   <button id="toggle-notes">Hide design notes</button>
@@ -143,9 +140,7 @@ button { font: inherit; color: inherit; }
   <aside class="sidebar">
     <div class="sidebar-head">
       <h1>Exhibits</h1>
-      <button class="icon-btn" id="show-archived" aria-pressed="false" data-tip="Show archived (only on this device)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
-      </button>
+      <button class="icon-btn" id="show-archived" aria-pressed="false" aria-label="Show archived" data-tip="Show archived"></button>
       <button class="icon-btn" data-tip="Refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
       </button>
@@ -171,7 +166,7 @@ button { font: inherit; color: inherit; }
       <li><b>Shared indicator.</b> A cloud icon on a revision means it was shared. An Exhibit with any shared revision shows the cloud in its row.</li>
       <li><b>No keys or IDs.</b> Authors show as names with a Person or Agent icon. No signing keys, Snapshot IDs, root IDs, or operation identities.</li>
       <li><b>Icon toolbar.</b> Two or three primary actions are visible. The rest sit in the ⋯ menu. Every icon has a tooltip and an accessible label.</li>
-      <li><b>Collapsible header.</b> The chevron at the far right of the header folds it to a single thin bar, giving the content more height. The choice persists per viewer.</li>
+      <li><b>Compact header.</b> One title line plus one detail line, so no collapse control is needed.</li>
       <li><b>Short status.</b> The long caveat paragraphs ("scheduling acknowledgment is not…") become tooltips or are removed. Notices appear only when something needs the Person's attention.</li>
     </ol>
     <h3>Try</h3>
@@ -179,7 +174,7 @@ button { font: inherit; color: inherit; }
       <li>Select <i>Q4 Roadmap</i> rev 5 (shared) and rev 6 (an older local revision): the toolbar changes.</li>
       <li>Open <i>Onboarding guide</i>: it was shared with you, and there is no local Draft.</li>
       <li><i>Launch checklist</i> has a conflict warning.</li>
-      <li>The archive icon in the sidebar header reveals archived items.</li>
+      <li>The eye icon in the sidebar header shows or hides archived items, as in Backlog and Documents.</li>
       <li>⋯ → Delete Draft shows the confirmation.</li>
     </ul>
     <h3>Open questions</h3>
@@ -209,13 +204,14 @@ const I = {
   archive: P('<rect width="20" height="5" x="2" y="3"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>'),
   trash: P('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
   more: P('<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>'),
-  up: P('<path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/>'),
-  down: P('<path d="m7 6 5 5 5-5"/><path d="m7 13 5 5 5-5"/>'),
   cloudOff: P('<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>'),
   download: P('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>'),
   person: P('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
   agent: P('<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>'),
   x: P('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+  // Same paths as the Backlog and Documents archive toggles (packages/backlog-package/ui/src/view.ts).
+  eye: P('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/>'),
+  eyeOff: P('<path d="M3 3l18 18 M10.5 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3.1 4.1 M6.1 6.1C3.4 8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1"/>'),
 };
 for (const [cls, key] of [["i-shared","shared"],["i-pending","pending"],["i-local","local"],["i-warn","warn"]])
   document.querySelectorAll("svg." + cls).forEach((s) => s.outerHTML = I[key]);
@@ -253,7 +249,7 @@ const EXHIBITS = [
 EXHIBITS.forEach((e, ei) => { e.groups ??= [{ items: e.items }]; e.groups.forEach((g) => g.items.forEach((it, ii) => it.id = `${ei}-${g.label ?? ""}-${ii}`)); });
 
 let selected = EXHIBITS[0].groups[0].items[0], selectedExhibit = EXHIBITS[0];
-let showArchived = false, collapsed = false, popup = null;
+let showArchived = false, popup = null;
 
 const label = (it) => it.kind === "draft" ? `Revision ${it.rev}` : `Shared by ${it.by.name}`;
 const statusIcon = (it) => it.removed ? I.cloudOff : it.status === "shared" ? I.shared : it.status === "pending" ? I.pending : "";
@@ -301,7 +297,7 @@ const btn = (icon, tip, cls = "", disabled = false) => `<button class="icon-btn 
 
 function renderDetail() {
   const it = selected, e = selectedExhibit, d = document.getElementById("detail");
-  d.className = "detail" + (collapsed ? " collapsed" : "");
+  d.className = "detail";
   const isDraft = it.kind === "draft";
   const tools = [];
   if (isDraft) {
@@ -311,8 +307,7 @@ function renderDetail() {
   } else {
     tools.push(it.removed ? btn(I.download, "Download to this device", "primary") : btn(I.branch, "Continue as my Draft (doesn't share)", "primary"));
   }
-  tools.push(`<span class="sep"></span>`, btn(I.more, "More actions", "act-more"),
-    btn(collapsed ? I.down : I.up, collapsed ? "Expand header" : "Collapse header", "act-collapse"));
+  tools.push(`<span class="sep"></span>`, btn(I.more, "More actions", "act-more"));
 
   const who = `${it.by.kind === "agent" ? I.agent : I.person}${it.by.name}${it.by.kind === "agent" ? " (Agent)" : ""}`;
   d.innerHTML = `<div class="detail-bar" style="position:relative">
@@ -329,7 +324,6 @@ function renderDetail() {
     ${it.status === "pending" ? `<div class="notice">${I.pending}<span>Sharing… This continues in the background, even after a restart.</span><button class="icon-btn" aria-label="Cancel sharing" data-tip="Cancel sharing">${I.x}</button></div>` : ""}
     ${e.conflict ? `<div class="notice">${I.warn}<span>Two people shared this Exhibit independently. Both versions are kept. Continue one under a new name to share it again.</span></div>` : ""}
     ${it.removed ? `<div class="notice">${I.cloudOff}<span>Removed from this device. Download it to view it again.</span></div>` : ""}`;
-  d.querySelector(".act-collapse").onclick = () => { collapsed = !collapsed; popup = null; renderDetail(); };
   d.querySelector(".act-more").onclick = () => { popup = popup === "more" ? null : "more"; renderDetail(); };
   d.querySelector(".act-share")?.addEventListener("click", () => { it.status = "pending"; render(); });
   d.querySelector(".act-delete")?.addEventListener("click", () => { popup = "delete"; renderDetail(); });
@@ -358,11 +352,16 @@ function renderFrame() {
     <p><i>Exhibit content (sandboxed frame) — ${label(it)}.</i></p>
     <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer posuere erat a ante venenatis dapibus posuere velit aliquet.</p>
     <div class="grid"><div class="card"><b>Now</b>Ship sharing, fix UI density.</div><div class="card"><b>Next</b>Membership management.</div><div class="card"><b>Later</b>Hosted delivery.</div></div>
-    <p style="margin-top:2rem">Collapse the header (⌃ chevron at the right of the header) to give this content more room.</p>`;
+`;
 }
 
 function render() { renderList(); renderDetail(); renderFrame(); }
-document.getElementById("show-archived").onclick = (ev) => { showArchived = !showArchived; ev.currentTarget.setAttribute("aria-pressed", showArchived); renderList(); };
+function renderArchiveToggle() {
+  const b = document.getElementById("show-archived"), tip = showArchived ? "Hide archived" : "Show archived";
+  b.innerHTML = showArchived ? I.eye : I.eyeOff; b.setAttribute("aria-pressed", showArchived); b.setAttribute("aria-label", tip); b.dataset.tip = tip;
+}
+document.getElementById("show-archived").onclick = () => { showArchived = !showArchived; renderArchiveToggle(); renderList(); };
+renderArchiveToggle();
 document.getElementById("toggle-theme").onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "" : "dark"; };
 document.getElementById("toggle-notes").onclick = (ev) => { const n = document.getElementById("notes"); n.hidden = !n.hidden; ev.currentTarget.textContent = n.hidden ? "Show design notes" : "Hide design notes"; };
 document.addEventListener("click", (ev) => { if (popup && ev.target.isConnected && !ev.target.closest(".toolbar, .menu, .popover")) { popup = null; renderDetail(); } });
