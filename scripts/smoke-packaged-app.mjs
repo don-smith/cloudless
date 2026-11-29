@@ -413,7 +413,7 @@ async function exhibitsLaunch(dataDirectory) {
         const result = spawnSync("osascript", ["-e", accessibilityScript(childPid, `
           set selectedContent to my subroleDescendant(appUi, "AXLandmarkMain")
           set packageInterface to my namedDescendant(selectedContent, "Package interface", "AXGroup")
-          set target to my namedDescendant(packageInterface, "Check publication", "AXButton")
+          set target to my namedDescendant(packageInterface, "Check again", "AXButton")
           if enabled of target then
             click target
             return "checked"
@@ -465,22 +465,25 @@ async function exhibitsLaunch(dataDirectory) {
     await selectPackage("Team Packages", exhibitsPackage.displayName, "Exhibits");
     await clickInPackage("Exhibit isolation probe", "Exhibits isolation probe Draft");
     await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "Exhibits content isolation probe");
-    await clickInPackage("Share selected revision", "Person shares isolation probe");
+    await clickInPackage("Share this revision", "Person shares isolation probe");
     await waitForPublication("local isolation Snapshot commit (not peer receipt)");
-    await clickInPackage("Open shared Snapshot: Exhibit isolation probe", "blob-backed Snapshot isolation");
+    await clickInPackage("More actions", "blob-backed Snapshot isolation menu");
+    await clickInPackage("Open the shared copy", "blob-backed Snapshot isolation");
     await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "blob-backed Snapshot isolation");
     await clickInPackage("Exhibit fixture (revision 1)", "Exhibits revision 1 Draft");
     await waitForText("Exhibit fixture revision 1", "Exhibits revision 1 entry page");
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "Exhibits revision 1 rendering");
 
-    await clickInPackage("Share selected revision", "Person shares selected revision 1");
+    await clickInPackage("Share this revision", "Person shares selected revision 1");
     await waitForPublication("local Snapshot commit (not peer receipt)");
-    await clickInPackage("Open shared Snapshot: Exhibit fixture (revision 1)", "blob-backed Snapshot rendering");
+    await clickInPackage("More actions", "blob-backed Snapshot rendering menu");
+    await clickInPackage("Open the shared copy", "blob-backed Snapshot rendering");
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "blob-backed Snapshot rendering");
     await clickInPackage("Exhibit media fixture", "private media Draft");
-    await clickInPackage("Share selected revision", "Person shares media");
+    await clickInPackage("Share this revision", "Person shares media");
     await waitForPublication("local media Snapshot commit");
-    await clickInPackage("Open shared Snapshot: Exhibit media fixture", "blob-backed media seek");
+    await clickInPackage("More actions", "blob-backed media seek menu");
+    await clickInPackage("Open the shared copy", "blob-backed media seek");
     await waitForVerdict("PASS media-seek", ["media-seek"], "blob-backed media seek");
 
     // Live update (AC9). The consumer schedules revision 2 of the same Draft 30 s ahead, and
@@ -498,7 +501,10 @@ async function exhibitsLaunch(dataDirectory) {
     }, "Exhibits live update to revision 2", 45_000));
 
     // The earlier shared revision must remain immutable after a later private edit.
-    await clickInPackage("Open shared Snapshot: Exhibit fixture (revision 1)", "immutable earlier Snapshot after private edit");
+    // Revision 1 stays listed and marked shared; its shared copy is the immutable Snapshot.
+    await clickInPackage("Revision 1", "earlier shared revision 1 after private edit");
+    await clickInPackage("More actions", "immutable earlier Snapshot after private edit menu");
+    await clickInPackage("Open the shared copy", "immutable earlier Snapshot after private edit");
     await waitForText("Exhibit fixture revision 1", "immutable earlier blob-backed entry");
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "immutable earlier Snapshot rendering");
     await quitDesktop({ childPid, desktop, diagnostics, atStage, backendPids });

@@ -3,8 +3,8 @@ import exhibitsCss from "./styles.css?raw";
 // Retain the CSS asset declared by the Package manifest; the Frame adopts the raw CSS below.
 import "./styles.css";
 import type { PackageMountContext, PackageSubscription, PackageUnmount } from "@teamarness/package-ui-sdk";
-import type { Change, ExhibitsContract, Summary } from "./contract.generated";
-import { ExhibitsWorkflows } from "./workflows";
+import type { Change, ExhibitsContract } from "./contract.generated";
+import { ExhibitsWorkflows, type DraftList } from "./workflows";
 
 export type { ExhibitsContract };
 
@@ -24,21 +24,11 @@ type ViewerState =
   | { readonly kind: "failed"; readonly exhibitId: string }
   | { readonly kind: "deleted"; readonly exhibitId: string };
 
-type ListState =
-  | { readonly kind: "loading" }
-  | { readonly kind: "failed" }
-  | { readonly kind: "ready"; readonly exhibits: readonly Summary[]; readonly nextBefore?: string };
-
 function errorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { packageError, code } = error as { packageError?: { code?: unknown } | null; code?: unknown };
   if (typeof packageError?.code === "string") return packageError.code;
   return typeof code === "string" ? code : undefined;
-}
-
-function formatUpdated(updatedAt: string): string {
-  const date = new Date(updatedAt);
-  return Number.isNaN(date.getTime()) ? updatedAt : date.toLocaleString();
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -49,43 +39,27 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 }
 
 /**
- * Renders the list and the viewer. It owns the one viewer frame, which it creates with the
- * sandbox attribute set before any `src`, and reuses across revisions of the open Draft.
+ * Lays out the one Exhibits list, the selection header and the viewer. It owns the one viewer
+ * frame, which it creates with the sandbox attribute set before any `src`, and reuses across
+ * revisions of the open Draft.
  *
  * The view installs no `message` listener: nothing an Exhibit posts can change Exhibits state.
  */
 class ExhibitsView {
   private readonly page: HTMLElement;
-  private readonly list: HTMLElement;
   private readonly viewer: HTMLElement;
   private frame: HTMLIFrameElement | null = null;
-  readonly shared = element("nav", "exhibits-shared");
+  readonly sidebar = element("nav", "exhibits-sidebar");
   readonly details = element("section", "exhibits-details");
 
-  constructor(
-    root: ShadowRoot,
-    title: string,
-    private readonly actions: {
-      readonly select: (exhibitId: string) => void;
-      readonly retry: () => void;
-      readonly older: () => void;
-    },
-  ) {
+  constructor(root: ShadowRoot) {
     const page = element("div", "teamarness-page exhibits-page");
-    const header = element("header", "teamarness-page-header");
-    header.append(element("h1", "teamarness-page-title", title));
-    const body = element("div", "exhibits-body");
-    this.list = element("nav", "exhibits-sidebar");
-    this.list.setAttribute("aria-label", "Exhibits");
+    this.sidebar.setAttribute("aria-label", "Exhibits");
     this.viewer = element("section", "exhibits-viewer");
     this.viewer.setAttribute("aria-label", "Exhibit viewer");
     const main = element("div", "exhibits-main");
     main.append(this.details, this.viewer);
-    const sidebar = element("aside", "exhibits-sidebar");
-    this.list.className = "exhibits-drafts";
-    sidebar.append(element("h2", undefined, "Local Drafts"), this.list, this.shared);
-    body.append(sidebar, main);
-    page.append(header, body);
+    page.append(this.sidebar, main);
     root.append(page);
     this.page = page;
   }
@@ -93,50 +67,6 @@ class ExhibitsView {
   dispose(): void {
     this.frame = null;
     this.page.remove();
-  }
-
-  renderList(state: ListState, selected: string | undefined): void {
-    this.list.replaceChildren();
-    if (state.kind === "loading") {
-      this.list.append(element("p", "exhibits-empty", "Loading Exhibits…"));
-      return;
-    }
-    if (state.kind === "failed") {
-      const notice = element("div", "teamarness-notice teamarness-notice--danger exhibits-error");
-      notice.setAttribute("role", "alert");
-      notice.append(element("p", undefined, "Exhibits could not be loaded."));
-      const retry = element("button", "teamarness-control exhibits-retry", "Try again");
-      retry.type = "button";
-      retry.addEventListener("click", () => this.actions.retry());
-      notice.append(retry);
-      this.list.append(notice);
-      return;
-    }
-    if (state.exhibits.length === 0) {
-      this.list.append(element("p", "exhibits-empty", "No Exhibits yet."));
-      return;
-    }
-    const list = element("ul", "exhibits-list");
-    for (const exhibit of state.exhibits) {
-      const item = element("li");
-      const button = element("button", "exhibits-item");
-      button.type = "button";
-      if (exhibit.id === selected) button.setAttribute("aria-current", "true");
-      button.append(
-        element("span", "exhibits-item-title", exhibit.title),
-        element("span", "exhibits-item-meta", `Draft · ${formatUpdated(exhibit.updatedAt)}`),
-      );
-      button.addEventListener("click", () => this.actions.select(exhibit.id));
-      item.append(button);
-      list.append(item);
-    }
-    this.list.append(list);
-    if (state.nextBefore !== undefined) {
-      const older = element("button", "teamarness-control exhibits-older", "Show older Exhibits");
-      older.type = "button";
-      older.addEventListener("click", () => this.actions.older());
-      this.list.append(older);
-    }
   }
 
   renderViewer(state: ViewerState, title: string | undefined): void {
@@ -185,7 +115,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   }
 
   let disposed = false;
-  let list: ListState = { kind: "loading" };
+  let list: DraftList = { kind: "loading" };
   let viewer: ViewerState = { kind: "none" };
   let selected: string | undefined;
   let followingHead = true;
@@ -201,7 +131,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const render = () => {
     if (disposed) return;
-    view.renderList(list, selected);
+    workflows.setDrafts(list);
     view.renderViewer(viewer, selected === undefined ? undefined : titleOf(selected));
   };
 
@@ -319,19 +249,16 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     retryDelay = Math.min(Math.max(retryDelay * 2, 1_000), RETRY_LIMIT_MS);
   };
 
-  const view = new ExhibitsView(context.root, context.package.displayName, {
-    select,
-    retry: () => void refresh(),
-    older: () => void older(),
-  });
+  const view = new ExhibitsView(context.root);
 
-  const workflows = new ExhibitsWorkflows(client, view.details, view.shared, {
+  const workflows = new ExhibitsWorkflows(client, view.details, view.sidebar, context.package.displayName, {
     pin: () => { followingHead = false; ++openGeneration; pendingOpen = undefined; },
     show: (exhibitId, revision, url) => { viewer = { kind: "open", exhibitId, revision, url }; workflows.draftViewChanged(exhibitId, revision); render(); },
     clear: () => { ++openGeneration; followingHead = false; viewer = { kind: "none" }; selected = undefined; render(); },
     selectDraft: select,
     refreshDrafts: refresh,
     refreshView: (id) => { if (followingHead && selected === id) void open(id); },
+    olderDrafts: () => void older(),
   });
 
   const closeSubscription = async () => { await subscription?.close(); };

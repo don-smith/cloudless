@@ -14,7 +14,7 @@ const history: HistoryPage = {
   revisions: [4, 3].map((revision) => ({ revision, title: `Revision ${revision}`, operation: revision === 3 ? "migration" : "update",
     updatedAt: "2026-11-28T00:00:00Z", updatedBy: { kind: "agent", identity: "writer" } })),
 };
-const snapshot: SnapshotSummary = { snapshotId: "1".repeat(64), rootId: "1".repeat(64), exhibitId: "demo", title: "Shared demo",
+const snapshot: SnapshotSummary = { snapshotId: "1".repeat(64), rootId: "1".repeat(64), exhibitId: "shared-demo", title: "Shared demo",
   author: "e".repeat(64), orderKey: "01", archived: false, locallyRemoved: false, conflict: false, defaultVisible: true, historicalNewest: true };
 type Handler = (payload: PackageValue) => PackageValue | Promise<PackageValue>;
 async function setup(overrides: Record<string, Handler> = {}, snapshots = [snapshot]) {
@@ -35,18 +35,52 @@ async function setup(overrides: Record<string, Handler> = {}, snapshots = [snaps
   const cleanup = await mount(createTestMountContext({ client: fake.client, root })); cleanups.push(cleanup);
   await settle();
   const click = async (label: string) => {
-    const button = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label || b.querySelector(".exhibits-item-title")?.textContent === label);
-    if (!button) throw new Error(`Missing button: ${label}`);
+    const button = control(root, label);
     expect(button.disabled, `Enabled button: ${label}`).toBe(false);
     button.click(); await settle();
   };
   return { root, fake, click, cleanup, calls: (name: string) => fake.calls.filter((c) => c.operation === name).map((c) => c.payload) };
 }
 
+/** Earlier wording of each control, mapped to the redesigned icon, row and menu controls. */
+const ALIASES: Record<string, string> = {
+  "Share selected revision": "Share this revision",
+  "Restore selected revision as new head": "Restore as latest revision (keeps history)",
+  "Check publication": "Check again",
+  "Cancel before admission": "Cancel sharing",
+  "Retry exact action": "Retry",
+  "Retry archive preference": "Retry",
+  "Older revisions": "Show older revisions",
+  "Delete local Draft and all history…": "Delete Draft and its history…",
+  "Confirm full-history deletion": "Delete",
+  "Archive Snapshot": "Archive for everyone",
+  "Unarchive Snapshot": "Unarchive for everyone",
+  "Remove on this Installation": "Remove from this device",
+  "Restore on this Installation": "Download to this device",
+  "Follow current Draft": "Jump to latest revision",
+};
+function find(root: ShadowRoot, label: string): HTMLButtonElement | undefined {
+  const wanted = ALIASES[label] ?? label;
+  const view = /^View revision (\d+)$/.exec(label);
+  return [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    view ? b.querySelector(".exhibits-revision-label")?.textContent === `Revision ${view[1]}`
+      : b.textContent === wanted || b.getAttribute("aria-label") === wanted || b.querySelector(".exhibits-item-title")?.textContent === wanted);
+}
+function control(root: ShadowRoot, label: string) {
+  let result = find(root, label);
+  const more = root.querySelector<HTMLButtonElement>('[aria-label="More actions"]');
+  if (!result && more && more.getAttribute("aria-expanded") !== "true") { more.click(); result = find(root, label); }
+  if (!result) throw new Error(`Missing button: ${label}`);
+  return result;
+}
+const heading = (root: ShadowRoot) => root.querySelector(".exhibits-details")?.textContent ?? "";
+const revisionLabels = (root: ShadowRoot) => [...root.querySelectorAll(".exhibits-revision-label")].map((e) => e.textContent);
+
+
 it("browses exact private history, pins old revisions during updates, and shares only the selected revision", async () => {
   const h = await setup({ "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete", recordId: snapshot.snapshotId }) });
   await h.click("Private demo");
-  expect(h.root.textContent).toContain("History available from revision 3");
+  expect(revisionLabels(h.root)).toEqual(["Revision 4", "Revision 3"]);
   await h.click("View revision 3");
   expect(h.calls("draft.revision.open")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3 }]);
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
@@ -54,48 +88,46 @@ it("browses exact private history, pins old revisions during updates, and shares
   expect(h.calls("exhibit.open")).toHaveLength(1);
   await h.click("Share selected revision");
   expect(h.calls("snapshot.publish")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
-  expect(h.root.textContent).toContain("Committed locally");
-  expect(h.root.textContent).toContain("not guaranteed peer receipt");
+  expect(h.root.textContent).toContain("Shared. It reaches teammates as they sync.");
 });
 
-it("keeps conflicting roots and concurrent results visible, including an all-archived root with no default", async () => {
-  const siblings = [snapshot, { ...snapshot, snapshotId: "2".repeat(64), title: "Concurrent result", defaultVisible: false },
-    { ...snapshot, snapshotId: "3".repeat(64), rootId: "3".repeat(64), title: "Independent root", archived: true, defaultVisible: false }]
+it("keeps conflicting roots and concurrent results visible as named versions of one Exhibit, without keys", async () => {
+  const siblings = [{ ...snapshot, authorName: "Dana" }, { ...snapshot, snapshotId: "2".repeat(64), title: "Concurrent result", defaultVisible: false, authorName: "Dana" },
+    { ...snapshot, snapshotId: "3".repeat(64), rootId: "3".repeat(64), title: "Independent root", archived: true, defaultVisible: false, authorName: "Priya" }]
     .map((s) => ({ ...s, conflict: true }));
   const h = await setup({ "snapshot.preferences": () => ({ showArchived: true }) }, siblings);
-  expect(h.root.textContent).toContain("Local Drafts");
-  expect(h.root.textContent).toContain("Shared Snapshots");
-  expect(h.root.querySelectorAll(".exhibits-root")).toHaveLength(2);
-  expect(h.root.textContent).toContain("Identity conflict");
-  expect(h.root.textContent).toContain("No unarchived default");
-  expect(h.root.textContent).toContain("Concurrent result");
-  expect(h.root.textContent).toContain("Independent root");
+  expect([...h.root.querySelectorAll(".exhibits-item-title")].map((e) => e.textContent)).toEqual(["Private demo", "Shared demo"]);
   await h.click("Shared demo");
-  expect(h.root.textContent).toContain(`Person signing key: ${snapshot.author}`);
-  expect(h.root.textContent).toContain("former members");
+  expect([...h.root.querySelectorAll(".exhibits-version")].map((e) => e.textContent)).toEqual(["Dana's version", "Priya's version"]);
+  expect(h.root.querySelectorAll('.exhibits-revision[title="Concurrent result"], .exhibits-revision[title="Independent root"]')).toHaveLength(2);
+  expect(h.root.querySelector(".exhibits-badge--warning")).not.toBeNull();
+  expect(heading(h.root)).toContain("Two people created and shared this Exhibit separately");
+  expect(heading(h.root)).toContain("Shared by Dana");
+  expect(h.root.textContent).not.toContain(snapshot.author);
+  expect(h.root.textContent).not.toContain(snapshot.snapshotId);
   expect(h.root.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/shared/");
 });
 
-it("requires explicit Restore before removed open or continuation, then distinguishes unavailable from failure", async () => {
+it("requires explicit Download before removed open or continuation, then distinguishes unavailable from failure", async () => {
   const removed = { ...snapshot, locallyRemoved: true, archived: true };
-  let restored = false;
-  const status = () => ({ snapshotId: snapshot.snapshotId, ready: false, locallyRemoved: !restored,
-    states: restored ? [{ state: "unavailable", reason: "no_peer", count: 1 }] : [] });
+  let restored = false; let ready = false;
+  const status = () => ({ snapshotId: snapshot.snapshotId, ready, locallyRemoved: !restored,
+    states: restored && !ready ? [{ state: "unavailable", reason: "no_peer", count: 1 }] : [] });
   const h = await setup({
     "snapshot.status": status,
     "snapshot.restore": () => { restored = true; return status(); },
+    "snapshot.preferences": () => ({ showArchived: true }),
   }, [removed]);
   await h.click("Shared demo");
   expect(h.calls("snapshot.open")).toEqual([]);
-  expect(h.root.textContent).toContain("Restore before opening or continuing");
-  expect(h.root.querySelector<HTMLButtonElement>('[data-action="continue"]')?.disabled).toBe(true);
-  await h.click("Restore on this Installation");
+  expect(heading(h.root)).toContain("Download it to view it again");
+  expect(find(h.root, "Continue as my Draft (doesn't share)")).toBeUndefined();
+  await h.click("Download to this device");
   expect(h.calls("snapshot.restore")).toHaveLength(1);
   expect(h.calls("snapshot.open")).toEqual([]);
-  expect(h.root.textContent).toContain("Unavailable from current peers");
-  expect(h.root.textContent).toContain("not content availability");
-  await h.click("Open Snapshot");
+  expect(heading(h.root)).toContain("Not available from anyone online right now");
+  ready = true; await h.fake.emit("snapshots.changed", {}); await settle();
   expect(h.calls("snapshot.open")).toHaveLength(1);
 });
 
@@ -107,13 +139,12 @@ it("persists the viewer-local archive filter and passively refreshes without reo
     return { showArchived: archived };
   } });
   await h.click("Shared demo");
-  const filter = h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')!;
-  filter.checked = true; filter.dispatchEvent(new Event("change")); await settle();
+  await h.click("Show archived");
   expect(h.calls("snapshot.preferences")).toContainEqual({ showArchived: true });
   await h.fake.emit("snapshots.changed", {}); await settle();
   expect(h.calls("snapshot.open")).toHaveLength(1);
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/shared/");
-  expect(h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')?.checked).toBe(true);
+  expect(find(h.root, "Hide archived")?.getAttribute("aria-pressed")).toBe("true");
 });
 
 it("guards restore and confirmed full-history deletion and retries the same failed command", async () => {
@@ -128,7 +159,7 @@ it("guards restore and confirmed full-history deletion and retries the same fail
   expect(h.calls("draft.restore")[0]).toMatchObject({ incarnation: history.incarnation, expectedRevision: 4, sourceRevision: 3 });
   await h.click("Delete local Draft and all history…");
   expect(h.calls("draft.delete")).toEqual([]);
-  expect(h.root.textContent).toContain("24-hour cleanup grace");
+  expect(heading(h.root)).toContain("Delete this Draft and all its revisions?");
   await h.click("Confirm full-history deletion");
   expect(h.calls("draft.delete")[0]).toMatchObject({ incarnation: history.incarnation, expectedRevision: 4 });
   expect(h.root.querySelector("iframe")).toBeNull();
@@ -139,28 +170,36 @@ it("discovers durable admitted publication after remount, disables sharing/delet
   const h = await setup({ "snapshot.publication.pending": () => ({ publication: pending }),
     "snapshot.publication.status": () => ({ ...pending, state: "complete" }) });
   await h.click("Private demo");
-  expect(h.root.textContent).toContain("Publication admitted");
-  expect([...h.root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Share selected revision")?.disabled).toBe(true);
-  expect(h.root.textContent).not.toContain("Cancel before admission");
+  expect(h.root.textContent).toContain("Sharing… This continues");
+  expect(control(h.root, "Share selected revision").disabled).toBe(true);
+  expect(find(h.root, "Cancel before admission")).toBeUndefined();
   await h.click("Check publication");
-  expect(h.root.textContent).toContain("Committed locally");
+  expect(h.root.textContent).toContain("Shared. It reaches teammates as they sync.");
   expect(h.calls("snapshot.publish")).toEqual([]);
 });
 
-it("continues archived retained content with an explicit guarded replacement, without unarchiving or publishing", async () => {
-  const h = await setup({ "snapshot.continue": () => ({ revision: 5 }) }, [{ ...snapshot, archived: true }]);
+it("continues archived retained content into the same Exhibit as a guarded replacement, without unarchiving or publishing", async () => {
+  const h = await setup({ "snapshot.continue": () => ({ revision: 5 }), "snapshot.preferences": () => ({ showArchived: true }) }, [{ ...snapshot, archived: true }]);
   await h.click("Shared demo");
-  const target = h.root.querySelector<HTMLInputElement>('[aria-label="Continuation Exhibit ID"]')!;
-  target.value = "renamed"; target.dispatchEvent(new Event("input"));
-  const replace = h.root.querySelector<HTMLInputElement>('[aria-label="Replace existing Draft"]')!;
-  replace.checked = true; replace.dispatchEvent(new Event("change"));
-  await h.fake.emit("snapshots.changed", {}); await settle();
-  expect(h.root.querySelector<HTMLInputElement>('[aria-label="Continuation Exhibit ID"]')?.value).toBe("renamed");
-  h.root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
-  expect(h.calls("snapshot.continue")).toEqual([{ exhibitId: "renamed", snapshotId: snapshot.snapshotId,
+  await h.click("Continue as my Draft (doesn't share)");
+  expect(h.calls("draft.history")[0]).toEqual({ exhibitId: "shared-demo" });
+  expect(h.calls("snapshot.continue")).toEqual([{ exhibitId: "shared-demo", snapshotId: snapshot.snapshotId,
     expectedRevision: 4, incarnation: history.incarnation, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
   expect(h.calls("snapshot.archive")).toEqual([]);
   expect(h.calls("snapshot.publish")).toEqual([]);
+});
+
+it("continues into a new Exhibit when there is no local Draft, and names a conflicting copy", async () => {
+  const h = await setup({ "snapshot.continue": () => ({ revision: 1 }),
+    "draft.history": (p) => { if ((p as { exhibitId: string }).exhibitId !== "demo") throw { packageError: { code: "exhibits.not_found" } }; return history; } },
+  [snapshot, { ...snapshot, snapshotId: "4".repeat(64), rootId: "4".repeat(64), exhibitId: "launch", title: "Launch", conflict: true }]);
+  await h.click("Shared demo"); await h.click("Continue as my Draft (doesn't share)");
+  expect(h.calls("snapshot.continue")[0]).toEqual({ exhibitId: "shared-demo", snapshotId: snapshot.snapshotId, expectedRevision: 0, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) });
+  await h.click("Launch"); await h.click("Continue under a new name");
+  const name = h.root.querySelector<HTMLInputElement>(".exhibits-popover input")!;
+  name.value = "Launch — Q1 plan"; name.dispatchEvent(new Event("input"));
+  h.root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
+  expect(h.calls("snapshot.continue")[1]).toEqual({ exhibitId: "launch-q1-plan", snapshotId: "4".repeat(64), expectedRevision: 0, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) });
 });
 
 it("cancels captured publication only with its existing identity", async () => {
@@ -170,7 +209,7 @@ it("cancels captured publication only with its existing identity", async () => {
   await h.click("Private demo"); await h.click("Cancel before admission");
   expect(h.calls("snapshot.publication.cancel")).toEqual([{ operationId }]);
   expect(h.calls("snapshot.publish")).toEqual([]);
-  expect(h.root.textContent).toContain("Publication cancelled");
+  expect(h.root.textContent).toContain("Sharing cancelled.");
 });
 
 it("never replaces a newer selection with late historical or Snapshot replies, including after unmount", async () => {
@@ -193,7 +232,7 @@ it("reports integrity failure separately and retries uncertain archive using the
     states: [{ state: "failed", reason: "integrity", count: 1 }] }),
     "snapshot.archive": () => { if (fail) throw { code: "outcome_unknown" }; return { operationId: "d".repeat(32), state: "complete" }; } });
   await h.click("Shared demo");
-  expect(h.root.textContent).toContain("Content failure — not peer unavailability");
+  expect(heading(h.root)).toContain("This content couldn't be verified.");
   expect(h.root.textContent).toContain("integrity");
   expect(h.root.querySelector("iframe")).toBeNull();
   await h.click("Archive Snapshot"); fail = false; await h.click("Retry exact action");
@@ -207,8 +246,8 @@ it("removes only the selected Snapshot view and leaves private Draft listing and
   const h = await setup({ "snapshot.remove": () => { removed = true; return status(); }, "snapshot.status": status });
   await h.click("Shared demo"); await h.click("Remove on this Installation");
   expect(h.root.querySelector("iframe")).toBeNull();
-  expect(h.root.textContent).toContain("Restore before opening or continuing");
-  expect(h.root.textContent).toContain("other Snapshot owners or read leases");
+  expect(heading(h.root)).toContain("Download it to view it again");
+  expect(heading(h.root)).toContain("The team still has it.");
   await h.click("Private demo");
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head/");
   expect(h.calls("snapshot.restore")).toEqual([]);
@@ -223,8 +262,8 @@ it("updates the selected archived badge even when the viewer filter hides its ro
   });
   await h.click("Shared demo"); await h.click("Archive Snapshot");
   await h.fake.emit("snapshots.changed", {}); await settle();
-  expect(h.root.textContent).toContain("Snapshot · Shared demo · Archived");
-  expect(h.root.textContent).toContain("Unarchive Snapshot");
+  expect(heading(h.root)).toContain("Shared · Archived");
+  expect(control(h.root, "Unarchive Snapshot")).toBeDefined();
   expect(h.calls("snapshot.open")).toHaveLength(1);
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/shared/");
 });
@@ -233,7 +272,7 @@ it("keeps an admitted archive operation retryable with its original identity rat
   let complete = false;
   const h = await setup({ "snapshot.archive": (p) => ({ operationId: (p as { operationId: string }).operationId, state: complete ? "complete" : "admitted" }) });
   await h.click("Shared demo"); await h.click("Archive Snapshot");
-  expect(h.root.textContent).toContain("Archive operation admitted");
+  expect(heading(h.root)).toContain("Archiving is admitted.");
   complete = true; await h.click("Retry exact action");
   expect(h.calls("snapshot.archive")).toHaveLength(2);
   expect(h.calls("snapshot.archive")[1]).toEqual(h.calls("snapshot.archive")[0]);
@@ -279,7 +318,7 @@ it("loads bounded older history pages and refuses a stale cursor without replaci
     return { ...headHistory(5), earliestRevision: 2, nextBefore: "cursor" };
   } });
   await h.click("Private demo"); await h.click("View revision 3"); await h.click("Older revisions");
-  expect(h.root.textContent).toContain("View revision 2");
+  expect(revisionLabels(h.root)).toContain("Revision 2");
   expect(h.calls("draft.history")).toContainEqual({ exhibitId: "demo", before: "cursor" });
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
   fail = true; await h.click("Older revisions");
@@ -290,10 +329,10 @@ it("loads bounded older history pages and refuses a stale cursor without replaci
 it("does not hide a failed archive-preference read behind a successful list refresh", async () => {
   let fail = true;
   const h = await setup({ "snapshot.preferences": () => { if (fail) throw { code: "backend_unavailable" }; return { showArchived: true }; } });
-  expect(h.root.textContent).toContain("Archive preference could not be read");
+  expect(h.root.textContent).toContain("Couldn't read your archive filter.");
   fail = false; await h.click("Retry archive preference");
-  expect(h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')?.checked).toBe(true);
-  expect(h.root.textContent).not.toContain("Archive preference could not be read");
+  expect(find(h.root, "Hide archived")?.getAttribute("aria-pressed")).toBe("true");
+  expect(h.root.textContent).not.toContain("Couldn't read your archive filter.");
 });
 
 it("does not replace a newer saved archive filter with an older delayed save reply", async () => {
@@ -303,13 +342,11 @@ it("does not replace a newer saved archive filter with an older delayed save rep
     if (desired === true) return new Promise((resolve) => { release = resolve; });
     return { showArchived: false };
   } });
-  let filter = h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')!;
-  filter.checked = true; filter.dispatchEvent(new Event("change")); await settle();
+  await h.click("Show archived");
   await h.fake.emit("snapshots.changed", {}); await settle();
-  filter = h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')!;
-  filter.checked = false; filter.dispatchEvent(new Event("change")); await settle();
+  await h.click("Hide archived");
   release?.({ showArchived: true }); await settle();
-  expect(h.root.querySelector<HTMLInputElement>('[aria-label="Show archived"]')?.checked).toBe(false);
+  expect(h.root.querySelector('[aria-pressed]')?.getAttribute("aria-pressed")).toBe("false");
 });
 
 function deferred() {
@@ -320,12 +357,6 @@ function deferred() {
 }
 const headHistory = (head: number): HistoryPage => ({ ...history, head, highWater: head,
   revisions: [{ ...history.revisions[0]!, revision: head }, history.revisions[1]!] });
-function control(root: ShadowRoot, label: string) {
-  const result = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
-  if (!result) throw new Error(`Missing button: ${label}`);
-  return result;
-}
-
 for (const fifoHistory of [false, true]) {
   for (const pinned of [false, true]) {
     it(`keeps latest same-Draft history and Share aligned with the viewer (FIFO history=${fifoHistory}, pinned=${pinned})`, async () => {
@@ -343,15 +374,18 @@ for (const fifoHistory of [false, true]) {
       head = 6; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
       reads[1]!.resolve(headHistory(6)); pending[1]!.resolve({ publication: null }); await settle();
       reads[0]!.resolve(headHistory(5)); pending[0]!.resolve({ publication: null }); await settle();
-      expect(h.root.textContent).toContain(`Local Draft · revision ${pinned ? 3 : 6}`);
-      expect(h.root.textContent).toContain("View revision 6");
-      expect(h.root.textContent).not.toContain("View revision 5");
+      expect(heading(h.root)).toContain(`Revision ${pinned ? 3 : 6} · `);
+      expect(revisionLabels(h.root)).toContain("Revision 6");
+      expect(revisionLabels(h.root)).not.toContain("Revision 5");
       expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain(pinned ? "/old/" : "/head6/");
       await h.click("Share selected revision");
       expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: pinned ? 3 : 6 });
-      await h.click("Restore selected revision as new head"); await h.click("Retry exact action");
-      expect(h.calls("draft.restore")[0]).toMatchObject({ expectedRevision: 6, sourceRevision: pinned ? 3 : 6 });
-      expect(h.calls("draft.restore")[1]).toEqual(h.calls("draft.restore")[0]);
+      if (pinned) {
+        // Restore is offered only for an earlier revision.
+        await h.click("Restore selected revision as new head"); await h.click("Retry exact action");
+        expect(h.calls("draft.restore")[0]).toMatchObject({ expectedRevision: 6, sourceRevision: 3 });
+        expect(h.calls("draft.restore")[1]).toEqual(h.calls("draft.restore")[0]);
+      } else expect(find(h.root, "Restore selected revision as new head")).toBeUndefined();
     });
   }
 }
@@ -365,13 +399,13 @@ it("does not regress latest pending controls or surface an obsolete refresh erro
   const change = async () => { await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 6, deleted: false }); await settle(); };
   await change(); await change(); reads[1]!.resolve(headHistory(6)); await settle();
   reads[0]!.resolve(headHistory(5)); await settle();
-  expect(h.root.textContent).toContain("Publication admitted");
+  expect(h.root.textContent).toContain("Sharing… This continues");
   expect(control(h.root, "Share selected revision").disabled).toBe(true);
   expect(control(h.root, "Delete local Draft and all history…").disabled).toBe(true);
   await change(); await change(); reads[3]!.resolve(headHistory(7)); await settle();
   reads[2]!.reject({ code: "obsolete" }); await settle();
   expect(h.root.textContent).not.toContain("obsolete");
-  expect(h.root.textContent).toContain("Local Draft · revision 7");
+  expect(heading(h.root)).toContain("Revision 7 · ");
 });
 
 for (const action of ["Share selected revision", "Check publication", "Cancel before admission", "Restore selected revision as new head", "Confirm full-history deletion"]) {
@@ -391,14 +425,15 @@ for (const action of ["Share selected revision", "Check publication", "Cancel be
       await h.click("Private demo");
       await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 4, deleted: false }); await settle();
       if (action === "Confirm full-history deletion") await h.click("Delete local Draft and all history…");
+      if (action === "Restore selected revision as new head") await h.click("View revision 3");
       await h.click(action);
       if (staleError) stale.reject({ code: "obsolete" }); else stale.resolve(history); await settle();
       expect(h.root.textContent).not.toContain("obsolete");
-      if (!["Restore selected revision as new head", "Confirm full-history deletion"].includes(action)) expect(h.root.textContent).toContain("Local Draft · revision 4");
-      if (action === "Share selected revision" || action === "Check publication") expect(h.root.textContent).toContain("Committed locally");
-      if (action === "Cancel before admission") expect(h.root.textContent).toContain("Publication cancelled");
-      if (action === "Restore selected revision as new head") expect(h.root.textContent).toContain("Local Draft · revision 7");
-      if (action === "Confirm full-history deletion") expect(h.root.textContent).toContain("Local Draft and history deleted");
+      if (!["Restore selected revision as new head", "Confirm full-history deletion"].includes(action)) expect(heading(h.root)).toContain("Revision 4 · ");
+      if (action === "Share selected revision" || action === "Check publication") expect(h.root.textContent).toContain("Shared. It reaches teammates as they sync.");
+      if (action === "Cancel before admission") expect(h.root.textContent).toContain("Sharing cancelled.");
+      if (action === "Restore selected revision as new head") { expect(heading(h.root)).toContain("Revision 3 · "); expect(revisionLabels(h.root)).toContain("Revision 7"); }
+      if (action === "Confirm full-history deletion") expect(h.root.textContent).toContain("Draft deleted.");
     });
   }
 }
@@ -413,7 +448,7 @@ for (const retire of ["selection", "deletion", "disposal"]) {
     if (retire === "deletion") await h.fake.emit("exhibits.changed", { exhibitId: "demo", deleted: true });
     if (retire === "disposal") await h.cleanup();
     stale.resolve(headHistory(5)); await settle();
-    expect(h.root.textContent).not.toContain("Local Draft · revision 5");
+    expect(heading(h.root)).not.toContain("Revision 5 · ");
     if (retire === "disposal") expect(h.root.childElementCount).toBe(0);
   });
 }
@@ -443,8 +478,8 @@ for (const action of ["publish", "status", "cancel"] as const) {
       if (failed) result.reject({ code: "outcome_unknown" });
       else result.resolve({ operationId: (original as { operationId: string }).operationId, state: terminal });
       await settle(); if (!historyFirst) { current.resolve(headHistory(5)); await settle(); }
-      expect(h.root.textContent).toContain(`Local Draft · revision ${pinned ? 3 : 5}`);
-      expect(h.root.textContent).toContain("View revision 5");
+      expect(heading(h.root)).toContain(`Revision ${pinned ? 3 : 5} · `);
+      expect(revisionLabels(h.root)).toContain("Revision 5");
       expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain(pinned ? "/old/" : "/head5/");
       if (failed) {
         expect(h.root.textContent).toContain("outcome_unknown");
@@ -458,7 +493,7 @@ for (const action of ["publish", "status", "cancel"] as const) {
         await h.click("Check publication");
         expect(h.calls("snapshot.publication.status")[0]).toEqual({ operationId: (original as { operationId: string }).operationId });
       }
-      expect(h.root.textContent).toContain(action === "cancel" ? "Publication cancelled" : "Committed locally");
+      expect(h.root.textContent).toContain(action === "cancel" ? "Sharing cancelled." : "Shared. It reaches teammates as they sync.");
       expect(control(h.root, "Share selected revision").disabled).toBe(false);
       await h.click("Share selected revision");
       expect(h.calls("snapshot.publish").at(-1)).toMatchObject({ revision: pinned ? 3 : 5 });
@@ -486,13 +521,13 @@ for (const delayed of ["history", "pending"] as const) for (const latestFirst of
     if (!latestFirst) await finishInitial();
     six.resolve(headHistory(6)); await settle(); if (latestFirst) await finishInitial();
     expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head6/");
-    expect(h.root.textContent).toContain("Local Draft · revision 6");
-    expect(h.root.textContent).toContain("View revision 6");
+    expect(heading(h.root)).toContain("Revision 6 · ");
+    expect(revisionLabels(h.root)).toContain("Revision 6");
     await h.click("Share selected revision"); await h.click("Check publication"); await h.click("Share selected revision");
     expect(h.calls("snapshot.publish")).toHaveLength(2);
     expect(h.calls("snapshot.publish").every((p) => (p as { revision: number }).revision === 6)).toBe(true);
-    await h.click("Check publication"); await h.click("Restore selected revision as new head");
-    expect(h.calls("draft.restore")[0]).toMatchObject({ expectedRevision: 6, sourceRevision: 6 });
+    await h.click("Check publication"); await h.click("View revision 3"); await h.click("Restore selected revision as new head");
+    expect(h.calls("draft.restore")[0]).toMatchObject({ expectedRevision: 6, sourceRevision: 3 });
   });
 }
 
@@ -506,9 +541,9 @@ for (const staleError of [false, true]) {
     else page.resolve({ ...history, revisions: [{ ...history.revisions[1]!, revision: 2 }] });
     await settle();
     expect(h.root.textContent).not.toContain("obsolete");
-    expect(h.root.textContent).toContain("View revision 6");
-    expect(h.root.textContent).not.toContain("View revision 2");
-    expect(h.root.textContent).toContain("Local Draft · revision 3");
+    expect(revisionLabels(h.root)).toContain("Revision 6");
+    expect(revisionLabels(h.root)).not.toContain("Revision 2");
+    expect(heading(h.root)).toContain("Revision 3 · ");
   });
 }
 
@@ -518,11 +553,12 @@ it("keeps a refresh newer than the post-restore read alive after the action fini
     "draft.history": () => reads++ === 0 ? history : reads === 2 ? restored.promise : latest.promise,
     "draft.restore": () => ({ revision: 5 }),
   });
-  await h.click("Private demo"); await h.click("Restore selected revision as new head");
+  await h.click("Private demo"); await h.click("View revision 3"); await h.click("Restore selected revision as new head");
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 6, deleted: false }); await settle();
   restored.resolve(headHistory(5)); await settle();
   latest.resolve(headHistory(6)); await settle();
-  expect(h.root.textContent).toContain("Local Draft · revision 6");
+  expect(revisionLabels(h.root)).toContain("Revision 6");
+  expect(revisionLabels(h.root)).not.toContain("Revision 5");
 });
 
 for (const delayed of ["history", "viewer"] as const) {
@@ -540,7 +576,7 @@ for (const delayed of ["history", "viewer"] as const) {
     response.resolve(delayed === "history" ? headHistory(5) : { revision: 5, url: "teamarness-content://localhost/head5/index.html" }); await settle();
     expect(control(h.root, "Share selected revision").disabled).toBe(false);
     expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head5/");
-    expect(h.root.textContent).toContain("Local Draft · revision 5"); await h.click("Share selected revision");
+    expect(heading(h.root)).toContain("Revision 5 · "); await h.click("Share selected revision");
     expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 5 });
   });
 }
@@ -553,7 +589,7 @@ it("reconciles a newer initial viewer even without a second Draft notification",
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
   });
   await h.click("Private demo"); initial.resolve(history); await settle();
-  expect(h.root.textContent).toContain("Local Draft · revision 5");
+  expect(heading(h.root)).toContain("Revision 5 · ");
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head5/");
   await h.click("Share selected revision"); expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 5 });
 });
@@ -568,8 +604,8 @@ for (const retire of ["selection", "deletion", "recreation", "disposal"] as cons
     if (retire === "recreation") await h.click("Private demo");
     if (retire === "disposal") await h.cleanup();
     if (failed) initial.reject({ code: "obsolete" }); else initial.resolve(history); await settle();
-    expect(h.root.textContent).not.toContain("obsolete"); expect(h.root.textContent).not.toContain("Local Draft · revision 4");
-    if (retire === "recreation") expect(h.root.textContent).toContain("Local Draft · revision 6");
+    expect(h.root.textContent).not.toContain("obsolete"); expect(heading(h.root)).not.toContain("Revision 4 · ");
+    if (retire === "recreation") expect(heading(h.root)).toContain("Revision 6 · ");
     if (retire === "disposal") expect(h.root.childElementCount).toBe(0);
   });
 }
@@ -586,7 +622,7 @@ it("does not let paging admitted during a current-head read retire that read", a
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
   await h.click("Older revisions"); current.resolve(headHistory(6)); await settle();
   page.resolve({ ...history, revisions: [{ ...history.revisions[1]!, revision: 2 }] }); await settle();
-  expect(h.root.textContent).toContain("Local Draft · revision 6"); expect(h.root.textContent).not.toContain("View revision 2");
+  expect(heading(h.root)).toContain("Revision 6 · "); expect(revisionLabels(h.root)).not.toContain("Revision 2");
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head6/");
   expect(control(h.root, "Share selected revision").disabled).toBe(false); await h.click("Share selected revision");
   expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 6 });
@@ -604,10 +640,10 @@ it("keeps valid head history when its independent pending-publication query fail
   await h.click("Private demo"); head = 5;
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
   pending.reject({ code: "storage" }); await settle();
-  expect(h.root.textContent).toContain("Local Draft · revision 5");
+  expect(heading(h.root)).toContain("Revision 5 · ");
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head5/");
   expect(h.root.textContent).toContain("storage"); expect(control(h.root, "Share selected revision").disabled).toBe(true);
-  await h.click("Follow current Draft"); expect(control(h.root, "Share selected revision").disabled).toBe(false);
+  await h.click("Refresh"); expect(control(h.root, "Share selected revision").disabled).toBe(false);
   await h.click("Share selected revision"); expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 5 });
 });
 
@@ -623,15 +659,16 @@ it("retains the highest established head across later lower notifications and re
   // History can observe a later commit than the notification; its open completes afterwards.
   head = 6; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
-  expect(h.root.textContent).toContain("Local Draft · revision 7");
+  expect(heading(h.root)).toContain("Revision 7 · ");
   expect(control(h.root, "Share selected revision").disabled).toBe(true); // viewer6 must not Share7 yet
   head = 7; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head7/");
-  expect(h.root.textContent).toContain("Local Draft · revision 7");
+  expect(heading(h.root)).toContain("Revision 7 · ");
   await h.click("Share selected revision"); expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 7 });
 });
 
-for (const pinned of [false, true]) for (const newer of [false, true]) {
+// Restore is offered only for an earlier (pinned) revision.
+for (const pinned of [true]) for (const newer of [false, true]) {
   it(`accepts post-restore current reads without unpinning history (pinned=${pinned}, newer=${newer})`, async () => {
     const restored = deferred(); const current = deferred(); let head = 4; let reads = 0;
     const h = await setup({
@@ -649,7 +686,7 @@ for (const pinned of [false, true]) for (const newer of [false, true]) {
     restored.resolve(headHistory(5)); await settle();
     if (!newer) { head = 5; await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle(); }
     current.resolve(headHistory(head)); await settle();
-    expect(h.root.textContent).toContain(`Local Draft · revision ${pinned ? 3 : head}`);
+    expect(heading(h.root)).toContain(`Revision ${pinned ? 3 : head} · `);
     expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain(pinned ? "/old/" : `/head${head}/`);
     expect(control(h.root, "Share selected revision").disabled).toBe(false); await h.click("Share selected revision");
     expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: pinned ? 3 : head });
@@ -672,7 +709,7 @@ it("reopens current content when history observes a newer commit than the in-fli
   currentHistory.resolve(headHistory(6)); await settle();
   oldView.resolve({ revision: 5, url: "teamarness-content://localhost/head5/index.html" }); await settle();
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head6/");
-  expect(h.root.textContent).toContain("Local Draft · revision 6"); expect(control(h.root, "Share selected revision").disabled).toBe(false);
+  expect(heading(h.root)).toContain("Revision 6 · "); expect(control(h.root, "Share selected revision").disabled).toBe(false);
   await h.click("Share selected revision"); expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 6 });
 });
 
@@ -691,9 +728,51 @@ it("does not retire a valid pending-publication observation when an unrelated hi
   await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
   await h.click("Older revisions");
   pending.resolve({ publication: { operationId: "b".repeat(32), state: "admitted" } }); await settle();
-  expect(h.root.textContent).toContain("Publication admitted"); expect(h.root.textContent).toContain("history_changed");
+  expect(h.root.textContent).toContain("Sharing… This continues"); expect(h.root.textContent).toContain("history_changed");
   await h.click("Retry exact action");
   expect(control(h.root, "Share selected revision").disabled).toBe(true);
   expect(control(h.root, "Delete local Draft and all history…").disabled).toBe(true);
-  expect(h.root.textContent).toContain("Publication admitted");
+  expect(h.root.textContent).toContain("Sharing… This continues");
+});
+
+it("lists each Exhibit once, marks own shared revisions, names authors and never shows keys", async () => {
+  const own = { ...snapshot, snapshotId: "5".repeat(64), rootId: "5".repeat(64), exhibitId: "demo", title: "Private demo", authorName: "Dana", defaultVisible: false };
+  const other = { ...snapshot, snapshotId: "6".repeat(64), rootId: "5".repeat(64), exhibitId: "demo", title: "Private demo (Priya)", authorName: "Priya" };
+  const shared: HistoryPage = { ...history, revisions: [
+    { ...history.revisions[0]!, updatedBy: { kind: "agent", identity: "a".repeat(64), name: "Archie" } },
+    { ...history.revisions[1]!, updatedBy: { kind: "person", identity: "d".repeat(64), name: "Dana" }, shared: "shared", snapshotId: own.snapshotId },
+  ] };
+  const h = await setup({ "draft.history": () => shared }, [own, other]);
+  expect([...h.root.querySelectorAll(".exhibits-item-title")].map((e) => e.textContent)).toEqual(["Private demo"]);
+  await h.click("Private demo");
+  // Revision 3 is the own Snapshot, listed once and marked shared; Priya's continuation follows.
+  const rows = [...h.root.querySelectorAll(".exhibits-revision")];
+  expect(rows.map((r) => r.querySelector(".exhibits-revision-label")?.textContent)).toEqual(["Revision 4", "Revision 3", "Shared by Priya"]);
+  expect(rows[1]!.querySelector(".exhibits-status--shared")).not.toBeNull();
+  expect(rows.map((r) => r.querySelector(".exhibits-tag")?.textContent ?? "")).toEqual(["Latest", "", ""]);
+  expect(heading(h.root)).toContain("Edited by Archie (Agent)");
+  await h.click("View revision 3");
+  expect(heading(h.root)).toContain("Edited by Dana");
+  await h.click("Open the shared copy");
+  expect(h.calls("snapshot.open")).toEqual([{ snapshotId: own.snapshotId }]);
+  expect(heading(h.root)).toContain("Shared by Dana");
+  expect(h.root.querySelector('.exhibits-revision[aria-current="true"] .exhibits-revision-label')?.textContent).toBe("Revision 3");
+  for (const hidden of ["a".repeat(64), "d".repeat(64), snapshot.author, own.snapshotId, history.incarnation]) expect(h.root.textContent).not.toContain(hidden);
+});
+
+it("marks a revision shared once its publication commits, without moving the selection", async () => {
+  let committed = false;
+  const operationId = "e".repeat(32);
+  const h = await setup({
+    "draft.history": () => committed ? { ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", snapshotId: snapshot.snapshotId }, history.revisions[1]!] } : history,
+    "snapshot.publish": () => ({ operationId, state: "captured" }),
+    "snapshot.publication.status": () => { committed = true; return { operationId, state: "complete" }; },
+  });
+  await h.click("Private demo"); await h.click("Share selected revision");
+  expect(heading(h.root)).toContain("Sharing…");
+  await h.click("Check publication");
+  expect(heading(h.root)).toContain("Shared. It reaches teammates as they sync.");
+  expect(h.root.querySelector(".exhibits-revision .exhibits-status--shared")).not.toBeNull();
+  expect(control(h.root, "Share selected revision").disabled).toBe(true);
+  expect(heading(h.root)).toContain("Revision 4 · ");
 });

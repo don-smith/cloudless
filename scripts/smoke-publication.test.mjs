@@ -42,7 +42,7 @@ function walk(node) {
       const statement = node.statements[i];
       if (ts.isExpressionStatement(statement) && ts.isAwaitExpression(statement.expression)) {
         const call = statement.expression.expression;
-        if (ts.isCallExpression(call) && call.expression.getText(smoke) === "clickInPackage" && call.arguments[0]?.text === "Share selected revision") {
+        if (ts.isCallExpression(call) && call.expression.getText(smoke) === "clickInPackage" && call.arguments[0]?.text === "Share this revision") {
           stages.push([statement.getText(smoke), node.statements[i + 1].getText(smoke)].join("\n"));
         }
       }
@@ -79,7 +79,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
   }, subscriptions: { "exhibits.changed": () => {}, "snapshots.changed": () => {} } });
   const root = document.createElement("div").attachShadow({ mode: "open" });
   const cleanup = await mount(createTestMountContext({ root, client: fake.client }));
-  const button = (label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label || b.querySelector(".exhibits-item-title")?.textContent === label);
+  const button = (label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label || b.querySelector(".exhibits-item-title")?.textContent === label);
   const click = async (label) => { const target = button(label); assert.ok(target, label); assert.equal(target.disabled, false, label); target.click(); await settle(); };
   try {
     await click("Private demo");
@@ -92,7 +92,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     const waitForPublication = async (label) => {
       const { waitForPublication: observe } = await import("./smoke-publication.mjs");
       return observe({ contents, waitFor, checkPublication: async () => {
-        const target = button("Check publication");
+        const target = button("Check again");
         if (!target || target.disabled) return false;
         checks++; target.click(); await settle(); return true;
       } }, label);
@@ -100,7 +100,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     const clickInPackage = async (label) => {
       await click(label);
       if (!beforeReply) { await fake.emit("snapshots.changed", {}); await settle(); }
-      assert.ok(root.textContent.includes("Publication captured"), "notification does not auto-check captured publication");
+      assert.ok(root.textContent.includes("Sharing…"), "notification does not auto-check captured publication");
     };
     let error;
     try { await new AsyncFunction("clickInPackage", "waitForText", "waitForPublication", stage)(clickInPackage, waitForText, waitForPublication); }
@@ -120,8 +120,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
       assert.equal(clock, 20_000, "unchanged finite deadline");
     } else {
       assert.ifError(error);
-      assert.ok(root.textContent.includes("Committed locally"));
-      assert.ok(root.textContent.includes("not guaranteed peer receipt"));
+      assert.ok(root.textContent.includes("Shared. It reaches teammates as they sync."));
       assert.ok(clock < 20_000);
       if (!beforeReply) assert.equal(checks, states.length);
     }
@@ -197,7 +196,7 @@ async function mediaReadiness(mode) {
       if (script.includes("if enabled of target then") && target.disabled) return { status: 0, stdout: "not-ready", stderr: "" };
       clicks.push({ name, clock, disabled: target.disabled, guarded: script.includes("if enabled of target then"), iframe: root.querySelector("iframe")?.getAttribute("src") });
       target.click();
-      if (mode.startsWith("uncertain-") && name === "Share selected revision") {
+      if (mode.startsWith("uncertain-") && name === "Share this revision") {
         clickUncertain = true;
         return mode === "uncertain-click"
           ? { status: 1, stdout: "", stderr: "transport reply lost after click" }
@@ -219,7 +218,7 @@ async function mediaReadiness(mode) {
   try { await caller(); } catch (caught) { error = caught; }
   await settle();
   try {
-    const shares = clicks.filter((click) => click.name === "Share selected revision");
+    const shares = clicks.filter((click) => click.name === "Share this revision");
     assert.ok(shares.every((click) => !click.disabled), "never click a disabled Share while actual view is pending");
     const publishes = fake.calls.filter((call) => call.operation === "snapshot.publish");
     const statuses = fake.calls.filter((call) => call.operation === "snapshot.publication.status");
@@ -240,7 +239,7 @@ async function mediaReadiness(mode) {
         assert.match(error?.message ?? "", mode === "uncertain-click" ? /transport reply lost after click/ : /uncertain accessibility action acknowledgment; not replaying/);
         assert.equal(statuses.length, 0, "stop on uncertain action; never poll it again");
       } else {
-        assert.ifError(error); assert.ok(root.textContent.includes("Committed locally"));
+        assert.ifError(error); assert.ok(root.textContent.includes("Shared. It reaches teammates as they sync."));
         assert.equal(statuses.length, 1); assert.equal(statuses[0].payload.operationId, publishes[0].payload.operationId);
         assert.ok(clock - observerStarted < 20_000);
         if (mode === "delayed-open") assert.ok(shares[0].clock >= 1000, "history/pending settle before deferred actual view");

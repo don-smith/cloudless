@@ -84,8 +84,7 @@ test("registers the consumer as trusted native code and keeps other local regist
 // and authority separation reachable without running Accessibility on Linux.
 test("packaged smoke shares through Person UI and observes blob-backed rendering, media and isolation", async () => {
   const smoke = await readFile(new URL("../smoke-packaged-app.mjs", import.meta.url), "utf8");
-  for (const label of ["Share selected revision", "Open shared Snapshot: Exhibit fixture (revision 1)",
-    "Open shared Snapshot: Exhibit isolation probe", "Open shared Snapshot: Exhibit media fixture",
+  for (const label of ["Share this revision", "Open the shared copy",
     "blob-backed Snapshot rendering", "blob-backed Snapshot isolation", "blob-backed media seek"]) {
     assert.ok(smoke.includes(label), label);
   }
