@@ -14,6 +14,9 @@ pub(crate) struct Capture {
     pub base: Option<String>,
     pub root: Option<String>,
     pub nonce: [u8; 16],
+    /// The captured revision's edit time; absent in captures made before it was recorded.
+    #[serde(default)]
+    pub edited_at: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Intent {
@@ -171,6 +174,7 @@ impl ExhibitStore {
             base,
             root,
             nonce: operation_bytes(&nonce_hex)?,
+            edited_at: Some(m.updated_at),
         };
         let text = serde_json::to_string(&capture).map_err(fault("capture_encode"))?;
         tx.execute("INSERT INTO command_intents(operation_id,payload_digest,kind,author,draft_id,incarnation,revision,branch,capture,state) VALUES(?1,?2,'publish',?3,?4,?5,?6,?7,?8,'captured')",params![r.operation_id,digest,author.identity,r.exhibit_id,r.incarnation,to_i64(r.revision),branch,text]).map_err(fault("capture_insert"))?;

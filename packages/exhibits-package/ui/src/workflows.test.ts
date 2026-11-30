@@ -57,7 +57,6 @@ const ALIASES: Record<string, string> = {
   "Unarchive Snapshot": "Unarchive for everyone",
   "Remove on this Installation": "Remove from this device",
   "Restore on this Installation": "Download to this device",
-  "Follow current Draft": "Jump to latest revision",
 };
 function find(root: ShadowRoot, label: string): HTMLButtonElement | undefined {
   const wanted = ALIASES[label] ?? label;
@@ -122,7 +121,7 @@ it("requires explicit Download before removed open or continuation, then disting
   await h.click("Shared demo");
   expect(h.calls("snapshot.open")).toEqual([]);
   expect(heading(h.root)).toContain("Download it to view it again");
-  expect(find(h.root, "Continue as my Draft (doesn't share)")).toBeUndefined();
+  expect(find(h.root, "Create Draft from share")).toBeUndefined();
   await h.click("Download to this device");
   expect(h.calls("snapshot.restore")).toHaveLength(1);
   expect(h.calls("snapshot.open")).toEqual([]);
@@ -181,7 +180,7 @@ it("discovers durable admitted publication after remount, disables sharing/delet
 it("continues archived retained content into the same Exhibit as a guarded replacement, without unarchiving or publishing", async () => {
   const h = await setup({ "snapshot.continue": () => ({ revision: 5 }), "snapshot.preferences": () => ({ showArchived: true }) }, [{ ...snapshot, archived: true }]);
   await h.click("Shared demo");
-  await h.click("Continue as my Draft (doesn't share)");
+  await h.click("Create Draft from share");
   expect(h.calls("draft.history")[0]).toEqual({ exhibitId: "shared-demo" });
   expect(h.calls("snapshot.continue")).toEqual([{ exhibitId: "shared-demo", snapshotId: snapshot.snapshotId,
     expectedRevision: 4, incarnation: history.incarnation, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
@@ -193,7 +192,7 @@ it("continues into a new Exhibit when there is no local Draft, and names a confl
   const h = await setup({ "snapshot.continue": () => ({ revision: 1 }),
     "draft.history": (p) => { if ((p as { exhibitId: string }).exhibitId !== "demo") throw { packageError: { code: "exhibits.not_found" } }; return history; } },
   [snapshot, { ...snapshot, snapshotId: "4".repeat(64), rootId: "4".repeat(64), exhibitId: "launch", title: "Launch", conflict: true }]);
-  await h.click("Shared demo"); await h.click("Continue as my Draft (doesn't share)");
+  await h.click("Shared demo"); await h.click("Create Draft from share");
   expect(h.calls("snapshot.continue")[0]).toEqual({ exhibitId: "shared-demo", snapshotId: snapshot.snapshotId, expectedRevision: 0, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) });
   await h.click("Launch"); await h.click("Continue under a new name");
   const name = h.root.querySelector<HTMLInputElement>(".exhibits-popover input")!;
@@ -775,4 +774,73 @@ it("marks a revision shared once its publication commits, without moving the sel
   expect(h.root.querySelector(".exhibits-revision .exhibits-status--shared")).not.toBeNull();
   expect(control(h.root, "Share selected revision").disabled).toBe(true);
   expect(heading(h.root)).toContain("Revision 4 · ");
+});
+
+it("closes the More actions menu on a click elsewhere or Escape", async () => {
+  const h = await setup();
+  await h.click("Private demo");
+  const more = () => h.root.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!;
+  more().click(); await settle();
+  expect(h.root.querySelector(".exhibits-menu")).not.toBeNull();
+  // A click inside the menu area does not close it.
+  h.root.querySelector(".exhibits-menu")!.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true })); await settle();
+  expect(h.root.querySelector(".exhibits-menu")).not.toBeNull();
+  h.root.querySelector(".exhibits-sidebar")!.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true })); await settle();
+  expect(h.root.querySelector(".exhibits-menu")).toBeNull();
+  more().click(); await settle();
+  more().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true })); await settle();
+  expect(h.root.querySelector(".exhibits-menu")).toBeNull();
+  more().click(); await settle();
+  window.dispatchEvent(new Event("blur")); await settle();
+  expect(h.root.querySelector(".exhibits-menu")).toBeNull();
+});
+
+it("restores the expanded Exhibits and the pinned selection after a remount, and saves changes", async () => {
+  const h = await setup({
+    "view.state": (p) => (p as { set?: PackageValue }).set ?? { expanded: ["demo", "shared-demo"], selection: { kind: "draft", exhibitId: "demo", revision: 3 } },
+  });
+  expect([...h.root.querySelectorAll(".exhibits-group.is-open .exhibits-item-title")].map((e) => e.textContent)).toEqual(["Private demo", "Shared demo"]);
+  expect(h.calls("draft.revision.open")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3 }]);
+  expect(h.root.querySelector('.exhibits-revision[aria-current="true"] .exhibits-revision-label')?.textContent).toBe("Revision 3");
+  await h.click("Shared demo");
+  const saved = h.calls("view.state").filter((c) => (c as { set?: unknown }).set).at(-1) as { set: { expanded: string[]; selection: unknown } };
+  expect(saved.set).toEqual({ expanded: ["demo", "shared-demo"], selection: { kind: "snapshot", snapshotId: snapshot.snapshotId } });
+});
+
+it("skips a saved selection that no longer exists", async () => {
+  const h = await setup({ "view.state": (p) => (p as { set?: PackageValue }).set ?? { expanded: [], selection: { kind: "draft", exhibitId: "gone" } } });
+  expect(h.calls("draft.history")).toEqual([]);
+  expect(h.root.querySelector(".exhibits-placeholder")?.textContent).toBe("Select an Exhibit to view it.");
+});
+
+it("interleaves local and shared revisions newest first by edit time", async () => {
+  const timed: HistoryPage = { ...history, revisions: [
+    { ...history.revisions[0]!, updatedAt: "2026-11-28T03:00:00Z" },
+    { ...history.revisions[1]!, updatedAt: "2026-11-28T01:00:00Z" },
+  ] };
+  const shared = [
+    { ...snapshot, exhibitId: "demo", authorName: "Bob", editedAt: "2026-11-28T02:00:00Z" },
+    { ...snapshot, snapshotId: "2".repeat(64), exhibitId: "demo", authorName: "Carol" },
+  ];
+  const h = await setup({ "draft.history": () => timed }, shared);
+  await h.click("Private demo");
+  // A Snapshot without a recorded time (shared before times were kept) is listed last.
+  expect(revisionLabels(h.root)).toEqual(["Revision 4", "Shared by Bob", "Revision 3", "Shared by Carol"]);
+});
+
+it("restores with the latest icon, offers no separate jump, and deletes only an earlier revision", async () => {
+  const h = await setup({ "draft.revision.delete": () => ({ deleted: true }) });
+  await h.click("Private demo");
+  const deleteRevision = control(h.root, "Delete this revision…");
+  expect(deleteRevision.disabled).toBe(true);
+  expect(deleteRevision.title).toContain("latest revision can't be deleted");
+  await h.click("View revision 3");
+  expect(find(h.root, "Jump to latest revision")).toBeUndefined();
+  expect(find(h.root, "Restore as latest revision (keeps history)")?.querySelector("path")?.getAttribute("d")).toBe("M5 3h14");
+  await h.click("Delete this revision…");
+  expect(heading(h.root)).toContain("Delete revision 3?");
+  await h.click("Delete");
+  expect(h.calls("draft.revision.delete")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3, expectedRevision: 4, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
+  expect(heading(h.root)).toContain("Revision 3 deleted.");
+  expect(heading(h.root)).toContain("Revision 4");
 });

@@ -58,6 +58,28 @@ impl DraftViews {
         }
         Ok(())
     }
+    /// Closes only the views of one exact revision.
+    pub(crate) async fn close_revision(
+        &self,
+        id: &str,
+        incarnation: &str,
+        revision: u64,
+        views: &teamarness_package_sdk::capabilities::content_views::ContentViews,
+    ) -> Result<(), BackendError> {
+        let tokens: Vec<_> = self
+            .handles
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| h.id == id && h.incarnation == incarnation && h.revision == revision)
+            .map(|h| h.token.clone())
+            .collect();
+        for token in tokens {
+            views.close(&token).await?;
+            self.handles.lock().unwrap().retain(|h| h.token != token);
+        }
+        Ok(())
+    }
     pub(crate) async fn close(
         &self,
         id: &str,

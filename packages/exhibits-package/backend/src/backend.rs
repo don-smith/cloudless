@@ -50,6 +50,9 @@ pub struct ExhibitsActive {
     shared: crate::snapshots::Shared,
     changes: broadcast::Sender<DraftChange>,
     collector: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The Person UI's last list and selection, kept in memory so it survives remounts while the
+    /// app runs and resets when it closes.
+    view_state: Mutex<ViewState>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +178,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
                 shared,
                 changes,
                 collector: Mutex::new(Some(collector)),
+                view_state: Mutex::default(),
             })
         }
     })
@@ -314,6 +318,11 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     .request("draft.revision.open", revision_open)
     .request("draft.restore", draft_restore_ui)
     .request("draft.delete", draft_delete_ui)
+    .request("draft.revision.delete", revision_delete_ui)
+    .request(
+        "view.state",
+        |c: Context<ExhibitsActive>, r: ViewStateRequest| async move { view_state(&c, r) },
+    )
     .request(
         "exhibit.list",
         |context: Context<ExhibitsActive>, request: ListRequest| async move {
@@ -896,6 +905,112 @@ async fn restore_revision(
     c.state().changed(&id, revision, false);
     Ok(json!({"revision":revision}))
 }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevisionDeleteRequest {
+    exhibit_id: String,
+    incarnation: String,
+    revision: u64,
+    expected_revision: u64,
+    operation_id: String,
+}
+/// Deletes one earlier revision, then closes any view still showing it. An exact retry repeats
+/// the view closure, so a failed close is recoverable.
+async fn revision_delete_ui(
+    c: Context<ExhibitsActive>,
+    r: RevisionDeleteRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&r.exhibit_id).await;
+        let store = state.store.clone();
+        let author = Author {
+            kind: "person",
+            identity: state.installation.clone(),
+        };
+        let request = r.clone();
+        let deleted = tokio::task::spawn_blocking(move || {
+            store.delete_revision(
+                &request.exhibit_id,
+                &request.incarnation,
+                request.revision,
+                request.expected_revision,
+                &request.operation_id,
+                &author,
+            )
+        })
+        .await
+        .map_err(task_error)??;
+        state
+            .draft_views
+            .close_revision(&r.exhibit_id, &r.incarnation, r.revision, &state.views)
+            .await
+            .map_err(|cause| capability_error("content-views.close", &cause))?;
+        if deleted {
+            state.changed(&r.exhibit_id, r.expected_revision, false);
+        }
+        Ok(json!({"deleted":deleted}))
+    })
+    .await
+    .map_err(task_error)?
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewState {
+    expanded: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<ViewSelection>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum ViewSelection {
+    Draft {
+        #[serde(rename = "exhibitId")]
+        exhibit_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    Snapshot {
+        #[serde(rename = "snapshotId")]
+        snapshot_id: String,
+    },
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewStateRequest {
+    set: Option<ViewState>,
+}
+const MAX_EXPANDED: usize = 256;
+fn view_state(c: &Context<ExhibitsActive>, r: ViewStateRequest) -> Result<JsonValue, BackendError> {
+    let mut current = c
+        .state()
+        .view_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(set) = r.set {
+        let valid = set.expanded.len() <= MAX_EXPANDED
+            && set
+                .expanded
+                .iter()
+                .all(|id| crate::domain::validate_id(id).is_ok())
+            && match &set.selection {
+                Some(ViewSelection::Draft { exhibit_id, .. }) => {
+                    crate::domain::validate_id(exhibit_id).is_ok()
+                }
+                Some(ViewSelection::Snapshot { snapshot_id }) => {
+                    crate::domain::is_sha256(snapshot_id)
+                }
+                None => true,
+            };
+        if !valid {
+            return Err(ExhibitsError::InvalidRequest.into());
+        }
+        *current = set;
+    }
+    serde_json::to_value(&*current).map_err(|_| ExhibitsError::Storage.into())
+}
+
 async fn draft_delete_ui(
     c: Context<ExhibitsActive>,
     r: GuardedDeleteRequest,

@@ -1036,3 +1036,66 @@ fn durable_operation_references_use_the_same_gc_reconciliation() {
     f.advance(GC_GRACE_MS + 1);
     assert_eq!(f.store.collect_garbage().unwrap().files_removed, 1);
 }
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[test]
+fn an_earlier_revision_can_be_deleted_but_never_the_latest() {
+    let f = fixture();
+    let one = f.upload(b"one");
+    let two = f.upload(b"two");
+    let three = f.upload(b"three");
+    f.update("a", &[("index.html", &one)], None).unwrap();
+    let inc = f.store.history("a", None).unwrap().incarnation;
+    f.update("a", &[("index.html", &two)], Some(1)).unwrap();
+    f.update("a", &[("index.html", &three)], Some(2)).unwrap();
+    let op = "a".repeat(32);
+    assert_eq!(
+        f.store
+            .delete_revision("a", &inc, 3, 3, &"b".repeat(32), &author()),
+        Err(ExhibitsError::InvalidRequest),
+        "the latest revision is the Draft"
+    );
+    assert_eq!(
+        f.store
+            .delete_revision("a", &inc, 2, 2, &"c".repeat(32), &author()),
+        Err(ExhibitsError::RevisionConflict { current: 3 })
+    );
+    assert_eq!(
+        f.store.delete_revision("a", &inc, 2, 3, &op, &author()),
+        Ok(true)
+    );
+    assert_eq!(
+        f.store.delete_revision("a", &inc, 2, 3, &op, &author()),
+        Ok(true)
+    );
+    assert_eq!(
+        f.store.delete_revision("a", &inc, 1, 3, &op, &author()),
+        Err(ExhibitsError::OperationConflict)
+    );
+    assert_eq!(
+        f.store
+            .delete_revision("a", &inc, 2, 3, &"d".repeat(32), &author()),
+        Ok(false),
+        "already gone"
+    );
+    let history = f.store.history("a", None).unwrap();
+    assert_eq!(
+        history
+            .revisions
+            .iter()
+            .map(|r| r.revision)
+            .collect::<Vec<_>>(),
+        vec![3, 1]
+    );
+    assert_eq!(
+        f.store.read_revision("a", &inc, 2, 0),
+        Err(ExhibitsError::NotFound)
+    );
+    assert_eq!(
+        f.store.restore("a", &inc, 2, 3, &"e".repeat(32), &author()),
+        Err(ExhibitsError::NotFound)
+    );
+    // The next revision never reuses a deleted number.
+    f.update("a", &[("index.html", &two)], Some(3)).unwrap();
+    assert_eq!(f.store.history("a", None).unwrap().head, 4);
+}

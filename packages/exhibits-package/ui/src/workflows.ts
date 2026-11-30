@@ -1,6 +1,6 @@
 import type { PackageSubscription, TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type {
-  Actor, ExhibitsContract, ContentStatus, HistoryPage, OperationStatus, RevisionSummary, SnapshotPage, SnapshotSummary, Summary,
+  Actor, ExhibitsContract, ContentStatus, HistoryPage, OperationStatus, RevisionSummary, SnapshotPage, SnapshotSummary, Summary, ViewState,
 } from "./contract.generated";
 import { icon, iconButton, type IconName } from "./icons";
 
@@ -43,6 +43,11 @@ export function ago(timestamp: string, now = Date.now()): string {
   if (days === 1) return "yesterday";
   if (days < 7) return `${days}d ago`;
   return new Date(time).toLocaleDateString();
+}
+/** Milliseconds for ordering; an unreadable time sorts last. */
+function timeOf(timestamp: string): number {
+  const time = new Date(timestamp).getTime();
+  return Number.isNaN(time) ? -Infinity : time;
 }
 /** A Member's display name; signing keys are never shown. */
 function actorName(actor: Actor): string {
@@ -91,7 +96,7 @@ export class ExhibitsWorkflows {
   private busy = false;
   private message = "";
   private retry: (() => Promise<void>) | undefined;
-  private popup: "menu" | "delete" | "rename" | undefined;
+  private popup: "menu" | "delete" | "deleteRevision" | "rename" | undefined;
   private snapshot: SnapshotSummary | undefined;
   private status: ContentStatus | undefined;
   private snapshots: SnapshotPage | undefined;
@@ -104,7 +109,17 @@ export class ExhibitsWorkflows {
   private preferenceError = "";
   private preferenceGeneration = 0;
   private drafts: DraftList = { kind: "loading" };
-  private expanded: string | undefined;
+  // Expanded Exhibits and the selection are kept by the Backend while the app runs.
+  private readonly expanded = new Set<string>();
+  private viewSaveQueued = false;
+  private readonly dismissMenu = (event: Event) => {
+    if (this.popup !== "menu") return;
+    if (event instanceof KeyboardEvent && event.key !== "Escape") return;
+    if (event.type === "pointerdown" && event.composedPath().some((n) => n instanceof Element
+      && (n.classList.contains("exhibits-menu") || n.getAttribute("aria-label") === "More actions"))) return;
+    this.popup = undefined;
+    this.render();
+  };
   private renameValue = "";
   private snapshotShown = false;
   // Last history read per Draft, so its revisions stay listed while a Snapshot is selected.
@@ -128,8 +143,50 @@ export class ExhibitsWorkflows {
   ) {}
 
   async start(): Promise<void> {
+    // A click anywhere else, Escape, or focus moving into an Exhibit frame closes the menu.
+    const root = this.sidebar.getRootNode();
+    root.addEventListener("pointerdown", this.dismissMenu, true);
+    root.addEventListener("keydown", this.dismissMenu, true);
+    this.sidebar.ownerDocument?.defaultView?.addEventListener("blur", this.dismissMenu);
     await this.follow();
     await this.readPreference();
+  }
+
+  /** Re-applies the list and selection from before the last remount; a vanished item is skipped. */
+  async restoreView(): Promise<void> {
+    let saved: ViewState;
+    try { saved = await this.client.request("view.state", {}); } catch { return; }
+    if (this.disposed || this.selectedDraftId !== undefined || this.snapshot) return;
+    for (const id of saved.expanded) this.expanded.add(id);
+    const selection = saved.selection;
+    if (selection?.kind === "draft") {
+      if (this.drafts.kind === "ready" && !this.drafts.exhibits.some((e) => e.id === selection.exhibitId)) { this.renderSidebar(); return; }
+      this.pendingPin = selection.revision;
+      this.actions.selectDraft(selection.exhibitId);
+    } else if (selection?.kind === "snapshot") {
+      try {
+        const manifest = await this.client.request("snapshot.read", { snapshotId: selection.snapshotId });
+        if (!this.disposed && this.selectedDraftId === undefined && !this.snapshot) await this.selectSnapshot(manifest);
+      } catch { this.renderSidebar(); }
+    } else this.renderSidebar();
+  }
+
+  /** Coalesces this turn's list and selection changes into one save. */
+  private saveView(): void {
+    if (this.viewSaveQueued || this.disposed) return;
+    this.viewSaveQueued = true;
+    queueMicrotask(() => {
+      this.viewSaveQueued = false;
+      if (this.disposed) return;
+      const draft = this.draft;
+      const selection: ViewState["selection"] = this.snapshot
+        ? { kind: "snapshot", snapshotId: this.snapshot.snapshotId }
+        : this.selectedDraftId !== undefined
+          ? { kind: "draft", exhibitId: this.selectedDraftId,
+            ...(draft?.id === this.selectedDraftId && draft.pinned ? { revision: draft.revision } : {}) }
+          : undefined;
+      void this.client.request("view.state", { set: { expanded: [...this.expanded].slice(0, 256), ...(selection ? { selection } : {}) } }).catch(() => undefined);
+    });
   }
 
   /** The mount's latest local Draft list. */
@@ -154,6 +211,10 @@ export class ExhibitsWorkflows {
 
   async dispose(): Promise<void> {
     this.disposed = true; ++this.generation; ++this.sharedGeneration;
+    const root = this.sidebar.getRootNode();
+    root.removeEventListener("pointerdown", this.dismissMenu, true);
+    root.removeEventListener("keydown", this.dismissMenu, true);
+    this.sidebar.ownerDocument?.defaultView?.removeEventListener("blur", this.dismissMenu);
     if (this.timer !== undefined) clearTimeout(this.timer);
     await this.subscription?.close();
   }
@@ -293,7 +354,7 @@ export class ExhibitsWorkflows {
 
   private renderGroup(group: { id: string; title: string; draft?: Summary; snapshots: SnapshotSummary[] }): HTMLLIElement {
     const item = node("li", undefined, "exhibits-group");
-    const open = this.expanded === group.id;
+    const open = this.expanded.has(group.id);
     if (open) item.classList.add("is-open");
     const row = node("button", undefined, "exhibits-row");
     row.type = "button";
@@ -323,13 +384,13 @@ export class ExhibitsWorkflows {
   }
 
   private toggleGroup(group: { id: string; draft?: Summary; snapshots: SnapshotSummary[] }): void {
-    if (this.expanded === group.id && this.selectedExhibit() === group.id) {
-      this.expanded = undefined;
-      this.renderSidebar();
+    if (this.expanded.has(group.id) && this.selectedExhibit() === group.id) {
+      this.expanded.delete(group.id);
+      this.renderSidebar(); this.saveView();
       return;
     }
-    this.expanded = group.id;
-    if (this.selectedExhibit() === group.id) this.renderSidebar();
+    this.expanded.add(group.id);
+    if (this.selectedExhibit() === group.id) { this.renderSidebar(); this.saveView(); }
     else if (group.draft) this.actions.selectDraft(group.id);
     else {
       const first = group.snapshots.find((s) => s.defaultVisible) ?? group.snapshots[0];
@@ -341,21 +402,20 @@ export class ExhibitsWorkflows {
     const list = node("ul", undefined, "exhibits-revisions");
     const draft = this.draft?.id === group.id && !this.snapshot ? this.draft : undefined;
     const history = this.draft?.id === group.id ? this.draft.history : this.histories.get(group.id);
+    // Each row carries its edit time, so local and shared revisions read in one timeline.
+    const rows: { time: number; row: HTMLLIElement }[] = [];
     if (group.draft && !history) {
       if (this.draftError && this.selectedDraftId === group.id) list.append(node("li", this.draftError, "exhibits-revisions-note"));
-      else list.append(this.revisionRow(`Revision ${group.draft.revision}`, "local", false, () => this.actions.selectDraft(group.id), { latest: true, when: ago(group.draft.updatedAt) }));
+      else rows.push({ time: timeOf(group.draft.updatedAt), row: this.revisionRow(`Revision ${group.draft.revision}`, "local", false, () => this.actions.selectDraft(group.id), { latest: true, when: ago(group.draft.updatedAt) }) });
     }
     if (group.draft && history) {
       for (const revision of history.revisions) {
         const current = draft?.revision === revision.revision
           || (revision.snapshotId !== undefined && this.snapshot?.snapshotId === revision.snapshotId);
-        list.append(this.revisionRow(`Revision ${revision.revision}`, revision.shared ?? "local", current,
+        rows.push({ time: timeOf(revision.updatedAt), row: this.revisionRow(`Revision ${revision.revision}`, revision.shared ?? "local", current,
           () => this.openRevision(group.id, revision.revision, history.head), {
             latest: revision.revision === history.head, when: ago(revision.updatedAt),
-          }));
-      }
-      if (draft?.history.nextBefore) {
-        const more = node("li"); more.append(textButton("Show older revisions", () => this.olderRevisions(draft))); list.append(more);
+          }) });
       }
     }
     // A revision shared from this device is listed once, as that revision.
@@ -363,16 +423,30 @@ export class ExhibitsWorkflows {
     const snapshots = group.snapshots.filter((s) => !own.has(s.snapshotId));
     const roots = new Map<string, SnapshotSummary[]>();
     for (const snapshot of snapshots) roots.set(snapshot.rootId, [...(roots.get(snapshot.rootId) ?? []), snapshot]);
-    const versioned = group.snapshots.some((s) => s.conflict) && roots.size > 1;
-    for (const shared of roots.values()) {
-      if (versioned) list.append(node("li", `${authorOf(shared[0]!)}'s version`, "exhibits-version"));
-      for (const snapshot of shared) {
-        list.append(this.revisionRow(`Shared by ${authorOf(snapshot)}`, snapshot.locallyRemoved ? "removed" : "shared",
-          this.snapshot?.snapshotId === snapshot.snapshotId, () => void this.selectSnapshot(snapshot), {
-            // A local Draft's head is its latest; Snapshots are "Latest" only without one.
-            latest: !group.draft && snapshot.defaultVisible, archived: snapshot.archived, tooltip: snapshot.title,
-          }));
+    const sharedRow = (snapshot: SnapshotSummary) => ({
+      time: snapshot.editedAt === undefined ? -Infinity : timeOf(snapshot.editedAt),
+      row: this.revisionRow(`Shared by ${authorOf(snapshot)}`, snapshot.locallyRemoved ? "removed" : "shared",
+        this.snapshot?.snapshotId === snapshot.snapshotId, () => void this.selectSnapshot(snapshot), {
+          // A local Draft's head is its latest; Snapshots are "Latest" only without one.
+          latest: !group.draft && snapshot.defaultVisible, archived: snapshot.archived, tooltip: snapshot.title,
+          ...(snapshot.editedAt !== undefined ? { when: ago(snapshot.editedAt) } : {}),
+        }),
+    });
+    // Newest first; a stable sort keeps listed order among equal or unknown times.
+    const newestFirst = (a: { time: number }, b: { time: number }) => b.time - a.time || 0;
+    if (group.snapshots.some((s) => s.conflict) && roots.size > 1) {
+      // Separately created versions stay apart, each under its author.
+      list.append(...rows.sort(newestFirst).map((r) => r.row));
+      for (const shared of roots.values()) {
+        list.append(node("li", `${authorOf(shared[0]!)}'s version`, "exhibits-version"));
+        list.append(...shared.map(sharedRow).sort(newestFirst).map((r) => r.row));
       }
+    } else {
+      rows.push(...snapshots.map(sharedRow));
+      list.append(...rows.sort(newestFirst).map((r) => r.row));
+    }
+    if (draft?.history.nextBefore) {
+      const more = node("li"); more.append(textButton("Show older revisions", () => this.olderRevisions(draft))); list.append(more);
     }
     if (!list.childElementCount) list.append(node("li", "Nothing to show. Archived items are hidden.", "exhibits-revisions-note"));
     return list;
@@ -411,7 +485,7 @@ export class ExhibitsWorkflows {
     if (draft.pinned && draft.revision === revision) return;
     const generation = this.generation;
     const { history } = draft;
-    draft.pinned = true; draft.revision = revision; this.actions.pin();
+    draft.pinned = true; draft.revision = revision; this.actions.pin(); this.saveView();
     void this.run(async () => {
       const opened = await this.client.request("draft.revision.open", { exhibitId: draft.id, incarnation: history.incarnation, revision });
       if (this.current(generation)) this.actions.show(draft.id, opened.revision, opened.url);
@@ -449,7 +523,7 @@ export class ExhibitsWorkflows {
   private async selectSnapshot(snapshot: SnapshotSummary): Promise<void> {
     const generation = ++this.generation;
     this.selectedDraftId = undefined; this.draft = undefined; this.snapshot = snapshot; this.status = undefined; this.busy = false;
-    this.expanded = snapshot.exhibitId; this.renameValue = ""; this.pendingPin = undefined; this.snapshotShown = false;
+    this.expanded.add(snapshot.exhibitId); this.saveView(); this.renameValue = ""; this.pendingPin = undefined; this.snapshotShown = false;
     this.message = ""; this.retry = undefined; this.popup = undefined; this.actions.clear(); this.render(); this.renderSidebar();
     if (snapshot.locallyRemoved) return;
     await this.openSnapshot(snapshot, generation);
@@ -572,7 +646,7 @@ export class ExhibitsWorkflows {
       ? iconButton("download", "Download to this device", retention, "is-primary")
       : snapshot.conflict
         ? iconButton("branch", "Continue under a new name", () => { this.popup = "rename"; this.renameValue = ""; this.render(); }, "is-primary")
-        : iconButton("branch", "Continue as my Draft (doesn't share)", () => this.continueInto(snapshot, snapshot.exhibitId, generation), "is-primary");
+        : iconButton("branch", "Create Draft from share", () => this.continueInto(snapshot, snapshot.exhibitId, generation), "is-primary");
     const menu = [
       this.menuItem("archive", snapshot.archived ? "Unarchive for everyone" : "Archive for everyone", archive),
       this.menuItem(removed ? "download" : "removed", removed ? "Download to this device" : "Remove from this device", retention),
@@ -644,11 +718,11 @@ export class ExhibitsWorkflows {
   async selectDraft(id: string): Promise<void> {
     ++this.generation;
     this.snapshot = undefined; this.status = undefined; this.busy = false;
-    this.expanded = id;
+    this.expanded.add(id);
     this.draft = undefined; this.draftError = ""; this.publication = null; this.publicationKnown = false; this.message = ""; this.retry = undefined; this.popup = undefined;
     this.details.replaceChildren(node("p", "Loading…", "exhibits-loading"));
     this.selectedDraftId = id; this.draftHead = 0; this.draftViewRevision = undefined; this.requestedViewHead = 0;
-    this.renderSidebar();
+    this.renderSidebar(); this.saveView();
     await this.draftChanged(id, false);
   }
 
@@ -795,7 +869,6 @@ export class ExhibitsWorkflows {
     const chosenStateReady = this.publicationKnown && (draft.pinned || currentHeadReady) && this.draftViewRevision === draft.revision;
     const pending = this.publication && !["complete", "cancelled"].includes(this.publication.state);
     const sharing: SharingState = summary?.shared ?? (pending && this.publication ? "pending" : "local");
-    const atHead = draft.revision === history.head && !draft.pinned;
 
     const share = iconButton("share", "Share this revision", () => {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, revision: draft.revision, operationId: operationId() };
@@ -812,7 +885,7 @@ export class ExhibitsWorkflows {
     if (sharing !== "local") share.title = sharing === "shared" ? "Already shared" : "Sharing…";
     const tools: HTMLElement[] = [share];
     if (draft.revision !== history.head) {
-      const restore = iconButton("restore", "Restore as latest revision (keeps history)", () => {
+      const restore = iconButton("latest", "Restore as latest revision (keeps history)", () => {
         const request = { exhibitId: draft.id, incarnation: history.incarnation, expectedRevision: history.head, sourceRevision: draft.revision, operationId: operationId() };
         void this.run(async () => {
           await this.client.request("draft.restore", request);
@@ -822,15 +895,19 @@ export class ExhibitsWorkflows {
       restore.disabled = !(chosenStateReady && currentHeadReady);
       tools.push(restore);
     }
-    if (!atHead) tools.push(iconButton("latest", "Jump to latest revision", () => this.actions.selectDraft(draft.id)));
     const menu: HTMLButtonElement[] = [];
     if (summary?.shared === "shared" && summary.snapshotId) {
       const sharedId = summary.snapshotId;
       menu.push(this.menuItem("shared", "Open the shared copy", () => void this.openSharedCopy(sharedId)));
     }
+    const deletable = chosenStateReady && currentHeadReady && !pending && !this.retry && !this.busy;
+    const removeRevision = this.menuItem("trash", "Delete this revision…", () => { this.popup = "deleteRevision"; this.render(); }, true);
+    // The latest revision is the Draft itself; restore an earlier one first to replace it.
+    removeRevision.disabled = !deletable || draft.revision === history.head;
+    if (draft.revision === history.head) removeRevision.title = "The latest revision can't be deleted. Restore an earlier one as latest first.";
     const remove = this.menuItem("trash", "Delete Draft and its history…", () => { this.popup = "delete"; this.render(); }, true);
-    menu.push(remove);
-    remove.disabled = !(chosenStateReady && currentHeadReady) || !!pending || !!this.retry || this.busy;
+    remove.disabled = !deletable;
+    menu.push(removeRevision, remove);
 
     const by = summary
       ? this.byline("Edited", actorName(summary.updatedBy), summary.updatedBy.kind, ago(summary.updatedAt),
@@ -847,7 +924,7 @@ export class ExhibitsWorkflows {
         void this.run(async () => {
           await this.client.request("draft.delete", request);
           if (this.current(generation)) {
-            ++this.generation; this.histories.delete(draft.id); this.selectedDraftId = undefined; this.actions.clear(); this.draft = undefined; this.expanded = undefined; this.popup = undefined;
+            ++this.generation; this.histories.delete(draft.id); this.selectedDraftId = undefined; this.actions.clear(); this.draft = undefined; this.expanded.delete(draft.id); this.popup = undefined; this.saveView();
             this.details.replaceChildren(node("p", "Draft deleted.", "exhibits-loading"));
             await this.actions.refreshDrafts();
           }
@@ -857,6 +934,29 @@ export class ExhibitsWorkflows {
       actions.append(textButton("Cancel", () => { this.popup = undefined; this.render(); }, "exhibits-button"), confirm);
       popover.append(node("p", "Delete this Draft and all its revisions?", "exhibits-popover-title"),
         node("p", "Shared revisions stay available to the team."), actions);
+      content.append(popover);
+    }
+    if (this.popup === "deleteRevision" && !pending && draft.revision !== history.head) {
+      const revision = draft.revision;
+      const popover = node("div", undefined, "exhibits-popover");
+      popover.setAttribute("role", "dialog");
+      popover.setAttribute("aria-label", "Delete revision");
+      const actions = node("div", undefined, "exhibits-popover-actions");
+      const confirm = textButton("Delete", () => {
+        const request = { exhibitId: draft.id, incarnation: history.incarnation, revision, expectedRevision: history.head, operationId: operationId() };
+        void this.run(async () => {
+          await this.client.request("draft.revision.delete", request);
+          if (this.current(generation)) {
+            this.popup = undefined;
+            this.actions.selectDraft(draft.id);
+            this.message = `Revision ${revision} deleted.`;
+          }
+        });
+      }, "exhibits-button is-danger");
+      confirm.disabled = !(chosenStateReady && currentHeadReady);
+      actions.append(textButton("Cancel", () => { this.popup = undefined; this.render(); }, "exhibits-button"), confirm);
+      popover.append(node("p", `Delete revision ${revision}?`, "exhibits-popover-title"),
+        node("p", summary?.shared === "shared" ? "It's removed from this device only. The team keeps the shared copy." : "It's removed from this device. Other revisions stay."), actions);
       content.append(popover);
     }
     if (pending && this.publication) {

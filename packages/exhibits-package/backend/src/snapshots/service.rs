@@ -202,23 +202,39 @@ impl Shared {
             .collect()
     }
     /// `list` for the Person UI, with each Snapshot's `authorName` when the author is a current
-    /// named Member.
+    /// named Member and its `editedAt` when the record carries one.
     pub async fn list_named(&self, r: ListQuery) -> Result<Value, BackendError> {
         let (mut page, names) = tokio::join!(self.list(r), self.names());
         if let Ok(page) = &mut page
             && let Some(snapshots) = page["snapshots"].as_array_mut()
         {
-            snapshots.iter_mut().for_each(|s| name_author(s, &names));
+            snapshots.iter_mut().for_each(|s| self.decorate(s, &names));
         }
         page
     }
-    /// `read` for the Person UI, with `authorName` as in [`Self::list_named`].
+    /// `read` for the Person UI, decorated as in [`Self::list_named`].
     pub async fn read_named(&self, r: ReadQuery) -> Result<Value, BackendError> {
         let (mut manifest, names) = tokio::join!(self.read(r), self.names());
         if let Ok(manifest) = &mut manifest {
-            name_author(manifest, &names);
+            self.decorate(manifest, &names);
         }
         manifest
+    }
+    fn decorate(&self, snapshot: &mut Value, names: &HashMap<String, String>) {
+        if let Some(name) = snapshot["author"].as_str().and_then(|key| names.get(key)) {
+            snapshot["authorName"] = json!(name);
+        }
+        let edited = snapshot["snapshotId"].as_str().and_then(|id| {
+            let p = self
+                .state
+                .projection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            p.snapshots.get(id).and_then(|s| s.manifest.edited_at)
+        });
+        if let Some(ms) = edited.and_then(|t| i64::try_from(t).ok()) {
+            snapshot["editedAt"] = json!(crate::domain::rfc3339(ms));
+        }
     }
     pub async fn preferences(&self, show: Option<bool>) -> Result<Value, BackendError> {
         let state = self.state.clone();
@@ -509,11 +525,6 @@ fn list(state: &State, r: ListQuery) -> Result<Value, ExhibitsError> {
         result["nextBefore"] = json!(format!("{high}:{end}"));
     }
     Ok(result)
-}
-fn name_author(snapshot: &mut Value, names: &HashMap<String, String>) {
-    if let Some(name) = snapshot["author"].as_str().and_then(|key| names.get(key)) {
-        snapshot["authorName"] = json!(name);
-    }
 }
 fn super_error(e: serde_json::Error) -> ExhibitsError {
     eprintln!("exhibits shared JSON failure: {e}");

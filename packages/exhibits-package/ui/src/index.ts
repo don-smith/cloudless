@@ -269,6 +269,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     await follow();
     await workflows.start();
     await refresh();
+    // The Frame is new on every mount; the Backend keeps the list and selection while the app runs.
+    await workflows.restoreView();
   } catch (error) {
     disposed = true;
     if (retryTimer) clearTimeout(retryTimer);

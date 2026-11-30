@@ -1451,3 +1451,112 @@ async fn snapshot_ports_refuse_wrong_person_actors_before_policy_or_shared_effec
             .any(|p| p.name == "snapshot.publish")
     );
 }
+
+#[tokio::test]
+async fn ui_revision_delete_closes_only_that_revisions_views_and_keeps_the_draft() {
+    let mut s = start().await;
+    let one = s.upload(&agent(), b"one").await;
+    let two = s.upload(&agent(), b"two").await;
+    for hash in [&one, &two] {
+        s.port("draft.update",&agent(),json!({"exhibitId":"history","title":"History","entry":"index.html","files":[{"path":"index.html","sha256":hash}]})).await.unwrap();
+    }
+    let history = s
+        .harness
+        .request("draft.history", json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    let inc = history["incarnation"].clone();
+    s.harness
+        .request(
+            "draft.revision.open",
+            json!({"exhibitId":"history","incarnation":inc,"revision":1}),
+        )
+        .await
+        .unwrap();
+    let delete = json!({"exhibitId":"history","incarnation":inc,"revision":2,"expectedRevision":2,"operationId":"a".repeat(32)});
+    assert_eq!(
+        code(s.harness.request("draft.revision.delete", delete).await),
+        "exhibits.invalid_request",
+        "the latest revision is the Draft"
+    );
+    let delete = json!({"exhibitId":"history","incarnation":inc,"revision":1,"expectedRevision":2,"operationId":"b".repeat(32)});
+    assert_eq!(
+        s.harness
+            .request("draft.revision.delete", delete.clone())
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        s.harness
+            .request("draft.revision.delete", delete)
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        s.views
+            .recorded_calls()
+            .iter()
+            .filter(|c| c.method == "close")
+            .count(),
+        1
+    );
+    let history = s
+        .harness
+        .request("draft.history", json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    assert_eq!(history["head"], 2);
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
+    s.harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn view_state_is_kept_in_memory_and_refuses_invalid_ids() {
+    let mut s = start().await;
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        json!({"expanded":[]})
+    );
+    let state =
+        json!({"expanded":["a","b"],"selection":{"kind":"draft","exhibitId":"a","revision":2}});
+    assert_eq!(
+        s.harness
+            .request("view.state", json!({"set":state}))
+            .await
+            .unwrap(),
+        state
+    );
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        state
+    );
+    let snapshot =
+        json!({"expanded":[],"selection":{"kind":"snapshot","snapshotId":"ab".repeat(32)}});
+    s.harness
+        .request("view.state", json!({"set":snapshot}))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        snapshot
+    );
+    for invalid in [
+        json!({"expanded":["Not An Id"]}),
+        json!({"expanded":[],"selection":{"kind":"snapshot","snapshotId":"x"}}),
+        json!({"expanded":[],"selection":{"kind":"other"}}),
+    ] {
+        assert!(
+            s.harness
+                .request("view.state", json!({"set":invalid}))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        snapshot
+    );
+    s.harness.shutdown().await.unwrap();
+}

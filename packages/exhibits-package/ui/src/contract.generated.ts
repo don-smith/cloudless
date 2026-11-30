@@ -180,6 +180,7 @@ export type SnapshotManifest = {
   readonly "baseId"?: SnapshotId;
   readonly "conflict": boolean;
   readonly "defaultVisible": boolean;
+  readonly "editedAt"?: Timestamp;
   readonly "entry": Path;
   readonly "exhibitId": ExhibitId;
   readonly "fileCount": number;
@@ -227,6 +228,7 @@ export type SnapshotSummary = {
   readonly "authorName"?: string;
   readonly "conflict": boolean;
   readonly "defaultVisible": boolean;
+  readonly "editedAt"?: Timestamp;
   readonly "exhibitId": ExhibitId;
   readonly "historicalNewest": boolean;
   readonly "locallyRemoved": boolean;
@@ -248,6 +250,18 @@ export type Timestamp = string;
 
 export type Title = string;
 
+export type ViewState = {
+  readonly "expanded": readonly ExhibitId[];
+  readonly "selection"?: {
+    readonly "exhibitId": ExhibitId;
+    readonly "kind": "draft";
+    readonly "revision"?: number;
+  } | {
+    readonly "kind": "snapshot";
+    readonly "snapshotId": SnapshotId;
+  };
+};
+
 export type ExhibitsContract = {
   readonly requests: {
     readonly "draft.delete": { readonly request: GuardedDeleteRequest; readonly response: {
@@ -256,6 +270,15 @@ export type ExhibitsContract = {
     readonly "draft.history": { readonly request: HistoryRequest; readonly response: HistoryPage };
     readonly "draft.restore": { readonly request: RestoreRequest; readonly response: {
         readonly "revision": Revision;
+      } };
+    readonly "draft.revision.delete": { readonly request: {
+        readonly "exhibitId": ExhibitId;
+        readonly "expectedRevision": number;
+        readonly "incarnation": Incarnation;
+        readonly "operationId": OperationId;
+        readonly "revision": number;
+      }; readonly response: {
+        readonly "deleted": boolean;
       } };
     readonly "draft.revision.open": { readonly request: RevisionRequest; readonly response: Opened };
     readonly "draft.revision.read": { readonly request: RevisionRequest; readonly response: RevisionManifest };
@@ -289,6 +312,9 @@ export type ExhibitsContract = {
     readonly "snapshot.remove": { readonly request: RetentionRequest; readonly response: ContentStatus };
     readonly "snapshot.restore": { readonly request: RetentionRequest; readonly response: ContentStatus };
     readonly "snapshot.status": { readonly request: SnapshotRequest; readonly response: ContentStatus };
+    readonly "view.state": { readonly request: {
+        readonly "set"?: ViewState;
+      }; readonly response: ViewState };
   };
   readonly subscriptions: {
     readonly "exhibits.changed": { readonly request: Record<string, never>; readonly event: Change };

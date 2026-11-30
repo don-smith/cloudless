@@ -302,6 +302,51 @@ impl ExhibitStore {
         Ok(revision)
     }
 
+    /// Deletes one earlier revision from this device. The latest revision is the Draft itself and
+    /// cannot be deleted this way. Successful exact retries return the original result; a
+    /// revision that is already gone reports `false`.
+    pub fn delete_revision(
+        &self,
+        id: &str,
+        incarnation: &str,
+        revision: u64,
+        expected: u64,
+        op: &str,
+        author: &Author,
+    ) -> Result<bool, ExhibitsError> {
+        validate_id(id)?;
+        let payload = digest(json!([
+            "delete_revision",
+            id,
+            incarnation,
+            revision,
+            expected,
+            author.kind,
+            author.identity
+        ]));
+        let mut db = self.lock();
+        let tx = db.transaction().map_err(fault("begin_revision_delete"))?;
+        if let Some(result) = receipt(&tx, op, &payload)? {
+            return Ok(result == "true");
+        }
+        guard(&tx, id, incarnation, Some(expected))?;
+        if revision == 0 || revision >= expected {
+            return Err(ExhibitsError::InvalidRequest);
+        }
+        super::commands::ensure_no_publication(&tx, id)?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM draft_revisions WHERE incarnation=?1 AND revision=?2",
+                params![incarnation, to_i64(revision)],
+            )
+            .map_err(fault("revision_delete"))?
+            > 0;
+        reconcile_references(&tx, (self.clock)())?;
+        save_receipt(&tx, op, &payload, if deleted { "true" } else { "false" })?;
+        tx.commit().map_err(fault("commit_revision_delete"))?;
+        Ok(deleted)
+    }
+
     /// Checks deletion admission before any Host await. The caller serializes open/delete.
     pub fn check_delete(
         &self,

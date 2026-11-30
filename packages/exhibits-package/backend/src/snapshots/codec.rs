@@ -20,6 +20,10 @@ pub(crate) struct SnapshotFile {
 pub(crate) struct Snapshot {
     pub author: String,
     pub nonce: [u8; 16],
+    /// When the author last edited the shared revision, in Unix milliseconds by the author's
+    /// clock. Display ordering only: it is author-asserted, not a trusted time. Absent in
+    /// Snapshots shared before it was recorded.
+    pub edited_at: Option<u64>,
     pub root: Option<String>,
     pub base: Option<String>,
     pub exhibit_id: String,
@@ -64,6 +68,9 @@ impl Snapshot {
         validate_title(&self.title)?;
         validate_path(&self.entry)?;
         raw_hex(&self.author)?;
+        if self.edited_at.is_some_and(|t| t > i64::MAX as u64) {
+            return Err(invalid());
+        }
         match (&self.root, &self.base) {
             (None, None) => {}
             (Some(r), Some(b)) => {
@@ -124,9 +131,12 @@ impl DomainRecord {
         match self {
             Self::Snapshot(s) => {
                 s.validate()?;
-                out.push(1);
+                out.push(if s.edited_at.is_some() { 3 } else { 1 });
                 out.extend(raw_hex(&s.author)?);
                 out.extend(s.nonce);
+                if let Some(edited_at) = s.edited_at {
+                    out.extend(edited_at.to_be_bytes());
+                }
                 if let (Some(root), Some(base)) = (&s.root, &s.base) {
                     out.push(1);
                     out.extend(raw_hex(root)?);
@@ -174,8 +184,15 @@ impl DomainRecord {
         let kind = r.byte()?;
         let author = r.hash()?;
         let result = match kind {
-            1 => {
+            1 | 3 => {
                 let nonce = r.take(16)?.try_into().map_err(|_| invalid())?;
+                let edited_at = if kind == 3 {
+                    Some(u64::from_be_bytes(
+                        r.take(8)?.try_into().map_err(|_| invalid())?,
+                    ))
+                } else {
+                    None
+                };
                 let (root, base) = match r.byte()? {
                     0 => (None, None),
                     1 => (Some(r.hash()?), Some(r.hash()?)),
@@ -200,6 +217,7 @@ impl DomainRecord {
                 let s = Snapshot {
                     author,
                     nonce,
+                    edited_at,
                     root,
                     base,
                     exhibit_id,

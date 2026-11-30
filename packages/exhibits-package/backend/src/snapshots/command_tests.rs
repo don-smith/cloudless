@@ -432,7 +432,7 @@ async fn failed_owner_handoff_keeps_operation_until_snapshot_owner_is_confirmed(
 }
 
 #[tokio::test]
-async fn person_ui_history_and_snapshots_carry_names_and_sharing_state_but_ports_do_not() {
+async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but_ports_do_not() {
     let dir = tempfile::tempdir().unwrap();
     let records = Arc::new(Mutex::new(vec![]));
     let mut f = start(dir.path(), records.clone(), Arc::default()).await;
@@ -462,6 +462,20 @@ async fn person_ui_history_and_snapshots_carry_names_and_sharing_state_but_ports
     let list = f.h.request("snapshot.list", json!({})).await.unwrap();
     ui.validate_response("snapshot.list", &list).unwrap();
     assert_eq!(list["snapshots"][0]["authorName"], "Dana");
+    // The shared record carries the revision's edit time; the Port list does not expose it.
+    assert_eq!(
+        list["snapshots"][0]["editedAt"],
+        history["revisions"][0]["updatedAt"]
+    );
+    let read =
+        f.h.request(
+            "snapshot.read",
+            json!({"snapshotId":list["snapshots"][0]["snapshotId"]}),
+        )
+        .await
+        .unwrap();
+    ui.validate_response("snapshot.read", &read).unwrap();
+    assert_eq!(read["editedAt"], history["revisions"][0]["updatedAt"]);
     let port = f
         .h
         .request(

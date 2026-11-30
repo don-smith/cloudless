@@ -444,6 +444,7 @@ async fn recover_intent(
             let canonical = DomainRecord::Snapshot(Snapshot {
                 author: i.author.clone(),
                 nonce: c.nonce,
+                edited_at: c.edited_at.and_then(|t| u64::try_from(t).ok()),
                 root: c.root.clone(),
                 base: c.base.clone(),
                 exhibit_id: c.exhibit_id.clone(),
