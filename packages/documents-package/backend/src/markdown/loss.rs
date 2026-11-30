@@ -1,7 +1,7 @@
 //! The loss check: whether importing outside Markdown would lose any of its text.
 //!
 //! Import drops some text, and the contract's list of drops is what testing has found, not a
-//! proof (see `context/02-system/09-documents/markdown-contract.md`). The check does not depend
+//! proof (see the Markdown Contract in the Context Collection). The check does not depend
 //! on that list. It compares the words of the input with the words of its Canonical Markdown.
 
 use std::collections::HashMap;
