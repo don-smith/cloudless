@@ -361,8 +361,6 @@ test("Package UIs run only in sandboxed frames and the Shell realm loads no Pack
 });
 
 test("repository authoring records the temporary vendoring policy", async () => {
-  const decision = await read("context/.decisions/0010-vendored-package-authoring.md");
-  const roadmap = await read("context/roadmap.md");
   const authorGuide = await read("docs/package-author-guide.md");
   const registrationGuide = await read("docs/local-package-registration.md");
   assert.match(authorGuide, /Package Source values `bundled` and `local`/);
@@ -379,11 +377,6 @@ test("repository authoring records the temporary vendoring policy", async () => 
   assert.match(authorGuide, /npm run build:application-packages/);
   assert.doesNotMatch(authorGuide, /Check the Shell's source, trust, version/);
   assert.doesNotMatch(authorGuide, /Add its resource-relative directory/);
-  for (const phrase of ["vendored", "versioned", "upgrade policy", "no updater", "production authoring"]) {
-    assert.ok(decision.toLowerCase().includes(phrase), `decision must include ${phrase}`);
-  }
-  assert.match(roadmap, /published.*Rust.*TypeScript.*SDK/i);
-  assert.match(roadmap, /upgrade policy/i);
   assert.equal(JSON.parse(await read("package-lock.json")).lockfileVersion, 3);
   assert.ok((await read("Cargo.lock")).includes("version = 4"));
 });

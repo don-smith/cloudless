@@ -2,7 +2,7 @@
 //! Markdown merge.
 //!
 //! This module depends only on `loro` and `comrak`, never on Documents domain or store types.
-//! The normative contract is `context/02-system/09-documents/markdown-contract.md`; in short:
+//! The normative contract is the Markdown Contract in the Context Collection (`02-system/09-documents`); in short:
 //!
 //! - [`read_tree`] reads the `loro-prosemirror` tree of the shared schema as [`Block`]s, or
 //!   returns a [`SchemaViolation`]. It is total and bounded by [`MAX_NESTING`].
