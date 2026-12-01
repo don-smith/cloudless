@@ -10,7 +10,7 @@
 //! become a key on the other side.
 //!
 //! The duplicate stacks are an upstream constraint, recorded in
-//! `context/.delta/DELTA-009-duplicate-crypto-and-sqlite-stacks.md`.
+//! DELTA-009 in the Context Collection of Teamarness Documents.
 
 use p2panda_core::VerifyingKey;
 
