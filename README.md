@@ -354,7 +354,7 @@ The runtime exclusively owns one private `core.sqlite3`. Uncertain commit outcom
 
 ## Repository intent
 
-- The canonical requirements, ontology, roadmap, decisions (ADRs) and deltas live in the **Context** Collection of Teamarness Documents in the Default Workspace, not in this repository. Manage them there.
+- The canonical requirements, ontology, roadmap, decisions (ADRs) and deltas live in the **Context** Collection of Teamarness Documents in the Default Workspace, not in this repository. Manage them there (ADR 0053 in the Context Collection).
 - `crates/teamarness-core/` contains the Core Runtime library, API documentation, and tests.
 - `crates/teamarness-package-host/`, `crates/teamarness-package-protocol/`, and `crates/teamarness-package-sdk/` contain the Package runtime and supported Rust tooling.
 - `packages/conversations-package/`, `packages/documents-package/`, `packages/exhibits-package/`, and `packages/backlog-package/` are the bundled Packages, and `packages/teamarness-package-ui-sdk/` is the TypeScript UI SDK.
