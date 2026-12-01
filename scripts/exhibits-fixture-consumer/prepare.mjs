@@ -10,13 +10,13 @@
 //
 // It never ships: nothing in the application bundle refers to it.
 import { spawnSync } from "node:child_process";
-import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { nativeBackendTarget } from "../package-directory.mjs";
-import { ensurePrivateDirectory, resolveDevelopmentDataDir } from "../dev-profile.mjs";
+import { resolveDevelopmentDataDir } from "../dev-profile.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(here, "../..");
@@ -27,6 +27,25 @@ export const EXHIBITS_FIXTURE_CONSUMER_DISPLAY_NAME = "Exhibits fixture consumer
 export const EXHIBITS_FIXTURE_CONSUMER_BINARY = "exhibits-port-consumer-under-test";
 export const DEFAULT_CONSUMER_BACKEND = join(repository, "target/debug", EXHIBITS_FIXTURE_CONSUMER_BINARY);
 const PACKAGE_DIRECTORY = "exhibits-fixture-consumer-package";
+// Written by the Core Runtime when it first opens a data directory.
+const PRIVATE_DIRECTORY_MARKER = ".teamarness-private-directory";
+
+/**
+ * Refuses a data directory that Teamarness has not opened yet. The Core Runtime accepts only an
+ * empty directory or one it set up itself, so registering into a new directory first would leave
+ * one the app refuses to open.
+ */
+export async function requireOpenedDataDirectory(dataDirectory) {
+  try {
+    await lstat(join(dataDirectory, PRIVATE_DIRECTORY_MARKER));
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+    throw new Error(
+      `Teamarness has not opened ${dataDirectory} yet. Start the app once with this profile or ` +
+      "data directory, quit it, then run this script again.",
+    );
+  }
+}
 
 /** Builds the consumer binary with Cargo and returns its path. */
 export function buildExhibitsFixtureConsumer() {
@@ -108,7 +127,7 @@ async function main(argv) {
     throw new Error("Usage: node scripts/exhibits-fixture-consumer/prepare.mjs <profile | absolute data directory>");
   }
   const dataDirectory = resolveDevelopmentDataDir(argv[0]);
-  await ensurePrivateDirectory(dataDirectory);
+  await requireOpenedDataDirectory(dataDirectory);
   const backend = buildExhibitsFixtureConsumer();
   const { displayName } = await prepareExhibitsFixtureConsumer(dataDirectory, { backend });
   console.log(`Registered "${displayName}" in ${dataDirectory}. It appears under Personal Packages.`);

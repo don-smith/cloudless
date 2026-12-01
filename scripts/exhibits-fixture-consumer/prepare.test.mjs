@@ -11,6 +11,7 @@ import {
   EXHIBITS_FIXTURE_CONSUMER_DISPLAY_NAME,
   EXHIBITS_FIXTURE_CONSUMER_IDENTITY,
   prepareExhibitsFixtureConsumer,
+  requireOpenedDataDirectory,
 } from "./prepare.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -90,4 +91,15 @@ test("packaged smoke shares through Person UI and observes blob-backed rendering
   }
   const template = JSON.parse(await readFile(new URL("../../tests/system/exhibits-consumer/teamarness.package.json", import.meta.url), "utf8"));
   assert.ok(!template.consumedPorts.flatMap(({ ports }) => ports).some(({ name }) => name === "snapshot.publish"));
+});
+
+test("refuses a data directory Teamarness has not opened, without creating anything", async () => {
+  await withDataDirectory(async (dataDirectory) => {
+    await assert.rejects(requireOpenedDataDirectory(dataDirectory), /has not opened .* Start the app once/);
+    await assert.rejects(stat(dataDirectory), { code: "ENOENT" });
+    await mkdir(dataDirectory, { mode: 0o700 });
+    await assert.rejects(requireOpenedDataDirectory(dataDirectory), /has not opened/);
+    await writeFile(join(dataDirectory, ".teamarness-private-directory"), "");
+    await requireOpenedDataDirectory(dataDirectory);
+  });
 });
