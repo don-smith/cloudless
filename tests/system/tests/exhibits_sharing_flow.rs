@@ -14,6 +14,7 @@ use std::{
 use support::harness::{
     self, Addressing, ConversationClient, open_core, open_host, shutdown, workspace_root,
 };
+use support::tempfile;
 use teamarness_package_host::{
     ContentViewToken, OpenUiMount, PackageHost, PackageHostCommand, PackageHostOutcome,
     PackageIdentity, PackageInstanceKey, PackageValue, ReadContent, UiMountId, WorkspaceId,
