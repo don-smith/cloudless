@@ -94,6 +94,8 @@ export class ExhibitsWorkflows {
   private publication: OperationStatus | null = null;
   private publicationKnown = false;
   private busy = false;
+  // A change notice that arrived while an action was running; re-read once the action ends.
+  private draftRefreshOwed = false;
   private message = "";
   private retry: (() => Promise<void>) | undefined;
   private popup: "menu" | "delete" | "deleteRevision" | "rename" | undefined;
@@ -235,7 +237,10 @@ export class ExhibitsWorkflows {
         // A committed publication projects its Snapshot; re-read the selected Draft's sharing state.
         // Earlier states are observed only through the explicit status check.
         const settling = this.publication && !["committed", "complete", "cancelled"].includes(this.publication.state);
-        if (this.selectedDraftId !== undefined && !this.busy && !settling) void this.draftChanged(this.selectedDraftId, false);
+        if (this.selectedDraftId !== undefined && !settling) {
+          if (this.busy) this.draftRefreshOwed = true;
+          else void this.draftChanged(this.selectedDraftId, false);
+        }
       }, {
         onTerminated: () => { terminated = true; this.subscription = undefined; reconnect(); },
       });
@@ -854,7 +859,13 @@ export class ExhibitsWorkflows {
         this.retry = action;
       }
     } finally {
-      if (this.current(generation)) { ++this.messageGeneration; this.busy = false; this.render(); }
+      if (this.current(generation)) {
+        ++this.messageGeneration; this.busy = false; this.render();
+        // A publication can finish in the background before its reply arrives; the change notice
+        // for that finish was skipped while busy, so the reply's pending state would never clear.
+        if (this.draftRefreshOwed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
+      }
+      this.draftRefreshOwed = false;
     }
   }
 

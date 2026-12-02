@@ -90,6 +90,25 @@ it("browses exact private history, pins old revisions during updates, and shares
   expect(h.root.textContent).toContain("Shared. It reaches teammates as they sync.");
 });
 
+it("clears the sharing notice when sharing finishes before the reply to Share arrives", async () => {
+  let finished = false;
+  const hooks: { emit?: () => Promise<void> } = {};
+  const h = await setup({
+    "snapshot.publish": async (p) => {
+      // The backend finishes in the background and sends its change notice before replying.
+      finished = true; await hooks.emit?.();
+      return { operationId: (p as { operationId: string }).operationId, state: "committed", recordId: snapshot.snapshotId };
+    },
+    "snapshot.publication.pending": () => ({ publication: null }),
+    "draft.history": () => finished ? { ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", snapshotId: snapshot.snapshotId }, history.revisions[1]!] } : history,
+  });
+  hooks.emit = () => h.fake.emit("snapshots.changed", {});
+  await h.click("Private demo");
+  await h.click("Share this revision"); await settle();
+  expect(h.root.textContent).not.toContain("Sharing… This continues in the background");
+  expect(h.calls("snapshot.publication.pending").length).toBeGreaterThanOrEqual(2);
+});
+
 it("keeps conflicting roots and concurrent results visible as named versions of one Exhibit, without keys", async () => {
   const siblings = [{ ...snapshot, authorName: "Dana" }, { ...snapshot, snapshotId: "2".repeat(64), title: "Concurrent result", defaultVisible: false, authorName: "Dana" },
     { ...snapshot, snapshotId: "3".repeat(64), rootId: "3".repeat(64), title: "Independent root", archived: true, defaultVisible: false, authorName: "Priya" }]
