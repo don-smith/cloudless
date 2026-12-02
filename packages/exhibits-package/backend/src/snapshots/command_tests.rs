@@ -467,7 +467,7 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
     let list = f.h.request("snapshot.list", json!({})).await.unwrap();
     ui.validate_response("snapshot.list", &list).unwrap();
     assert_eq!(list["snapshots"][0]["authorName"], "Dana");
-    // The shared record carries the revision's edit time; the Port list does not expose it.
+    // The shared record carries the revision's edit time; the Port responses below do not.
     assert_eq!(
         list["snapshots"][0]["editedAt"],
         history["revisions"][0]["updatedAt"]
@@ -494,6 +494,32 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
         revision["updatedBy"].get("name").is_none() && revision.get("shared").is_none(),
         "{port}"
     );
+    // The Port Snapshot list and read carry neither UI-only field; ports.json would refuse them.
+    let snapshot_id = list["snapshots"][0]["snapshotId"].clone();
+    for (name, request) in [
+        ("snapshot.list", json!({})),
+        ("snapshot.read", json!({"snapshotId":snapshot_id})),
+    ] {
+        let port = f
+            .h
+            .request(
+                "teamarness.port.query.v1",
+                json!({"contract":crate::CONTRACT,"major":1,"minor":3,"port":name,"actor":{"kind":"person","identity":"11".repeat(32)},"request":request}),
+            )
+            .await
+            .unwrap();
+        let value = &port["$teamarnessPortValue"];
+        let summary = if name == "snapshot.list" {
+            &value["snapshots"][0]
+        } else {
+            value
+        };
+        assert_eq!(summary["snapshotId"], snapshot_id, "{port}");
+        assert!(
+            summary.get("authorName").is_none() && summary.get("editedAt").is_none(),
+            "{name}: {port}"
+        );
+    }
     f.h.dispose().await.unwrap();
 }
 
