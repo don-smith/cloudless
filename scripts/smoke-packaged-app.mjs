@@ -239,7 +239,8 @@ async function smokeLaunch(dataDirectory, createWorkspace) {
       const visible = contents.stdout;
       return visible.includes("Epics")
         && visible.includes("All priorities")
-        && visible.includes("All statuses");
+        // The status filter opens on "Not done" (e62833b); a closed menu exposes only its value.
+        && visible.includes("Not done");
     }, "custom-scheme Package UI"));
 
     await quitDesktop({ childPid, desktop, diagnostics, atStage, backendPids });
