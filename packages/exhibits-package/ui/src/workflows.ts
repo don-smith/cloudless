@@ -49,17 +49,24 @@ function timeOf(timestamp: string): number {
   const time = new Date(timestamp).getTime();
   return Number.isNaN(time) ? -Infinity : time;
 }
-/** A Member's display name; signing keys are never shown. */
+/**
+ * A Member's display name; signing keys are never shown. The Backend labels an unnamed Member
+ * (or every author after a failed lookup) by fingerprint, so no name means the author has left.
+ */
 function actorName(actor: Actor): string {
-  return `${actor.name ?? "Former member"}${actor.kind === "agent" ? " (Agent)" : ""}`;
+  const name = actor.name ?? "Former member";
+  return `${name}${actor.kind === "agent" && !name.startsWith("Agent · ") ? " (Agent)" : ""}`;
 }
 function authorOf(snapshot: SnapshotSummary): string {
   return snapshot.authorName ?? "Former member";
 }
-/** Exhibit IDs are derived from a name; the Person never types one. */
+/** Exhibit IDs are derived from a name; the Person never types one. A name without ASCII letters or digits gets a random ID. */
 function exhibitIdFrom(name: string): string {
-  return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+  const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+  return slug || `exhibit-${operationId().slice(0, 8)}`;
 }
+const NAME_IN_USE = "Another Exhibit already uses that name. Choose a different name.";
+const CONFLICT = "Two people created and shared this Exhibit separately. Both versions are kept. Continue one under a new name to share it again.";
 const CONTENT_STATE: Record<string, string> = {
   absent: "Not on this device yet.",
   waiting_for_key: "Waiting for access to this content.",
@@ -120,6 +127,12 @@ export class ExhibitsWorkflows {
     if (event.type === "pointerdown" && event.composedPath().some((n) => n instanceof Element
       && (n.classList.contains("exhibits-menu") || n.getAttribute("aria-label") === "More actions"))) return;
     this.popup = undefined;
+    if (event.type === "pointerdown") {
+      // Close in place: rebuilding now would detach the control under the pointer and drop its click.
+      for (const menu of this.details.querySelectorAll(".exhibits-menu")) menu.remove();
+      this.details.querySelector('[aria-label="More actions"]')?.setAttribute("aria-expanded", "false");
+      return;
+    }
     this.render();
   };
   private renameValue = "";
@@ -235,12 +248,12 @@ export class ExhibitsWorkflows {
       const subscription = await this.client.subscribe("snapshots.changed", {}, () => {
         void this.refreshShared();
         // A committed publication projects its Snapshot; re-read the selected Draft's sharing state.
-        // Earlier states are observed only through the explicit status check.
+        // While an earlier state is shown, re-read only the pending publication, never the history.
         const settling = this.publication && !["committed", "complete", "cancelled"].includes(this.publication.state);
         if (this.selectedDraftId !== undefined && !settling) {
           if (this.busy) this.draftRefreshOwed = true;
           else void this.draftChanged(this.selectedDraftId, false);
-        }
+        } else if (this.selectedDraftId !== undefined && !this.busy) void this.refreshPending(this.selectedDraftId);
       }, {
         onTerminated: () => { terminated = true; this.subscription = undefined; reconnect(); },
       });
@@ -426,8 +439,10 @@ export class ExhibitsWorkflows {
     // A revision shared from this device is listed once, as that revision.
     const own = new Set(group.draft ? history?.revisions.map((r) => r.snapshotId).filter(Boolean) : []);
     const snapshots = group.snapshots.filter((s) => !own.has(s.snapshotId));
+    // The local Draft's own shared root is the viewer's version; other roots are grouped by author.
+    const ownRoots = new Set(group.snapshots.filter((s) => own.has(s.snapshotId)).map((s) => s.rootId));
     const roots = new Map<string, SnapshotSummary[]>();
-    for (const snapshot of snapshots) roots.set(snapshot.rootId, [...(roots.get(snapshot.rootId) ?? []), snapshot]);
+    for (const snapshot of snapshots) if (!ownRoots.has(snapshot.rootId)) roots.set(snapshot.rootId, [...(roots.get(snapshot.rootId) ?? []), snapshot]);
     const sharedRow = (snapshot: SnapshotSummary) => ({
       time: snapshot.editedAt === undefined ? -Infinity : timeOf(snapshot.editedAt),
       row: this.revisionRow(`Shared by ${authorOf(snapshot)}`, snapshot.locallyRemoved ? "removed" : "shared",
@@ -439,8 +454,10 @@ export class ExhibitsWorkflows {
     });
     // Newest first; a stable sort keeps listed order among equal or unknown times.
     const newestFirst = (a: { time: number }, b: { time: number }) => b.time - a.time || 0;
-    if (group.snapshots.some((s) => s.conflict) && roots.size > 1) {
+    if (group.snapshots.some((s) => s.conflict) && new Set(group.snapshots.map((s) => s.rootId)).size > 1) {
       // Separately created versions stay apart, each under its author.
+      if (ownRoots.size) list.append(node("li", "Your version", "exhibits-version"));
+      rows.push(...snapshots.filter((s) => ownRoots.has(s.rootId)).map(sharedRow));
       list.append(...rows.sort(newestFirst).map((r) => r.row));
       for (const shared of roots.values()) {
         list.append(node("li", `${authorOf(shared[0]!)}'s version`, "exhibits-version"));
@@ -664,7 +681,7 @@ export class ExhibitsWorkflows {
       removed ? { icon: "removed", text: "Removed from this device" } : { icon: "shared", text: snapshot.archived ? "Shared · Archived" : "Shared" },
       this.byline("Shared", authorOf(snapshot), "person"), [primary], menu);
     if (this.popup === "rename") content.append(this.renamePopover(snapshot, generation));
-    if (snapshot.conflict) content.append(this.notice("warning", "Two people created and shared this Exhibit separately. Both versions are kept. Continue one under a new name to share it again."));
+    if (snapshot.conflict) content.append(this.notice("warning", CONFLICT));
     if (removed) content.append(this.notice("removed", "Removed from this device. Download it to view it again.", "info"));
     else if (this.status && !this.status.ready) {
       const states = this.status.states.filter((s) => s.state !== "present");
@@ -689,10 +706,13 @@ export class ExhibitsWorkflows {
     form.append(node("p", "Your copy becomes a new Exhibit. Nothing is shared until you share it."), label, actions);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const exhibitId = exhibitIdFrom(input.value);
-      if (!exhibitId) return;
+      const title = input.value.trim();
+      if (!title) return;
+      const exhibitId = exhibitIdFrom(title);
+      // Continuing into a listed Exhibit would replace or join it; ask for another name instead.
+      if (this.groups().some((g) => g.id === exhibitId)) { this.message = NAME_IN_USE; this.render(); return; }
       this.popup = undefined;
-      this.continueInto(snapshot, exhibitId, generation, false);
+      this.continueInto(snapshot, exhibitId, generation, title);
     });
     return form;
   }
@@ -700,9 +720,10 @@ export class ExhibitsWorkflows {
   /**
    * Continues a Snapshot into a private Draft. Continuing into the same Exhibit replaces its
    * local Draft as a new revision (history kept). The guard and the operation identity are
-   * captured once and reused by every retry.
+   * captured once and reused by every retry. A `title` names a new Exhibit and never replaces.
    */
-  private continueInto(snapshot: SnapshotSummary, exhibitId: string, generation: number, mayReplace = true): void {
+  private continueInto(snapshot: SnapshotSummary, exhibitId: string, generation: number, title?: string): void {
+    const mayReplace = title === undefined;
     const id = operationId();
     let request: ExhibitsContract["requests"]["snapshot.continue"]["request"] | undefined;
     void this.run(async () => {
@@ -713,9 +734,14 @@ export class ExhibitsWorkflows {
           catch (error) { if (codeOf(error) !== "exhibits.not_found") throw error; }
         }
         request = { exhibitId, snapshotId: snapshot.snapshotId, operationId: id, expectedRevision: guard?.head ?? 0,
-          ...(guard ? { incarnation: guard.incarnation } : {}) };
+          ...(guard ? { incarnation: guard.incarnation } : {}), ...(title !== undefined ? { title } : {}) };
       }
-      await this.client.request("snapshot.continue", request);
+      try { await this.client.request("snapshot.continue", request); }
+      catch (error) {
+        // A new name whose ID an unlisted Exhibit already has: the same request can never succeed.
+        if (!mayReplace && codeOf(error) === "exhibits.revision_conflict") { if (this.current(generation)) this.message = NAME_IN_USE; return; }
+        throw error;
+      }
       if (this.current(generation)) { await this.actions.refreshDrafts(); if (this.current(generation)) this.actions.selectDraft(exhibitId); }
     });
   }
@@ -835,6 +861,22 @@ export class ExhibitsWorkflows {
     } catch { /* Sharing marks refresh again on the next history read. */ }
   }
 
+  /**
+   * A passive per-Exhibit read of the shown publication, so a completion notice that arrives
+   * after the reply clears "Sharing…". It copies sharing marks once the publication settles.
+   */
+  private async refreshPending(id: string): Promise<void> {
+    const generation = this.generation;
+    const publicationGeneration = ++this.publicationGeneration;
+    try {
+      const { publication } = await this.client.request("snapshot.publication.pending", { exhibitId: id });
+      if (!this.current(generation) || publicationGeneration !== this.publicationGeneration) return;
+      this.publicationKnown = true; this.publication = publication;
+      if (!publication || ["committed", "complete"].includes(publication.state)) void this.refreshSharing(id);
+      this.render();
+    } catch { /* Check again stays available. */ }
+  }
+
   private currentDraftRefresh(generation: number, refreshGeneration: number): boolean {
     return this.current(generation) && refreshGeneration === this.draftRefreshGeneration;
   }
@@ -855,17 +897,24 @@ export class ExhibitsWorkflows {
     try { await action(); }
     catch (error) {
       if (this.current(generation)) {
-        this.message = `Couldn't finish that (${codeOf(error)}). Retry repeats the same action.`;
-        this.retry = action;
+        if (codeOf(error) === "exhibits.identity_conflict") {
+          // Repeating it can never succeed while two separately created versions exist.
+          this.message = "Two separate versions of this Exhibit exist, so it can't be shared under this name. Select a shared version and choose Continue under a new name.";
+        } else {
+          this.message = `Couldn't finish that (${codeOf(error)}). Retry repeats the same action.`;
+          this.retry = action;
+        }
       }
     } finally {
       if (this.current(generation)) {
         ++this.messageGeneration; this.busy = false; this.render();
         // A publication can finish in the background before its reply arrives; the change notice
         // for that finish was skipped while busy, so the reply's pending state would never clear.
-        if (this.draftRefreshOwed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
+        // Only the current action settles the owed re-read; a stale one must not discard it.
+        const owed = this.draftRefreshOwed;
+        this.draftRefreshOwed = false;
+        if (owed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
       }
-      this.draftRefreshOwed = false;
     }
   }
 
@@ -880,6 +929,10 @@ export class ExhibitsWorkflows {
     const chosenStateReady = this.publicationKnown && (draft.pinned || currentHeadReady) && this.draftViewRevision === draft.revision;
     const pending = this.publication && !["complete", "cancelled"].includes(this.publication.state);
     const sharing: SharingState = summary?.shared ?? (pending && this.publication ? "pending" : "local");
+    // A Draft already shared into a conflicting root cannot share again under this Exhibit ID.
+    const listed = this.snapshots?.snapshots.filter((s) => s.exhibitId === draft.id) ?? [];
+    const conflict = listed.some((s) => s.conflict);
+    const conflicted = history.revisions.some((r) => listed.some((s) => s.conflict && s.snapshotId === r.snapshotId));
 
     const share = iconButton("share", "Share this revision", () => {
       const request = { exhibitId: draft.id, incarnation: history.incarnation, revision: draft.revision, operationId: operationId() };
@@ -892,8 +945,9 @@ export class ExhibitsWorkflows {
         }
       });
     }, "is-primary");
-    share.disabled = !chosenStateReady || this.busy || !!pending || !!this.retry || sharing !== "local";
+    share.disabled = !chosenStateReady || this.busy || !!pending || !!this.retry || sharing !== "local" || conflicted;
     if (sharing !== "local") share.title = sharing === "shared" ? "Already shared" : "Sharing…";
+    else if (conflicted) share.title = "Two separate versions exist. Open the shared copy and choose Continue under a new name.";
     const tools: HTMLElement[] = [share];
     if (draft.revision !== history.head) {
       const restore = iconButton("latest", "Restore as latest revision (keeps history)", () => {
@@ -970,6 +1024,7 @@ export class ExhibitsWorkflows {
         node("p", summary?.shared === "shared" ? "It's removed from this device only. The team keeps the shared copy." : "It's removed from this device. Other revisions stay."), actions);
       content.append(popover);
     }
+    if (conflict) content.append(this.notice("warning", CONFLICT));
     if (pending && this.publication) {
       const publication = this.publication;
       const controls: HTMLElement[] = [iconButton("refresh", "Check again", () => void this.runPublication(async () => {

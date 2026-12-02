@@ -56,12 +56,15 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 async function settle() { for (let n = 0; n < 60; n++) await Promise.resolve(); }
 
 async function scenario(stage, { beforeReply = false, states = ["captured", "ready", "admitted", "committed", "complete"], statusError = false, errorCode, busy = false } = {}) {
-  let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus;
+  let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus, state = "captured";
   const fake = createFakePackageClient({ requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
-    "draft.history": () => ({ incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [] }),
-    "snapshot.publication.pending": () => ({ publication: null }),
+    "draft.history": () => ({ incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [{ revision: 4, title: "Private demo",
+      operation: "update", updatedAt: "2026-11-28T00:00:00Z", updatedBy: { kind: "person", identity: "e".repeat(64) }, ...(complete ? { shared: "shared" } : {}) }] }),
+    // Like the Backend, pending reports the captured operation until it completes or is cancelled.
+    "snapshot.publication.pending": () => ({ publication: operationId && !complete && !["complete", "cancelled"].includes(state)
+      ? { operationId, state, ...(errorCode ? { errorCode } : {}) } : null }),
     "snapshot.preferences": () => ({ showArchived: false }),
     "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
     "snapshot.publish": async (p) => {
@@ -71,7 +74,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     },
     "snapshot.publication.status": async (p) => {
       assert.equal(p.operationId, operationId);
-      const state = complete ? "complete" : states[Math.min(statusReads++, states.length - 1)];
+      state = complete ? "complete" : states[Math.min(statusReads++, states.length - 1)];
       if (statusError) throw { code: "backend_unavailable" };
       if (busy) await new Promise((resolve) => { releaseStatus = resolve; });
       return { operationId, state, ...(errorCode ? { errorCode } : {}) };
@@ -100,7 +103,9 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     const clickInPackage = async (label) => {
       await click(label);
       if (!beforeReply) { await fake.emit("snapshots.changed", {}); await settle(); }
-      assert.ok(root.textContent.includes("Sharing…"), "notification does not auto-check captured publication");
+      // Match the pending notice, not the legend's "Sharing…", which every page shows.
+      assert.equal(fake.calls.filter((c) => c.operation === "snapshot.publication.status").length, 0, "notification does not auto-check captured publication");
+      if (!beforeReply) assert.match(root.textContent, /Sharing… This continues|Sharing is retrying/u, "captured publication stays pending after a notification");
     };
     let error;
     try { await new AsyncFunction("clickInPackage", "waitForText", "waitForPublication", stage)(clickInPackage, waitForText, waitForPublication); }
@@ -108,7 +113,9 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     const calls = fake.calls.filter((c) => c.operation === "snapshot.publish");
     assert.equal(calls.length, 1, "never replay Share");
     const queried = fake.calls.filter((c) => c.operation === "snapshot.publication.status");
-    assert.ok(queried.length > 0, "explicitly check the captured operation");
+    // The passive pending read can already report a publication error before any check.
+    // A completion before the reply is found by the passive re-read, without a check.
+    if (!errorCode && !beforeReply) assert.ok(queried.length > 0, "explicitly check the captured operation");
     assert.ok(queried.every((c) => c.payload.operationId === calls[0].payload.operationId));
     assert.equal(fake.calls.filter((c) => c.operation === "snapshot.publication.cancel").length, 0);
     if (statusError) assert.match(error?.message ?? "", /backend_unavailable/);
@@ -120,7 +127,8 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
       assert.equal(clock, 20_000, "unchanged finite deadline");
     } else {
       assert.ifError(error);
-      assert.ok(root.textContent.includes("Shared. It reaches teammates as they sync."));
+      if (beforeReply) assert.match(root.textContent, /Revision 4 · Shared/u);
+      else assert.ok(root.textContent.includes("Shared. It reaches teammates as they sync."));
       assert.ok(clock < 20_000);
       if (!beforeReply) assert.equal(checks, states.length);
     }
@@ -136,6 +144,24 @@ test("publication smoke reports a publication error", () => scenario(stages[0], 
 test("publication smoke reports a status request error without replay or exact-action retry", () => scenario(stages[0], { statusError: true }));
 test("publication smoke reports cancellation instead of commitment", () => scenario(stages[0], { states: ["cancelled"] }));
 test("publication smoke bounds durable unresolved status by the existing deadline", () => scenario(stages[0], { states: ["admitted"] }));
+
+test("publication smoke treats the always-shown legend as neither pending nor shared", async () => {
+  const { waitForPublication } = await import("./smoke-publication.mjs");
+  // The sidebar legend and an unshared header, as a page shows them before any capture.
+  const page = "ExhibitsPrivate demoRevision 4SharedSharing…Only on this deviceNeeds attentionPrivate demoRevision 4 · Only on this deviceEdited by Dana";
+  let checks = 0;
+  const waitFor = async (condition, label) => {
+    for (let polls = 0; polls < 5; polls++) if (await condition()) return true;
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  await assert.rejects(waitForPublication({ contents: () => page, waitFor, checkPublication: async () => { checks++; } }, "legend only"),
+    /last publication status: not yet visible/u);
+  assert.equal(checks, 0, "no Check again without a pending notice");
+  // Accessibility can list the header state as its own entry; it counts once the notice is gone.
+  const shared = "static text Revision 4 · , static text Shared, static text Edited by Dana";
+  assert.equal(await waitForPublication({ contents: () => shared, waitFor, checkPublication: async () => { checks++; } }, "header"), true);
+  assert.equal(checks, 0);
+});
 
 // Execute the production media selection/click/observer caller and wrappers, replacing
 // only native AX transport and time. The real mount/SDK owns every action and payload.

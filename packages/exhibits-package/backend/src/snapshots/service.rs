@@ -12,7 +12,7 @@ use std::sync::{
 use std::time::Duration;
 use teamarness_package_sdk::capabilities::{
     blobs::{BlobDescriptor, Blobs},
-    principals::{AuthorResolution, Principals},
+    principals::{AuthorResolution, PrincipalKind, Principals},
     record_log::{self, Cursor, RecordEvent, RecordLog, RecordLogSink, SyncState},
 };
 use teamarness_package_sdk::{BackendError, CapabilityClient, Initialization};
@@ -185,24 +185,33 @@ impl Shared {
             .map_err(task_error)?
             .map_err(Into::into)
     }
-    /// Current Member display names keyed by signing key. UI responses only: Port responses
-    /// stay name-free. A failed lookup returns no names, and the UI shows a fallback.
-    pub async fn names(&self) -> HashMap<String, String> {
+    /// Display labels for signing keys, for UI responses only: Port responses stay name-free.
+    pub async fn names(&self) -> Names {
         // Names are cosmetic: a slow or failed lookup must never hold up the list.
         let Ok(Ok(snapshot)) =
             tokio::time::timeout(Duration::from_secs(2), self.principals.current()).await
         else {
-            return HashMap::new();
+            return Names(None);
         };
-        snapshot
-            .principals
-            .into_iter()
-            .filter_map(|p| p.name.map(|name| (p.keys, name)))
-            .flat_map(|(keys, name)| keys.into_iter().map(move |key| (key, name.clone())))
-            .collect()
+        Names(Some(
+            snapshot
+                .principals
+                .into_iter()
+                .flat_map(|p| {
+                    let label = p.name.unwrap_or_else(|| {
+                        let kind = match p.kind {
+                            PrincipalKind::Person => "Person",
+                            PrincipalKind::Agent => "Agent",
+                        };
+                        format!("{kind} · {}", p.fingerprint)
+                    });
+                    p.keys.into_iter().map(move |key| (key, label.clone()))
+                })
+                .collect(),
+        ))
     }
-    /// `list` for the Person UI, with each Snapshot's `authorName` when the author is a current
-    /// named Member and its `editedAt` when the record carries one.
+    /// `list` for the Person UI, with each Snapshot's `authorName` (see [`Names::label`]) and its
+    /// `editedAt` when the record carries one.
     pub async fn list_named(&self, r: ListQuery) -> Result<Value, BackendError> {
         let (mut page, names) = tokio::join!(self.list(r), self.names());
         if let Ok(page) = &mut page
@@ -220,8 +229,8 @@ impl Shared {
         }
         manifest
     }
-    fn decorate(&self, snapshot: &mut Value, names: &HashMap<String, String>) {
-        if let Some(name) = snapshot["author"].as_str().and_then(|key| names.get(key)) {
+    fn decorate(&self, snapshot: &mut Value, names: &Names) {
+        if let Some(name) = snapshot["author"].as_str().and_then(|key| names.label(key)) {
             snapshot["authorName"] = json!(name);
         }
         let edited = snapshot["snapshotId"].as_str().and_then(|id| {
@@ -248,6 +257,19 @@ impl Shared {
         .await
         .map_err(task_error)?
         .map_err(Into::into)
+    }
+}
+/// Current Members' display labels by signing key, or `None` when the lookup failed.
+pub(crate) struct Names(Option<HashMap<String, String>>);
+impl Names {
+    /// A current Member's name, or `Person · <fingerprint>` when they have none. A key absent
+    /// from a successful lookup has no label, so the UI shows "Former member". After a failed
+    /// lookup membership is unknown, so every key shows its short fingerprint.
+    pub(crate) fn label(&self, key: &str) -> Option<String> {
+        match &self.0 {
+            Some(labels) => labels.get(key).cloned(),
+            None => Some(key.chars().take(12).collect()),
+        }
     }
 }
 pub(super) fn task_error(e: tokio::task::JoinError) -> BackendError {

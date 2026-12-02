@@ -1052,7 +1052,7 @@ async fn draft_history_ui(
     for revision in value["revisions"].as_array_mut().into_iter().flatten() {
         if let Some(name) = revision["updatedBy"]["identity"]
             .as_str()
-            .and_then(|key| names.get(key))
+            .and_then(|key| names.label(key))
         {
             revision["updatedBy"]["name"] = json!(name);
         }
@@ -1245,6 +1245,10 @@ async fn snapshot_continue_ui(
     c: Context<ExhibitsActive>,
     r: crate::snapshots::ContinueRequest,
 ) -> Result<JsonValue, BackendError> {
+    // Refuse a bad title before any content is copied.
+    if let Some(title) = &r.title {
+        crate::domain::validate_title(title)?;
+    }
     let a = person(c.state());
     continue_command(c, r, a).await
 }
@@ -1254,6 +1258,10 @@ async fn snapshot_continue_port(
     r: crate::snapshots::ContinueRequest,
 ) -> Result<JsonValue, BackendError> {
     authorize(&c, &a)?;
+    // A new title is a Person UI choice; the Port request has no title.
+    if r.title.is_some() {
+        return Err(ExhibitsError::InvalidRequest.into());
+    }
     continue_command(c, r, actor_author(a)).await
 }
 async fn snapshot_archive_ui(

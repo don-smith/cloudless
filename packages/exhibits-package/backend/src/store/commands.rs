@@ -402,6 +402,9 @@ impl ExhibitStore {
         author: &Author,
     ) -> Result<u64, ExhibitsError> {
         validate_id(&r.exhibit_id)?;
+        if let Some(title) = &r.title {
+            validate_title(title)?;
+        }
         if let Some(revision) = self.continue_receipt(r, author)? {
             return Ok(revision);
         }
@@ -456,7 +459,7 @@ impl ExhibitStore {
             .filter(|r| *r <= i64::MAX as u64)
             .ok_or(ExhibitsError::Storage)?;
         let now = next_timestamp(&tx, (self.clock)())?;
-        tx.execute("INSERT INTO drafts(id,title,entry,revision,created_at,updated_at,updated_by_kind,updated_by,incarnation) VALUES(?1,?2,?3,?4,?5,?5,?6,?7,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET title=excluded.title,entry=excluded.entry,revision=excluded.revision,updated_at=excluded.updated_at,updated_by_kind=excluded.updated_by_kind,updated_by=excluded.updated_by",params![r.exhibit_id,s.title,s.entry,to_i64(revision),now,author.kind,author.identity]).map_err(fault("continue_head"))?;
+        tx.execute("INSERT INTO drafts(id,title,entry,revision,created_at,updated_at,updated_by_kind,updated_by,incarnation) VALUES(?1,?2,?3,?4,?5,?5,?6,?7,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET title=excluded.title,entry=excluded.entry,revision=excluded.revision,updated_at=excluded.updated_at,updated_by_kind=excluded.updated_by_kind,updated_by=excluded.updated_by",params![r.exhibit_id,r.title.as_deref().unwrap_or(&s.title),s.entry,to_i64(revision),now,author.kind,author.identity]).map_err(fault("continue_head"))?;
         tx.execute("DELETE FROM draft_files WHERE draft_id=?1", [&r.exhibit_id])
             .map_err(fault("continue_clear"))?;
         for f in &s.files {

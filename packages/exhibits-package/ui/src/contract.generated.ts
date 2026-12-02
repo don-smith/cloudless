@@ -37,6 +37,7 @@ export type ContinueRequest = {
   readonly "incarnation"?: Incarnation;
   readonly "operationId": OperationId;
   readonly "snapshotId": SnapshotId;
+  readonly "title"?: Title;
 };
 
 export type ExhibitId = string;
