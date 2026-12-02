@@ -40,6 +40,10 @@ pub(crate) struct ContinueRequest {
     pub incarnation: Option<String>,
     pub expected_revision: u64,
     pub operation_id: String,
+    /// The new Draft's title (UI only); omitted, it keeps the Snapshot's title. Omitted, it is
+    /// also left out of the receipt digest, so earlier receipts still match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 use super::service::{State, blocking, descriptors, owner, reconcile_owners};

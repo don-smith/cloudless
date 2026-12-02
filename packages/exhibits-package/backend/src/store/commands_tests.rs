@@ -89,6 +89,7 @@ fn continuation_preserves_history_guards_and_renamed_provenance_without_invalid_
         incarnation: None,
         expected_revision: 0,
         operation_id: "44".repeat(16),
+        title: None,
     };
     assert_eq!(
         store
@@ -173,6 +174,7 @@ fn continuation_refuses_a_corrupted_existing_plaintext_file_without_committing_a
         incarnation: None,
         expected_revision: 0,
         operation_id: "44".repeat(16),
+        title: None,
     };
     assert_eq!(
         store.commit_continuation(
@@ -187,4 +189,42 @@ fn continuation_refuses_a_corrupted_existing_plaintext_file_without_committing_a
         Err(ExhibitsError::ContentMismatch)
     );
     assert!(store.list(None, 64).unwrap().drafts.is_empty());
+}
+
+/// "Continue under a new name" titles the new Exhibit with that name; the title is validated.
+#[test]
+fn continuation_uses_a_requested_title_within_the_title_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ExhibitStore::open(dir.path(), system_clock()).unwrap();
+    let mut source = crate::snapshots::tests::snapshot();
+    let hash = store.write_whole(b"continued").unwrap();
+    source.files[0].sha256 = hash;
+    source.files[0].size = 9;
+    let author = Author {
+        kind: "person",
+        identity: "11".repeat(32),
+    };
+    let mut r = crate::snapshots::ContinueRequest {
+        snapshot_id: "33".repeat(32),
+        exhibit_id: "q1-plan".into(),
+        incarnation: None,
+        expected_revision: 0,
+        operation_id: "44".repeat(16),
+        title: Some(" ".into()),
+    };
+    assert_eq!(
+        store.commit_continuation(&r, &source, &r.snapshot_id, &author),
+        Err(ExhibitsError::InvalidTitle)
+    );
+    assert!(store.list(None, 64).unwrap().drafts.is_empty());
+    r.title = Some("Q1 plan".into());
+    assert_eq!(
+        store
+            .commit_continuation(&r, &source, &r.snapshot_id, &author)
+            .unwrap(),
+        1
+    );
+    let history = store.history("q1-plan", None).unwrap();
+    assert_eq!(history.revisions[0].title, "Q1 plan");
+    assert_ne!(source.title, "Q1 plan");
 }

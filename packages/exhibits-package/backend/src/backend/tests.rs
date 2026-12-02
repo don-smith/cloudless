@@ -1560,3 +1560,40 @@ async fn view_state_is_kept_in_memory_and_refuses_invalid_ids() {
     );
     s.harness.shutdown().await.unwrap();
 }
+
+/// Only the Person UI may name a continued copy; its title is checked before content is copied.
+#[tokio::test]
+async fn continue_title_is_ui_only_and_validated_before_any_copy() {
+    let mut s = start().await;
+    let request = |title: &str| json!({"snapshotId":"e".repeat(64),"exhibitId":"copy","expectedRevision":0,"operationId":"d".repeat(32),"title":title});
+    assert_eq!(
+        code(s.harness.request("snapshot.continue", request(" ")).await),
+        "exhibits.invalid_title"
+    );
+    assert_eq!(
+        code(
+            s.harness
+                .request("snapshot.continue", request("Copy"))
+                .await
+        ),
+        "exhibits.not_found"
+    );
+    // The Host's broker refuses it against ports.json; the Backend refuses it as well.
+    assert!(
+        ports()
+            .validate(CONTRACT, "snapshot.continue", "request", &request("Copy"))
+            .is_err()
+    );
+    assert_eq!(
+        code(
+            s.harness
+                .request(
+                    "teamarness.port.command.v1",
+                    envelope("snapshot.continue", &agent(), request("Copy"))
+                )
+                .await
+        ),
+        "exhibits.invalid_request"
+    );
+    s.harness.shutdown().await.unwrap();
+}

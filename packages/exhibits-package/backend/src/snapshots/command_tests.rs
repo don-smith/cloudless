@@ -12,6 +12,10 @@ struct Faults {
     reply_lost: bool,
     release: bool,
     put: bool,
+    /// The Member who signs has no display name.
+    unnamed: bool,
+    /// The membership lookup fails.
+    names_fail: bool,
 }
 struct Fixture {
     h: Harness,
@@ -48,7 +52,8 @@ async fn start(
         assert!(matches!(method, "release" | "retain"));
         Ok(json!({}))
     });
-    let principals=ScriptedCapability::new().calls(|method,p|{if method=="current"{return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[{"principalId":"aa".repeat(32),"kind":"person","stewardPrincipalId":null,"keys":["11".repeat(32)],"name":"Dana","fingerprint":"dana"}]}));}Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|i|json!({"identity":i,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
+    let errors = faults.clone();
+    let principals=ScriptedCapability::new().calls(move|method,p|{if method=="current"{let f=errors.lock().unwrap();if f.names_fail{return Err(BackendError::new("unavailable",true,json!({})))}return Ok(json!({"workspaceId":"ab".repeat(16),"cursor":"0","principals":[{"principalId":"aa".repeat(32),"kind":"person","stewardPrincipalId":null,"keys":["11".repeat(32)],"name":if f.unnamed{Value::Null}else{json!("Dana")},"fingerprint":"111111111111"}]}));}Ok(json!({"authors":p["identities"].as_array().unwrap().iter().map(|i|json!({"identity":i,"status":"resolved","principalId":"aa".repeat(32),"kind":"person"})).collect::<Vec<_>>()}))});
     let mut h = HarnessBuilder::new(crate::router().into_backend())
         .data_directory(dir)
         .installation(&"11".repeat(32), "Person")
@@ -490,4 +495,39 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
         "{port}"
     );
     f.h.dispose().await.unwrap();
+}
+
+/// A current Member without a name, or any author after a failed lookup, is not a former member.
+#[tokio::test]
+async fn person_ui_names_fall_back_to_fingerprints_for_unnamed_members_and_failed_lookups() {
+    for (unnamed, names_fail) in [(true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Arc::new(Mutex::new(vec![]));
+        let faults = Arc::new(Mutex::new(Faults {
+            unnamed,
+            names_fail,
+            ..Faults::default()
+        }));
+        let mut f = start(dir.path(), records.clone(), faults).await;
+        let request = draft(&mut f).await;
+        f.h.request("snapshot.publish", request).await.unwrap();
+        qualify(&f, true).await;
+        until(&mut f, "committed", None).await;
+        let appended = records.lock().unwrap()[0].clone();
+        f.log.stream().send(appended).await;
+        until(&mut f, "complete", None).await;
+        let expected = if unnamed {
+            "Person · 111111111111"
+        } else {
+            "111111111111"
+        };
+        let history =
+            f.h.request("draft.history", json!({"exhibitId":"site"}))
+                .await
+                .unwrap();
+        assert_eq!(history["revisions"][0]["updatedBy"]["name"], expected);
+        let list = f.h.request("snapshot.list", json!({})).await.unwrap();
+        assert_eq!(list["snapshots"][0]["authorName"], expected, "{list}");
+        f.h.dispose().await.unwrap();
+    }
 }

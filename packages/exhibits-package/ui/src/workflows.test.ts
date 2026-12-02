@@ -256,7 +256,55 @@ it("continues into a new Exhibit when there is no local Draft, and names a confl
   const name = h.root.querySelector<HTMLInputElement>(".exhibits-popover input")!;
   name.value = "Launch — Q1 plan"; name.dispatchEvent(new Event("input"));
   h.root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
-  expect(h.calls("snapshot.continue")[1]).toEqual({ exhibitId: "launch-q1-plan", snapshotId: "4".repeat(64), expectedRevision: 0, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) });
+  expect(h.calls("snapshot.continue")[1]).toEqual({ exhibitId: "launch-q1-plan", snapshotId: "4".repeat(64), expectedRevision: 0, title: "Launch — Q1 plan", operationId: expect.stringMatching(/^[a-f0-9]{32}$/) });
+});
+
+it("continues under a new name without ASCII letters, and refuses a name already in use without a futile Retry", async () => {
+  let taken = false;
+  const h = await setup({
+    "snapshot.continue": () => { if (taken) throw { packageError: { code: "exhibits.revision_conflict" } }; return { revision: 1 }; },
+    "draft.history": (p) => { if ((p as { exhibitId: string }).exhibitId !== "demo") throw { packageError: { code: "exhibits.not_found" } }; return history; },
+  }, [{ ...snapshot, snapshotId: "4".repeat(64), rootId: "4".repeat(64), exhibitId: "launch", title: "Launch", conflict: true }]);
+  const rename = async (value: string) => {
+    await h.click("Launch"); if (!h.root.querySelector(".exhibits-popover input")) await h.click("Continue under a new name");
+    const name = h.root.querySelector<HTMLInputElement>(".exhibits-popover input")!;
+    name.value = value; name.dispatchEvent(new Event("input"));
+    h.root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
+  };
+  await rename("計画");
+  expect(h.calls("snapshot.continue")[0]).toMatchObject({ exhibitId: expect.stringMatching(/^exhibit-[a-f0-9]{8}$/), title: "計画", expectedRevision: 0 });
+  // A name whose ID is already listed is refused before anything is copied.
+  await rename("Demo");
+  expect(h.calls("snapshot.continue")).toHaveLength(1);
+  expect(heading(h.root)).toContain("already uses that name");
+  // A name taken by an Exhibit not listed yet is refused by the Backend.
+  taken = true; await rename("Elsewhere");
+  expect(h.calls("snapshot.continue")).toHaveLength(2);
+  expect(heading(h.root)).toContain("already uses that name");
+  expect(find(h.root, "Retry")).toBeUndefined();
+});
+
+it("labels both versions of a conflict and explains it for the Person who has the local Draft", async () => {
+  // Dana created "demo" and shared revision 3; Priya separately created and shared "demo".
+  const own = { ...snapshot, snapshotId: "5".repeat(64), rootId: "5".repeat(64), exhibitId: "demo", title: "Private demo", authorName: "Dana", conflict: true, defaultVisible: false };
+  const other = { ...snapshot, snapshotId: "6".repeat(64), rootId: "6".repeat(64), exhibitId: "demo", title: "Private demo", authorName: "Priya", conflict: true };
+  const shared: HistoryPage = { ...history, revisions: [history.revisions[0]!, { ...history.revisions[1]!, shared: "shared", snapshotId: own.snapshotId }] };
+  const h = await setup({ "draft.history": () => shared, "snapshot.publish": () => { throw { packageError: { code: "exhibits.identity_conflict" } }; } }, [own, other]);
+  await h.click("Private demo");
+  expect([...h.root.querySelectorAll(".exhibits-version")].map((e) => e.textContent)).toEqual(["Your version", "Priya's version"]);
+  expect(revisionLabels(h.root)).toEqual(["Revision 4", "Revision 3", "Shared by Priya"]);
+  expect(heading(h.root)).toContain("Two people created and shared this Exhibit separately");
+  const share = control(h.root, "Share this revision");
+  expect(share.disabled).toBe(true);
+  expect(share.title).toContain("Continue under a new name");
+});
+
+it("does not offer a Retry that cannot succeed after an identity conflict", async () => {
+  const h = await setup({ "snapshot.publish": () => { throw { packageError: { code: "exhibits.identity_conflict" } }; } });
+  await h.click("Private demo"); await h.click("Share this revision");
+  expect(heading(h.root)).toContain("Continue under a new name");
+  expect(find(h.root, "Retry")).toBeUndefined();
+  expect(control(h.root, "Share this revision").disabled).toBe(false);
 });
 
 it("cancels captured publication only with its existing identity", async () => {
@@ -851,6 +899,20 @@ it("closes the More actions menu on a click elsewhere or Escape", async () => {
   more().click(); await settle();
   window.dispatchEvent(new Event("blur")); await settle();
   expect(h.root.querySelector(".exhibits-menu")).toBeNull();
+});
+
+it("delivers the click that closes the More actions menu to the control under the pointer", async () => {
+  const h = await setup();
+  await h.click("Private demo");
+  h.root.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!.click(); await settle();
+  const row = find(h.root, "View revision 3")!;
+  // A real click is pointerdown, then click on the same element, which must still be in place.
+  row.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+  expect(h.root.contains(row)).toBe(true);
+  expect(h.root.querySelector(".exhibits-menu")).toBeNull();
+  expect(h.root.querySelector('[aria-label="More actions"]')?.getAttribute("aria-expanded")).toBe("false");
+  row.click(); await settle();
+  expect(h.calls("draft.revision.open")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3 }]);
 });
 
 it("restores the expanded Exhibits and the pinned selection after a remount, and saves changes", async () => {
