@@ -235,12 +235,12 @@ export class ExhibitsWorkflows {
       const subscription = await this.client.subscribe("snapshots.changed", {}, () => {
         void this.refreshShared();
         // A committed publication projects its Snapshot; re-read the selected Draft's sharing state.
-        // Earlier states are observed only through the explicit status check.
+        // While an earlier state is shown, re-read only the pending publication, never the history.
         const settling = this.publication && !["committed", "complete", "cancelled"].includes(this.publication.state);
         if (this.selectedDraftId !== undefined && !settling) {
           if (this.busy) this.draftRefreshOwed = true;
           else void this.draftChanged(this.selectedDraftId, false);
-        }
+        } else if (this.selectedDraftId !== undefined && !this.busy) void this.refreshPending(this.selectedDraftId);
       }, {
         onTerminated: () => { terminated = true; this.subscription = undefined; reconnect(); },
       });
@@ -835,6 +835,22 @@ export class ExhibitsWorkflows {
     } catch { /* Sharing marks refresh again on the next history read. */ }
   }
 
+  /**
+   * A passive per-Exhibit read of the shown publication, so a completion notice that arrives
+   * after the reply clears "Sharing…". It copies sharing marks once the publication settles.
+   */
+  private async refreshPending(id: string): Promise<void> {
+    const generation = this.generation;
+    const publicationGeneration = ++this.publicationGeneration;
+    try {
+      const { publication } = await this.client.request("snapshot.publication.pending", { exhibitId: id });
+      if (!this.current(generation) || publicationGeneration !== this.publicationGeneration) return;
+      this.publicationKnown = true; this.publication = publication;
+      if (!publication || ["committed", "complete"].includes(publication.state)) void this.refreshSharing(id);
+      this.render();
+    } catch { /* Check again stays available. */ }
+  }
+
   private currentDraftRefresh(generation: number, refreshGeneration: number): boolean {
     return this.current(generation) && refreshGeneration === this.draftRefreshGeneration;
   }
@@ -863,9 +879,11 @@ export class ExhibitsWorkflows {
         ++this.messageGeneration; this.busy = false; this.render();
         // A publication can finish in the background before its reply arrives; the change notice
         // for that finish was skipped while busy, so the reply's pending state would never clear.
-        if (this.draftRefreshOwed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
+        // Only the current action settles the owed re-read; a stale one must not discard it.
+        const owed = this.draftRefreshOwed;
+        this.draftRefreshOwed = false;
+        if (owed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
       }
-      this.draftRefreshOwed = false;
     }
   }
 

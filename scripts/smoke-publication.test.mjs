@@ -56,12 +56,14 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 async function settle() { for (let n = 0; n < 60; n++) await Promise.resolve(); }
 
 async function scenario(stage, { beforeReply = false, states = ["captured", "ready", "admitted", "committed", "complete"], statusError = false, errorCode, busy = false } = {}) {
-  let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus;
+  let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus, state = "captured";
   const fake = createFakePackageClient({ requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
     "draft.history": () => ({ incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [] }),
-    "snapshot.publication.pending": () => ({ publication: null }),
+    // Like the Backend, pending reports the captured operation until it completes or is cancelled.
+    "snapshot.publication.pending": () => ({ publication: operationId && !complete && !["complete", "cancelled"].includes(state)
+      ? { operationId, state, ...(errorCode ? { errorCode } : {}) } : null }),
     "snapshot.preferences": () => ({ showArchived: false }),
     "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
     "snapshot.publish": async (p) => {
@@ -71,7 +73,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     },
     "snapshot.publication.status": async (p) => {
       assert.equal(p.operationId, operationId);
-      const state = complete ? "complete" : states[Math.min(statusReads++, states.length - 1)];
+      state = complete ? "complete" : states[Math.min(statusReads++, states.length - 1)];
       if (statusError) throw { code: "backend_unavailable" };
       if (busy) await new Promise((resolve) => { releaseStatus = resolve; });
       return { operationId, state, ...(errorCode ? { errorCode } : {}) };
@@ -108,7 +110,8 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     const calls = fake.calls.filter((c) => c.operation === "snapshot.publish");
     assert.equal(calls.length, 1, "never replay Share");
     const queried = fake.calls.filter((c) => c.operation === "snapshot.publication.status");
-    assert.ok(queried.length > 0, "explicitly check the captured operation");
+    // The passive pending read can already report a publication error before any check.
+    if (!errorCode) assert.ok(queried.length > 0, "explicitly check the captured operation");
     assert.ok(queried.every((c) => c.payload.operationId === calls[0].payload.operationId));
     assert.equal(fake.calls.filter((c) => c.operation === "snapshot.publication.cancel").length, 0);
     if (statusError) assert.match(error?.message ?? "", /backend_unavailable/);

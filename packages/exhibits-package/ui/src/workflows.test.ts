@@ -109,6 +109,45 @@ it("clears the sharing notice when sharing finishes before the reply to Share ar
   expect(h.calls("snapshot.publication.pending").length).toBeGreaterThanOrEqual(2);
 });
 
+it("clears the sharing notice when sharing finishes after the reply to Share arrives", async () => {
+  let published = false; let finished = false;
+  const operationId = "f".repeat(32);
+  const h = await setup({
+    "snapshot.publish": () => { published = true; return { operationId, state: "captured" }; },
+    "snapshot.publication.pending": () => ({ publication: published && !finished ? { operationId, state: "captured" } : null }),
+    "draft.history": () => finished ? { ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", snapshotId: snapshot.snapshotId }, history.revisions[1]!] } : history,
+  });
+  await h.click("Private demo");
+  await h.click("Share this revision");
+  expect(h.root.textContent).toContain("Sharing… This continues in the background");
+  // The background work finishes after the reply and sends its change notice.
+  finished = true; await h.fake.emit("snapshots.changed", {}); await settle();
+  expect(h.root.textContent).not.toContain("Sharing… This continues in the background");
+  expect(h.root.querySelector(".exhibits-revision .exhibits-status--shared")).not.toBeNull();
+  expect(h.calls("snapshot.publication.status")).toEqual([]);
+});
+
+it("keeps the owed re-read when an older action finishes during Share", async () => {
+  const operationId = "f".repeat(32);
+  const older = deferred();
+  const hooks: { emit?: () => Promise<void> } = {};
+  const h = await setup({
+    "draft.revision.open": () => older.promise,
+    "snapshot.publish": async () => {
+      // The publication finishes and notifies, then the older action replies, then Share replies.
+      await hooks.emit?.();
+      older.resolve({ revision: 3, url: "teamarness-content://localhost/old/index.html" }); await settle();
+      return { operationId, state: "captured" };
+    },
+  });
+  hooks.emit = () => h.fake.emit("snapshots.changed", {});
+  await h.click("Private demo");
+  await h.click("View revision 3"); // Its open stays in flight.
+  await h.click("View revision 4"); // Selecting the head again starts a new selection.
+  await h.click("Share this revision"); await settle();
+  expect(h.root.textContent).not.toContain("Sharing… This continues in the background");
+});
+
 it("keeps conflicting roots and concurrent results visible as named versions of one Exhibit, without keys", async () => {
   const siblings = [{ ...snapshot, authorName: "Dana" }, { ...snapshot, snapshotId: "2".repeat(64), title: "Concurrent result", defaultVisible: false, authorName: "Dana" },
     { ...snapshot, snapshotId: "3".repeat(64), rootId: "3".repeat(64), title: "Independent root", archived: true, defaultVisible: false, authorName: "Priya" }]
