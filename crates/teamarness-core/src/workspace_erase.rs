@@ -14,6 +14,12 @@ use crate::error::{StorageError, WorkspaceError};
 /// Rows owned through one of the Workspace's synchronization scopes, deleted children-first.
 /// `?1` is the Workspace.
 const SCOPE_ROWS: &[&str] = &[
+    "INSERT OR IGNORE INTO blob_cleanup(scope,id) SELECT f.scope,f.id FROM blob_files f
+        JOIN blob_scopes s ON s.scope=f.scope WHERE s.workspace_id=?1",
+    "DELETE FROM blob_owners WHERE scope IN (SELECT scope FROM blob_scopes WHERE workspace_id=?1)",
+    "DELETE FROM blob_owner_versions WHERE scope IN (SELECT scope FROM blob_scopes WHERE workspace_id=?1)",
+    "DELETE FROM blob_files WHERE scope IN (SELECT scope FROM blob_scopes WHERE workspace_id=?1)",
+    "DELETE FROM blob_scopes WHERE workspace_id=?1",
     "DELETE FROM p2panda_projection_recovery WHERE teamarness_operation_id IN
         (SELECT o.operation_id FROM immutable_operations o
          JOIN sync_scopes s ON s.scope_id = o.scope_id WHERE s.workspace_id = ?1)",

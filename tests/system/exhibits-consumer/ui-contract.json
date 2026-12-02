@@ -5,6 +5,8 @@
     "fixture": { "type": "string", "enum": ["revision-1", "revision-2", "media", "isolation-probe"] }
   },
   "requests": {
+    "ports.enable": {"request":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"response":{"type":"object","additionalProperties":false,"required":[],"properties":{}}},
+    "port.call": {"request":{"type":"object","additionalProperties":false,"required":["operation","kind","payload"],"properties":{"operation":{"type":"string","minLength":1,"maxLength":128},"kind":{"enum":["query","command"]},"payload":{"type":"object"}}},"response":{"type":"object","additionalProperties":false,"required":["ok"],"properties":{"ok":{"type":"boolean"},"value":{"type":"object"},"code":{"type":"string","maxLength":128},"uncertain":{"type":"boolean"}}}},
     "fixture.publish": {
       "request": {
         "type": "object",

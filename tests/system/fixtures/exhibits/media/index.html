@@ -10,5 +10,16 @@
 <h1>Exhibit media fixture</h1>
 <video id="clip" src="assets/clip.mp4" controls preload="metadata" width="320" height="240"></video>
 <p><a href="pages/notes.html">Notes page</a></p>
+<p id="seek-result">Waiting for media seek…</p>
+<script>
+const clip = document.getElementById("clip");
+const result = document.getElementById("seek-result");
+clip.addEventListener("error", () => { result.textContent = "FAIL media-seek"; });
+clip.addEventListener("seeked", () => {
+  result.textContent = Math.abs(clip.currentTime - 3) < 0.25 ? "PASS media-seek" : "FAIL media-seek";
+});
+const seek = () => { clip.currentTime = 3; };
+if (clip.readyState >= 1) seek(); else clip.addEventListener("loadedmetadata", seek, { once: true });
+</script>
 </body>
 </html>

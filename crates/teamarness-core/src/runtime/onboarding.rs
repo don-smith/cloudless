@@ -464,6 +464,19 @@ impl CoreRuntime {
     }
 }
 
+fn set_join_import_busy_timeout(
+    connection: &rusqlite::Connection,
+    remaining: std::time::Duration,
+) -> rusqlite::Result<()> {
+    // SQLite represents this wait in whole milliseconds. Truncation can
+    // return SQLITE_BUSY just before the exact join deadline (or disable the
+    // wait for a sub-millisecond remainder), misreporting a local conflict.
+    // The whole-operation deadline and import checks remain authoritative.
+    let milliseconds = u64::try_from(remaining.as_nanos().div_ceil(1_000_000))
+        .expect("the bounded whole-join budget fits milliseconds");
+    connection.busy_timeout(std::time::Duration::from_millis(milliseconds))
+}
+
 /// Imports a validated bootstrap with the state lock already held.
 ///
 /// A free function so the whole import can run inside one blocking closure,
@@ -490,9 +503,7 @@ fn import_validated_bootstrap_locked(
         let remaining = deadline
             .checked_duration_since(std::time::Instant::now())
             .ok_or(crate::OnboardingError::Timeout)?;
-        state
-            .connection
-            .busy_timeout(remaining)
+        set_join_import_busy_timeout(&state.connection, remaining)
             .map_err(|_| crate::OnboardingError::LocalConflict)?;
     }
     let result = crate::membership::projection::import_bootstrap_with_fault(
@@ -636,5 +647,36 @@ pub(crate) fn map_invitation_onboarding_error(error: InvitationError) -> crate::
         | InvitationError::InvalidClaimSignature
         | InvitationError::ClaimTargetMismatch => crate::OnboardingError::Authentication,
         _ => crate::OnboardingError::InvalidInput,
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn join_import_busy_timeout_represents_fractional_milliseconds_without_truncation() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        for (nanos, expected_ms) in [
+            (0, 0),
+            (1, 1),
+            (999_999, 1),
+            (1_000_000, 1),
+            (1_000_001, 2),
+            (499_999_999, 500),
+            (500_000_000, 500),
+            (500_000_001, 501),
+            (1_000_000_001, 1001),
+        ] {
+            set_join_import_busy_timeout(&connection, Duration::from_nanos(nanos)).unwrap();
+            let actual: i64 = connection
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                actual, expected_ms,
+                "SQLite must represent {nanos} ns without an early busy failure"
+            );
+        }
     }
 }

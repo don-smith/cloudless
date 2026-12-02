@@ -507,3 +507,170 @@ async fn bound_agent_signs_for_any_local_package_until_unbound_or_removed() {
     reopened.shutdown().await.unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[tokio::test]
+async fn historical_authors_survive_agent_removal_without_current_signing_authority() {
+    use teamarness_core::AuthorResolution;
+    let path = directory();
+    let runtime = open(&path).await;
+    let workspace = runtime.create_workspace("History").unwrap().id();
+    let person = runtime
+        .workspace_principal(workspace, runtime.public_identity())
+        .unwrap()
+        .unwrap();
+    let agent = runtime.add_agent(workspace, "Writer").unwrap();
+    let key = runtime.principal(workspace, agent).unwrap().unwrap().keys()[0];
+    runtime
+        .bind_agent_package(workspace, agent, "neutral.history")
+        .unwrap();
+    runtime.remove_agent(workspace, agent).unwrap();
+    let unknown = teamarness_core::test_authoring::identity_of(&[219; 32]);
+    assert_eq!(
+        runtime
+            .resolve_authors(workspace, &[runtime.public_identity(), key, unknown])
+            .unwrap(),
+        vec![
+            AuthorResolution::Resolved {
+                principal_id: person.id(),
+                kind: PrincipalKind::Person
+            },
+            AuthorResolution::Resolved {
+                principal_id: agent,
+                kind: PrincipalKind::Agent
+            },
+            AuthorResolution::Unknown,
+        ]
+    );
+    assert!(
+        runtime
+            .workspace_principal(workspace, key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        runtime
+            .append_record_as_principal(workspace, "neutral.history", "test", b"no", Some(agent))
+            .is_err()
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let runtime = open(&path).await;
+    assert_eq!(
+        runtime.resolve_authors(workspace, &[key]).unwrap(),
+        vec![AuthorResolution::Resolved {
+            principal_id: agent,
+            kind: PrincipalKind::Agent
+        }]
+    );
+    assert!(runtime.resolve_authors(workspace, &vec![key; 257]).is_err());
+    runtime.shutdown().await.unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn historical_authors_wait_for_accepted_anchors_and_fail_closed_on_conflicting_keys() {
+    use teamarness_core::test_authoring::{
+        TestAction, identity_of, operation_id, sign_admission, sign_operation,
+    };
+    use teamarness_core::{AuthorResolution, MembershipApplyOutcomeForTests as Applied};
+    let path = directory();
+    let core = open(&path).await;
+    let workspace = core.create_workspace("Anchors").unwrap().id();
+    let creator = core.installation_secret_for_tests();
+    let genesis = core.genesis_id_for_tests(workspace);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let agent = [73; 32];
+    let mut agents = Vec::new();
+    let mut people = Vec::new();
+    let mut claims = Vec::new();
+    for (index, secret) in [[71; 32], [72; 32]].iter().enumerate() {
+        let now = now + index as i64 * 3 + 1;
+        let key = identity_of(secret);
+        assert_eq!(
+            core.resolve_authors(workspace, &[key]).unwrap(),
+            vec![AuthorResolution::Unknown]
+        );
+        let (create, admit) = sign_admission(
+            &creator,
+            secret,
+            workspace,
+            genesis,
+            now,
+            now + 100_000,
+            [index as u8 + 1; 32],
+            now,
+            &core.membership_heads_for_tests(workspace),
+        );
+        assert_eq!(
+            core.apply_membership_operation_for_tests(&create).unwrap(),
+            Applied::Quarantined
+        );
+        assert_eq!(
+            core.resolve_authors(workspace, &[key]).unwrap(),
+            vec![AuthorResolution::Unknown]
+        );
+        assert!(matches!(
+            core.apply_membership_operation_for_tests(&admit).unwrap(),
+            Applied::Accepted(_)
+        ));
+        let person = core.workspace_principal(workspace, key).unwrap().unwrap();
+        people.push((key, person.id()));
+        let add = sign_operation(
+            secret,
+            workspace,
+            now + 1,
+            TestAction::AddAgentKey {
+                group: operation_id(&create),
+                agent_secret: agent,
+            },
+            &[operation_id(&admit)],
+        );
+        claims.push(add);
+    }
+    for claim in claims {
+        assert!(matches!(
+            core.apply_membership_operation_for_tests(&claim).unwrap(),
+            Applied::Accepted(_)
+        ));
+        agents.push(
+            core.resolve_authors(workspace, &[identity_of(&agent)])
+                .unwrap()[0],
+        );
+    }
+    assert!(matches!(
+        agents[0],
+        AuthorResolution::Resolved {
+            kind: PrincipalKind::Agent,
+            ..
+        }
+    ));
+    assert_eq!(agents[1], AuthorResolution::Ambiguous);
+    assert!(
+        core.workspace_principal(workspace, identity_of(&agent))
+            .unwrap()
+            .is_none()
+    );
+    core.revoke_member(workspace, people[0].0).unwrap();
+    assert!(
+        core.workspace_principal(workspace, people[0].0)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        core.resolve_authors(workspace, &[people[0].0]).unwrap(),
+        vec![AuthorResolution::Resolved {
+            principal_id: people[0].1,
+            kind: PrincipalKind::Person
+        }]
+    );
+    assert_eq!(
+        core.resolve_authors(workspace, &[identity_of(&agent)])
+            .unwrap(),
+        vec![AuthorResolution::Ambiguous]
+    );
+    core.shutdown().await.unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}

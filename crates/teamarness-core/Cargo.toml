@@ -12,6 +12,7 @@ p2panda-sync-adapter = []
 test-hooks = []
 
 [dependencies]
+blake3.workspace = true
 curve25519-dalek.workspace = true
 hpke-rs.workspace = true
 hpke-rs-crypto.workspace = true

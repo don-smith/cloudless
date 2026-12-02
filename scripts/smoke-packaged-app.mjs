@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { STAGING_ROOT, readBundledPackages, repositoryRoot } from "./bundled-packages.mjs";
 import { waitForDesktopCleanup } from "./packaged-app-cleanup.mjs";
+import { waitForPublication as observePublication } from "./smoke-publication.mjs";
 import { compareDeclaredPackageBytes } from "./package-directory.mjs";
 import { prepareUiIsolationProbe } from "./ui-isolation-probe/prepare.mjs";
 import { checkVersion } from "./release/version.mjs";
@@ -68,7 +69,7 @@ try {
   console.log(
     "Packaged app smoke passed twice with admitted UI, protocol traffic, and clean process reaping, "
     + "the WKWebView UI isolation probe reached neither Tauri nor the Shell, "
-    + "and Exhibits rendered a Draft, swapped the open Draft to its next revision, and kept its content "
+    + "and Exhibits rendered private Drafts and Person-shared blob Snapshots, verified media seek, swapped the live Draft revision while keeping the earlier Snapshot immutable, and kept content "
     + "from reaching either (in its viewer, and in a frame without a sandbox attribute, which inherits "
     + "the Package frame's sandbox; the CSP sandbox header is proven by the content scheme's tests).",
   );
@@ -202,8 +203,7 @@ async function smokeLaunch(dataDirectory, createWorkspace) {
     `), "bundled Backlog navigation");
 
     // The Package Host eagerly activates every admitted Package that is not `on_demand`, so each
-    // of those bundled Backends must launch. An `on_demand` Backend (Exhibits) starts when it is
-    // first used; the Exhibits stage observes it.
+    // of those bundled Backends must launch. Exhibits is eager for shared projection too.
     for (const { identity, displayName, resources, backendPath } of bundledPackages.filter(({ onDemand }) => !onDemand)) {
       const backend = join(resources, backendPath);
       const stage = `bundled Package Backend ${identity}`;
@@ -239,7 +239,8 @@ async function smokeLaunch(dataDirectory, createWorkspace) {
       const visible = contents.stdout;
       return visible.includes("Epics")
         && visible.includes("All priorities")
-        && visible.includes("All statuses");
+        // The status filter opens on "Not done" (e62833b); a closed menu exposes only its value.
+        && visible.includes("Not done");
     }, "custom-scheme Package UI"));
 
     await quitDesktop({ childPid, desktop, diagnostics, atStage, backendPids });
@@ -377,11 +378,26 @@ async function exhibitsLaunch(dataDirectory) {
         set selectedContent to my subroleDescendant(appUi, "AXLandmarkMain")
         set packageInterface to my namedDescendant(selectedContent, "Package interface", "AXGroup")
         set target to my namedDescendantStartingWith(packageInterface, "${name}", "AXButton")`;
-      await waitForAccessible(accessibilityScript(childPid, `${find}
-        return name of target`), label);
-      diagnostics.activeStage = label;
-      await runAppleScript(accessibilityScript(childPid, `${find}
-        click target`), label);
+      await atStage(label, () => waitFor(async () => {
+        diagnostics.activeStage = label;
+        // Only a missing/disabled control is safe to poll. An action error may
+        // follow a successful mutation, so runAppleScript must throw, not retry.
+        const result = await runAppleScript(accessibilityScript(childPid, `
+          try
+            ${find}
+          on error
+            return "not-ready"
+          end try
+          if enabled of target then
+            click target
+            return "clicked"
+          end if
+          return "not-ready"
+        `), label);
+        if (result === "clicked") return true;
+        if (result === "not-ready") return false;
+        throw new Error(`${label}: uncertain accessibility action acknowledgment; not replaying`);
+      }, label));
     };
     const waitForText = (text, label) => atStage(label, () => waitFor(() => {
       const visible = contents();
@@ -390,6 +406,24 @@ async function exhibitsLaunch(dataDirectory) {
         throw new Error(`${label}: ${failed.join(", ")}`);
       }
       return visible?.includes(text);
+    }, label));
+    const waitForPublication = (label) => atStage(label, () => observePublication({
+      contents,
+      waitFor,
+      checkPublication: async () => {
+        const result = spawnSync("osascript", ["-e", accessibilityScript(childPid, `
+          set selectedContent to my subroleDescendant(appUi, "AXLandmarkMain")
+          set packageInterface to my namedDescendant(selectedContent, "Package interface", "AXGroup")
+          set target to my namedDescendant(packageInterface, "Check again", "AXButton")
+          if enabled of target then
+            click target
+            return "checked"
+          end if
+          return "busy"
+        `)], { encoding: "utf8" });
+        if (result.status !== 0) diagnostics.lastAccessibilityFailure = appleScriptFailure(result);
+        return result.status === 0 && result.stdout.trim() === "checked";
+      },
     }, label));
     // Waits for a probe or fixture verdict, then requires `PASS <name>` for every expected check.
     const waitForVerdict = (verdict, checks, label) => atStage(label, () => waitFor(() => {
@@ -411,34 +445,53 @@ async function exhibitsLaunch(dataDirectory) {
     `), "desktop Shell readiness");
 
     await selectPackage("Personal Packages", displayName, "Exhibits fixture consumer");
-    await clickInPackage("Publish isolation probe", "isolation probe publication");
-    await waitForText("Published fixture-isolation-probe revision 1", "isolation probe publication result");
+    await clickInPackage("Create private isolation probe", "private isolation Draft creation");
+    await waitForText("Created private fixture-isolation-probe revision 1", "private isolation Draft result");
 
-    // The publication went through the Exhibits Ports, so the on-demand Exhibits Backend runs
-    // from its bundled Package Directory now.
+    // Ports created private Drafts only. The eager Exhibits Backend runs from its
+    // bundled Package Directory; the Person UI below is the Snapshot publication path.
     const exhibitsBackend = join(exhibitsPackage.resources, exhibitsPackage.backendPath);
-    const exhibitsPid = await atStage("on-demand Exhibits Backend", () =>
-      waitFor(() => bundledBackend(childPid, exhibitsBackend), "on-demand Exhibits Backend"));
+    const exhibitsPid = await atStage("eager Exhibits Backend", () =>
+      waitFor(() => bundledBackend(childPid, exhibitsBackend), "eager Exhibits Backend"));
     backendPids.push(exhibitsPid);
     assertBundledBackend(exhibitsPid, childPid, exhibitsBackend, exhibitsPackage.displayName);
 
-    await clickInPackage("Publish revision 1", "revision 1 publication");
-    await waitForText("Published fixture-revision-1 revision 1", "revision 1 publication result");
+    await clickInPackage("Create private revision 1", "private revision 1 creation");
+    await waitForText("Created private fixture-revision-1 revision 1", "private revision 1 result");
+    await clickInPackage("Create private media", "private media fixture");
+    await waitForText("Created private fixture-media revision 1", "private media fixture result");
     await clickInPackage("Open unsandboxed frame probe", "unsandboxed frame probe");
     await waitForVerdict("Unsandboxed content frame probe PASS", CONTENT_ISOLATION_CHECKS, "unsandboxed content frame probe");
 
     await selectPackage("Team Packages", exhibitsPackage.displayName, "Exhibits");
     await clickInPackage("Exhibit isolation probe", "Exhibits isolation probe Draft");
     await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "Exhibits content isolation probe");
+    await clickInPackage("Share this revision", "Person shares isolation probe");
+    await waitForPublication("local isolation Snapshot commit (not peer receipt)");
+    await clickInPackage("More actions", "blob-backed Snapshot isolation menu");
+    await clickInPackage("Open the shared copy", "blob-backed Snapshot isolation");
+    await waitForVerdict("Content isolation probe PASS", CONTENT_ISOLATION_CHECKS, "blob-backed Snapshot isolation");
     await clickInPackage("Exhibit fixture (revision 1)", "Exhibits revision 1 Draft");
     await waitForText("Exhibit fixture revision 1", "Exhibits revision 1 entry page");
     await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "Exhibits revision 1 rendering");
 
-    // Live update (AC3). The consumer schedules revision 2 of the same Draft 30 s ahead, and
+    await clickInPackage("Share this revision", "Person shares selected revision 1");
+    await waitForPublication("local Snapshot commit (not peer receipt)");
+    await clickInPackage("More actions", "blob-backed Snapshot rendering menu");
+    await clickInPackage("Open the shared copy", "blob-backed Snapshot rendering");
+    await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "blob-backed Snapshot rendering");
+    await clickInPackage("Exhibit media fixture", "private media Draft");
+    await clickInPackage("Share this revision", "Person shares media");
+    await waitForPublication("local media Snapshot commit");
+    await clickInPackage("More actions", "blob-backed media seek menu");
+    await clickInPackage("Open the shared copy", "blob-backed media seek");
+    await waitForVerdict("PASS media-seek", ["media-seek"], "blob-backed media seek");
+
+    // Live update (AC9). The consumer schedules revision 2 of the same Draft 30 s ahead, and
     // Exhibits is shown with revision 1 open before it lands. The open view must then change to
     // revision 2 with no further click: the viewer swapped its frame on `exhibits.changed`.
     await selectPackage("Personal Packages", displayName, "Exhibits fixture consumer before the live update");
-    await clickInPackage("Publish revision 2 in 30 s", "delayed revision 2 publication");
+    await clickInPackage("Create private revision 2 in 30 s", "delayed private revision 2 update");
     await waitForText("Scheduled fixture-revision-1 in 30000 ms", "delayed revision 2 scheduling");
     await selectPackage("Team Packages", exhibitsPackage.displayName, "Exhibits for the live update");
     await clickInPackage("Exhibit fixture (revision 1)", "Exhibits revision 1 Draft before the live update");
@@ -448,6 +501,13 @@ async function exhibitsLaunch(dataDirectory) {
       return visible?.includes("Exhibit fixture revision 2") && !visible.includes("Exhibit fixture revision 1");
     }, "Exhibits live update to revision 2", 45_000));
 
+    // The earlier shared revision must remain immutable after a later private edit.
+    // Revision 1 stays listed and marked shared; its shared copy is the immutable Snapshot.
+    await clickInPackage("Revision 1", "earlier shared revision 1 after private edit");
+    await clickInPackage("More actions", "immutable earlier Snapshot after private edit menu");
+    await clickInPackage("Open the shared copy", "immutable earlier Snapshot after private edit");
+    await waitForText("Exhibit fixture revision 1", "immutable earlier blob-backed entry");
+    await waitForVerdict("PASS navigated-to-page-2-and-back", EXHIBIT_RENDERING_CHECKS, "immutable earlier Snapshot rendering");
     await quitDesktop({ childPid, desktop, diagnostics, atStage, backendPids });
   });
 

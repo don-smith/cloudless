@@ -32,6 +32,7 @@ pub(crate) struct ScopeHealth {
 pub(crate) struct SyncHealthRegistry {
     scopes: Mutex<BTreeMap<[u8; 32], ScopeHealth>>,
     heads: SharedRecordHeads,
+    peer_wake: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl std::fmt::Debug for SyncHealthRegistry {
@@ -47,7 +48,15 @@ impl SyncHealthRegistry {
         Arc::new(Self {
             scopes: Mutex::new(BTreeMap::new()),
             heads,
+            peer_wake: Mutex::new(None),
         })
+    }
+
+    /// A completed authenticated record/key session is a holder-arrival wake.
+    /// Blob passes consume their own durable generations and never emit this
+    /// signal, so an empty holder search cannot redial itself in a tight loop.
+    pub(crate) fn set_peer_wake(&self, wake: Arc<tokio::sync::Notify>) {
+        *self.peer_wake.lock().expect("peer wake lock") = Some(wake);
     }
 
     /// Asks every subscriber of one scope to recompute what it reports.
@@ -86,6 +95,11 @@ impl SyncHealthRegistry {
             }
         }
         self.scope_changed(scope);
+        if outcome == Some(PeerOutcome::Reachable)
+            && let Some(wake) = self.peer_wake.lock().expect("peer wake lock").as_ref()
+        {
+            wake.notify_one();
+        }
     }
 
     /// Opens a reporter for one running session's incoming operations.

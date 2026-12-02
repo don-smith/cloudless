@@ -70,6 +70,7 @@ const REPORT_RING: usize = 64;
 pub(crate) struct NetworkSessionRunner {
     network: Arc<Network>,
     services: SyncServices,
+    blobs: crate::synchronization::blobs::protocol::BlobServices,
     replica: Arc<dyn MembershipReplica>,
     demand: Arc<MembershipDemand>,
     state: Weak<Mutex<RuntimeState>>,
@@ -82,21 +83,89 @@ impl NetworkSessionRunner {
     pub(crate) fn new(
         network: Arc<Network>,
         services: SyncServices,
+        blobs: crate::synchronization::blobs::protocol::BlobServices,
         replica: Arc<dyn MembershipReplica>,
         demand: Arc<MembershipDemand>,
         state: Weak<Mutex<RuntimeState>>,
-        local: PublicIdentity,
         #[cfg(test)] reports: SessionReports,
     ) -> Self {
+        let local = PublicIdentity::from_bytes(*network.endpoint_id().as_bytes())
+            .expect("the shared Endpoint has a valid Installation identity");
         Self {
             network,
             services,
+            blobs,
             replica,
             demand,
             state,
             local,
             #[cfg(test)]
             reports,
+        }
+    }
+
+    async fn eligible_blob_peers(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<PublicIdentity>, StateUnavailable> {
+        let local = self.local;
+        let peers = crate::blocking::run_with_state(&self.state, move |state| {
+            peers_of(state, local, workspace)
+        })
+        .await?;
+        let mut unreachable = self
+            .blobs
+            .unreachable
+            .lock()
+            .expect("blob peer observations");
+        unreachable.retain(|(w, p)| *w != workspace || peers.contains(p));
+        Ok(peers
+            .into_iter()
+            .filter(|peer| !unreachable.contains(&(workspace, *peer)))
+            .collect())
+    }
+    async fn reconcile_blob_pass(&self, key: &JobKey, outcome: SessionOutcome) {
+        let workspace = key.workspace();
+        if !matches!(key, JobKey::Blobs { .. }) {
+            let mut unreachable = self
+                .blobs
+                .unreachable
+                .lock()
+                .expect("blob peer observations");
+            match outcome {
+                SessionOutcome::Unreachable => {
+                    unreachable.insert((workspace, key.peer()));
+                }
+                SessionOutcome::Completed { .. } => {
+                    unreachable.remove(&(workspace, key.peer()));
+                }
+                _ => {}
+            }
+        }
+        let peers = match self.eligible_blob_peers(workspace).await {
+            Ok(peers) => peers,
+            Err(error) => {
+                crate::diag::record("blobs::peer_snapshot", &format!("{error:?}"));
+                return;
+            }
+        };
+        let store = Arc::clone(&self.blobs.store);
+        let lease = match store.begin_work() {
+            Ok(lease) => lease,
+            Err(error) => {
+                crate::diag::record("blobs::peer_reconcile", &error);
+                return;
+            }
+        };
+        match tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            store.reconcile_peer_pass(workspace, &peers)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => crate::diag::record("blobs::peer_reconcile", &error),
+            Err(error) => crate::diag::record("blobs::peer_reconcile", &error),
         }
     }
 
@@ -122,6 +191,7 @@ impl SessionRunner for NetworkSessionRunner {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = SessionOutcome> + Send>> {
         let network = Arc::clone(&self.network);
         let services = self.services.clone();
+        let blobs = self.blobs.clone();
         let replica = Arc::clone(&self.replica);
         let demand = Arc::clone(&self.demand);
         let state = Weak::clone(&self.state);
@@ -132,6 +202,7 @@ impl SessionRunner for NetworkSessionRunner {
             let runner = Self {
                 network,
                 services,
+                blobs,
                 replica,
                 demand,
                 state,
@@ -157,6 +228,34 @@ impl SessionRunner for NetworkSessionRunner {
                     tokio::select! {
                         result = session => membership_outcome(&job.key, result),
                         _ = stop.changed() => SessionOutcome::Cancelled,
+                    }
+                }
+                JobKey::Blobs {
+                    workspace, package, ..
+                } => {
+                    let workspace = *workspace;
+                    let peers = match runner.eligible_blob_peers(workspace).await {
+                        Ok(peers) => peers,
+                        Err(_) => return SessionOutcome::LocalNotAuthorized,
+                    };
+                    let session = crate::synchronization::blobs::protocol::fetch(
+                        &runner.network,
+                        &runner.blobs,
+                        workspace,
+                        package.clone(),
+                        address,
+                        job.generation,
+                        peers,
+                    );
+                    tokio::select! {
+                        result = session => match result {
+                            Ok(truncated)=>SessionOutcome::Completed {truncated},
+                            Err(crate::BlobError::NotAuthorized)=>SessionOutcome::RefusedNotAuthorized,
+                            Err(crate::BlobError::WaitingForKey)=>SessionOutcome::LocalNotAuthorized,
+                            Err(crate::BlobError::Capacity)=>SessionOutcome::Busy,
+                            Err(_)=>SessionOutcome::Failed,
+                        },
+                        _ = stop.changed()=>SessionOutcome::Cancelled,
                     }
                 }
                 JobKey::Records {
@@ -192,6 +291,7 @@ impl SessionRunner for NetworkSessionRunner {
                     }
                 }
             };
+            runner.reconcile_blob_pass(&job.key, outcome).await;
             if matches!(outcome, SessionOutcome::RefusedNotAuthorized) {
                 runner.demand.note(workspace, peer);
             }
@@ -471,6 +571,8 @@ struct SelectionCursor {
     demand_offset: usize,
     record_served: usize,
     demand_served: usize,
+    blob_served: usize,
+    blob_after: Option<(Vec<u8>, PublicIdentity)>,
 }
 
 struct Driver {
@@ -749,56 +851,88 @@ fn load_due_jobs(
     };
     let records = filter.jobs(&record_wakes, &record_progress, false);
     let demands = filter.jobs(&key_demands, &demand_progress, true);
-    let record_count = records.clone().count();
-    let demand_count = demands.clone().count();
-    let mut records = records
-        .cycle()
-        .skip(selection.record_offset % record_count.max(1));
-    let mut demands = demands
-        .cycle()
-        .skip(selection.demand_offset % demand_count.max(1));
-    let mut selected = BTreeSet::new();
-    let mut record_taken = 0;
-    let mut demand_taken = 0;
-    if record_count == 0 || demand_count == 0 {
-        selection.record_served = 0;
-        selection.demand_served = 0;
+    let mut blob_after = selection.blob_after.clone();
+    let mut blob_wakes = blob_wakes_page(
+        state,
+        local,
+        kind,
+        blob_after.as_ref().map(|(scope, _)| scope.as_slice()),
+    );
+    if filter.blob_jobs(&blob_wakes, &blob_after).count() == 0 && blob_after.is_some() {
+        blob_after = None;
+        selection.blob_after = None;
+        blob_wakes = blob_wakes_page(state, local, kind, None);
     }
-    // TRANS-R08 and ADR 0020 require prompt demand even when held records
-    // saturate the cap; ADR 0021 interleaves both classes without changing dispatch.
-    while jobs.len() < limits.max_scheduled_jobs
-        && (record_taken < record_count || demand_taken < demand_count)
-    {
-        let both_available = record_taken < record_count && demand_taken < demand_count;
-        let take_record = record_taken < record_count
-            && (demand_taken == demand_count || selection.record_served <= selection.demand_served);
-        let job = if take_record {
-            record_taken += 1;
-            selection.record_offset = (selection.record_offset % record_count + 1) % record_count;
-            if both_available {
-                selection.record_served += 1;
-            }
-            records.next()
-        } else {
-            demand_taken += 1;
-            selection.demand_offset = (selection.demand_offset % demand_count + 1) % demand_count;
-            if both_available {
-                selection.demand_served += 1;
-            }
-            demands.next()
+    let blobs = filter.blob_jobs(&blob_wakes, &blob_after);
+    let counts = [
+        records.clone().count(),
+        demands.clone().count(),
+        blobs.clone().count(),
+    ];
+    let mut iterators: [Box<dyn Iterator<Item = DueJob> + '_>; 3] = [
+        Box::new(
+            records
+                .cycle()
+                .skip(selection.record_offset % counts[0].max(1)),
+        ),
+        Box::new(
+            demands
+                .cycle()
+                .skip(selection.demand_offset % counts[1].max(1)),
+        ),
+        Box::new(blobs),
+    ];
+    let mut taken = [0; 3];
+    let mut served = [
+        selection.record_served,
+        selection.demand_served,
+        selection.blob_served,
+    ];
+    let mut offsets = [selection.record_offset, selection.demand_offset, 0];
+    let mut selected = BTreeSet::new();
+    while jobs.len() < limits.max_scheduled_jobs {
+        let Some(class) = (0..3)
+            .filter(|&i| taken[i] < counts[i])
+            .min_by_key(|&i| served[i])
+        else {
+            break;
         };
-        if let Some(job) = job
+        let competing = (0..3).filter(|&i| taken[i] < counts[i]).count() > 1;
+        taken[class] += 1;
+        offsets[class] = (offsets[class] % counts[class] + 1) % counts[class];
+        if competing {
+            served[class] += 1;
+        }
+        if let Some(job) = iterators[class].next()
             && selected.insert(job.key.clone())
         {
-            jobs.push(job);
+            if let JobKey::Blobs { scope, peer, .. } = &job.key {
+                selection.blob_after = Some((scope.to_vec(), *peer));
+            }
+            jobs.push(job)
         }
     }
-    // Exhaustion is local to this load: both classes may be due again on the
-    // next reload. Only shared slots earn service credit; solo slots do not
-    // create debt for a class that had no remaining eligible unit.
-    let baseline = selection.record_served.min(selection.demand_served);
-    selection.record_served -= baseline;
-    selection.demand_served -= baseline;
+    let baseline = *served
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| counts[*i] > 0)
+        .map(|(_, s)| s)
+        .min()
+        .unwrap_or(&0);
+    for i in 0..3 {
+        served[i] = if counts[i] > 0 {
+            served[i].saturating_sub(baseline)
+        } else {
+            0
+        };
+    }
+    [
+        selection.record_served,
+        selection.demand_served,
+        selection.blob_served,
+    ] = served;
+    selection.record_offset = offsets[0];
+    selection.demand_offset = offsets[1];
     jobs
 }
 
@@ -813,6 +947,22 @@ struct DueScopeFilter<'a> {
 }
 
 impl DueScopeFilter<'_> {
+    fn blob_jobs<'a>(
+        &'a self,
+        wakes: &'a [RecordWake],
+        after: &'a Option<(Vec<u8>, PublicIdentity)>,
+    ) -> impl Iterator<Item = DueJob> + Clone + 'a {
+        wakes.iter().flat_map(move|(scope,workspace,package,generation)| {
+            peers_of(self.state,self.local,*workspace).into_iter().filter_map(move|peer| {
+                if after.as_ref().is_some_and(|(s,p)|(scope.as_slice(),peer)<=(s.as_slice(),*p)){return None}
+                let key=JobKey::Blobs{scope:*scope,workspace:*workspace,package:package.clone(),peer};
+                let consumed=self.state.connection.query_row("SELECT consumed_generation FROM blob_peer_progress WHERE scope=?1 AND peer_public_identity=?2",rusqlite::params![scope.as_slice(),peer.as_bytes().as_slice()],|r|r.get::<_,i64>(0));
+                let consumed=match consumed {Ok(value)=>value,Err(rusqlite::Error::QueryReturnedNoRows)=>0,Err(error)=>{crate::diag::record("blobs::progress",&error);return None}};
+                let idle_due=self.kind!=ReloadKind::Wake && (self.sweeping||self.attempts.get(&key).is_none_or(|attempt|self.now.duration_since(*attempt)>=self.limits.record_idle));
+                if *generation>consumed || idle_due {Some(DueJob{key,generation:*generation})}else{None}
+            })
+        })
+    }
     fn jobs<'a>(
         &'a self,
         wakes: &'a [RecordWake],
@@ -942,6 +1092,64 @@ fn record_wakes(state: &RuntimeState) -> Vec<RecordWake> {
         .collect()
 }
 
+/// Page only scopes with incomplete durable demand; a continuation cursor is
+/// independent of the in-memory cap and rotates across reloads.
+fn blob_wakes_page(
+    state: &RuntimeState,
+    local: PublicIdentity,
+    kind: ReloadKind,
+    after: Option<&[u8]>,
+) -> Vec<RecordWake> {
+    let tx = match state.connection.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(error) => {
+            crate::diag::record("blobs::load", &error);
+            return Vec::new();
+        }
+    };
+    type StoredBlobWake = (Vec<u8>, Vec<u8>, String, i64);
+    let load = || -> rusqlite::Result<Vec<StoredBlobWake>> {
+        let mut stmt=tx.prepare("SELECT w.scope,s.workspace_id,s.package,w.generation FROM blob_wakes w JOIN blob_scopes s ON s.scope=w.scope JOIN sync_scopes k ON k.scope_id=w.scope LEFT JOIN quarantined_scopes q ON q.scope_id=w.scope WHERE q.scope_id IS NULL AND (?1 IS NULL OR w.scope>=?1) AND EXISTS(SELECT 1 FROM blob_downloads d WHERE d.scope=w.scope) ORDER BY w.scope LIMIT 256")?;
+        stmt.query_map([after], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect()
+    };
+    let rows = match load() {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::diag::record("blobs::load", &error);
+            return Vec::new();
+        }
+    };
+    let mut jobs = Vec::new();
+    for (scope, workspace, package, mut generation) in rows {
+        if matches!(kind, ReloadKind::Wake | ReloadKind::RecordIdle) {
+            if let Err(error) = tx.execute(
+                "UPDATE blob_wakes SET generation=generation+1 WHERE scope=?1",
+                [scope.as_slice()],
+            ) {
+                crate::diag::record("blobs::wake", &error);
+                return Vec::new();
+            }
+            generation += 1;
+        }
+        let (Ok(scope), Ok(workspace)) =
+            (<[u8; 32]>::try_from(scope), <[u8; 16]>::try_from(workspace))
+        else {
+            continue;
+        };
+        let workspace = WorkspaceId::from_bytes(workspace);
+        if peers_of(state,local,workspace).is_empty() && let Err(error)=tx.execute("UPDATE blob_downloads SET state='unavailable',reason='no_peer' WHERE scope=?1 AND state!='failed'",[scope.as_slice()]) {crate::diag::record("blobs::no_peer",&error);return Vec::new()}
+        jobs.push((scope, workspace, package, generation));
+    }
+    if let Err(error) = tx.commit() {
+        crate::diag::record("blobs::wake_commit", &error);
+        return Vec::new();
+    }
+    jobs
+}
+
 fn key_demands(state: &RuntimeState) -> Vec<RecordWake> {
     let Ok(mut statement) = state.connection.prepare(
         "SELECT scope_id, workspace_id, package_identity, demand_generation
@@ -1026,6 +1234,10 @@ fn consume_locked(state: &mut RuntimeState, key: &JobKey, generation: i64) {
                  consumed_generation = MAX(consumed_generation, excluded.consumed_generation)",
             rusqlite::params![scope.as_slice(), peer.as_bytes().as_slice(), generation],
         ),
+        JobKey::Blobs { scope, peer, .. } => state.connection.execute(
+            "INSERT INTO blob_peer_progress(scope,peer_public_identity,consumed_generation) VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET consumed_generation=MAX(consumed_generation,excluded.consumed_generation)",
+            rusqlite::params![scope.as_slice(),peer.as_bytes().as_slice(),generation],
+        ),
         JobKey::Records { scope, peer, .. } => state.connection.execute(
             "INSERT INTO sync_peer_progress
                  (scope_id, peer_public_identity, consumed_generation)
@@ -1068,6 +1280,36 @@ mod tests {
         );
         assert_ne!(outcome, SessionOutcome::Unreachable);
         assert!(!matches!(outcome, SessionOutcome::Completed { .. }));
+    }
+
+    #[test]
+    fn membership_dial_errors_are_unreachable_but_session_and_protocol_failures_are_not() {
+        let fixture = Fixture::open("membership-dial-classification");
+        let key = JobKey::Membership {
+            workspace: fixture.workspace,
+            peer: fixture.peer,
+        };
+        assert_eq!(
+            membership_outcome(
+                &key,
+                Err(MembershipSessionError::Transport(
+                    "membership peer dial timed out".into()
+                ))
+            ),
+            SessionOutcome::Unreachable
+        );
+        for error in [
+            MembershipSessionError::Timeout,
+            MembershipSessionError::Protocol("invalid frame".into()),
+            MembershipSessionError::Invalid,
+        ] {
+            assert_eq!(
+                membership_outcome(&key, Err(error)),
+                SessionOutcome::Failed,
+                "post-connect/session and protocol failures are not a no-peer observation"
+            );
+        }
+        fixture.finish();
     }
 
     /// A scripted runner. Only the session is scripted: the scheduler, the
@@ -1587,6 +1829,7 @@ mod tests {
                             demand_keys.insert(job.key);
                         }
                         JobKey::Membership { .. } => panic!("membership was already consumed"),
+                        JobKey::Blobs { .. } => panic!("no blob demand in this fixture"),
                     }
                 }
             }
@@ -2167,6 +2410,95 @@ mod tests {
 
         worker.shutdown().await;
         drop(worker);
+        fixture.finish();
+    }
+    // Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08, TEAM.SYS.TRANS-R09
+    #[test]
+    fn blob_record_and_key_selection_crosses_pages_and_the_cap_without_starvation() {
+        const BLOBS: usize = 270;
+        let fixture = Fixture::with_saturated_jobs("blob-three-class", 3, 2);
+        let mut state = fixture.state.lock().unwrap();
+        {
+            let tx = state.connection.transaction().unwrap();
+            for index in 0..BLOBS {
+                let package = format!("dev.test.blob.{index}");
+                let scope = crate::synchronization::scope_digest(&package, fixture.workspace);
+                tx.execute("INSERT INTO sync_scopes(scope_id,package_identity,workspace_id,journal_id,content_key_id,content_key) SELECT ?1,?2,workspace_id,journal_id,content_key_id,content_key FROM sync_scopes LIMIT 1",rusqlite::params![scope.as_slice(),package]).unwrap();
+                tx.execute(
+                    "INSERT INTO blob_scopes(scope,workspace_id,package) VALUES(?1,?2,?3)",
+                    rusqlite::params![
+                        scope.as_slice(),
+                        fixture.workspace.as_bytes().as_slice(),
+                        package
+                    ],
+                )
+                .unwrap();
+                tx.execute("INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch) VALUES(?1,'fetch',?2,?2,1,1)",rusqlite::params![scope.as_slice(),[1u8;32].as_slice()]).unwrap();
+                tx.execute(
+                    "INSERT INTO blob_wakes(scope,generation) VALUES(?1,1)",
+                    [scope.as_slice()],
+                )
+                .unwrap();
+                tx.execute("INSERT INTO blob_downloads(scope,id,token,size) VALUES(?1,?2,randomblob(16),1)",rusqlite::params![scope.as_slice(),[1u8;32].as_slice()]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let mut selection = SelectionCursor::default();
+        let mut seen = BTreeSet::new();
+        let mut classes = [false; 3];
+        for _ in 0..3 * BLOBS {
+            let jobs = load_due_jobs(
+                &mut state,
+                fixture.local,
+                ReloadKind::FullSweep,
+                SchedulerLimits {
+                    max_scheduled_jobs: 2,
+                    ..SchedulerLimits::CURRENT
+                },
+                &BTreeMap::new(),
+                Instant::now(),
+                &BTreeSet::new(),
+                &mut selection,
+            );
+            assert_eq!(
+                jobs.len(),
+                2,
+                "three classes remain work-conserving under the two-job cap"
+            );
+            for job in jobs {
+                match &job.key {
+                    JobKey::Records { .. } => classes[0] = true,
+                    JobKey::ScopeKeyDemand { .. } => classes[1] = true,
+                    JobKey::Blobs { .. } => {
+                        classes[2] = true;
+                        seen.insert(job.key);
+                    }
+                    JobKey::Membership { .. } => panic!("fixture membership is consumed"),
+                }
+            }
+        }
+        assert_eq!(classes, [true; 3]);
+        assert_eq!(
+            seen.len(),
+            BLOBS,
+            "continuation selects every blob beyond the page and job caps over reloads"
+        );
+        let forced = BTreeSet::from([(fixture.workspace, fixture.peer)]);
+        let jobs = load_due_jobs(
+            &mut state,
+            fixture.local,
+            ReloadKind::FullSweep,
+            SchedulerLimits {
+                max_scheduled_jobs: 1,
+                ..SchedulerLimits::CURRENT
+            },
+            &BTreeMap::new(),
+            Instant::now(),
+            &forced,
+            &mut selection,
+        );
+        assert!(matches!(jobs[0].key, JobKey::Membership { .. }));
+        drop(state);
         fixture.finish();
     }
 }

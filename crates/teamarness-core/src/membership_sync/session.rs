@@ -117,7 +117,7 @@ pub(crate) async fn run_membership_session(
         endpoint.connect(address, MEMBERSHIP_SYNC_ALPN),
     )
     .await
-    .map_err(|_| MembershipSessionError::Timeout)?
+    .map_err(|_| MembershipSessionError::Transport("membership peer dial timed out".to_owned()))?
     .map_err(|error| MembershipSessionError::Transport(error.to_string()))?;
     let result = exchange(&connection, &replica, workspace, peer, summary).await;
     match &result {

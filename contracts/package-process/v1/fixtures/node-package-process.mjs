@@ -364,6 +364,9 @@ async function serve() {
   let capabilitySequence = 0;
   const capabilityGrants = new Map();
   const pendingCapabilityCalls = new Map();
+  const capabilityStreamEvents = [];
+  let capabilityStream;
+  let capabilityStreamCredited = 0;
   const membershipEvents = [];
   const principalEvents = [];
   let principalStream;
@@ -434,6 +437,8 @@ async function serve() {
         send({ kind: "response", id: requestId, payload: frame.kind === "response" ? { result: frame.payload } : { error: frame.code, retryable: frame.retryable ?? false, outcomeUncertain: frame.outcomeUncertain ?? false, details: frame.details ?? {} } });
       } else if (frame.kind === "event" && frame.streamId === principalStream) {
         principalEvents.push(frame.payload);
+      } else if (frame.kind === "event" && frame.streamId === capabilityStream) {
+        capabilityStreamEvents.push(frame.payload);
       } else if (frame.kind === "event" && frame.streamId === membershipStream) {
         membershipEvents.push(frame.payload);
       } else if (frame.kind === "event" && frame.streamId === immutableStream) {
@@ -553,6 +558,31 @@ async function serve() {
         heldEventOpens.delete(frame.streamId);
         if (providerEventStreams.delete(frame.streamId)) providerEventCloses += 1;
         uiStreams.delete(frame.streamId);
+      } else if (frame.kind === "request" && frame.operation === "fixture.capability_stream_open") {
+        const grant = capabilityGrants.get(frame.payload.capability);
+        if (!grant) {
+          send({kind:"response",id:frame.id,payload:{error:"capability_not_granted"}});
+          continue;
+        }
+        capabilitySequence += 1;
+        capabilityStream = `p:capability-stream-${capabilitySequence}`;
+        capabilityStreamCredited = capabilityStreamEvents.length;
+        send({kind:"stream_open",id:capabilityStream,topic:"capability.stream",initialCredit:32,
+          payload:{grant,method:"subscribe"}});
+        send({kind:"response",id:frame.id,payload:{streamId:capabilityStream}});
+      } else if (frame.kind === "request" && frame.operation === "fixture.capability_stream_events") {
+        send({kind:"response",id:frame.id,payload:{events:capabilityStreamEvents}});
+      } else if (frame.kind === "request" && frame.operation === "fixture.capability_stream_credit") {
+        const amount = Math.min(frame.payload.amount, capabilityStreamEvents.length-capabilityStreamCredited);
+        if (amount>0 && capabilityStream) {
+          capabilityStreamCredited += amount;
+          send({kind:"credit",streamId:capabilityStream,amount});
+        }
+        send({kind:"response",id:frame.id,payload:{credited:amount}});
+      } else if (frame.kind === "request" && frame.operation === "fixture.capability_stream_close") {
+        if (capabilityStream) send({kind:"stream_close",streamId:capabilityStream,code:"closed"});
+        capabilityStream = undefined;
+        send({kind:"response",id:frame.id,payload:{closed:true}});
       } else if (frame.kind === "request" && frame.operation === "fixture.principals_open") {
         capabilitySequence += 1;
         principalStream = `p:principals-${capabilitySequence}`;

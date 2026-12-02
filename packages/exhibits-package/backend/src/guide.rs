@@ -52,6 +52,28 @@ An Exhibit is a small static website: HTML pages with their CSS, JavaScript, ima
 media and data files. A Person opens it inside Teamarness in an isolated frame. You write it as \
 a Draft and can replace the Draft as often as you like.
 
+## Shared history
+
+Drafts and local revisions remain private. `snapshot.list` reads shared Snapshot history in at most 64 summaries; `snapshot.read` reads one immutable Snapshot manifest in pages of at most 256 files. These queries never fetch, restore, retain or publish. Restart list pagination after a shared-state change; `nextBefore` binds the exact query and projected high-water. `snapshots.changed` is a payload-free invalidation, not a replayable history stream. There is no Snapshot creation Port: publication is a Person UI operation. Archived and locally removed manifests remain inspectable. Archive is shared; content removal and Show archived are local.
+
+## Shared commands and authority
+
+Only the local Person uses the Exhibits UI to share an exact incarnation/revision. There is no publish Port for Agents or external Person consumers. Publication captures private state durably while later Draft edits remain private. A pending publication blocks Draft deletion. Append success means local commitment, never guaranteed peer receipt.
+
+- `snapshot.archive` takes `snapshotId`, `archived` and a fresh 32-hex `operationId` as the Host-derived Person or bound Agent. Each deliberate action uses a new ID, including archive after unarchive. Exact retries preserve the same identity and bytes. `captured`, `ready`, `admitted` and `committed` are pending states, not completion; query history after invalidation. `admitted` can have an unresolved append outcome. Never replace its operation ID automatically.
+- `snapshot.continue` takes `snapshotId`, target `exhibitId`, `expectedRevision` and `operationId`. Use expectedRevision 0 without incarnation to create; replacing a Draft requires its exact incarnation and head and preserves all revisions. It copies complete verified plaintext before local commit and never publishes. Archived retained sources are allowed. A different target ID starts a new root on later sharing while retaining local provenance. A continuation from a conflicting root must be renamed before sharing.
+- `snapshot.remove` and `snapshot.restore` take `snapshotId` and `operationId` and affect this Installation only. Remove closes that Snapshot's views and releases only its owner, preserving local Draft plaintext and other owners. Removed open/continuation fails with `exhibits.locally_removed`: explicitly Restore first. Restore persists/reconciles retention before requesting foreground preference; an acknowledgment is not available content. A delayed exact retry never reverses a later remove/restore policy.
+- `snapshot.status` is passive. `ready` requires every descriptor present. States distinguish waiting for key, queued/fetching, unavailable/no_peer and failed/storage/integrity/capacity. Unavailable is the current search, not permanent loss; a later holder can satisfy durable demand. `exhibits.content_pending` means continuation has not committed: inspect status and retry the identical command after availability changes.
+- All new mutations require one operation ID per deliberate action; changed payload or actor reuse fails with `exhibits.operation_conflict`. Successful continuation receipts outlive deletion without recreating a Draft. Requery after `snapshots.changed` and reconnect. Queries, live refresh and archive never request foreground fetch. Background projection fetches only totals at most 8 MiB. Explicit open/Restore/continuation prefer an already retained owner.
+
+Protected transfer is not rendered-content network denial. DELTA-015 remains open: navigation and WebRTC can disclose content or viewer input. There is no secure-erasure, future availability or replication guarantee.
+
+## Person workflow and private history
+
+Exhibits lists each Exhibit once; expanding it shows its local revisions and the Snapshots shared to it, newest first by edit time, with a cloud icon on shared revisions. Ask the Person to select the Draft or an exact earlier revision, then use **Share this revision** (the upload icon). Draft creation through Ports never shares. Selecting the latest revision resumes live head viewing; earlier selections stay pinned, and **Delete this revision** removes one earlier revision from this device. Pending sharing is recoverable after restart and only pre-admission work can be cancelled (**Cancel sharing**). The UI reports local commitment, not peer receipt. The UI shows Member names, never signing keys; independent first shares of one Exhibit ID appear as named versions with a warning. Show/hide archived (the eye icon) is viewer-local. **Create Draft from share** permits archived retained sources without unarchiving and continues into the same Exhibit, adding a revision that keeps existing history; a conflicting version is continued under a new name. Removed sources require **Download to this device** first. **Check availability** is passive; opening and Download request scheduling, not guaranteed bytes.
+
+Every successful local revision stays until full Draft deletion; migration only knows its current revision. Unbounded history/retention may exhaust storage. Deletion confirms all local history, preserves other Drafts and Snapshots, and retains the 24-hour unreferenced-file grace. No secure-erasure or backup-erasure claim is made. An uncertain action must retain its exact operation identity and payload, not become a fresh deliberate action.
+
 ## Rules for content
 
 - Bundle every file the Exhibit uses. Do not load anything from a CDN or another site: \
@@ -126,8 +148,21 @@ page by default (`maxBytes` up to {MAX_WRITE_BYTES}). While `nextOffset` is pres
 back as `offset` for the rest. If you are a model, always read text this way.
 - **Binary files:** `file.read` returns one {CHUNK_BYTES}-byte chunk as base64, for a program \
 that decodes it. `file.text` refuses binary files with `exhibits.not_text`.
-- `draft.delete` removes a Draft. Its files are kept for 24 hours, so recreating it soon \
-needs no upload.
+- `draft.history` returns at most 64 local revision summaries. Pass `nextBefore` as `before` \
+for the same incarnation and high-water prefix. `earliestRevision` is the first available \
+revision: migration cannot recover history discarded by an older version.
+- `draft.revision.read` names `exhibitId`, `incarnation` and an exact `revision`. Read its \
+files at most 256 per page using `nextOffset`. It does not follow the head or publish.
+- `draft.restore` copies `sourceRevision` into a new head, preserving all history. Supply \
+`incarnation`, `expectedRevision` and a fresh 32-hex `operationId`. Exact retries with the \
+same actor and payload return the original result, even after deletion, without recreating \
+content. Changed-payload reuse fails with `exhibits.operation_conflict`; a deleted/recreated \
+Draft rejects old incarnations. Restore stays private and never publishes.
+- `draft.delete` removes the Draft and all its local revisions, closing affected views first. \
+Other Drafts and published content are preserved. Unreferenced plaintext keeps its 24-hour \
+grace, then collection runs at activation and hourly, retrying failed cleanup. There is no \
+automatic history pruning, secure-erasure or backup-erasure promise. Storage grows until \
+you delete Drafts; storage failures refuse new revisions without losing committed history.
 
 To revise an Exhibit you did not just write:
 

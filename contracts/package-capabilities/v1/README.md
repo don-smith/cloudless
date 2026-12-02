@@ -12,6 +12,24 @@ A different shape is a **new family**, declared and negotiated beside the existi
 
 See ADR 0018, Package seam versioning, for the policy, including the deprecation window intended for the first breaking change.
 
+## `teamarness.synchronization.blobs` 1.0
+
+The closed [blob schema](blobs.schema.json) fixes `put`, `retain`, `release`, `status`, `read` and a coalescible `subscribe` invalidation. The [envelope reference](blobs-format.md) fixes encoding, KDF labels and independent vectors. Core storage, membership-gated resumable transfer, grant-scoped Host access and typed SDK clients are implemented. Storage tests alone do not qualify transport or native rendering.
+
+The grant supplies Workspace and Package scope. Owners contain 1–128 UTF-8 bytes with no NUL. `put` imports a safe Package-relative regular file with expected SHA-256 and size into an owner; it returns a descriptor. `retain` atomically replaces up to 1,000 descriptors for one owner, with durable `fetch` intent. `release` removes only that owner. Both return `{}`. A retained absent descriptor is not a claim that bytes exist locally.
+
+`status` accepts at most 256 descriptors and returns one result per input. `present` requires complete authentication. `unavailable` means a completed peer search found no holder, not permanent loss; storage and integrity errors use `failed`. Storage-only fetch intent remains `queued` until the transfer worker runs. `read` returns standard padded base64 for at most 512 KiB of authenticated plaintext at the requested offset. `subscribe` carries `{kind:"changed"}` invalidations, not durable transitions; re-query after reconnect.
+
+Another owner or active read lease prevents collection. A corrupt or missing reuse candidate is never a successful hit. No blob operation creates a Content Key: activate the existing immutable-record scope first. Retained content has no automatic lifetime quota. Local release is neither secure erasure nor a remote deletion. Peer sessions use `teamarness/blobs/1`; see [the transport reference](blobs-transfer.md).
+
+## `teamarness.synchronization.blobs` 1.1
+
+The [additive schema](blobs-1.1.schema.json) preserves every frozen 1.0 definition and adds `{method:"prefer_fetch",owner}` returning `{}`. Only an **already retained** owner in the grant's scope can be preferred. Missing/released owners fail; preference cannot create retention or infer an owner from descriptors. Repeating unchanged preference coalesces. Retain with `fetch:true` remains background. Explicit open/Restore/continuation request preference separately before waiting for availability; a scheduling acknowledgment is not content presence, delivery or replication. Packages must not reacquire a locally removed source except through explicit Restore.
+
+Host offers minors 0–1, validates the negotiated minor and rejects `prefer_fetch` under 1.0. SDK `capabilities::blobs::Blobs` supplies typed put/retain/release/status/read/subscribe and minor-1-only `prefer_fetch` without fallback. Status/read/view opening are passive. Status subscriptions initially invalidate, coalesce under the 32-event credit window, and require bounded re-query on reconnect. Each generation has at most 32 capability streams. Host-wide Core work uses eight permits; generation retirement cancels queued work and drains admitted imports/releases/preference, even after the async waiter disappears. A blocked drain never admits a replacement early.
+
+Import opens each Package-relative component with no-follow directory handles and requires a regular final file; no caller path goes to Core. Unknown/extra fields, actor/scope selectors, overlong UTF-8 owners and NUL are refused. Invalid requests use `capability_request_invalid`, capacity `overloaded`, retired work `cancelled`, and absent/key/authorization/integrity/storage failures `capability_unavailable`; query status distinguishes the bounded availability reasons. A failed mutation acknowledgment is not proof the operation was absent: reconcile durable desired state instead of blindly undoing ownership.
+
 ## `teamarness.package-ports` 3.0
 
 The closed [3.0 schema](package-ports-3.0.schema.json) adds Person access beside unchanged 2.0. Both majors remain supported with no removal scheduled here (ADR 0044). Negotiation matches family, then major, then the highest common minor. A grant's major controls wire validation. Unknown families return `capability_unavailable`; unsupported majors return `capability_version_unsupported`. Process Protocol 1.0, UI Host version, and Provider contract versions do not change.
@@ -94,6 +112,10 @@ Attribution is the record author resolved to its Principal: a Package looks up t
 
 A `capability.stream` with method `subscribe` and decimal-string `afterCursor` emits the latest bounded snapshot when the independent durable profile generation changes. The cursor is a coalescing invalidation token, **not** a replay ledger, membership epoch or immutable-record cursor: subscribe first, read `current`, and refetch after a gap or restart. A cursor ahead of Core's profile generation closes with `cursor_invalid`. Each event consumes stream credit. The closed schema and limits are in `principals.schema.json`.
 
+## `teamarness.principals` 1.1
+
+The [additive schema](principals-1.1.schema.json) adds `resolve_author {identities:[up to 256 signing keys]}`. The result is `{authors:[{identity,status,principalId,kind}]}` in input order. Status is `resolved` (Principal ID and `person`/`agent` kind), `unknown` or `ambiguous` (both other fields null). Canonical accepted admission anchors include former Persons and Agents. An inert, unattached Person creation does not resolve a key; multiple accepted anchor claims are ambiguous regardless of today's roster. Missing anchors can arrive later: re-query after membership changes. This is attribution, never current signing permission, membership or proof based on an author timestamp. Current/lookup/subscription shapes remain unchanged; 1.0 grants reject the new operation. SDK `Principals::resolve_author` strictly decodes and requires minor 1.
+
 ## `teamarness.agent-binding` 1.0
 
 A Package Instance's own Agent Binding: Installation-local configuration, held by Core and never replicated, that names the Workspace Agent this Package acts as on Ports and in record-log 1.1 appends (ADR 0030). The grant fixes the calling Package and Workspace, so no request names a Package and a Package can never read or change another Package's binding. Only the Steward's Installation can bind: Core requires the Agent's Steward key group to contain this Installation's key.
@@ -101,6 +123,12 @@ A Package Instance's own Agent Binding: Installation-local configuration, held b
 `current` takes no arguments and returns `{agent}`: `null` when unbound or when the bound Agent is no longer a current Workspace Agent, otherwise `{principalId, identity, name}` with the Agent's 64-hex Principal ID, its current signing key and its nullable name. `candidates` takes no arguments and returns `{agents:[{principalId, identity, name, bound}]}`, at most 1,024 rows: the Workspace Agents this Installation stewards, each marked with whether this Package Instance is bound to it. Other Persons' Agents are never listed. `bind` takes exactly `{principalId}`, replaces this Package Instance's previous binding, and returns the same `{agent}` shape as `current`. `unbind` takes no arguments, is idempotent, and returns `{agent:null}`.
 
 `bind` fails with `agent_not_stewarded` when this Installation does not steward the Principal (including a Person or another Steward's Agent) and with `agent_not_found` when no current Workspace Principal has that ID. A malformed ID or any extra field is `capability_request_invalid`. A binding is cleared when this Installation removes the Agent; a Package observes removal or rename through `teamarness.principals`. The closed schema is `agent-binding.schema.json`.
+
+## `teamarness.content-views` 1.1
+
+The [additive schema](content-views-1.1.schema.json) adds `open_blobs {entry,files:[{path,blobId,sha256,size}]}` with the unchanged view/URL result and `close`. No owner or scope selector is accepted. Scope comes from the grant; every blob must already be authenticated present with matching plaintext expectations. Opening does not fetch or retain. Core decrypts directly during serving; Host stores no persistent plaintext cache. Every read authenticates actual bytes again and the Host rechecks token/generation after asynchronous work, including close/read races. Already delivered renderer bytes cannot be recalled.
+
+File and blob views share the media/path/file/total bounds, token table, 32-view cap and generation closure. Existing 1.0 file `open` is unchanged, and a 1.0 grant refuses `open_blobs`. SDK `ContentViews::open_blobs` accepts `BlobContentFile` and requires minor 1. Native media/range/isolation observations remain separate: no Shell content policy or DELTA-015 network denial changes here.
 
 ## `teamarness.content-views` 1.0
 

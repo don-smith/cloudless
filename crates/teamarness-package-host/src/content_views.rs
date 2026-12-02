@@ -56,8 +56,14 @@ pub(crate) struct RequestedFile {
     path: String,
     sha256: String,
     size: u64,
-    source: String,
+    source: Source,
     media_type: &'static str,
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    File(String),
+    Blob(teamarness_core::BlobDescriptor),
 }
 
 /// A validated `open` request.
@@ -69,7 +75,7 @@ pub(crate) struct OpenRequest {
 
 #[derive(Clone)]
 struct ListedFile {
-    source: String,
+    source: Source,
     sha256: String,
     size: u64,
     media_type: &'static str,
@@ -84,7 +90,7 @@ enum Verdict {
     Unverified,
     /// The SHA-256 matched for the file with this fingerprint. A later read whose open file
     /// has another fingerprint is refused, so a rewrite of the same size is never served.
-    Verified(Fingerprint),
+    Verified(ReadStamp),
     /// A read failed verification. The file stays refused in this view.
     Failed,
 }
@@ -97,6 +103,12 @@ struct Fingerprint {
     len: u64,
     mtime: (i64, i64),
     ctime: (i64, i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadStamp {
+    File(Fingerprint),
+    Blob,
 }
 
 impl Fingerprint {
@@ -116,6 +128,7 @@ struct View {
     /// The open order across the table; the smallest of an owner's views is evicted first.
     opened: u64,
     root: PathBuf,
+    core: Option<Arc<teamarness_core::CoreRuntime>>,
     files: BTreeMap<String, ListedFile>,
 }
 
@@ -135,6 +148,7 @@ pub(crate) struct ContentViews {
 pub(crate) struct ReadTarget {
     owner: ViewOwner,
     root: PathBuf,
+    core: Option<Arc<teamarness_core::CoreRuntime>>,
     file: ListedFile,
 }
 
@@ -149,8 +163,56 @@ impl ContentViews {
         request: OpenRequest,
     ) -> Result<Value, PackageErrorCode> {
         for file in &request.files {
-            resolve_source(root, &file.source)?;
+            let Source::File(source) = &file.source else {
+                return Err(PackageErrorCode::CapabilityRequestInvalid);
+            };
+            open_source(root, source)?;
         }
+        self.insert(owner, root, request, None)
+    }
+
+    pub(crate) async fn open_blobs(
+        &self,
+        owner: ViewOwner,
+        core: Arc<teamarness_core::CoreRuntime>,
+        request: OpenRequest,
+    ) -> Result<Value, PackageErrorCode> {
+        let workspace = owner
+            .instance
+            .workspace_id
+            .as_str()
+            .parse()
+            .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
+        let package = owner.instance.package_identity.as_str();
+        for batch in request.files.chunks(256) {
+            let descriptors = batch
+                .iter()
+                .map(|file| match file.source {
+                    Source::Blob(blob) => Ok(blob),
+                    _ => Err(PackageErrorCode::CapabilityRequestInvalid),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let statuses = core
+                .blob_status(workspace, package, descriptors)
+                .await
+                .map_err(|_| PackageErrorCode::CapabilityUnavailable)?;
+            if statuses
+                .iter()
+                .any(|status| status.state != teamarness_core::BlobState::Present)
+            {
+                return Err(PackageErrorCode::CapabilityUnavailable);
+            }
+        }
+        self.insert(owner, Path::new(""), request, Some(core))
+    }
+
+    fn insert(
+        &self,
+        owner: ViewOwner,
+        root: &Path,
+        request: OpenRequest,
+        core: Option<Arc<teamarness_core::CoreRuntime>>,
+    ) -> Result<Value, PackageErrorCode> {
         let files = request
             .files
             .into_iter()
@@ -198,6 +260,7 @@ impl ContentViews {
                 owner,
                 opened,
                 root: root.to_owned(),
+                core,
                 files,
             },
         );
@@ -247,23 +310,34 @@ impl ContentViews {
         Some(ReadTarget {
             owner: view.owner.clone(),
             root: view.root.clone(),
+            core: view.core.clone(),
             file: file.clone(),
         })
     }
 
-    /// Records a read's verdict. A failure always sticks; a verification only replaces
-    /// `Unverified`, so a concurrent read cannot revive a failed file.
-    fn record_verdict(&self, token: &ContentViewToken, path: &str, verdict: Verdict) {
-        if let Some(file) = self
-            .table
-            .lock()
-            .unwrap()
-            .views
-            .get_mut(token)
-            .and_then(|view| view.files.get_mut(path))
-            && (verdict == Verdict::Failed || file.verdict == Verdict::Unverified)
-        {
-            file.verdict = verdict;
+    /// Linearizes delivery against close/eviction after blocking file work. No await follows.
+    fn finish_read(
+        &self,
+        token: &ContentViewToken,
+        path: &str,
+        read: Option<(Vec<u8>, ReadStamp)>,
+    ) -> Option<Vec<u8>> {
+        let mut table = self.table.lock().unwrap();
+        let file = table.views.get_mut(token)?.files.get_mut(path)?;
+        let Some((bytes, fingerprint)) = read else {
+            file.verdict = Verdict::Failed;
+            return None;
+        };
+        match file.verdict {
+            Verdict::Failed => None,
+            Verdict::Verified(known) if known != fingerprint => {
+                file.verdict = Verdict::Failed;
+                None
+            }
+            _ => {
+                file.verdict = Verdict::Verified(fingerprint);
+                Some(bytes)
+            }
         }
     }
 
@@ -280,25 +354,64 @@ impl ContentViews {
 }
 
 impl ReadTarget {
+    /// Reads a retained blob through Core, authenticating the complete bytes against the listed
+    /// SHA-256.
+    ///
+    /// Asynchronous: Core owns the blocking boundary for each range read, so no caller holds a
+    /// blocking worker while waiting for another one. Only hashing runs on a blocking worker.
+    /// `None` is every failure: the caller answers not-found without detail.
+    async fn read_blob(&self) -> Option<(Vec<u8>, ReadStamp)> {
+        if self.file.verdict == Verdict::Failed {
+            return None;
+        }
+        let Source::Blob(blob) = self.file.source else {
+            return None;
+        };
+        let core = self.core.as_ref()?;
+        let workspace = self.owner.instance.workspace_id.as_str().parse().ok()?;
+        let package = self.owner.instance.package_identity.as_str();
+        let mut bytes = Vec::with_capacity(blob.size as usize);
+        loop {
+            let chunk = core
+                .read_blob(workspace, package, blob, bytes.len() as u64, 512 * 1024)
+                .await
+                .ok()?;
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() as u64 == blob.size {
+                break;
+            }
+            if chunk.is_empty() || bytes.len() as u64 > blob.size {
+                return None;
+            }
+        }
+        let expected = self.file.sha256.clone();
+        tokio::task::spawn_blocking(move || (sha256(&bytes) == expected).then_some(bytes))
+            .await
+            .ok()?
+            .map(|bytes| (bytes, ReadStamp::Blob))
+    }
+
     /// Reads the file, checking its type, size and fingerprint on every read and its SHA-256
     /// on the first.
     ///
     /// The metadata comes from the opened handle, before and after the read, so the checks and
     /// the bytes refer to the same file and a change during the read is refused. Blocking.
     /// `None` is every failure: the caller answers not-found without detail.
-    fn read(&self) -> Option<(Vec<u8>, Fingerprint)> {
+    fn read_file(&self) -> Option<(Vec<u8>, ReadStamp)> {
         if self.file.verdict == Verdict::Failed {
             return None;
         }
-        let path = resolve_source(&self.root, &self.file.source).ok()?;
-        let mut handle = fs::File::open(&path).ok()?;
+        let Source::File(source) = &self.file.source else {
+            return None;
+        };
+        let mut handle = open_source(&self.root, source).ok()?;
         let metadata = handle.metadata().ok()?;
         if !metadata.is_file() || metadata.len() != self.file.size {
             return None;
         }
         let fingerprint = Fingerprint::of(&metadata);
         if let Verdict::Verified(known) = self.file.verdict
-            && known != fingerprint
+            && known != ReadStamp::File(fingerprint)
         {
             return None;
         }
@@ -315,12 +428,25 @@ impl ReadTarget {
         if self.file.verdict == Verdict::Unverified && sha256(&bytes) != self.file.sha256 {
             return None;
         }
-        Some((bytes, fingerprint))
+        Some((bytes, ReadStamp::File(fingerprint)))
     }
 }
 
 /// Validates one `open` request without touching the file system.
 pub(crate) fn parse_open(object: &Map<String, Value>) -> Result<OpenRequest, PackageErrorCode> {
+    parse_request(object, false)
+}
+
+pub(crate) fn parse_open_blobs(
+    object: &Map<String, Value>,
+) -> Result<OpenRequest, PackageErrorCode> {
+    parse_request(object, true)
+}
+
+fn parse_request(
+    object: &Map<String, Value>,
+    blobs: bool,
+) -> Result<OpenRequest, PackageErrorCode> {
     exact_fields(object, &["method", "entry", "files"])?;
     let entry = object
         .get("entry")
@@ -340,7 +466,7 @@ pub(crate) fn parse_open(object: &Map<String, Value>) -> Result<OpenRequest, Pac
     let mut paths = std::collections::BTreeSet::new();
     let mut total = 0_u64;
     for value in values {
-        let file = parse_file(value)?;
+        let file = parse_file(value, blobs)?;
         if !paths.insert(file.path.clone()) {
             return Err(PackageErrorCode::InvalidContentPath);
         }
@@ -359,11 +485,18 @@ pub(crate) fn parse_open(object: &Map<String, Value>) -> Result<OpenRequest, Pac
     })
 }
 
-fn parse_file(value: &Value) -> Result<RequestedFile, PackageErrorCode> {
+fn parse_file(value: &Value, blobs: bool) -> Result<RequestedFile, PackageErrorCode> {
     let object = value
         .as_object()
         .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
-    exact_fields(object, &["path", "sha256", "size", "source"])?;
+    exact_fields(
+        object,
+        if blobs {
+            &["path", "sha256", "size", "blobId"]
+        } else {
+            &["path", "sha256", "size", "source"]
+        },
+    )?;
     let text = |name: &str| {
         object
             .get(name)
@@ -375,18 +508,6 @@ fn parse_file(value: &Value) -> Result<RequestedFile, PackageErrorCode> {
     let size = object
         .get("size")
         .and_then(Value::as_u64)
-        .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
-    let source = object
-        .get("source")
-        .and_then(Value::as_object)
-        .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
-    exact_fields(source, &["kind", "path"])?;
-    if source.get("kind").and_then(Value::as_str) != Some("file") {
-        return Err(PackageErrorCode::CapabilityRequestInvalid);
-    }
-    let source = source
-        .get("path")
-        .and_then(Value::as_str)
         .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
     if digest.len() != 64
         || !digest
@@ -402,39 +523,76 @@ fn parse_file(value: &Value) -> Result<RequestedFile, PackageErrorCode> {
     if size > MAX_CONTENT_FILE_BYTES {
         return Err(PackageErrorCode::ContentTooLarge);
     }
-    if source.len() > MAX_SOURCE_PATH_BYTES
-        || !is_normalized_relative_path(source)
-        || source.chars().any(char::is_control)
-    {
-        return Err(PackageErrorCode::InvalidContentPath);
-    }
+    let source = if blobs {
+        Source::Blob(crate::capability::blobs::descriptor(
+            &json!({"blobId":object["blobId"],"sha256":digest,"size":size}),
+        )?)
+    } else {
+        let source = object
+            .get("source")
+            .and_then(Value::as_object)
+            .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
+        exact_fields(source, &["kind", "path"])?;
+        if source.get("kind").and_then(Value::as_str) != Some("file") {
+            return Err(PackageErrorCode::CapabilityRequestInvalid);
+        }
+        let path = source
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
+        if path.len() > MAX_SOURCE_PATH_BYTES
+            || !is_normalized_relative_path(path)
+            || path.chars().any(char::is_control)
+        {
+            return Err(PackageErrorCode::InvalidContentPath);
+        }
+        Source::File(path.to_owned())
+    };
     Ok(RequestedFile {
         path: path.to_owned(),
         sha256: digest.to_owned(),
         size,
-        source: source.to_owned(),
+        source,
         media_type,
     })
 }
 
 /// Resolves a validated source path under `root`, refusing a symlink anywhere on the way, a
 /// missing component, and a last component that is not a regular file.
-fn resolve_source(root: &Path, source: &str) -> Result<PathBuf, PackageErrorCode> {
+pub(crate) fn open_source(root: &Path, source: &str) -> Result<fs::File, PackageErrorCode> {
+    use nix::fcntl::{OFlag, open, openat};
+    use nix::sys::stat::Mode;
     let refused = PackageErrorCode::InvalidContentPath;
-    let segments: Vec<&str> = source.split('/').collect();
-    let mut path = root.to_owned();
-    for (index, segment) in segments.iter().enumerate() {
-        path.push(segment);
-        let metadata = fs::symlink_metadata(&path).map_err(|_| refused)?;
-        let last = index + 1 == segments.len();
-        if metadata.file_type().is_symlink()
-            || (last && !metadata.is_file())
-            || (!last && !metadata.is_dir())
-        {
-            return Err(refused);
-        }
+    if source.len() > MAX_SOURCE_PATH_BYTES
+        || !is_normalized_relative_path(source)
+        || source.chars().any(char::is_control)
+    {
+        return Err(refused);
     }
-    Ok(path)
+    let mut directory = open(
+        root,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| refused)?;
+    let mut segments = source.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        let mut flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+        if !last {
+            flags |= OFlag::O_DIRECTORY;
+        }
+        let fd = openat(&directory, segment, flags, Mode::empty()).map_err(|_| refused)?;
+        if last {
+            let file = fs::File::from(fd);
+            if !file.metadata().map_err(|_| refused)?.is_file() {
+                return Err(refused);
+            }
+            return Ok(file);
+        }
+        directory = fd;
+    }
+    Err(refused)
 }
 
 fn exact_fields(object: &Map<String, Value>, expected: &[&str]) -> Result<(), PackageErrorCode> {
@@ -490,7 +648,7 @@ impl PackageHost {
             .get(&target.owner.instance)
             .cloned();
         let live = match actor {
-            Some(actor) => actor.live_generation().await == Some(target.owner.generation),
+            Some(ref actor) => actor.live_generation().await == Some(target.owner.generation),
             None => false,
         };
         if !live {
@@ -498,19 +656,25 @@ impl PackageHost {
             return Err(not_found());
         }
         let media_type = target.file.media_type;
-        let first_read = target.file.verdict == Verdict::Unverified;
-        // Reading and hashing a content file is blocking file work.
-        let read = tokio::task::spawn_blocking(move || target.read())
-            .await
-            .map_err(|_| not_found())?;
-        match &read {
-            None => views.record_verdict(&input.token, &input.path, Verdict::Failed),
-            Some((_, fingerprint)) if first_read => {
-                views.record_verdict(&input.token, &input.path, Verdict::Verified(*fingerprint))
-            }
-            Some(_) => {}
+        let owner = target.owner.clone();
+        let read = match target.file.source {
+            // Core reads blobs on its own blocking workers; awaiting them here keeps this
+            // request from holding one worker while it waits for another.
+            Source::Blob(_) => target.read_blob().await,
+            // Reading and hashing a content file is blocking file work.
+            Source::File(_) => tokio::task::spawn_blocking(move || target.read_file())
+                .await
+                .map_err(|_| not_found())?,
+        };
+        // Generation retirement may have started while file work was running.
+        if let Some(actor) = actor
+            && actor.live_generation().await != Some(owner.generation)
+        {
+            views.close_owner(&owner);
         }
-        let (bytes, _) = read.ok_or_else(not_found)?;
+        let bytes = views
+            .finish_read(&input.token, &input.path, read)
+            .ok_or_else(not_found)?;
         Ok(PackageHostOutcome::Content {
             bytes,
             media_type: media_type.to_owned(),
@@ -521,6 +685,7 @@ impl PackageHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest as _;
 
     fn owner(generation: u64) -> ViewOwner {
         ViewOwner {
@@ -639,5 +804,118 @@ mod tests {
         views.close_instance(&owner(1).instance);
         assert_eq!(views.open_count(&owner(1)), 0);
         assert_eq!(views.open_count(&owner(2)), 0);
+    }
+    /// A live view of one 4-byte blob under one Core, for blob read tests.
+    async fn blob_view(
+        root: &std::path::Path,
+    ) -> (
+        Arc<teamarness_core::CoreRuntime>,
+        ContentViews,
+        ViewOwner,
+        ContentViewToken,
+    ) {
+        let core = Arc::new(
+            teamarness_core::CoreRuntime::open_loopback_for_tests(
+                teamarness_core::CoreRuntimeConfig::new(root),
+            )
+            .await
+            .unwrap(),
+        );
+        let workspace = core.create_workspace("Blob read close").unwrap().id();
+        let package = "dev.teamarness.fixture";
+        core.append_record(workspace, package, "test", b"key")
+            .unwrap();
+        fs::write(root.join("source"), b"blob").unwrap();
+        let blob = core
+            .put_blob(
+                workspace,
+                package,
+                "view",
+                fs::File::open(root.join("source")).unwrap(),
+                sha2::Sha256::digest(b"blob").into(),
+                4,
+            )
+            .await
+            .unwrap();
+        let views = ContentViews::default();
+        let owner = ViewOwner {
+            instance: PackageInstanceKey::new(
+                package.parse().unwrap(),
+                crate::WorkspaceId::new(workspace.to_string()).unwrap(),
+            ),
+            generation: 1,
+        };
+        let value = json!({"method":"open_blobs","entry":"index.html","files":[{"path":"index.html","blobId":blob.id.to_string(),"sha256":sha256(b"blob"),"size":4}]});
+        let view = views
+            .open_blobs(
+                owner.clone(),
+                core.clone(),
+                parse_open_blobs(value.as_object().unwrap()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = ContentViewToken::new(view["view"].as_str().unwrap()).unwrap();
+        (core, views, owner, token)
+    }
+
+    #[tokio::test]
+    async fn blob_read_admitted_before_close_cannot_deliver_after_close() {
+        let root = tempfile::tempdir().unwrap();
+        let (core, views, owner, token) = blob_view(root.path()).await;
+        let target = views.target(&token, "index.html").unwrap();
+        let read = target.read_blob().await;
+        assert!(read.is_some());
+        assert!(views.close(&owner, &token));
+        assert!(views.finish_read(&token, "index.html", read).is_none());
+        core.shutdown().await.unwrap();
+    }
+
+    // Regression: blob reads once held a blocking worker while waiting for Core's own blocking
+    // read, so concurrent reads that filled the pool waited on each other forever. With a
+    // single blocking worker, any such nesting would hang.
+    #[test]
+    fn concurrent_blob_reads_complete_with_a_single_blocking_worker() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let (core, views, _owner, token) = blob_view(root.path()).await;
+            let mut reads = tokio::task::JoinSet::new();
+            for _ in 0..8 {
+                let target = views.target(&token, "index.html").unwrap();
+                reads.spawn(async move { target.read_blob().await });
+            }
+            let results =
+                tokio::time::timeout(std::time::Duration::from_secs(30), reads.join_all())
+                    .await
+                    .expect("blob reads must not deadlock the blocking pool");
+            for result in results {
+                assert_eq!(result.unwrap().0, b"blob");
+            }
+            core.shutdown().await.unwrap();
+        });
+    }
+
+    // Verifies: TEAM.SYS.PKG-R22.
+    #[test]
+    fn a_read_admitted_before_close_cannot_deliver_after_close() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("a"), b"a").unwrap();
+        let views = ContentViews::default();
+        let mut req = request("index.html", &[("index.html", "a")]);
+        req["files"][0]["sha256"] = json!(sha256(b"a"));
+        let opened = views
+            .open(owner(1), root.path(), parse_open(&req).unwrap())
+            .unwrap();
+        let token = ContentViewToken::new(opened["view"].as_str().unwrap()).unwrap();
+        let target = views.target(&token, "index.html").unwrap();
+        let read = target.read_file();
+        assert!(read.is_some());
+        assert!(views.close(&owner(1), &token));
+        assert!(views.finish_read(&token, "index.html", read).is_none());
     }
 }

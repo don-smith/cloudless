@@ -10,9 +10,16 @@ fn private_data_directory(test_name: &str) -> TestDirectory {
     TestDirectory::new(test_name)
 }
 
+/// Tests replaying historical migrations must remove the later ALTER as well
+/// as its tables; merely lowering user_version is not a historical database.
+fn undo_blob_transfer(connection: &Connection) {
+    connection.execute_batch("DROP TRIGGER blob_download_cleanup; DROP TABLE blob_attempts; DROP TABLE blob_downloads; DROP TABLE blob_partial_cleanup; DROP TABLE blob_peer_progress; DROP TABLE blob_wakes; ALTER TABLE blob_owners DROP COLUMN foreground;").unwrap();
+}
+
 /// Returns a current database to its pre-0020 shape, so a test can rewind `user_version` and
 /// replay earlier migrations that rebuild tables 0020's triggers refer to.
 fn undo_local_workspace_lifecycle(connection: &Connection) {
+    undo_blob_transfer(connection);
     let restore = [
         (
             "workspaces_no_update",
@@ -83,6 +90,64 @@ fn undo_local_workspace_lifecycle(connection: &Connection) {
     }
     batch.push_str("DROP TABLE workspace_deletions;");
     connection.execute_batch(&batch).unwrap();
+}
+
+#[tokio::test]
+async fn migration_0021_adds_key_independent_blob_ownership_without_changing_records() {
+    let directory = private_data_directory("migration-blobs");
+    let config = CoreRuntimeConfig::new(&directory);
+    let runtime = CoreRuntime::open_loopback_for_tests(config.clone())
+        .await
+        .unwrap();
+    let workspace = runtime.create_workspace("Kept").unwrap().id();
+    let record = runtime
+        .append_record(workspace, "dev.test.blobs", "test", b"kept record")
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let db = Connection::open(directory.join("core.sqlite3")).unwrap();
+    undo_blob_transfer(&db);
+    db.execute_batch("DROP TABLE blob_owners; DROP TABLE blob_owner_versions; DROP TABLE blob_files; DROP TABLE blob_scopes; DROP TABLE blob_cleanup; PRAGMA user_version=20;").unwrap();
+    drop(db);
+    let runtime = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+    assert_eq!(
+        runtime
+            .open_records(
+                workspace,
+                "dev.test.blobs",
+                &[record.sealed_record().to_vec()]
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let db = Connection::open(directory.join("core.sqlite3")).unwrap();
+    for table in [
+        "blob_scopes",
+        "blob_files",
+        "blob_owners",
+        "blob_owner_versions",
+        "blob_cleanup",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    drop(db);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]
@@ -196,7 +261,7 @@ async fn migration_0016_upgrades_v15_membership_actions_and_preserves_guards() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     let violations: i64 = connection
         .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
             row.get(0)
@@ -423,7 +488,7 @@ async fn migration_0007_adds_authenticated_p2panda_operation_projection() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     for column in [
         "scope_id",
         "log_id",
@@ -498,7 +563,7 @@ async fn ordered_migration_is_idempotent_on_reopen() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     assert_eq!(installation_count, 1);
 
     drop(connection);
@@ -837,7 +902,7 @@ async fn migration_0013_adds_bounded_key_demand_and_upgrades_v12() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     connection
         .execute(
             insert,
@@ -860,6 +925,7 @@ async fn migration_0017_replaces_names_with_principals_from_v16() {
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let connection = Connection::open(directory.join("core.sqlite3")).unwrap();
+    undo_blob_transfer(&connection);
     drop_principal_tables(&connection);
     restore_legacy_names(&connection, true);
     connection.pragma_update(None, "user_version", 16).unwrap();
@@ -875,7 +941,7 @@ async fn migration_0017_replaces_names_with_principals_from_v16() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        20
+        22
     );
     assert_eq!(
         connection
@@ -907,6 +973,7 @@ async fn migration_0018_opens_v17_and_is_idempotent() {
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let connection = Connection::open(directory.join("core.sqlite3")).unwrap();
+    undo_blob_transfer(&connection);
     connection
         .execute_batch("DROP TABLE deferred_principal_names; PRAGMA user_version=17;")
         .unwrap();
@@ -920,7 +987,7 @@ async fn migration_0018_opens_v17_and_is_idempotent() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     let columns: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('deferred_principal_names')",
@@ -951,6 +1018,7 @@ async fn migration_0019_rekeys_agent_bindings_by_package_and_preserves_rows() {
     drop(runtime);
     // Restore the v17 shape, keyed by Agent, with one bound Package.
     let connection = Connection::open(directory.join("core.sqlite3")).unwrap();
+    undo_blob_transfer(&connection);
     connection
         .execute_batch(
             "DROP TABLE agent_package_bindings;
@@ -997,7 +1065,7 @@ async fn migration_0019_rekeys_agent_bindings_by_package_and_preserves_rows() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
     let primary_key: Vec<String> = connection
         .prepare(
             "SELECT name FROM pragma_table_info('agent_package_bindings') WHERE pk > 0 ORDER BY pk",
@@ -1038,7 +1106,7 @@ async fn migration_0019_rejects_future_schema_versions() {
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let connection = Connection::open(directory.join("core.sqlite3")).unwrap();
-    connection.pragma_update(None, "user_version", 21).unwrap();
+    connection.pragma_update(None, "user_version", 23).unwrap();
     drop(connection);
     assert!(matches!(
         CoreRuntime::open_loopback_for_tests(config).await,
@@ -1089,7 +1157,7 @@ async fn migration_0012_removes_duplicate_content_key_copy() {
             .iter()
             .any(|column| column == "creator_public_identity")
     );
-    assert_eq!(version, 20);
+    assert_eq!(version, 22);
 
     drop(connection);
     fs::remove_dir_all(directory).unwrap();
@@ -1133,4 +1201,73 @@ fn restore_legacy_names(connection: &Connection, with_edits: bool) {
             .execute_batch(include_str!("../migrations/0015_person_name_edits.sql"))
             .unwrap();
     }
+}
+
+// Verifies: TEAM.SYS.TRANS-R09
+#[tokio::test]
+async fn migration_0022_preserves_keyless_owners_and_seeds_only_missing_fetch_demand() {
+    use teamarness_core::BlobDescriptor;
+    let directory = private_data_directory("migration-blob-demand");
+    let config = CoreRuntimeConfig::new(&directory);
+    let core = CoreRuntime::open_loopback_for_tests(config.clone())
+        .await
+        .unwrap();
+    let ws = core.create_workspace("Demand upgrade").unwrap().id();
+    let blob = BlobDescriptor {
+        id: "01".repeat(32).parse().unwrap(),
+        sha256: [3; 32],
+        size: 1,
+    };
+    core.retain_blobs(ws, "dev.test.keyless", "fetch", vec![blob], true)
+        .await
+        .unwrap();
+    core.retain_blobs(ws, "dev.test.keyless", "metadata", vec![blob], false)
+        .await
+        .unwrap();
+    core.shutdown().await.unwrap();
+    drop(core);
+    let db = Connection::open(directory.join("core.sqlite3")).unwrap();
+    undo_blob_transfer(&db);
+    db.pragma_update(None, "user_version", 21).unwrap();
+    drop(db);
+    let core = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+    core.shutdown().await.unwrap();
+    drop(core);
+    let db = Connection::open(directory.join("core.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM blob_owners", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM blob_downloads", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM sync_scopes WHERE package_identity='dev.test.keyless'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        22
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    drop(db);
+    fs::remove_dir_all(directory).unwrap();
 }

@@ -45,9 +45,14 @@ pub struct DraftChange {
 pub struct ExhibitsActive {
     store: ExhibitStore,
     views: ContentViews,
+    draft_views: crate::draft_views::DraftViews,
     installation: String,
+    shared: crate::snapshots::Shared,
     changes: broadcast::Sender<DraftChange>,
     collector: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The Person UI's last list and selection, kept in memory so it survives remounts while the
+    /// app runs and resets when it closes.
+    view_state: Mutex<ViewState>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,7 +157,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
         let capabilities = activation.capabilities().clone();
         let cancellation = activation.cancellation().clone();
         async move {
-            let views = ContentViews::from_initialization(&initialization, capabilities)
+            let views = ContentViews::from_initialization(&initialization, capabilities.clone())
                 .map_err(|cause| capability_error("content-views", &cause))?;
             let directory = initialization.data_directory().path().to_owned();
             let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
@@ -161,19 +166,39 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
                 Ok(store)
             })
             .await?;
+            let shared =
+                crate::snapshots::Shared::start(store.clone(), &initialization, capabilities)?;
             let (changes, _) = broadcast::channel(CHANGE_BUFFER);
             let collector = tokio::spawn(collect_periodically(store.clone()));
             Ok(ExhibitsActive {
                 store,
                 views,
+                draft_views: crate::draft_views::DraftViews::default(),
                 installation: initialization.installation().identity.clone(),
+                shared,
                 changes,
                 collector: Mutex::new(Some(collector)),
+                view_state: Mutex::default(),
             })
         }
     })
     .on_dispose(|state: Arc<ExhibitsActive>| async move {
         state.stop_collector();
+        state.shared.stop();
+        Ok(())
+    })
+    .on_suspend(|state: Arc<ExhibitsActive>| async move {
+        state.stop_collector();
+        state.shared.stop();
+        Ok(())
+    })
+    .on_resume(|state: Arc<ExhibitsActive>| async move {
+        state.shared.resume();
+        *state
+            .collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(tokio::spawn(collect_periodically(state.store.clone())));
         Ok(())
     })
     .port_request(
@@ -202,6 +227,102 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     .port_request(CONTRACT, "file.read", "query", file_read)
     .port_request(CONTRACT, "file.text", "query", file_text)
     .port_request(CONTRACT, "draft.delete", "command", draft_delete)
+    .port_request(CONTRACT, "draft.history", "query", draft_history_port)
+    .port_request(CONTRACT, "draft.revision.read", "query", revision_read_port)
+    .port_request(CONTRACT, "draft.restore", "command", draft_restore_port)
+    .port_request(
+        CONTRACT,
+        "snapshot.list",
+        "query",
+        |c: Context<ExhibitsActive>, a: PortActor, r: crate::snapshots::ListQuery| async move {
+            authorize(&c, &a)?;
+            c.state().shared.list(r).await
+        },
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.read",
+        "query",
+        |c: Context<ExhibitsActive>, a: PortActor, r: crate::snapshots::ReadQuery| async move {
+            authorize(&c, &a)?;
+            c.state().shared.read(r).await
+        },
+    )
+    .request(
+        "snapshot.list",
+        |c: Context<ExhibitsActive>, r: crate::snapshots::ListQuery| async move {
+            c.state().shared.list_named(r).await
+        },
+    )
+    .request(
+        "snapshot.read",
+        |c: Context<ExhibitsActive>, r: crate::snapshots::ReadQuery| async move {
+            c.state().shared.read_named(r).await
+        },
+    )
+    .request(
+        "snapshot.preferences",
+        |c: Context<ExhibitsActive>, r: PreferencesRequest| async move {
+            c.state().shared.preferences(r.show_archived).await
+        },
+    )
+    .subscription(
+        "snapshots.changed",
+        |c: Context<ExhibitsActive>, _: Empty| async move { shared_changes(&c) },
+    )
+    .port_event(
+        CONTRACT,
+        "snapshots.changed",
+        |c: Context<ExhibitsActive>, a: PortActor| async move {
+            authorize(&c, &a)?;
+            shared_changes(&c)
+        },
+    )
+    .request("snapshot.publish", snapshot_publish)
+    .request("snapshot.publication.status", publication_status)
+    .request(
+        "snapshot.publication.pending",
+        |c: Context<ExhibitsActive>, r: OpenRequest| async move {
+            c.state().shared.publication_pending(r.exhibit_id).await
+        },
+    )
+    .request("snapshot.publication.cancel", publication_cancel)
+    .request("snapshot.open", snapshot_open)
+    .request("snapshot.status", snapshot_status)
+    .request("snapshot.remove", snapshot_remove_ui)
+    .request("snapshot.restore", snapshot_restore_ui)
+    .request("snapshot.continue", snapshot_continue_ui)
+    .request("snapshot.archive", snapshot_archive_ui)
+    .port_request(CONTRACT, "snapshot.status", "query", snapshot_status_port)
+    .port_request(CONTRACT, "snapshot.remove", "command", snapshot_remove_port)
+    .port_request(
+        CONTRACT,
+        "snapshot.restore",
+        "command",
+        snapshot_restore_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.continue",
+        "command",
+        snapshot_continue_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.archive",
+        "command",
+        snapshot_archive_port,
+    )
+    .request("draft.history", draft_history_ui)
+    .request("draft.revision.read", revision_read)
+    .request("draft.revision.open", revision_open)
+    .request("draft.restore", draft_restore_ui)
+    .request("draft.delete", draft_delete_ui)
+    .request("draft.revision.delete", revision_delete_ui)
+    .request(
+        "view.state",
+        |c: Context<ExhibitsActive>, r: ViewStateRequest| async move { view_state(&c, r) },
+    )
     .request(
         "exhibit.list",
         |context: Context<ExhibitsActive>, request: ListRequest| async move {
@@ -536,44 +657,626 @@ async fn draft_delete(
     request: DeleteRequest,
 ) -> Result<JsonValue, BackendError> {
     authorize(&context, &actor)?;
-    let id = request.exhibit_id.clone();
-    let deleted = on_store(&context, move |store| {
-        store.delete(&id, request.expected_revision)
-    })
-    .await?;
-    if deleted {
-        context.state().changed(&request.exhibit_id, 0, true);
-    }
-    Ok(json!({ "deleted": deleted }))
+    delete_with_views(context, request.exhibit_id, request.expected_revision, None).await
 }
 
-/// Opens a content view over the Draft's current files and returns its URL and revision. A
-/// later update needs a new view: the Host refuses a file whose bytes changed after `open`.
+async fn delete_with_views(
+    context: Context<ExhibitsActive>,
+    id: String,
+    expected: Option<u64>,
+    guarded: Option<GuardedDeleteRequest>,
+) -> Result<JsonValue, BackendError> {
+    let state = context.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&id).await;
+        let store = state.store.clone();
+        let check_id = id.clone();
+        let check = guarded.clone();
+        let author = Author {
+            kind: "person",
+            identity: state.installation.clone(),
+        };
+        let check_author = author.clone();
+        let original = tokio::task::spawn_blocking(move || {
+            if let Some(ref g) = check
+                && let Some(result) = store.delete_receipt(
+                    &check_id,
+                    &g.incarnation,
+                    g.expected_revision,
+                    &g.operation_id,
+                    &check_author,
+                )?
+            {
+                return Ok(Some(result));
+            }
+            store.check_delete(
+                &check_id,
+                check.as_ref().map(|g| g.incarnation.as_str()),
+                expected,
+            )?;
+            Ok::<_, ExhibitsError>(None)
+        })
+        .await
+        .map_err(task_error)??;
+        if let Some(deleted) = original {
+            return Ok(json!({"deleted":deleted}));
+        }
+        state
+            .draft_views
+            .close(&id, &state.views)
+            .await
+            .map_err(|cause| capability_error("content-views.close", &cause))?;
+        let store = state.store.clone();
+        let delete_id = id.clone();
+        let deleted = tokio::task::spawn_blocking(move || {
+            if let Some(g) = guarded {
+                store.delete_guarded(
+                    &delete_id,
+                    &g.incarnation,
+                    g.expected_revision,
+                    &g.operation_id,
+                    &author,
+                )
+            } else {
+                store.delete(&delete_id, expected)
+            }
+        })
+        .await
+        .map_err(task_error)??;
+        if deleted {
+            state.changed(&id, 0, true);
+        }
+        Ok(json!({"deleted":deleted}))
+    })
+    .await
+    .map_err(task_error)?
+}
+
+fn task_error(cause: tokio::task::JoinError) -> BackendError {
+    eprintln!("exhibits lifecycle task failed: {cause}");
+    ExhibitsError::Storage.into()
+}
+
 async fn exhibit_open(
     context: Context<ExhibitsActive>,
     request: OpenRequest,
 ) -> Result<JsonValue, BackendError> {
-    let id = request.exhibit_id;
-    let (entry, revision, files) = on_store(&context, move |store| store.view_files(&id)).await?;
-    let files: Vec<ContentFile> = files
-        .into_iter()
-        .map(|file| ContentFile {
-            source: ContentSource::File {
-                path: content_source_path(&file.sha256),
-            },
-            path: file.path,
-            sha256: file.sha256,
-            size: file.size,
+    open_revision(context, request.exhibit_id, None).await
+}
+async fn revision_open(
+    context: Context<ExhibitsActive>,
+    request: RevisionRequest,
+) -> Result<JsonValue, BackendError> {
+    open_revision(context, request.exhibit_id.clone(), Some(request)).await
+}
+async fn open_revision(
+    context: Context<ExhibitsActive>,
+    id: String,
+    exact: Option<RevisionRequest>,
+) -> Result<JsonValue, BackendError> {
+    let state = context.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&id).await;
+        let store = state.store.clone();
+        let read_id = id.clone();
+        let (incarnation, entry, revision, files) = tokio::task::spawn_blocking(move || {
+            let (incarnation, revision) = if let Some(exact) = exact {
+                (exact.incarnation, exact.revision)
+            } else {
+                let history = store.history(&read_id, None)?;
+                (history.incarnation, history.head)
+            };
+            let mut manifest = store.read_revision(&read_id, &incarnation, revision, 0)?;
+            while let Some(offset) = manifest.next_offset {
+                let page = store.read_revision(&read_id, &incarnation, revision, offset)?;
+                manifest.files.extend(page.files);
+                manifest.next_offset = page.next_offset;
+            }
+            Ok::<_, ExhibitsError>((incarnation, manifest.entry, revision, manifest.files))
         })
-        .collect();
-    let view = context
-        .state()
-        .views
-        .open(&entry, &files)
         .await
-        .map_err(|cause| capability_error("content-views.open", &cause))?;
-    Ok(json!({ "url": view.url, "revision": revision }))
+        .map_err(task_error)??;
+        let files: Vec<ContentFile> = files
+            .into_iter()
+            .map(|file| ContentFile {
+                source: ContentSource::File {
+                    path: content_source_path(&file.sha256),
+                },
+                path: file.path,
+                sha256: file.sha256,
+                size: file.size,
+            })
+            .collect();
+        let _opening = state.draft_views.opening.lock().await;
+        state
+            .draft_views
+            .make_room(&state.views)
+            .await
+            .map_err(|cause| capability_error("content-views.close", &cause))?;
+        let view = state
+            .views
+            .open(&entry, &files)
+            .await
+            .map_err(|cause| capability_error("content-views.open", &cause))?;
+        state
+            .draft_views
+            .remember(id, incarnation, revision, view.view);
+        Ok(json!({"url":view.url,"revision":revision}))
+    })
+    .await
+    .map_err(task_error)?
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoryRequest {
+    exhibit_id: String,
+    before: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevisionRequest {
+    exhibit_id: String,
+    incarnation: String,
+    revision: u64,
+    offset: Option<usize>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreRequest {
+    exhibit_id: String,
+    incarnation: String,
+    source_revision: u64,
+    expected_revision: u64,
+    operation_id: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GuardedDeleteRequest {
+    exhibit_id: String,
+    incarnation: String,
+    expected_revision: u64,
+    operation_id: String,
+}
+
+async fn draft_history_port(
+    c: Context<ExhibitsActive>,
+    actor: PortActor,
+    r: HistoryRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &actor)?;
+    draft_history(c, r).await
+}
+async fn revision_read_port(
+    c: Context<ExhibitsActive>,
+    actor: PortActor,
+    r: RevisionRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &actor)?;
+    revision_read(c, r).await
+}
+async fn draft_restore_port(
+    c: Context<ExhibitsActive>,
+    actor: PortActor,
+    r: RestoreRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &actor)?;
+    restore_revision(c, r, actor_author(actor)).await
+}
+fn actor_author(actor: PortActor) -> Author {
+    match actor {
+        PortActor::Person { identity } => Author {
+            kind: "person",
+            identity,
+        },
+        PortActor::Agent { identity, .. } => Author {
+            kind: "agent",
+            identity,
+        },
+    }
+}
+async fn draft_restore_ui(
+    c: Context<ExhibitsActive>,
+    r: RestoreRequest,
+) -> Result<JsonValue, BackendError> {
+    let author = Author {
+        kind: "person",
+        identity: c.state().installation.clone(),
+    };
+    restore_revision(c, r, author).await
+}
+async fn restore_revision(
+    c: Context<ExhibitsActive>,
+    r: RestoreRequest,
+    author: Author,
+) -> Result<JsonValue, BackendError> {
+    let id = r.exhibit_id.clone();
+    let revision = on_store(&c, move |s| {
+        s.restore(
+            &r.exhibit_id,
+            &r.incarnation,
+            r.source_revision,
+            r.expected_revision,
+            &r.operation_id,
+            &author,
+        )
+    })
+    .await?;
+    c.state().changed(&id, revision, false);
+    Ok(json!({"revision":revision}))
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevisionDeleteRequest {
+    exhibit_id: String,
+    incarnation: String,
+    revision: u64,
+    expected_revision: u64,
+    operation_id: String,
+}
+/// Deletes one earlier revision, then closes any view still showing it. An exact retry repeats
+/// the view closure, so a failed close is recoverable.
+async fn revision_delete_ui(
+    c: Context<ExhibitsActive>,
+    r: RevisionDeleteRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&r.exhibit_id).await;
+        let store = state.store.clone();
+        let author = Author {
+            kind: "person",
+            identity: state.installation.clone(),
+        };
+        let request = r.clone();
+        let deleted = tokio::task::spawn_blocking(move || {
+            store.delete_revision(
+                &request.exhibit_id,
+                &request.incarnation,
+                request.revision,
+                request.expected_revision,
+                &request.operation_id,
+                &author,
+            )
+        })
+        .await
+        .map_err(task_error)??;
+        state
+            .draft_views
+            .close_revision(&r.exhibit_id, &r.incarnation, r.revision, &state.views)
+            .await
+            .map_err(|cause| capability_error("content-views.close", &cause))?;
+        if deleted {
+            state.changed(&r.exhibit_id, r.expected_revision, false);
+        }
+        Ok(json!({"deleted":deleted}))
+    })
+    .await
+    .map_err(task_error)?
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewState {
+    expanded: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<ViewSelection>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum ViewSelection {
+    Draft {
+        #[serde(rename = "exhibitId")]
+        exhibit_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    Snapshot {
+        #[serde(rename = "snapshotId")]
+        snapshot_id: String,
+    },
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewStateRequest {
+    set: Option<ViewState>,
+}
+const MAX_EXPANDED: usize = 256;
+fn view_state(c: &Context<ExhibitsActive>, r: ViewStateRequest) -> Result<JsonValue, BackendError> {
+    let mut current = c
+        .state()
+        .view_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(set) = r.set {
+        let valid = set.expanded.len() <= MAX_EXPANDED
+            && set
+                .expanded
+                .iter()
+                .all(|id| crate::domain::validate_id(id).is_ok())
+            && match &set.selection {
+                Some(ViewSelection::Draft { exhibit_id, .. }) => {
+                    crate::domain::validate_id(exhibit_id).is_ok()
+                }
+                Some(ViewSelection::Snapshot { snapshot_id }) => {
+                    crate::domain::is_sha256(snapshot_id)
+                }
+                None => true,
+            };
+        if !valid {
+            return Err(ExhibitsError::InvalidRequest.into());
+        }
+        *current = set;
+    }
+    serde_json::to_value(&*current).map_err(|_| ExhibitsError::Storage.into())
+}
+
+async fn draft_delete_ui(
+    c: Context<ExhibitsActive>,
+    r: GuardedDeleteRequest,
+) -> Result<JsonValue, BackendError> {
+    delete_with_views(c, r.exhibit_id.clone(), Some(r.expected_revision), Some(r)).await
+}
+async fn draft_history(
+    c: Context<ExhibitsActive>,
+    r: HistoryRequest,
+) -> Result<JsonValue, BackendError> {
+    let h = on_store(&c, move |s| s.history(&r.exhibit_id, r.before.as_deref())).await?;
+    let revisions:Vec<_>=h.revisions.into_iter().map(|r| {
+        let mut value=json!({"revision":r.revision,"title":r.title,"updatedAt":rfc3339(r.updated_at),"updatedBy":{"kind":r.updated_by.kind,"identity":r.updated_by.identity},"operation":r.operation});
+        if let Some(source)=r.source_revision {value["sourceRevision"]=json!(source);}value
+    }).collect();
+    let mut value = json!({"incarnation":h.incarnation,"head":h.head,"earliestRevision":h.earliest_revision,"highWater":h.high_water,"revisions":revisions});
+    if let Some(next) = h.next_before {
+        value["nextBefore"] = json!(next);
+    }
+    Ok(value)
+}
+/// `draft.history` for the Person UI: each revision also carries its author's current display
+/// name and, when this Installation shared it, whether that Snapshot is committed and its ID. Port
+/// responses stay unchanged.
+async fn draft_history_ui(
+    c: Context<ExhibitsActive>,
+    r: HistoryRequest,
+) -> Result<JsonValue, BackendError> {
+    let mut value = draft_history(c.clone(), r).await?;
+    let incarnation = value["incarnation"].as_str().unwrap_or_default().to_owned();
+    let (published, names) = tokio::join!(
+        on_store(&c, move |s| s.revision_publications(&incarnation)),
+        c.state().shared.names()
+    );
+    let published: std::collections::HashMap<u64, (bool, Option<String>)> = published?
+        .into_iter()
+        .map(|(revision, shared, snapshot)| (revision, (shared, snapshot)))
+        .collect();
+    for revision in value["revisions"].as_array_mut().into_iter().flatten() {
+        if let Some(name) = revision["updatedBy"]["identity"]
+            .as_str()
+            .and_then(|key| names.get(key))
+        {
+            revision["updatedBy"]["name"] = json!(name);
+        }
+        if let Some((shared, snapshot)) = revision["revision"]
+            .as_u64()
+            .and_then(|n| published.get(&n))
+        {
+            revision["shared"] = json!(if *shared { "shared" } else { "pending" });
+            if let Some(snapshot) = snapshot {
+                revision["snapshotId"] = json!(snapshot);
+            }
+        }
+    }
+    Ok(value)
+}
+async fn revision_read(
+    c: Context<ExhibitsActive>,
+    r: RevisionRequest,
+) -> Result<JsonValue, BackendError> {
+    let id = r.exhibit_id.clone();
+    let incarnation = r.incarnation.clone();
+    let m = on_store(&c, move |s| {
+        s.read_revision(
+            &r.exhibit_id,
+            &r.incarnation,
+            r.revision,
+            r.offset.unwrap_or(0),
+        )
+    })
+    .await?;
+    let files:Vec<_>=m.files.into_iter().map(|f|json!({"path":f.path,"sha256":f.sha256,"size":f.size,"mediaType":media_type_for_path(&f.path).unwrap_or("application/octet-stream")})).collect();
+    let mut value = json!({"exhibitId":id,"incarnation":incarnation,"revision":m.revision,"title":m.title,"entry":m.entry,"updatedAt":rfc3339(m.updated_at),"updatedBy":{"kind":m.updated_by.kind,"identity":m.updated_by.identity},"fileCount":m.file_count,"files":files});
+    if let Some(next) = m.next_offset {
+        value["nextOffset"] = json!(next);
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreferencesRequest {
+    show_archived: Option<bool>,
+}
+fn shared_changes(
+    c: &Context<ExhibitsActive>,
+) -> Result<teamarness_package_sdk::EventSubscription, BackendError> {
+    let mut changes = c.state().shared.subscribe();
+    let (sender, subscription) = event_channel(32);
+    tokio::spawn(async move {
+        while let Ok(()) = changes.recv().await {
+            if sender.send(json!({})).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(subscription)
+}
+
+fn person(state: &ExhibitsActive) -> Author {
+    Author {
+        kind: "person",
+        identity: state.installation.clone(),
+    }
+}
+async fn snapshot_publish(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::PublishRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.publish(r, person(&state)).await })
+        .await
+        .map_err(task_error)?
+}
+async fn publication_status(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    c.state()
+        .shared
+        .publication_status(r, person(c.state()))
+        .await
+}
+async fn publication_cancel(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.cancel(r, person(&state)).await })
+        .await
+        .map_err(task_error)?
+}
+async fn snapshot_status(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    c.state().shared.content_status(r).await
+}
+async fn snapshot_status_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    snapshot_status(c, r).await
+}
+async fn snapshot_open(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::SnapshotRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        state
+            .shared
+            .open_snapshot(r, &state.views, &state.draft_views)
+            .await
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn retention_command(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+    removed: bool,
+    a: Author,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        state
+            .shared
+            .retention(r, removed, a, &state.views, &state.draft_views)
+            .await
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn snapshot_remove_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    retention_command(c, r, true, a).await
+}
+async fn snapshot_restore_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    retention_command(c, r, false, a).await
+}
+async fn snapshot_remove_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    retention_command(c, r, true, actor_author(a)).await
+}
+async fn snapshot_restore_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::RetentionRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    retention_command(c, r, false, actor_author(a)).await
+}
+async fn continue_command(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ContinueRequest,
+    a: Author,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move {
+        let _admission = state.draft_views.admit(&r.exhibit_id).await;
+        let id = r.exhibit_id.clone();
+        let result = state.shared.continue_snapshot(r, a).await?;
+        state.changed(
+            &id,
+            result["revision"].as_u64().ok_or(ExhibitsError::Storage)?,
+            false,
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(task_error)?
+}
+async fn snapshot_continue_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ContinueRequest,
+) -> Result<JsonValue, BackendError> {
+    let a = person(c.state());
+    continue_command(c, r, a).await
+}
+async fn snapshot_continue_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::ContinueRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    continue_command(c, r, actor_author(a)).await
+}
+async fn snapshot_archive_ui(
+    c: Context<ExhibitsActive>,
+    r: crate::snapshots::ArchiveRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.archive(r, person(&state), None).await })
+        .await
+        .map_err(task_error)?
+}
+async fn snapshot_archive_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::ArchiveRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    let principal = match &a {
+        PortActor::Agent { principal, .. } => Some(principal.clone()),
+        _ => None,
+    };
+    let state = c.state().clone();
+    tokio::spawn(async move { state.shared.archive(r, actor_author(a), principal).await })
+        .await
+        .map_err(task_error)?
+}

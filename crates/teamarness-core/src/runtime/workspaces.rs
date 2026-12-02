@@ -645,6 +645,37 @@ impl CoreRuntime {
         ))
     }
 
+    /// Resolves at most 256 historical signing keys from accepted canonical anchors.
+    /// Revocation does not erase attribution; ambiguous claims confer no authority.
+    pub fn resolve_authors(
+        &self,
+        workspace: WorkspaceId,
+        identities: &[PublicIdentity],
+    ) -> Result<Vec<crate::AuthorResolution>, crate::PersonNameError> {
+        if identities.len() > 256 {
+            return Err(crate::PersonNameError::InvalidName);
+        }
+        let state = self
+            .state
+            .lock()
+            .map_err(fault!(crate::PersonNameError::Storage(
+                StorageError::RuntimePoisoned
+            )))?;
+        if state.poisoned {
+            return Err(crate::PersonNameError::Storage(
+                StorageError::RuntimePoisoned,
+            ));
+        }
+        let projection = state
+            .memberships
+            .get(&workspace)
+            .ok_or(crate::PersonNameError::WorkspaceNotFound)?;
+        Ok(identities
+            .iter()
+            .map(|identity| crate::principals::resolve_author(projection, *identity))
+            .collect())
+    }
+
     pub fn workspace_principal(
         &self,
         workspace: WorkspaceId,

@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "teamarness.synchronization.blobs/1.0",
+  "title": "Scoped retained blobs 1.0",
+  "$defs": {
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Opaque scoped name, at most 128 UTF-8 bytes; no NUL."
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16777216
+    },
+    "state": {
+      "enum": [
+        "absent",
+        "waiting_for_key",
+        "queued",
+        "fetching",
+        "present",
+        "unavailable",
+        "failed"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "none",
+        "key_missing",
+        "no_peer",
+        "storage",
+        "integrity",
+        "capacity",
+        "cancelled"
+      ]
+    },
+    "descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blobId",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "blobId": {
+          "$ref": "#/$defs/hash"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        }
+      }
+    },
+    "putCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "owner",
+        "path",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "method": {
+          "const": "put"
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        }
+      }
+    },
+    "putResult": {
+      "$ref": "#/$defs/descriptor"
+    },
+    "retainCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "owner",
+        "blobs",
+        "fetch"
+      ],
+      "properties": {
+        "method": {
+          "const": "retain"
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        },
+        "blobs": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/descriptor"
+          }
+        },
+        "fetch": {
+          "type": "boolean"
+        }
+      }
+    },
+    "releaseCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "owner"
+      ],
+      "properties": {
+        "method": {
+          "const": "release"
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        }
+      }
+    },
+    "ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "statusCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "blobs"
+      ],
+      "properties": {
+        "method": {
+          "const": "status"
+        },
+        "blobs": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/descriptor"
+          }
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blob",
+        "state",
+        "reason"
+      ],
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/descriptor"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "reason": {
+          "$ref": "#/$defs/reason"
+        }
+      }
+    },
+    "statusResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blobs"
+      ],
+      "properties": {
+        "blobs": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/status"
+          }
+        }
+      }
+    },
+    "readCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "blob",
+        "offset",
+        "maxBytes"
+      ],
+      "properties": {
+        "method": {
+          "const": "read"
+        },
+        "blob": {
+          "$ref": "#/$defs/descriptor"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      }
+    },
+    "readResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data"
+      ],
+      "properties": {
+        "data": {
+          "type": "string",
+          "maxLength": 699052,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
+    },
+    "subscribeCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "method": {
+          "const": "subscribe"
+        }
+      }
+    },
+    "changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "changed"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/putCall"
+    },
+    {
+      "$ref": "#/$defs/retainCall"
+    },
+    {
+      "$ref": "#/$defs/releaseCall"
+    },
+    {
+      "$ref": "#/$defs/statusCall"
+    },
+    {
+      "$ref": "#/$defs/readCall"
+    },
+    {
+      "$ref": "#/$defs/subscribeCall"
+    }
+  ]
+}

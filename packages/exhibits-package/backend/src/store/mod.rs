@@ -11,7 +11,13 @@
 //! what makes "the last chunk assembles once" and "garbage collection never races an upload"
 //! true without more machinery. The filesystem is the truth for whether a file is complete.
 
+pub(crate) mod commands;
+#[cfg(test)]
+mod commands_tests;
+mod history;
 pub(crate) mod migration;
+pub(crate) mod shared;
+pub use history::{DraftHistory, RevisionSummary};
 #[cfg(test)]
 mod tests;
 
@@ -66,7 +72,7 @@ pub enum Missing {
 }
 
 /// One file of a Draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DraftFile {
     pub path: String,
     pub sha256: String,
@@ -359,7 +365,7 @@ impl ExhibitStore {
             .execute(
                 "INSERT INTO content (sha256, size, stored_at, released_at)
                  VALUES (?1, ?2, ?3,
-                         CASE WHEN EXISTS (SELECT 1 FROM draft_files WHERE sha256 = ?1)
+                         CASE WHEN EXISTS (SELECT 1 FROM live_content_references WHERE sha256 = ?1)
                               THEN NULL ELSE ?3 END)
                  ON CONFLICT (sha256) DO UPDATE SET size = excluded.size",
                 params![sha256, to_i64(size), now],
@@ -542,12 +548,15 @@ impl ExhibitStore {
             return Err(ExhibitsError::RevisionConflict { current });
         }
         let now = next_timestamp(&transaction, (self.clock)())?;
-        let revision = current + 1;
+        let revision = current
+            .checked_add(1)
+            .filter(|r| *r <= i64::MAX as u64)
+            .ok_or(ExhibitsError::Storage)?;
         transaction
             .execute(
                 "INSERT INTO drafts
-                     (id, title, entry, revision, created_at, updated_at, updated_by_kind, updated_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)
+                     (id, title, entry, revision, created_at, updated_at, updated_by_kind, updated_by, incarnation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, lower(hex(randomblob(16))))
                  ON CONFLICT (id) DO UPDATE SET title = excluded.title, entry = excluded.entry,
                      revision = excluded.revision, updated_at = excluded.updated_at,
                      updated_by_kind = excluded.updated_by_kind, updated_by = excluded.updated_by",
@@ -580,6 +589,7 @@ impl ExhibitStore {
                     .map_err(fault("write_files"))?;
             }
         }
+        history::capture_head(&transaction, &update.id, "update", None)?;
         reconcile_references(&transaction, now)?;
         transaction.commit().map_err(fault("commit_update"))?;
         Ok(revision)
@@ -679,6 +689,7 @@ impl ExhibitStore {
         validate_id(id)?;
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(fault("begin_delete"))?;
+        commands::ensure_no_publication(&transaction, id)?;
         let current = current_revision(&transaction, id)?;
         if current == 0 {
             return Ok(false);
@@ -780,20 +791,20 @@ impl ExhibitStore {
     }
 }
 
-/// Marks content referenced by a Draft as held, and content no Draft references any more as
+/// Marks content referenced by any revision or local operation as held, and other content as
 /// released at `now`, keeping the earlier release time of content already released.
 fn reconcile_references(transaction: &Transaction<'_>, now: i64) -> Result<(), ExhibitsError> {
     transaction
         .execute(
             "UPDATE content SET released_at = NULL
-             WHERE released_at IS NOT NULL AND sha256 IN (SELECT sha256 FROM draft_files)",
+             WHERE released_at IS NOT NULL AND sha256 IN (SELECT sha256 FROM live_content_references)",
             [],
         )
         .map_err(fault("hold_content"))?;
     transaction
         .execute(
             "UPDATE content SET released_at = ?1
-             WHERE released_at IS NULL AND sha256 NOT IN (SELECT sha256 FROM draft_files)",
+             WHERE released_at IS NULL AND sha256 NOT IN (SELECT sha256 FROM live_content_references)",
             [now],
         )
         .map_err(fault("release_content"))?;

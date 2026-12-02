@@ -121,6 +121,44 @@ impl WorkspaceProjection {
         result
     }
 
+    /// Canonical admission anchors, independent of current roster/revocation.
+    /// A standalone CreatePerson is inert until an accepted admission attaches it.
+    pub(crate) fn historical_principal_anchors(&self) -> Vec<PrincipalAnchor> {
+        let groups = self
+            .operations
+            .values()
+            .filter_map(|op| match &op.action {
+                MembershipAction::Admit { proof, .. } => Some(proof.claim.create_person.id),
+                MembershipAction::AttachPerson { group } => Some(*group),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut result = self
+            .operations
+            .values()
+            .filter_map(|op| {
+                if groups.contains(&op.id)
+                    && matches!(op.action, MembershipAction::CreatePerson { .. })
+                {
+                    Some((op.id, op.author, None))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        for op in self.operations.values() {
+            if let MembershipAction::AddAgentKey { group, agent, .. } = op.action
+                && let Some(steward) = result
+                    .iter()
+                    .find(|(id, _, kind)| *id == group && kind.is_none())
+                    .map(|(_, key, _)| *key)
+            {
+                result.push((op.id, agent, Some((group, steward))));
+            }
+        }
+        result
+    }
+
     /// Includes accepted anchors no longer in the current roster.
     pub(crate) fn principal_history(&self) -> Vec<crate::principals::PrincipalId> {
         self.operations

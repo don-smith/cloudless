@@ -31,7 +31,7 @@ pub const SUPPORTED_VERSIONS: &[CapabilityVersion] = &[
         family: "teamarness.principals",
         major: 1,
         min_minor: 0,
-        max_minor: 0,
+        max_minor: 1,
         superseded: false,
     },
     CapabilityVersion {
@@ -66,7 +66,14 @@ pub const SUPPORTED_VERSIONS: &[CapabilityVersion] = &[
         family: "teamarness.content-views",
         major: 1,
         min_minor: 0,
-        max_minor: 0,
+        max_minor: 1,
+        superseded: false,
+    },
+    CapabilityVersion {
+        family: "teamarness.synchronization.blobs",
+        major: 1,
+        min_minor: 0,
+        max_minor: 1,
         superseded: false,
     },
     CapabilityVersion {

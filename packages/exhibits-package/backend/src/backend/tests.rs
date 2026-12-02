@@ -55,6 +55,10 @@ async fn start() -> Session {
         "close" => Ok(json!({"closed": true})),
         _ => Err(BackendError::new("capability_unavailable", false, json!({}))),
     });
+    start_with_views(directory, views).await
+}
+
+async fn start_with_views(directory: tempfile::TempDir, views: ScriptedCapability) -> Session {
     let now = Arc::new(AtomicI64::new(1_793_000_000_000));
     let mut harness = HarnessBuilder::new(
         router_with_clock(Arc::new(move || now.fetch_add(1, Ordering::SeqCst))).into_backend(),
@@ -62,7 +66,18 @@ async fn start() -> Session {
     .package_identity(CONTRACT)
     .installation(ALICE, "Alice")
     .data_directory(directory.path())
-    .capability("teamarness.content-views", views.clone())
+    .capability_minor("teamarness.content-views", views.clone(), 1)
+    .capability_minor(
+        "teamarness.synchronization.immutable-record-log",
+        ScriptedCapability::new(),
+        1,
+    )
+    .capability_minor("teamarness.principals", ScriptedCapability::new(), 1)
+    .capability_minor(
+        "teamarness.synchronization.blobs",
+        ScriptedCapability::new(),
+        1,
+    )
     .start()
     .await;
     harness.activate().await.unwrap();
@@ -150,7 +165,7 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
     assert_eq!(contract.contracts.len(), 1);
     let provided = &contract.contracts[0];
     assert_eq!(provided.identity, CONTRACT);
-    assert_eq!((provided.major, provided.minor), (1, 2));
+    assert_eq!((provided.major, provided.minor), (1, 3));
     let mut names: Vec<(String, String)> = provided
         .ports
         .iter()
@@ -175,6 +190,9 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
         names,
         [
             ("draft.delete", "command"),
+            ("draft.history", "query"),
+            ("draft.restore", "command"),
+            ("draft.revision.read", "query"),
             ("draft.update", "command"),
             ("exhibit.list", "query"),
             ("exhibit.read", "query"),
@@ -184,6 +202,14 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
             ("file.write", "command"),
             ("files.missing", "query"),
             ("runtime.guide", "query"),
+            ("snapshot.archive", "command"),
+            ("snapshot.continue", "command"),
+            ("snapshot.list", "query"),
+            ("snapshot.read", "query"),
+            ("snapshot.remove", "command"),
+            ("snapshot.restore", "command"),
+            ("snapshot.status", "query"),
+            ("snapshots.changed", "event"),
         ]
         .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
     );
@@ -845,7 +871,7 @@ fn port_contract_1_1_is_additive_over_1_0() {
 fn port_contract_1_2_is_additive_over_1_1() {
     assert_additive(
         include_bytes!("../../tests/fixtures/ports-1.1.json"),
-        include_bytes!("../../../ports.json"),
+        include_bytes!("../../tests/fixtures/ports-1.2.json"),
         (1, 2),
         1,
         &["exhibit.read", "file.read", "file.write"],
@@ -1131,4 +1157,406 @@ async fn file_write_refuses_oversized_text_and_strangers() {
         "exhibits.actor_unauthorized"
     );
     session.harness.shutdown().await.unwrap();
+}
+
+#[test]
+fn port_contract_1_3_is_additive_over_1_2() {
+    assert_additive(
+        include_bytes!("../../tests/fixtures/ports-1.2.json"),
+        include_bytes!("../../../ports.json"),
+        (2, 3),
+        11,
+        &[],
+    );
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[tokio::test]
+async fn history_ports_restore_exact_revisions_and_guarded_ui_delete_closes_views() {
+    let mut s = start().await;
+    let one = s.upload(&agent(), b"one").await;
+    let two = s.upload(&agent(), b"two").await;
+    for hash in [&one, &two] {
+        s.port("draft.update",&agent(),json!({"exhibitId":"history","title":"History","entry":"index.html","files":[{"path":"index.html","sha256":hash}]})).await.unwrap();
+    }
+    let history = s
+        .port("draft.history", &person(), json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    let inc = history["incarnation"].clone();
+    let exact = json!({"exhibitId":"history","incarnation":inc,"revision":1});
+    let read = s
+        .port("draft.revision.read", &agent(), exact.clone())
+        .await
+        .unwrap();
+    assert_eq!(read["files"][0]["sha256"], one);
+    s.harness
+        .request("draft.revision.open", exact.clone())
+        .await
+        .unwrap();
+    s.harness
+        .request("exhibit.open", json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    let restore = json!({"exhibitId":"history","incarnation":inc,"sourceRevision":1,"expectedRevision":2,"operationId":"a".repeat(32)});
+    assert_eq!(
+        s.port("draft.restore", &agent(), restore.clone())
+            .await
+            .unwrap(),
+        json!({"revision":3})
+    );
+    assert_eq!(
+        s.port("draft.restore", &agent(), restore).await.unwrap(),
+        json!({"revision":3})
+    );
+    assert_eq!(
+        s.views
+            .recorded_calls()
+            .iter()
+            .filter(|c| c.method == "close")
+            .count(),
+        0,
+        "updates keep historical views"
+    );
+    let delete = json!({"exhibitId":"history","incarnation":inc,"expectedRevision":3,"operationId":"b".repeat(32)});
+    assert_eq!(
+        s.harness
+            .request("draft.delete", delete.clone())
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        s.harness.request("draft.delete", delete).await.unwrap(),
+        json!({"deleted":true})
+    );
+    assert!(s.views.recorded_calls().iter().any(|c| c.method == "close"));
+    assert_eq!(
+        code(s.port("draft.revision.read", &agent(), exact).await),
+        "exhibits.not_found"
+    );
+    s.harness.shutdown().await.unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[tokio::test]
+async fn deletion_refuses_unconfirmed_view_close_and_retries_without_losing_history() {
+    let mut s = start().await;
+    let page = s.upload(&person(), b"keep").await;
+    s.port("draft.update",&person(),json!({"exhibitId":"keep","title":"Keep","entry":"index.html","files":[{"path":"index.html","sha256":page}]})).await.unwrap();
+    s.harness
+        .request("exhibit.open", json!({"exhibitId":"keep"}))
+        .await
+        .unwrap();
+    let _views = s
+        .views
+        .clone()
+        .calls(|_, _| Err(BackendError::new("offline", true, json!({}))));
+    assert_eq!(
+        code(
+            s.port("draft.delete", &person(), json!({"exhibitId":"keep"}))
+                .await
+        ),
+        "exhibits.content_views_unavailable"
+    );
+    assert_eq!(
+        s.port("draft.history", &person(), json!({"exhibitId":"keep"}))
+            .await
+            .unwrap()["head"],
+        1
+    );
+    let _views = s.views.clone().calls(|_, _| Ok(json!({"closed":false})));
+    assert_eq!(
+        s.port("draft.delete", &person(), json!({"exhibitId":"keep"}))
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    s.harness.shutdown().await.unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[tokio::test]
+async fn maximum_history_and_revision_pages_fit_the_real_contract_bounds() {
+    let mut s = start().await;
+    let page = s.upload(&agent(), b"x").await;
+    let files: Vec<_> = (0..MAX_FILES)
+        .map(
+            |i| json!({"path":format!("{i:04}{}.html","a".repeat(MAX_PATH_BYTES-9)),"sha256":page}),
+        )
+        .collect();
+    let entry = files[0]["path"].clone();
+    let request = json!({"exhibitId":"max","title":"😀".repeat(120),"entry":entry,"files":files});
+    for _ in 0..65 {
+        s.port("draft.update", &agent(), request.clone())
+            .await
+            .unwrap();
+    }
+    let h = s
+        .port("draft.history", &agent(), json!({"exhibitId":"max"}))
+        .await
+        .unwrap();
+    assert_eq!(h["revisions"].as_array().unwrap().len(), 64);
+    assert!(serde_json::to_vec(&h).unwrap().len() < MAX_UI_PAYLOAD_BYTES);
+    let mut offset = 0;
+    let mut count = 0;
+    loop {
+        let r=s.port("draft.revision.read",&agent(),json!({"exhibitId":"max","incarnation":h["incarnation"],"revision":1,"offset":offset})).await.unwrap();
+        assert!(serde_json::to_vec(&r).unwrap().len() < MAX_UI_PAYLOAD_BYTES);
+        assert!(r["files"].as_array().unwrap().len() <= 256);
+        count += r["files"].as_array().unwrap().len();
+        if let Some(next) = r["nextOffset"].as_u64() {
+            offset = next;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(count, 1000);
+    let last = s
+        .port(
+            "draft.history",
+            &agent(),
+            json!({"exhibitId":"max","before":h["nextBefore"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(last["revisions"].as_array().unwrap().len(), 1);
+    s.harness.shutdown().await.unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R22.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handle() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let views=ScriptedCapability::new().calls(move |method,_|match method {
+        "open"=>{signal.notify_one();blocked.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();Ok(json!({"view":VIEW,"url":format!("teamarness-content://localhost/{VIEW}/index.html")}))},
+        "close"=>Ok(json!({"closed":true})),
+        _=>unreachable!(),
+    });
+    let mut s = start_with_views(tempfile::tempdir().unwrap(), views).await;
+    let page = s.upload(&person(), b"page").await;
+    s.port("draft.update",&person(),json!({"exhibitId":"race","title":"Race","entry":"index.html","files":[{"path":"index.html","sha256":page}]})).await.unwrap();
+    let open = s
+        .harness
+        .start_request("exhibit.open", json!({"exhibitId":"race"}))
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .unwrap();
+    open.cancel().await;
+    let delete = s
+        .harness
+        .start_request(
+            "teamarness.port.command.v1",
+            envelope("draft.delete", &person(), json!({"exhibitId":"race"})),
+        )
+        .await;
+    release.send(()).unwrap();
+    let _ = open.result().await;
+    let result = tokio::time::timeout(Duration::from_secs(10), delete.result())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["$teamarnessPortValue"]["deleted"], true);
+    assert_eq!(
+        s.views
+            .recorded_calls()
+            .iter()
+            .map(|c| c.method.as_str())
+            .collect::<Vec<_>>(),
+        vec!["open", "close"]
+    );
+    assert_eq!(
+        code(
+            s.harness
+                .request("exhibit.open", json!({"exhibitId":"race"}))
+                .await
+        ),
+        "exhibits.not_found"
+    );
+    s.harness.shutdown().await.unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R18, TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24.
+#[test]
+fn sharing_manifest_requires_eager_projection_and_explicit_blob_minor() {
+    let manifest: JsonValue =
+        serde_json::from_str(include_str!("../../../teamarness.package.json")).unwrap();
+    assert_eq!(manifest["activation"], "eager");
+    for identity in [
+        "teamarness.synchronization.blobs",
+        "teamarness.content-views",
+        "teamarness.principals",
+        "teamarness.synchronization.immutable-record-log",
+    ] {
+        let cap = manifest["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["identity"] == identity)
+            .unwrap();
+        assert_eq!(
+            (
+                cap["major"].as_u64(),
+                cap["minMinor"].as_u64(),
+                cap["maxMinor"].as_u64()
+            ),
+            (Some(1), Some(1), Some(1)),
+            "{identity}"
+        );
+    }
+}
+
+// Verifies: TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24.
+#[tokio::test]
+async fn snapshot_ports_refuse_wrong_person_actors_before_policy_or_shared_effects() {
+    let mut s = start().await;
+    let actor = json!({"kind":"person","identity":"f".repeat(64)});
+    let id = "e".repeat(64);
+    let op = "d".repeat(32);
+    for (name, request) in [
+        ("snapshot.status", json!({"snapshotId":id})),
+        (
+            "snapshot.archive",
+            json!({"snapshotId":id,"archived":true,"operationId":op}),
+        ),
+        (
+            "snapshot.continue",
+            json!({"snapshotId":id,"exhibitId":"copy","expectedRevision":0,"operationId":op}),
+        ),
+        ("snapshot.remove", json!({"snapshotId":id,"operationId":op})),
+        (
+            "snapshot.restore",
+            json!({"snapshotId":id,"operationId":op}),
+        ),
+    ] {
+        assert_eq!(
+            s.port(name, &actor, request).await.unwrap_err().code(),
+            "exhibits.actor_unauthorized"
+        );
+    }
+    assert!(
+        s.harness.request("snapshot.list", json!({})).await.unwrap()["snapshots"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !ports().contracts[0]
+            .ports
+            .iter()
+            .any(|p| p.name == "snapshot.publish")
+    );
+}
+
+#[tokio::test]
+async fn ui_revision_delete_closes_only_that_revisions_views_and_keeps_the_draft() {
+    let mut s = start().await;
+    let one = s.upload(&agent(), b"one").await;
+    let two = s.upload(&agent(), b"two").await;
+    for hash in [&one, &two] {
+        s.port("draft.update",&agent(),json!({"exhibitId":"history","title":"History","entry":"index.html","files":[{"path":"index.html","sha256":hash}]})).await.unwrap();
+    }
+    let history = s
+        .harness
+        .request("draft.history", json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    let inc = history["incarnation"].clone();
+    s.harness
+        .request(
+            "draft.revision.open",
+            json!({"exhibitId":"history","incarnation":inc,"revision":1}),
+        )
+        .await
+        .unwrap();
+    let delete = json!({"exhibitId":"history","incarnation":inc,"revision":2,"expectedRevision":2,"operationId":"a".repeat(32)});
+    assert_eq!(
+        code(s.harness.request("draft.revision.delete", delete).await),
+        "exhibits.invalid_request",
+        "the latest revision is the Draft"
+    );
+    let delete = json!({"exhibitId":"history","incarnation":inc,"revision":1,"expectedRevision":2,"operationId":"b".repeat(32)});
+    assert_eq!(
+        s.harness
+            .request("draft.revision.delete", delete.clone())
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        s.harness
+            .request("draft.revision.delete", delete)
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        s.views
+            .recorded_calls()
+            .iter()
+            .filter(|c| c.method == "close")
+            .count(),
+        1
+    );
+    let history = s
+        .harness
+        .request("draft.history", json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    assert_eq!(history["head"], 2);
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
+    s.harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn view_state_is_kept_in_memory_and_refuses_invalid_ids() {
+    let mut s = start().await;
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        json!({"expanded":[]})
+    );
+    let state =
+        json!({"expanded":["a","b"],"selection":{"kind":"draft","exhibitId":"a","revision":2}});
+    assert_eq!(
+        s.harness
+            .request("view.state", json!({"set":state}))
+            .await
+            .unwrap(),
+        state
+    );
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        state
+    );
+    let snapshot =
+        json!({"expanded":[],"selection":{"kind":"snapshot","snapshotId":"ab".repeat(32)}});
+    s.harness
+        .request("view.state", json!({"set":snapshot}))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        snapshot
+    );
+    for invalid in [
+        json!({"expanded":["Not An Id"]}),
+        json!({"expanded":[],"selection":{"kind":"snapshot","snapshotId":"x"}}),
+        json!({"expanded":[],"selection":{"kind":"other"}}),
+    ] {
+        assert!(
+            s.harness
+                .request("view.state", json!({"set":invalid}))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        snapshot
+    );
+    s.harness.shutdown().await.unwrap();
 }

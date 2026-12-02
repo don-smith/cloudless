@@ -1265,6 +1265,119 @@ impl CoreRuntime {
             .remember_peer_address(peer.transport.endpoint_address());
     }
 
+    /// Whether all admitted session callbacks have left their owned work.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn sync_idle_for_tests(&self) -> bool {
+        self.peer_sessions.work_is_idle()
+    }
+
+    /// Runs one production blob session with real authority and ordinary budgets.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub async fn fetch_blob_session_for_tests(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        peer: PublicIdentity,
+    ) -> Result<bool, crate::BlobError> {
+        let (generation, peers) = {
+            let state = self.state.lock().unwrap();
+            let scope = crate::synchronization::scope_digest(package, workspace);
+            let generation = state
+                .connection
+                .query_row(
+                    "SELECT generation FROM blob_wakes WHERE scope=?1",
+                    [scope.as_slice()],
+                    |r| r.get(0),
+                )
+                .map_err(crate::diag::fault!(crate::BlobError::Storage))?;
+            let peers = state
+                .memberships
+                .get(&workspace)
+                .map(|p| {
+                    p.installation_members()
+                        .into_iter()
+                        .filter(|p| *p != self.public_identity)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (generation, peers)
+        };
+        crate::synchronization::blobs::protocol::fetch(
+            self.transport.network(),
+            &self.blob_services,
+            workspace,
+            package.to_owned(),
+            iroh_base::EndpointAddr::new(peer.as_public_key()),
+            generation,
+            peers,
+        )
+        .await
+    }
+    /// Probes a real responder without using the initiator's local membership gate.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub async fn probe_blob_for_tests(
+        &self,
+        holder: &Self,
+        hello: Vec<u8>,
+    ) -> Result<Vec<u8>, crate::BlobError> {
+        crate::synchronization::blobs::protocol::probe(
+            self.transport.network().endpoint(),
+            holder.transport.endpoint_address(),
+            hello,
+        )
+        .await
+    }
+    /// Scripts only a small response after the holder's real authority gate.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub async fn adversarial_blob_response_for_tests(
+        &self,
+        holder: &Self,
+        workspace: WorkspaceId,
+        package: &str,
+        mode: &str,
+    ) -> Result<bool, crate::BlobError> {
+        use crate::synchronization::blobs::protocol::test_peer::Response;
+        let response = match mode {
+            "offset" => Response::Offset,
+            "size" => Response::Size,
+            "frame_size" => Response::FrameSize,
+            "fragmented" => Response::Fragmented,
+            "truncated" => Response::Truncated,
+            "extended" => Response::Extended,
+            "corrupt" => Response::Corrupt,
+            "valid" => Response::Valid,
+            "silent" => Response::Silent,
+            _ => return Err(crate::BlobError::InvalidInput),
+        };
+        *holder.blob_services.response.lock().unwrap() = Some(response);
+        let result = self
+            .fetch_blob_session_for_tests(workspace, package, holder.public_identity)
+            .await;
+        *holder.blob_services.response.lock().unwrap() = None;
+        result
+    }
+
+    /// Injects a real receiving-file write boundary failure, not a peer miss.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn fail_next_blob_write_for_tests(&self) {
+        self.blobs.fail_write_for_test();
+    }
+    /// Pauses an owned blocking receive at the file-sync boundary. The test
+    /// must resume it; the async waiter does not own the blocking mutation.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn pause_blob_receive_for_tests(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.blobs
+            .pause_for_test(crate::synchronization::blobs::Boundary::StageSync)
+    }
+
     /// Stops and resumes synchronization scheduling from another crate.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

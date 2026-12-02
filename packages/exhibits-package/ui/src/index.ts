@@ -3,7 +3,8 @@ import exhibitsCss from "./styles.css?raw";
 // Retain the CSS asset declared by the Package manifest; the Frame adopts the raw CSS below.
 import "./styles.css";
 import type { PackageMountContext, PackageSubscription, PackageUnmount } from "@teamarness/package-ui-sdk";
-import type { Change, ExhibitsContract, Summary } from "./contract.generated";
+import type { Change, ExhibitsContract } from "./contract.generated";
+import { ExhibitsWorkflows, type DraftList } from "./workflows";
 
 export type { ExhibitsContract };
 
@@ -23,21 +24,11 @@ type ViewerState =
   | { readonly kind: "failed"; readonly exhibitId: string }
   | { readonly kind: "deleted"; readonly exhibitId: string };
 
-type ListState =
-  | { readonly kind: "loading" }
-  | { readonly kind: "failed" }
-  | { readonly kind: "ready"; readonly exhibits: readonly Summary[]; readonly nextBefore?: string };
-
 function errorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { packageError, code } = error as { packageError?: { code?: unknown } | null; code?: unknown };
   if (typeof packageError?.code === "string") return packageError.code;
   return typeof code === "string" ? code : undefined;
-}
-
-function formatUpdated(updatedAt: string): string {
-  const date = new Date(updatedAt);
-  return Number.isNaN(date.getTime()) ? updatedAt : date.toLocaleString();
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -48,36 +39,27 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 }
 
 /**
- * Renders the list and the viewer. It owns the one viewer frame, which it creates with the
- * sandbox attribute set before any `src`, and reuses across revisions of the open Draft.
+ * Lays out the one Exhibits list, the selection header and the viewer. It owns the one viewer
+ * frame, which it creates with the sandbox attribute set before any `src`, and reuses across
+ * revisions of the open Draft.
  *
  * The view installs no `message` listener: nothing an Exhibit posts can change Exhibits state.
  */
 class ExhibitsView {
   private readonly page: HTMLElement;
-  private readonly list: HTMLElement;
   private readonly viewer: HTMLElement;
   private frame: HTMLIFrameElement | null = null;
+  readonly sidebar = element("nav", "exhibits-sidebar");
+  readonly details = element("section", "exhibits-details");
 
-  constructor(
-    root: ShadowRoot,
-    title: string,
-    private readonly actions: {
-      readonly select: (exhibitId: string) => void;
-      readonly retry: () => void;
-      readonly older: () => void;
-    },
-  ) {
+  constructor(root: ShadowRoot) {
     const page = element("div", "teamarness-page exhibits-page");
-    const header = element("header", "teamarness-page-header");
-    header.append(element("h1", "teamarness-page-title", title));
-    const body = element("div", "exhibits-body");
-    this.list = element("nav", "exhibits-sidebar");
-    this.list.setAttribute("aria-label", "Exhibits");
+    this.sidebar.setAttribute("aria-label", "Exhibits");
     this.viewer = element("section", "exhibits-viewer");
     this.viewer.setAttribute("aria-label", "Exhibit viewer");
-    body.append(this.list, this.viewer);
-    page.append(header, body);
+    const main = element("div", "exhibits-main");
+    main.append(this.details, this.viewer);
+    page.append(this.sidebar, main);
     root.append(page);
     this.page = page;
   }
@@ -85,50 +67,6 @@ class ExhibitsView {
   dispose(): void {
     this.frame = null;
     this.page.remove();
-  }
-
-  renderList(state: ListState, selected: string | undefined): void {
-    this.list.replaceChildren();
-    if (state.kind === "loading") {
-      this.list.append(element("p", "exhibits-empty", "Loading Exhibits…"));
-      return;
-    }
-    if (state.kind === "failed") {
-      const notice = element("div", "teamarness-notice teamarness-notice--danger exhibits-error");
-      notice.setAttribute("role", "alert");
-      notice.append(element("p", undefined, "Exhibits could not be loaded."));
-      const retry = element("button", "teamarness-control exhibits-retry", "Try again");
-      retry.type = "button";
-      retry.addEventListener("click", () => this.actions.retry());
-      notice.append(retry);
-      this.list.append(notice);
-      return;
-    }
-    if (state.exhibits.length === 0) {
-      this.list.append(element("p", "exhibits-empty", "No Exhibits yet."));
-      return;
-    }
-    const list = element("ul", "exhibits-list");
-    for (const exhibit of state.exhibits) {
-      const item = element("li");
-      const button = element("button", "exhibits-item");
-      button.type = "button";
-      if (exhibit.id === selected) button.setAttribute("aria-current", "true");
-      button.append(
-        element("span", "exhibits-item-title", exhibit.title),
-        element("span", "exhibits-item-meta", `Draft · ${formatUpdated(exhibit.updatedAt)}`),
-      );
-      button.addEventListener("click", () => this.actions.select(exhibit.id));
-      item.append(button);
-      list.append(item);
-    }
-    this.list.append(list);
-    if (state.nextBefore !== undefined) {
-      const older = element("button", "teamarness-control exhibits-older", "Show older Exhibits");
-      older.type = "button";
-      older.addEventListener("click", () => this.actions.older());
-      this.list.append(older);
-    }
   }
 
   renderViewer(state: ViewerState, title: string | undefined): void {
@@ -177,9 +115,10 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   }
 
   let disposed = false;
-  let list: ListState = { kind: "loading" };
+  let list: DraftList = { kind: "loading" };
   let viewer: ViewerState = { kind: "none" };
   let selected: string | undefined;
+  let followingHead = true;
   let listGeneration = 0;
   let openGeneration = 0;
   let pendingOpen: string | undefined;
@@ -192,7 +131,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const render = () => {
     if (disposed) return;
-    view.renderList(list, selected);
+    workflows.setDrafts(list);
     view.renderViewer(viewer, selected === undefined ? undefined : titleOf(selected));
   };
 
@@ -207,9 +146,11 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
       if (disposed || generation !== openGeneration) return;
       pendingOpen = undefined;
       viewer = { kind: "open", exhibitId, revision: opened.revision, url: opened.url };
+      workflows.draftViewChanged(exhibitId, opened.revision);
     } catch (error) {
       if (disposed || generation !== openGeneration) return;
       pendingOpen = undefined;
+      workflows.draftViewChanged(exhibitId);
       viewer = errorCode(error) === "exhibits.not_found" && viewer.kind === "open"
         ? { kind: "deleted", exhibitId }
         : { kind: "failed", exhibitId };
@@ -219,6 +160,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const select = (exhibitId: string) => {
     selected = exhibitId;
+    followingHead = true;
+    void workflows.selectDraft(exhibitId);
     void open(exhibitId);
   };
 
@@ -229,7 +172,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
       const page = await client.request("exhibit.list", {});
       if (disposed || generation !== listGeneration) return;
       list = { kind: "ready", exhibits: page.exhibits, nextBefore: page.nextBefore };
-      if (viewer.kind === "open") {
+      if (followingHead && viewer.kind === "open") {
         const shown = viewer;
         const listed = page.exhibits.find((exhibit) => exhibit.id === shown.exhibitId);
         if (listed && listed.revision > shown.revision && pendingOpen !== shown.exhibitId) void open(shown.exhibitId);
@@ -258,13 +201,14 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const onChange = (change: Change) => {
     if (disposed) return;
+    void workflows.draftChanged(change.exhibitId, change.deleted, change.revision);
     if (selected === change.exhibitId) {
       if (change.deleted) {
         ++openGeneration;
         pendingOpen = undefined;
         viewer = { kind: "deleted", exhibitId: change.exhibitId };
         render();
-      } else if (viewer.kind !== "open" || change.revision > viewer.revision) {
+      } else if (followingHead && (viewer.kind !== "open" || change.revision > viewer.revision)) {
         void open(change.exhibitId);
       }
     }
@@ -305,20 +249,32 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     retryDelay = Math.min(Math.max(retryDelay * 2, 1_000), RETRY_LIMIT_MS);
   };
 
-  const view = new ExhibitsView(context.root, context.package.displayName, {
-    select,
-    retry: () => void refresh(),
-    older: () => void older(),
+  const view = new ExhibitsView(context.root);
+
+  const workflows = new ExhibitsWorkflows(client, view.details, view.sidebar, context.package.displayName, {
+    pin: () => { followingHead = false; ++openGeneration; pendingOpen = undefined; },
+    show: (exhibitId, revision, url) => { viewer = { kind: "open", exhibitId, revision, url }; workflows.draftViewChanged(exhibitId, revision); render(); },
+    clear: () => { ++openGeneration; followingHead = false; viewer = { kind: "none" }; selected = undefined; render(); },
+    selectDraft: select,
+    refreshDrafts: refresh,
+    refreshView: (id) => { if (followingHead && selected === id) void open(id); },
+    olderDrafts: () => void older(),
   });
+
+  const closeSubscription = async () => { await subscription?.close(); };
 
   try {
     render();
     // Subscribe before the first list, so a change in between is not missed.
     await follow();
+    await workflows.start();
     await refresh();
+    // The Frame is new on every mount; the Backend keeps the list and selection while the app runs.
+    await workflows.restoreView();
   } catch (error) {
     disposed = true;
     if (retryTimer) clearTimeout(retryTimer);
+    await Promise.allSettled([workflows.dispose(), closeSubscription()]);
     view.dispose();
     cleanupStyles();
     cleanupKit();
@@ -329,10 +285,12 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     if (disposed) return;
     disposed = true;
     if (retryTimer) clearTimeout(retryTimer);
-    view.dispose();
     try {
-      await subscription?.close();
+      const closed = await Promise.allSettled([workflows.dispose(), closeSubscription()]);
+      const failed = closed.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
     } finally {
+      view.dispose();
       cleanupStyles();
       cleanupKit();
     }
