@@ -70,9 +70,9 @@ Protected transfer is not rendered-content network denial. DELTA-015 remains ope
 
 ## Person workflow and private history
 
-Exhibits lists each Exhibit once; expanding it shows its local revisions and the Snapshots shared to it, newest first by edit time, with a cloud icon on shared revisions. Ask the Person to select the Draft or an exact earlier revision, then use **Share this revision** (the upload icon). Draft creation through Ports never shares. Selecting the latest revision resumes live head viewing; earlier selections stay pinned, and **Delete this revision** removes one earlier revision from this device. Pending sharing is recoverable after restart and only pre-admission work can be cancelled (**Cancel sharing**). The UI reports local commitment, not peer receipt. The UI shows Member names, never signing keys; independent first shares of one Exhibit ID appear as named versions with a warning. Show/hide archived (the eye icon) is viewer-local. **Create Draft from share** permits archived retained sources without unarchiving and continues into the same Exhibit, adding a revision that keeps existing history; a conflicting version is continued under a new name. Removed sources require **Download to this device** first. **Check availability** is passive; opening and Download request scheduling, not guaranteed bytes.
+Exhibits lists each Exhibit once; expanding it shows its local revisions and the Snapshots shared to it, newest first by edit time, with a cloud icon on shared revisions. Ask the Person to select the Draft or an exact earlier revision, then use **Share this revision** (the upload icon). Draft creation through Ports never shares. Selecting the latest revision resumes live head viewing; earlier selections stay pinned, and **Delete this revision** removes one earlier revision from this device. Pending sharing is recoverable after restart and only pre-admission work can be cancelled (**Cancel sharing**). The UI reports local commitment, not peer receipt. The UI shows Member names (a short fingerprint for an unnamed Member), never full signing keys; independent first shares of one Exhibit ID appear as named versions with a warning. Show/hide archived (the eye icon) is viewer-local. **Create Draft from share** permits archived retained sources without unarchiving and continues into the same Exhibit, adding a revision that keeps existing history; a conflicting version is continued under a new name. Removed sources require **Download to this device** first. **Check availability** is passive; opening and Download request scheduling, not guaranteed bytes.
 
-Every successful local revision stays until full Draft deletion; migration only knows its current revision. Unbounded history/retention may exhaust storage. Deletion confirms all local history, preserves other Drafts and Snapshots, and retains the 24-hour unreferenced-file grace. No secure-erasure or backup-erasure claim is made. An uncertain action must retain its exact operation identity and payload, not become a fresh deliberate action.
+Every successful local revision stays until the Person deletes it or the whole Draft, so revision numbers can have gaps; migration only knows its current revision. If `draft.revision.read` or `draft.restore` returns `exhibits.not_found` for a revision, re-read `draft.history`. Unbounded history/retention may exhaust storage. Deletion confirms all local history, preserves other Drafts and Snapshots, and retains the 24-hour unreferenced-file grace. No secure-erasure or backup-erasure claim is made. An uncertain action must retain its exact operation identity and payload, not become a fresh deliberate action.
 
 ## Rules for content
 
@@ -149,8 +149,9 @@ back as `offset` for the rest. If you are a model, always read text this way.
 - **Binary files:** `file.read` returns one {CHUNK_BYTES}-byte chunk as base64, for a program \
 that decodes it. `file.text` refuses binary files with `exhibits.not_text`.
 - `draft.history` returns at most 64 local revision summaries. Pass `nextBefore` as `before` \
-for the same incarnation and high-water prefix. `earliestRevision` is the first available \
-revision: migration cannot recover history discarded by an older version.
+for the same incarnation and high-water prefix. `earliestRevision` is the earliest \
+retained revision. Earlier numbers can be missing because a Person deleted them or because \
+migration cannot recover history discarded by an older version; numbers can also have gaps.
 - `draft.revision.read` names `exhibitId`, `incarnation` and an exact `revision`. Read its \
 files at most 256 per page using `nextOffset`. It does not follow the head or publish.
 - `draft.restore` copies `sourceRevision` into a new head, preserving all history. Supply \
