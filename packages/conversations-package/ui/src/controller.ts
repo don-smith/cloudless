@@ -1,5 +1,5 @@
-import { isPackageRequestError, packageErrorCode, type TypedPackageClient } from "@teamarness/package-ui-sdk";
-import type { Availability, ConversationsContract, Principals } from "./contract.generated";
+import { isPackageRequestError, packageErrorCode, boundedLinkLabel, type CurrentResource, type LinkTarget, type TypedPackageClient } from "@teamarness/package-ui-sdk";
+import type { Availability, ConversationsContract, Principals, WindowPage } from "./contract.generated";
 import type {
   ConversationChannel,
   ConversationMessage,
@@ -14,7 +14,21 @@ export type ConversationsClient = TypedPackageClient<ConversationsContract>;
 // immutable presentable state
 // ---------------------------------------------------------------------------
 
+export interface JumpWindow {
+  readonly targetId: string;
+  readonly sequence: number;
+  readonly status: "ready" | "pending" | "unavailable" | "missing";
+  readonly position: string | null;
+  readonly older: string | null;
+  readonly newer: string | null;
+  readonly lower: string | null;
+  readonly upper: string | null;
+}
+
 export interface ControllerState {
+  readonly jump: JumpWindow | null;
+  readonly loadingNewer: boolean;
+  readonly newerError: boolean;
   readonly channels: readonly ConversationChannel[];
   readonly selectedChannelId: string | null;
   readonly selectedSlug: string | null;
@@ -175,6 +189,9 @@ function errorMessage(
 export class ConversationsController {
   private _state: ControllerState;
   private generation = 0;
+  private explicitSelection = false;
+  private linkAbortCleanup: (() => void) | null = null;
+  private linkCancelled = false;
   private disposed = false;
   private headFailed = false;
   private feed: ChangeFeed | null = null;
@@ -204,6 +221,7 @@ export class ConversationsController {
     this.client = client;
     this.onChange = onChange;
     this._state = {
+      jump: null, loadingNewer: false, newerError: false,
       channels: [],
       selectedChannelId: null,
       selectedSlug: null,
@@ -343,12 +361,20 @@ export class ConversationsController {
   // ------------------------------------------------------------------
 
   /** Fetch the initial snapshot and load the first channel's messages. */
-  async initialize(): Promise<void> {
+  async initialize(explicitTarget = false): Promise<void> {
+    this.explicitSelection = explicitTarget;
+    const initialGeneration = this.generation;
     if (this.disposed) return;
     // Fetch snapshot first, then load messages for the default channel.
     try {
       const snapshot = await this.client.request("conversations.snapshot", {});
       if (this.disposed) return;
+      if (this.generation !== initialGeneration || this.explicitSelection) {
+        this._state = { ...this._state, channels: snapshot.channels, availability: snapshot.availability,
+          warnings: snapshot.warnings ?? [], loading: this.generation === initialGeneration ? false : this._state.loading };
+        this.notify();
+        return;
+      }
       this.applySnapshotSync(snapshot);
       this.switchDraft(this._state.selectedChannelId);
     } catch {
@@ -416,6 +442,7 @@ export class ConversationsController {
   /** Dispose all pending work. Safe to call multiple times. */
   dispose(): void {
     if (this.draftTimer !== undefined) this.flushDraft();
+    this.linkAbortCleanup?.();
     this.disposed = true;
     this.feed = null;
     this.removedDuringOlder = null;
@@ -431,9 +458,13 @@ export class ConversationsController {
    * Switch to a different channel. Late responses from a previous channel
    * selection are discarded via a per-request generation counter.
    */
-  async selectChannel(channelId: string): Promise<void> {
+  async selectChannel(channelId: string, force = false): Promise<void> {
     if (this.disposed) return;
-    if (this._state.selectedChannelId === channelId) return;
+    this.linkAbortCleanup?.(); this.linkAbortCleanup = null;
+    force ||= this.linkCancelled || (this.explicitSelection && this.feed === null);
+    this.linkCancelled = false;
+    this.explicitSelection = false;
+    if (!force && !this._state.jump && this._state.selectedChannelId === channelId && !this._state.loading) return;
 
     const gen = ++this.generation;
     this.headFailed = false;
@@ -446,6 +477,7 @@ export class ConversationsController {
     this._state = {
       ...this._state,
       selectedChannelId: channelId,
+      jump: null, loadingNewer: false, newerError: false,
       messages: [],
       hasMore: false,
       nextBefore: null,
@@ -483,6 +515,10 @@ export class ConversationsController {
     } catch (error) {
       if (this.disposed || this.generation !== gen) return;
       const info = classify(error);
+      if (this.explicitSelection && (info.code === "conversations.unknown_channel" || info.code === "conversations.channel_hidden")) {
+        this._state = { ...this._state, selectedChannelId: null, loading: false, olderError: false, warning: "Channel not found" };
+        return;
+      }
       this.headFailed = true;
       this._state = {
         ...this._state,
@@ -496,9 +532,149 @@ export class ConversationsController {
     }
   }
 
+  get currentResource(): CurrentResource | null {
+    const channel = this._state.channels.find(row => row.id === this._state.selectedChannelId);
+    return channel && !this._state.loading && !this.linkCancelled
+      ? { target: { segments: ["channels", channel.id] }, label: boundedLinkLabel(`#${channel.slug}`) } : null;
+  }
+
+  async navigate(target: LinkTarget, signal: AbortSignal): Promise<void> {
+    if (this.disposed || signal.aborted) return;
+    this.linkAbortCleanup?.(); this.linkAbortCleanup = null;
+    this.linkCancelled = false;
+    this.explicitSelection = true;
+    const [kind, channelId, messages, messageId] = target.segments;
+    const valid = target.fragment === undefined && kind === "channels" && /^[0-9a-f]{32}$/.test(channelId ?? "")
+      && (target.segments.length === 2 || (target.segments.length === 4 && messages === "messages" && /^[0-9a-f]{32}$/.test(messageId ?? "")));
+    const channel = valid ? this._state.channels.find(row => row.id === channelId) : undefined;
+    if (!channel) {
+      ++this.generation; ++this.historyGeneration;
+      this.feed = null;
+      this.switchDraft(null);
+      this._state = { ...this._state, selectedChannelId: valid ? channelId! : null, jump: null,
+        messages: [], loading: false, loadingOlder: false, loadingNewer: false, hasMore: false, nextBefore: null,
+        warning: valid ? "Channel not found" : "Unsupported Conversations link" };
+      this.notify();
+      return;
+    }
+    let work: Promise<void>;
+    if (messageId) {
+      this._state = { ...this._state, selectedChannelId: channel.id };
+      this.switchDraft(channel.id);
+      work = this.openJump(messageId);
+    } else {
+      work = this.selectChannel(channel.id, true);
+      this.explicitSelection = true;
+    }
+    const abort = () => {
+      ++this.generation; ++this.historyGeneration;
+      this.feed = null; this.linkCancelled = true;
+      this._state = { ...this._state, jump: null, messages: [], loading: false, loadingOlder: false, loadingNewer: false };
+      this.notify();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    this.linkAbortCleanup = () => signal.removeEventListener("abort", abort);
+    await work;
+  }
+
+  private async openJump(targetId: string): Promise<void> {
+    const channelId = this._state.selectedChannelId;
+    if (!channelId || this.disposed) return;
+    const gen = ++this.generation;
+    ++this.historyGeneration;
+    this.feed = null; this.headFailed = false; this.historyRebuilding = false;
+    this.openingChannel = gen; this.openDirty = false;
+    this._state = { ...this._state, messages: [], loading: true, loadingOlder: false, loadingNewer: false,
+      retryingHead: false, posting: false, confirmingHide: false,
+      olderError: false, newerError: false, feedError: false, resolveError: false, hasMore: false, nextBefore: null,
+      pendingHistory: 0, unavailableHistory: 0, warning: null,
+      jump: { targetId, sequence: gen, status: "pending", position: null, lower: null, upper: null, older: null, newer: null } };
+    this.notify();
+    try {
+      const page = await this.client.request("conversations.channel.jump", { channelId, messageId: targetId, limit: PAGE_SIZE });
+      if (this.disposed || gen !== this.generation) return;
+      const positions = [...page.messages, ...page.pending].map(row => row.position).sort();
+      const position = [...page.messages, ...page.pending].find(row => row.id === targetId)?.position ?? null;
+      this._state = { ...this._state, messages: this.ordered(page.messages), loading: false,
+        jump: { targetId, sequence: gen, status: page.target ?? "missing", position,
+          older: page.older || null, newer: page.newer || null, lower: positions[0] ?? null, upper: positions.at(-1) ?? null },
+        hasMore: !!page.older, warning: page.target === "missing" ? "Message not found" : null };
+      this.installFeed(page);
+      this.openingChannel = null;
+      if (this.openDirty) await this.reconcileSignal();
+    } catch (error) {
+      if (this.disposed || gen !== this.generation) return;
+      const code = classify(error).code;
+      const missing = code === "conversations.unknown_channel" || code === "conversations.channel_hidden";
+      this.headFailed = !missing;
+      this._state = { ...this._state, loading: false, olderError: !missing,
+        ...(missing ? { selectedChannelId: null, jump: null } : {}),
+        warning: missing ? "Channel not found" : "Conversation history is temporarily unavailable." };
+    } finally {
+      if (this.openingChannel === gen) this.openingChannel = null;
+      if (!this.disposed && gen === this.generation) this.notify();
+    }
+  }
+
+  async jumpToLatest(): Promise<void> {
+    const channelId = this._state.selectedChannelId;
+    if (channelId) await this.selectChannel(channelId, true);
+  }
+
+  async loadNewer(): Promise<void> { await this.pageWindow("newer"); }
+  async retryNewer(): Promise<void> {
+    this._state = { ...this._state, newerError: false };
+    await this.loadNewer();
+  }
+
+  private inWindow(position: string): boolean {
+    const jump = this._state.jump;
+    return !!jump && jump.lower !== null && jump.upper !== null
+      && (position >= jump.lower || jump.older === null) && (position <= jump.upper || jump.newer === null);
+  }
+
+  private async pageWindow(direction: "older" | "newer"): Promise<void> {
+    const { jump, selectedChannelId: channelId } = this._state;
+    const cursor = jump?.[direction];
+    if (!jump || !cursor || !channelId || this.disposed || this._state.loadingOlder || this._state.loadingNewer
+      || (direction === "older" ? this._state.olderError : this._state.newerError)) return;
+    const gen = this.generation;
+    const feed = this.feed;
+    const replayAfter = feed?.after;
+    this._state = { ...this._state, loadingOlder: direction === "older", loadingNewer: direction === "newer" };
+    this.notify();
+    try {
+      const page: WindowPage = await this.client.request("conversations.channel.window.page", { channelId, cursor, direction, limit: PAGE_SIZE });
+      if (this.disposed || gen !== this.generation || this.feed !== feed) return;
+      if (page.resyncRequired || (feed && page.epoch !== feed.epoch)) { await this.openJump(jump.targetId); return; }
+      if (page[direction] === cursor) throw new Error("Non-advancing window cursor");
+      const positions = [...page.messages, ...page.pending].map(row => row.position);
+      const bounds = [jump.lower, jump.upper, ...positions].filter((value): value is string => value !== null).sort();
+      this._state = { ...this._state,
+        messages: this.ordered([...new Map([...this._state.messages, ...page.messages].map(row => [row.id, row])).values()]),
+        jump: { ...jump, [direction]: page[direction] ?? null, lower: bounds[0] ?? null, upper: bounds.at(-1) ?? null },
+        hasMore: direction === "older" ? !!page.older : this._state.hasMore,
+        loadingOlder: false, loadingNewer: false };
+      for (const row of page.messages) feed?.positions.set(row.id, row.position);
+      this.trackPending(page.pending);
+      // Replaying from before the read catches insertions/removals across the newly loaded edge.
+      if (feed && replayAfter !== undefined) {
+        if (feed.running) await feed.running;
+        if (this.disposed || gen !== this.generation || this.feed !== feed) return;
+        feed.after = replayAfter;
+        await this.refreshFeed(false);
+      }
+    } catch {
+      if (this.disposed || gen !== this.generation) return;
+      this._state = { ...this._state, loadingOlder: false, loadingNewer: false,
+        ...(direction === "older" ? { olderError: true } : { newerError: true }) };
+    } finally { if (!this.disposed && gen === this.generation) this.notify(); }
+  }
+
   /** Load the next page of older messages. */
   async loadOlder(): Promise<void> {
     if (this.disposed) return;
+    if (this._state.jump) return this.pageWindow("older");
     const { hasMore, nextBefore, loadingOlder, selectedChannelId, olderError } =
       this._state;
     if (!hasMore || !nextBefore || loadingOlder || !selectedChannelId || olderError || this.historyRebuilding) return;
@@ -589,7 +765,8 @@ export class ConversationsController {
       retryingHead: retryHead,
       loading: retryHead && this._state.messages.length === 0 ? true : this._state.loading };
     this.notify();
-    if (retryHead) await this.retryHead();
+    if (retryHead && this._state.jump) await this.openJump(this._state.jump.targetId);
+    else if (retryHead) await this.retryHead();
     else await this.loadOlder();
   }
 
@@ -737,7 +914,7 @@ export class ConversationsController {
     const selectedExists =
       this._state.selectedChannelId !== null &&
       channels.some((c) => c.id === this._state.selectedChannelId);
-    const selectedId = selectedExists
+    const selectedId = selectedExists || this.explicitSelection
       ? this._state.selectedChannelId
       : (general?.id ?? channels[0]?.id ?? null);
 
@@ -753,6 +930,15 @@ export class ConversationsController {
       this._state = { ...this._state, selectedChannelId: null, messages: [], hasMore: false,
         nextBefore: null, loading: false, loadingOlder: false, posting: false, retryingHead: false, olderError: false,
         feedError: false, resolveError: false, pendingHistory: 0, unavailableHistory: 0 };
+      this.notify();
+      return;
+    }
+
+    if (this.explicitSelection && !selectedExists && this._state.selectedChannelId !== null) {
+      ++this.generation;
+      this.feed = null;
+      this._state = { ...this._state, channels, availability, messages: [], jump: null,
+        loading: false, loadingOlder: false, loadingNewer: false, warning: "Channel not found" };
       this.notify();
       return;
     }
@@ -842,6 +1028,10 @@ export class ConversationsController {
             channelId, epoch: feed.epoch, after: feed.after, limit: PAGE_SIZE,
           });
           if (this.disposed || this.generation !== gen || this.feed !== feed) return;
+          if (response.resyncRequired && this._state.jump) {
+            await this.openJump(this._state.jump.targetId);
+            return;
+          }
           if (response.resyncRequired) {
             feed.rebuild = "start";
             ++this.historyGeneration;
@@ -867,11 +1057,18 @@ export class ConversationsController {
             }
           };
           for (const event of response.events) {
+            if (event.kind === "insert" && this._state.jump?.status === "missing" && event.id === this._state.jump.targetId) {
+              await this.openJump(event.id);
+              return;
+            }
             if (event.kind === "remove") {
               this.removedDuringOlder?.add(event.id);
               removeLoaded(event.id);
               feed.pending.delete(event.id); feed.unavailable.delete(event.id);
-            } else if (this._state.hasMore && this._state.nextBefore && event.position < this._state.nextBefore) {
+            } else if (this._state.jump && !this.inWindow(event.position)) {
+              // A jump window never treats disjoint head rows as adjacent history.
+              continue;
+            } else if (!this._state.jump && this._state.hasMore && this._state.nextBefore && event.position < this._state.nextBefore) {
               // An in-flight page could have selected its rows before this insert.
               // Invalidate only that page; a future page will cover the insert otherwise.
               if (this.removedDuringOlder) this.olderSkippedInFlight?.add(event.position);
@@ -1068,6 +1265,14 @@ export class ConversationsController {
   // ------------------------------------------------------------------
 
   private notify(): void {
+    const jump = this._state.jump;
+    if (jump && this.feed && !this._state.loading) {
+      const status = this._state.messages.some(row => row.id === jump.targetId) ? "ready"
+        : this.feed.pending.has(jump.targetId) ? "pending"
+        : this.feed.unavailable.has(jump.targetId) ? "unavailable" : "missing";
+      if (status !== jump.status) this._state = { ...this._state, jump: { ...jump, status },
+        warning: status === "missing" ? "Message not found" : null };
+    }
     this.onChange();
   }
 }

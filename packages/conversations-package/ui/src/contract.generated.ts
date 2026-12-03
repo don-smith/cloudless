@@ -45,6 +45,8 @@ export type Message = {
   readonly "position": Position;
 };
 
+export type MessageId = string;
+
 export type Page = {
   readonly "epoch": Epoch;
   readonly "messages": readonly Message[];
@@ -94,6 +96,19 @@ export type Snapshot = {
   readonly "warnings"?: readonly string[];
 };
 
+export type WindowCursor = string;
+
+export type WindowPage = {
+  readonly "epoch": Epoch;
+  readonly "messages": readonly Message[];
+  readonly "newer"?: WindowCursor;
+  readonly "older"?: WindowCursor;
+  readonly "pending": readonly PendingRow[];
+  readonly "resyncRequired"?: boolean;
+  readonly "revision": Revision;
+  readonly "target"?: "ready" | "pending" | "unavailable" | "missing";
+};
+
 export type ConversationsContract = {
   readonly requests: {
     readonly "conversations.channel.changes": { readonly request: {
@@ -109,6 +124,11 @@ export type ConversationsContract = {
         readonly "channelId": ChannelId;
         readonly "confirm": true;
       }; readonly response: Acknowledgement };
+    readonly "conversations.channel.jump": { readonly request: {
+        readonly "channelId": ChannelId;
+        readonly "limit"?: number;
+        readonly "messageId": MessageId;
+      }; readonly response: WindowPage };
     readonly "conversations.channel.open": { readonly request: {
         readonly "channelId": ChannelId;
         readonly "limit"?: number;
@@ -122,6 +142,12 @@ export type ConversationsContract = {
         readonly "channelId": ChannelId;
         readonly "ids": readonly string[];
       }; readonly response: Resolved };
+    readonly "conversations.channel.window.page": { readonly request: {
+        readonly "channelId": ChannelId;
+        readonly "cursor": WindowCursor;
+        readonly "direction": "older" | "newer";
+        readonly "limit"?: number;
+      }; readonly response: WindowPage };
     readonly "conversations.draft.get": { readonly request: {
         readonly "channelId": ChannelId;
       }; readonly response: {

@@ -1,5 +1,8 @@
 pub(crate) mod migration;
 pub(crate) mod projection;
+pub(crate) mod window;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -14,6 +17,8 @@ use crate::domain::{DomainRecord, GENERAL_ID, hex_id, quarantine, row_message, s
 #[derive(Debug)]
 pub enum StoreError {
     Storage,
+    UnknownChannel,
+    HiddenChannel,
     Migration,
     Lock,
     UnsupportedSchema,

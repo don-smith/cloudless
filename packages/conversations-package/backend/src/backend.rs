@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use teamarness_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
@@ -14,7 +15,8 @@ use teamarness_package_sdk::{
 use tokio::sync::watch;
 
 use crate::domain::{DomainRecord, PAGE_SIZE, decode_id, hex_id};
-use crate::store::{ConversationStore, IngestResult, MessageRow};
+use crate::store::window::{Direction, WindowCursor, WindowQuery};
+use crate::store::{ConversationStore, IngestResult, MessageRow, StoreError};
 
 /// How many distinct synchronization warning codes are remembered at a time.
 const MAX_WARNINGS: usize = 8;
@@ -150,6 +152,23 @@ struct PageRequest {
     before: Option<String>,
     #[serde(default)]
     limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JumpRequest {
+    channel_id: String,
+    message_id: String,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowPageRequest {
+    channel_id: String,
+    cursor: String,
+    direction: Direction,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,6 +322,12 @@ pub(crate) fn router_observing(
         "conversations.channel.open",
         |context: Context<ConversationsActive>, request: PageRequest| async move {
             let channel = request.channel_id.clone();
+            let state = context.state().clone();
+            let scope = channel.clone();
+            context.blocking(move |_| {
+                if state.store.channel_is_active(&scope).map_err(|_| storage_failed())? { Ok(()) }
+                else { Err(error("conversations.unknown_channel", false)) }
+            }).await?;
             let page = page(&context, request).await?;
             let state = context.state().clone();
             context
@@ -320,6 +345,28 @@ pub(crate) fn router_observing(
         "conversations.channel.page",
         |context: Context<ConversationsActive>, request: PageRequest| async move {
             page(&context, request).await
+        },
+    )
+    .request(
+        "conversations.channel.jump",
+        |context: Context<ConversationsActive>, request: JumpRequest| async move {
+            if decode_id(&request.message_id).is_none() { return Err(error("conversations.invalid_request", false)); }
+            window(&context, request.channel_id, WindowQuery::Around(request.message_id), request.limit).await
+        },
+    )
+    .request(
+        "conversations.channel.window.page",
+        |context: Context<ConversationsActive>, request: WindowPageRequest| async move {
+            let invalid = || error("conversations.invalid_cursor", false);
+            if request.cursor.len() > 1024 { return Err(invalid()); }
+            let bytes = URL_SAFE_NO_PAD.decode(&request.cursor).map_err(|_| invalid())?;
+            let cursor: WindowCursor = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            if cursor.version != 1 || cursor.channel != request.channel_id || cursor.direction != request.direction
+                || decode_id(&cursor.epoch).is_none() || cursor.position.len() != 82
+                || !cursor.position.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+                return Err(invalid());
+            }
+            window(&context, request.channel_id, WindowQuery::Continue(cursor), request.limit).await
         },
     )
     .request(
@@ -791,6 +838,125 @@ async fn page(
     Ok(page)
 }
 
+/// Opens only a bounded raw window. Capability readiness cannot change its captured watermark.
+async fn window(
+    context: &Context<ConversationsActive>,
+    channel: String,
+    query: WindowQuery,
+    limit: Option<usize>,
+) -> Result<JsonValue, BackendError> {
+    if decode_id(&channel).is_none() || limit.is_some_and(|n| n == 0 || n > 64) {
+        return Err(error("conversations.invalid_request", false));
+    }
+    let target = match &query {
+        WindowQuery::Around(id) => Some(id.clone()),
+        _ => None,
+    };
+    let direction = match &query {
+        WindowQuery::Continue(cursor) => Some(cursor.direction),
+        _ => None,
+    };
+    let state = context.state().clone();
+    let scope = channel.clone();
+    let raw = context
+        .blocking(move |cancellation| {
+            if cancellation.is_cancelled() {
+                return Err(error("cancelled", true));
+            }
+            let result = state
+                .store
+                .window_rows(&scope, query, limit.unwrap_or(PAGE_SIZE))
+                .map_err(|failure| match failure {
+                    StoreError::UnknownChannel => error("conversations.unknown_channel", false),
+                    StoreError::HiddenChannel => error("conversations.channel_hidden", false),
+                    _ => storage_failed(),
+                });
+            if cancellation.is_cancelled() {
+                return Err(error("cancelled", true));
+            }
+            result
+        })
+        .await?;
+    let mut messages = Vec::new();
+    let mut pending = Vec::new();
+    let mut positions = Vec::new();
+    let mut more_older = raw.more_older;
+    let mut more_newer = raw.more_newer;
+    let mut trimmed = false;
+    for row in raw.rows {
+        if context.cancellation().is_cancelled() {
+            return Err(error("cancelled", true));
+        }
+        let position = row.1.clone();
+        if !trimmed {
+            let (ready, waiting) = render_rows(context, vec![row]).await?;
+            if fits_history_reply(&messages, &pending, &ready, &waiting) {
+                positions.push(position);
+                messages.extend(ready);
+                pending.extend(waiting);
+                continue;
+            }
+            if positions.is_empty() {
+                return Err(error("conversations.response_limit", true));
+            }
+            trimmed = true;
+        }
+        // Once a row does not fit, retain the near contiguous range, never skip over it.
+        if position < *positions.iter().min().expect("retained row") {
+            more_older = true;
+        } else {
+            more_newer = true;
+        }
+    }
+    let mut response = json!({ "messages": messages, "pending": pending, "epoch": raw.epoch, "revision": raw.revision.to_string() });
+    if raw.resync {
+        response["resyncRequired"] = json!(true);
+        return Ok(response);
+    }
+    if let Some(id) = target {
+        response["target"] = json!(if messages.iter().any(|row| row["id"] == id) {
+            "ready"
+        } else {
+            pending
+                .iter()
+                .find(|row| row["id"] == id)
+                .and_then(|row| row["status"].as_str())
+                .unwrap_or("missing")
+        });
+    }
+    for (name, edge, more, next_direction) in [
+        (
+            "older",
+            positions.iter().min(),
+            more_older,
+            Direction::Older,
+        ),
+        (
+            "newer",
+            positions.iter().max(),
+            more_newer,
+            Direction::Newer,
+        ),
+    ] {
+        if more
+            && (direction.is_none() || direction == Some(next_direction))
+            && let Some(position) = edge
+        {
+            let cursor = WindowCursor {
+                version: 1,
+                channel: channel.clone(),
+                epoch: raw.epoch.clone(),
+                direction: next_direction,
+                position: position.clone(),
+            };
+            response[name] = json!(
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).map_err(|_| storage_failed())?)
+            );
+        }
+    }
+    Ok(response)
+}
+
 // Leave room for the envelope, cursor, and worst-case JSON escaping in the 256 KiB UI bridge.
 const HISTORY_REPLY_BUDGET: usize = 216 * 1024;
 
@@ -1148,7 +1314,6 @@ impl RecordLogSink for ConversationsSink {
 mod session_tests {
     use std::time::Duration;
 
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::json;
     use teamarness_package_sdk::testing::{
         Harness, HarnessBuilder, ScriptedCapability, assert_router_matches_contract,
@@ -2469,8 +2634,10 @@ mod session_tests {
             )),
         });
         let mut session = start(directory.path(), scripted).await;
+        let mut ids = Vec::new();
         for n in 1..=2 {
             let domain = DomainRecord::message_post(GENERAL_ID, ALICE, "stored").unwrap();
+            ids.push(hex_id(domain.id()));
             session
                 .store()
                 .ingest(
@@ -2504,6 +2671,27 @@ mod session_tests {
             .await
             .unwrap();
         assert_eq!(second["messages"].as_array().unwrap().len(), 1);
+        for (id, direction) in [(&ids[0], "newer"), (&ids[1], "older")] {
+            let jump = session
+                .harness
+                .request(
+                    "conversations.channel.jump",
+                    json!({
+                        "channelId": hex_id(GENERAL_ID), "messageId": id
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(jump["target"], "ready");
+            assert_eq!(jump["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(jump["messages"][0]["id"], *id);
+            assert!(serde_json::to_vec(&jump).unwrap().len() < 256 * 1024);
+            let adjacent = session.harness.request("conversations.channel.window.page", json!({
+                "channelId": hex_id(GENERAL_ID), "direction": direction, "cursor": jump[direction]
+            })).await.unwrap();
+            assert_eq!(adjacent["messages"].as_array().unwrap().len(), 1);
+            assert_ne!(adjacent["messages"][0]["id"], *id);
+        }
         session.harness.shutdown().await.unwrap();
     }
 
@@ -2583,6 +2771,186 @@ mod session_tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jump_window_pages_both_directions_and_rejects_foreign_cursors() {
+        let directory = tempfile::tempdir().unwrap();
+        let (entered, _) = std::sync::mpsc::channel();
+        let (_, release) = std::sync::mpsc::channel();
+        let mut session = start(
+            directory.path(),
+            paused_history_log(
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                entered,
+                release,
+            ),
+        )
+        .await;
+        let store = session.store();
+        let mut ids = Vec::new();
+        for seed in 1..=100 {
+            ids.push(commit_history_row(&store, seed));
+        }
+        let jump = session
+            .harness
+            .request(
+                "conversations.channel.jump",
+                json!({ "channelId": hex_id(GENERAL_ID), "messageId": ids[39], "limit": 32 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(jump["target"], "ready");
+        assert_eq!(jump["revision"], "100");
+        let rows = jump["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 32);
+        assert!(rows.iter().any(|row| row["id"] == ids[39]));
+        for direction in ["older", "newer"] {
+            let page = session.harness.request("conversations.channel.window.page", json!({
+                "channelId": hex_id(GENERAL_ID), "cursor": jump[direction], "direction": direction
+            })).await.unwrap();
+            assert!(!page["messages"].as_array().unwrap().is_empty());
+            assert!(
+                page["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| !rows.iter().any(|previous| previous["id"] == row["id"]))
+            );
+        }
+        for (channel, direction, cursor) in [
+            (hex_id(GENERAL_ID), "newer", jump["older"].clone()),
+            (hex_id([1; 16]), "older", jump["older"].clone()),
+            (hex_id(GENERAL_ID), "older", json!("malformed")),
+        ] {
+            assert!(
+                session
+                    .harness
+                    .request(
+                        "conversations.channel.window.page",
+                        json!({
+                            "channelId": channel, "direction": direction, "cursor": cursor
+                        })
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        let missing = session
+            .harness
+            .request(
+                "conversations.channel.jump",
+                json!({
+                    "channelId": hex_id(GENERAL_ID), "messageId": hex_id([99; 16])
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing["target"], "missing");
+        assert_eq!(missing["messages"].as_array().unwrap().len(), 32);
+        store
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute("UPDATE history_state SET epoch=?1", ["b".repeat(32)])
+            .unwrap();
+        let reset = session
+            .harness
+            .request(
+                "conversations.channel.window.page",
+                json!({
+                    "channelId": hex_id(GENERAL_ID), "cursor": jump["older"], "direction": "older"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset["resyncRequired"], true);
+        assert_eq!(reset["messages"], json!([]));
+        let unknown = session
+            .harness
+            .request(
+                "conversations.channel.jump",
+                json!({
+                    "channelId": hex_id([1; 16]), "messageId": ids[39]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code(), "conversations.unknown_channel");
+        store.inner.lock().unwrap().conn.execute("INSERT INTO channels(channel_id,creator,create_order,hidden_order) VALUES(?1,'alice','01','02')", [hex_id([1;16])]).unwrap();
+        let hidden = session
+            .harness
+            .request(
+                "conversations.channel.jump",
+                json!({
+                    "channelId": hex_id([1; 16]), "messageId": ids[39]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(hidden.code(), "conversations.channel_hidden");
+        assert!(
+            session
+                .harness
+                .request(
+                    "conversations.channel.open",
+                    json!({ "channelId": hex_id([1; 16]) })
+                )
+                .await
+                .is_err()
+        );
+        store
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch("DROP TABLE messages")
+            .unwrap();
+        let failure = session
+            .harness
+            .request(
+                "conversations.channel.jump",
+                json!({
+                    "channelId": hex_id(GENERAL_ID), "messageId": ids[39]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), "conversations.storage_failed");
+        session.harness.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jump_window_watermark_precedes_concurrent_insert_and_readiness() {
+        let directory = tempfile::tempdir().unwrap();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut session = start(
+            directory.path(),
+            paused_history_log(armed.clone(), entered_tx, release_rx),
+        )
+        .await;
+        let store = session.store();
+        let target = commit_history_row(&store, 40);
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (page, inserted) = tokio::join!(
+            session.harness.request(
+                "conversations.channel.jump",
+                json!({ "channelId": hex_id(GENERAL_ID), "messageId": target })
+            ),
+            release_after_commit(entered_rx, release_tx, store.clone(), 41),
+        );
+        let page = page.unwrap();
+        assert_eq!(page["revision"], "1");
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        let replay = session.harness.request("conversations.channel.changes", json!({
+            "channelId": hex_id(GENERAL_ID), "epoch": page["epoch"], "after": page["revision"]
+        })).await.unwrap();
+        assert_eq!(replay["events"][0]["id"], inserted);
+        assert_eq!(replay["events"][0]["status"], "ready");
+        session.harness.shutdown().await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2790,6 +3158,27 @@ mod session_tests {
                 .unwrap();
         }
         let channel_id = hex_id(GENERAL_ID);
+        for (index, expected) in ["ready", "pending", "unavailable", "unavailable"]
+            .iter()
+            .enumerate()
+        {
+            let jump = session
+                .harness
+                .request(
+                    "conversations.channel.jump",
+                    json!({
+                        "channelId": channel_id, "messageId": hex_id(ids[index]), "limit": 1
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(jump["target"], *expected);
+            assert_eq!(
+                jump["messages"].as_array().unwrap().len()
+                    + jump["pending"].as_array().unwrap().len(),
+                1
+            );
+        }
         let head = session
             .harness
             .request(

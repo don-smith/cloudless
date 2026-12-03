@@ -1631,3 +1631,43 @@ describe("Channel message internal link sources", () => {
     expect(follow).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Conversations linking mount", () => {
+  it("registers initial and live targets, reports Channel renames and copies Message labels through the bridge", async () => {
+    const channelId = "0".repeat(32);
+    const messageId = "a".repeat(32);
+    const target = { segments: ["channels", channelId, "messages", messageId] };
+    let handler!: Parameters<NonNullable<PackageMountContext["links"]>["onNavigate"]>[0];
+    const reported: unknown[] = [];
+    const copied: unknown[] = [];
+    const cleanup = vi.fn();
+    let headReads = 0;
+    const fake = createFakePackageClient({ requests: {
+      "conversations.snapshot": () => snapshot(),
+      "conversations.channel.open": () => { headReads++; return emptyPage(); },
+      "conversations.channel.jump": () => ({ messages: [{ ...message("Private body"), id: messageId }], pending: [], epoch: testEpoch, revision: "0", target: "ready" }),
+      "conversations.channel.changes": () => ({ events: [], continuation: "0", highWater: "0" }),
+      "conversations.draft.get": () => ({ text: "" }),
+    }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: target, onNavigate: next => { handler = next; return cleanup; },
+      setCurrentResource: next => { reported.push(next); }, follow: () => undefined,
+      copyLink: async resource => { copied.push(resource); return { ok: true }; },
+    } }));
+    expect(headReads).toBe(0);
+    expect(reported.at(-1)).toBeNull();
+    await handler(target, new AbortController().signal);
+    expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#general" });
+    root.querySelector<HTMLButtonElement>(".message-copy-link")!.click();
+    expect(copied).toEqual([{ target, label: "Message by bob in #general" }]);
+    await fake.emit("conversations.changes", { ...snapshot(), channels: [{ ...snapshot().channels[0]!, slug: "renamed" }] });
+    expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#renamed" });
+    await handler({ segments: ["channels", "f".repeat(32)] }, new AbortController().signal);
+    await fake.emit("conversations.changes", snapshot());
+    expect(reported.at(-1)).toBeNull();
+    expect(root.textContent).toContain("Channel not found");
+    await unmount();
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+});
