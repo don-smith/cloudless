@@ -198,3 +198,12 @@ describe("Backlog Ticket links", () => {
     expect(follow).toHaveBeenCalledTimes(1);
   });
 });
+
+it("opens the Provider guide's literal Ticket example using a full existing Port ID", async () => {
+  const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
+  const href = source.match(/teamarness:\/\/dev\.teamarness\.backlog\.team\/tickets\/[0-9a-f]{64}/)?.[0];
+  expect(href).toBeDefined();
+  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const { controller } = setup(); controller.navigate(parseInternalLink(href!)!, new AbortController().signal);
+  await tick(); expect(controller.currentResource?.target).toEqual(target);
+});

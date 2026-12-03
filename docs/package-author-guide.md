@@ -163,6 +163,12 @@ Documents also preserves internal hrefs in its editor link marks. Ctrl/Cmd-click
 
 Documents derives heading slugs in presentation order: NFKC, locale-independent lowercase, Unicode letters, numbers, and combining marks plus hyphens and underscores, whitespace collapsed to hyphens, and edge hyphens trimmed. Bases are limited to 128 Unicode scalars, trimmed again, and fall back to `section`. Duplicate slugs receive the first unused `-1`, `-2`, and subsequent suffix, including collisions with literal numbered bases. Heading edits and reordering can change these locations. A collapsed cursor in a heading reports `Document title — heading text`; a range or cursor elsewhere reports the Document. Blur preserves that selection for Shell copying. No slug attributes are stored or exported.
 
+Ticket, Document, and Snapshot IDs are full 64-character lowercase hexadecimal Record IDs. Channel and Message IDs are 32-character lowercase hexadecimal IDs. Non-Document bundled paths reject fragments. Provider guides contain literal Team-tier examples using existing Port result fields, with an actual-admission caveat for Personal installations. Port schemas and Agent/gateway Packages are unchanged.
+
+Exhibits reports an exact shared Snapshot even when its bytes are pending or locally removed. A local Draft reports only the confirmed `snapshotId` on the exact displayed history entry, never an older publication cursor. Replacement, local-only revisions, uncertain publication, missing targets, and unsupported paths clear copying. Links issue no publish, continue, archive, or restore command.
+
+The private frame protocol is 6 and the author mount contract is 4. URI meaning is independent of both versions. The production bridge tests cover cross-Package rendered-link activation and non-bundled custom paths; Documents browser scenarios use an editor test runtime, not that production bridge. Native clipboard, modifier activation, iframe/popup non-navigation, Message viewport, two-Installation Snapshot behavior, and guide-and-ID Agent construction require separate native observations.
+
 ### Package UI frame restrictions
 
 The Shell runs each Package UI Mount in its own sandboxed frame with an opaque origin. Inside it:

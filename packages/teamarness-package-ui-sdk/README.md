@@ -244,3 +244,9 @@ Build the Package's information architecture in Package markup. For example, thi
 ```
 
 The Shell continues to own Workspace and Package selection, the right-pane mount, the Package UI Frame and its runtime, delivered token values, and generic mount recovery. Hiding or unmounting this UI does not suspend its Package Backend. Package UI code runs in a sandboxed frame with an opaque origin: the Shell's DOM, Tauri, browser storage, and the network are all unreachable, and `context.client`, optional own-settings navigation, and optional linking are the supported interfaces. A Shadow Root still provides style locality, not a security boundary.
+
+### Bundled path compatibility
+
+The [Package author guide](../../docs/package-author-guide.md#internal-link-author-contract) lists the stable bundled paths. Ticket, Document, and Snapshot IDs are full 64-character lowercase hexadecimal Record IDs; Channel and Message IDs are 32-character lowercase hexadecimal IDs. Only Documents accepts a fragment. Public Port result shapes are unchanged; Provider guides explain construction from existing IDs.
+
+An exact Snapshot address never means latest, a root default, or a local Draft. Reporting a local revision requires its own confirmed history `snapshotId`. Clear uncertain publication and unshared-head selections rather than borrowing an older publication. Following never implicitly restores removed bytes. A legacy UI without a handler still mounts and keeps its Shell-owned About and Configuration links; resource navigation explains unsupported handling.

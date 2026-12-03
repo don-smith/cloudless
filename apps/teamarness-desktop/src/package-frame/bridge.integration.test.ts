@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TEAMARNESS_THEME_TOKENS,
@@ -10,6 +11,10 @@ import {
   type PackageUnmount,
   type PackageValue,
 } from "@teamarness/package-ui-sdk";
+import { renderMarkdownInto as renderTicket } from "../../../../packages/backlog-package/ui/src/markdown";
+import { renderMarkdownInto as renderMessage } from "../../../../packages/conversations-package/ui/src/markdown";
+import { renderMarkdownInto as renderComment } from "../../../../packages/documents-package/ui/src/markdown";
+import { PackageLinksRouter } from "../package-links";
 import type { LinkHostActions } from "./link-host";
 import type { HostUiEvent, PackageHostTransport, PackageInstanceKey } from "../package-contracts";
 import { PackagePortHost, type PackageUiFaultSource } from "../package-port-host";
@@ -82,6 +87,7 @@ function mountFrame(
   packageMount: (client: PackageClient) => void | Promise<void> = () => undefined,
   settings?: { onOpenSettings(): Promise<void>; context(value: PackageMountContext): PackageUnmount },
   links?: { actions: LinkHostActions; mount(context: PackageMountContext): Promise<PackageUnmount> | PackageUnmount },
+  mountInstance = instance,
 ): Mount {
   const channel = new MessageChannel();
   const faults: PackageUiFaultSource[] = [];
@@ -118,8 +124,8 @@ function mountFrame(
 
   const host = new PackagePortHost({
     mount,
-    instance,
-    packageIdentity: instance.packageIdentity,
+    instance: mountInstance,
+    packageIdentity: mountInstance.packageIdentity,
     port: channel.port1,
     transport,
     onFault: (source) => faults.push(source),
@@ -150,12 +156,12 @@ const settle = async (): Promise<void> => {
   for (let index = 0; index < 6; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-async function sendMount(mount: Mount, openSettings = false, initialTarget: LinkTarget | null = null, tier: PackageTier = "team"): Promise<void> {
+async function sendMount(mount: Mount, openSettings = false, initialTarget: LinkTarget | null = null, tier: PackageTier = "team", packageIdentity = instance.packageIdentity): Promise<void> {
   await mount.host.ready;
   mount.host.sendMount({
     entrypoint: "ui/index.js",
     package: {
-      identity: instance.packageIdentity,
+      identity: packageIdentity,
       version: "1.0.0",
       displayName: "Reference Package",
       source: "bundled",
@@ -402,3 +408,51 @@ it("supersedes a cold target during asynchronous initialization without opening 
   expect(context.links!.initialTarget).toEqual({ segments: ["cold", "A"] });
   expect(frame.faults).toEqual([]);
 });
+
+
+// Production runtime, strict protocol, port host and router; DOM is simulated, not native webview proof.
+it.each([["Ticket body", renderTicket], ["Channel Message", renderMessage], ["Document Comment", renderComment]] as const)(
+  "%s follows to an unrelated custom Package over two production channels without preflight or destination data", async (_name, render) => {
+    const transport = sharedTransport();
+    const destination = { ...instance, packageIdentity: "org.example.widgets" };
+    const seen: LinkTarget[] = []; const reports: Array<CurrentResource | null> = []; const failures: string[] = [];
+    let sourceContext!: PackageMountContext; let destinationContext!: PackageMountContext;
+    let refreshes = 0; let destinationMounts = 0;
+    const targetFrame = mountFrame("target", transport.transport, undefined, undefined, {
+      actions: { current: r => { reports.push(r); }, follow: async () => undefined, copy: async () => ({ ok: true }), outcome: () => undefined },
+      mount: context => { destinationContext = context; destinationMounts++;
+        context.links!.onNavigate(target => { seen.push(target); context.links!.setCurrentResource({ target, label: "Custom widget" }); });
+        return () => undefined;
+      },
+    }, destination);
+    await sendMount(targetFrame, false, null, "team", destination.packageIdentity);
+    const router = new PackageLinksRouter({
+      workspace: () => instance.workspaceId, blocked: () => false, clear: () => undefined, fail: message => { failures.push(message); },
+      refresh: async () => { refreshes++; return {
+        state: "running", revision: 1, registrations: [], diagnostics: [],
+        packages: [{ identity: destination.packageIdentity, version: "1", displayName: "Widgets", source: "bundled", trust: "application_bundled", uiContractDigest: "fixture" }],
+        instances: [{ key: destination, lifecycle: "active", processGeneration: 1, mountState: "mounted" }],
+      }; },
+      open: async route => { expect(route.instance).toEqual(destination); targetFrame.host.navigate(route.target); },
+    });
+    const sourceFrame = mountFrame("source", transport.transport, undefined, undefined, {
+      actions: { current: () => undefined, copy: async () => ({ ok: true }), outcome: () => undefined,
+        follow: async href => { await router.follow(href); } },
+      mount: context => { sourceContext = context; return () => undefined; },
+    });
+    await sendMount(sourceFrame);
+    const root = document.createElement("div");
+    const cleanup = render(root, "[Widget](teamarness://org.example.widgets.team/custom/caf%C3%A9)", href => sourceContext.links!.follow(href));
+    expect(refreshes).toBe(0); expect(transport.calls).toEqual([]); expect(seen).toEqual([]);
+    const anchor = root.querySelector("a")!; expect(anchor.hasAttribute("target")).toBe(false);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true }); anchor.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ target: { segments: ["custom", "café"] }, label: "Custom widget" }));
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    expect(destinationMounts).toBe(1); expect(refreshes).toBe(2); expect(failures).toEqual([]);
+    expect(sourceFrame.faults).toEqual([]); expect(targetFrame.faults).toEqual([]); expect(transport.calls).toEqual([]);
+    expect(sourceContext.links!.initialTarget).toBeNull(); expect(destinationContext.package.identity).toBe(destination.packageIdentity);
+    cleanup();
+  },
+);

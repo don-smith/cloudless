@@ -52,6 +52,14 @@ An Exhibit is a small static website: HTML pages with their CSS, JavaScript, ima
 media and data files. A Person opens it inside Teamarness in an isolated frame. You write it as \
 a Draft and can replace the Draft as often as you like.
 
+## Internal Links
+
+Links resolve only in the current Workspace and grant no access. These examples use the bundled Team admission, including a local Team override. For a Personal installation, use its actual admission tier; neither source kind nor Port Contract Identity establishes tier. Use the full IDs returned by the existing Ports, not names or short references. Paste ordinary Markdown in Ticket bodies, Channel messages, Document comments, or Document bodies. No Port schema changes are needed. About and Configuration use `/_/about` and `/_/configuration` on the same Package authority.
+
+Use `/snapshots/<snapshot-id>` with the full immutable 64-lowercase-hex `snapshotId` from `snapshot.list` or `snapshot.read`, never the Exhibit name, root default, or local revision number. Fragments are not supported. The link opens that exact Snapshot even after newer shares or independent roots appear. Copying from a Draft requires that exact revision's confirmed history `snapshotId`; a new local-only head cannot borrow an older publication. Following never publishes, continues, archives, or restores removed bytes. Pending metadata, unavailable peers, removed local bytes, and storage/integrity failures are not deletion. Exhibit content is not an Internal Link source.
+
+Example for an illustrative full ID: [Snapshot](teamarness://dev.teamarness.exhibits.team/snapshots/1111111111111111111111111111111111111111111111111111111111111111).
+
 ## Shared history
 
 Drafts and local revisions remain private. `snapshot.list` reads shared Snapshot history in at most 64 summaries; `snapshot.read` reads one immutable Snapshot manifest in pages of at most 256 files. These queries never fetch, restore, retain or publish. Restart list pagination after a shared-state change; `nextBefore` binds the exact query and projected high-water. `snapshots.changed` is a payload-free invalidation, not a replayable history stream. There is no Snapshot creation Port: publication is a Person UI operation. Archived and locally removed manifests remain inspectable. Archive is shared; content removal and Show archived are local.
@@ -260,5 +268,21 @@ mod tests {
         ] {
             assert!(markdown.contains(needle), "the guide must say {needle:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_link_tests {
+    use super::*;
+
+    #[test]
+    fn guide_documents_full_id_links_and_actual_admission() {
+        let markdown = markdown();
+        assert!(markdown.contains("teamarness://dev.teamarness.exhibits.team/"));
+        assert!(markdown.contains("actual admission tier"));
+        assert!(markdown.contains("current Workspace"));
+        assert!(markdown.contains("/_/about"));
+        assert!(markdown.contains("/_/configuration"));
+        assert!(markdown.len() < 32768);
     }
 }

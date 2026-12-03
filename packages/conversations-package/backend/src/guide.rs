@@ -8,6 +8,14 @@ pub(crate) fn response(channel_list_limit: usize) -> Value {
     let markdown = format!(
         r#"# Conversations Port guide
 
+## Internal Links
+
+Links resolve only in the current Workspace and grant no access. These examples use the bundled Team admission, including a local Team override. For a Personal installation, use its actual admission tier; neither source kind nor Port Contract Identity establishes tier. Use the full IDs returned by the existing Ports, not names or short references. Paste ordinary Markdown in Ticket bodies, Channel messages, Document comments, or Document bodies. No Port schema changes are needed. About and Configuration use `/_/about` and `/_/configuration` on the same Package authority.
+
+Use `/channels/<channel-id>` with `id` from `channel.list`, including general's actual ID. Use `/channels/<channel-id>/messages/<message-id>` with the Message's `id` from `message.page` or `message.changes`. Both IDs are 32 lowercase hexadecimal characters, never slugs, Order Keys, or continuation cursors. Fragments are not supported. A Message opens a bounded surrounding window; a missing Message leaves its known Channel open with a notice. Shell Copy link names the Channel; Copy message link names the exact Message.
+
+Examples for illustrative full IDs: [Channel](teamarness://dev.teamarness.conversations.team/channels/11111111111111111111111111111111) and [Message](teamarness://dev.teamarness.conversations.team/channels/11111111111111111111111111111111/messages/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa).
+
 ## Discover and read Channels
 
 channel.list with {{}} returns at most {channel_list_limit} visible Channels in creation order, with #general first. Hidden Channels are excluded. The list has no continuation, so it is not a complete catalog when more visible Channels exist. Channel IDs are 32 lowercase hexadecimal characters. Use an ID returned by discovery, not a guessed name.
@@ -37,4 +45,20 @@ runtime.guide, channel.list, message.page and message.changes are read-only and 
         post_kib = MAX_MARKDOWN / 1024,
     );
     json!({ "markdown": markdown })
+}
+
+#[cfg(test)]
+mod internal_link_tests {
+    use super::*;
+
+    #[test]
+    fn guide_documents_full_id_links_and_actual_admission() {
+        let markdown = response(64)["markdown"].as_str().unwrap().to_owned();
+        assert!(markdown.contains("teamarness://dev.teamarness.conversations.team/"));
+        assert!(markdown.contains("actual admission tier"));
+        assert!(markdown.contains("current Workspace"));
+        assert!(markdown.contains("/_/about"));
+        assert!(markdown.contains("/_/configuration"));
+        assert!(markdown.len() < 32768);
+    }
 }
