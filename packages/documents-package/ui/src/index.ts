@@ -38,7 +38,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     if (!disposed) view?.render();
   });
   try {
-    view = new DocumentsView(context.root, controller, context.package.displayName);
+    view = new DocumentsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
     await controller.initialize();
     view.render();
     const subscription = await client.subscribe("documents.changes", {}, (snapshot) => {

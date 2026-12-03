@@ -1,5 +1,5 @@
-import { describePackageError, isAbortError, isPackageRequestError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, describePackageError, isAbortError, isPackageRequestError, packageErrorCode } from "@teamarness/package-ui-sdk";
+import type { CurrentResource, LinkTarget, TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";
@@ -179,6 +179,8 @@ export class BacklogController {
   private pendingNames: { cursor: string; parts: number; nextPart: number; principals: Principal[] } | null = null;
   /** Orders `backlog.ticket.get` answers; only the latest request may fill the detail pane. */
   private loadSequence = 0;
+  private navigationSignal: AbortSignal | undefined;
+  private linkedTicketId: string | null = null;
   /** The listed version the newest `backlog.ticket.get` was sent for. */
   private requestedVersion: string | null = null;
   /** Drafts of Tickets not open in the pane (or not loaded yet), oldest first, by Ticket ID. */
@@ -197,7 +199,7 @@ export class BacklogController {
    * Restores remembered state: filters, show-archived, expansion, the drafts, and the selection.
    * The selected Ticket's draft reopens in edit mode once the Ticket is read.
    */
-  restore(state: RememberedState): void {
+  restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
     this.drafts.clear();
     for (const [key, draft] of Object.entries(state.drafts)) {
@@ -210,7 +212,7 @@ export class BacklogController {
       expandedEpicIds: new Set(state.expandedEpicIds),
       navWidth: state.navWidth ?? null,
     });
-    this.selectTicket(state.selectedTicketId ?? null);
+    if (restoreSelection) this.selectTicket(state.selectedTicketId ?? null);
   }
 
   /**
@@ -258,6 +260,41 @@ export class BacklogController {
     return this._state.snapshot.tickets.find((ticket) => ticket.ticketId === id) ?? null;
   }
 
+  get currentResource(): CurrentResource | null {
+    const ticket = this._state.detail?.ticket;
+    if (this.disposed || this.navigationSignal?.aborted || !ticket) return null;
+    return { target: { segments: ["tickets", ticket.ticketId] }, label: boundedLinkLabel(ticket.title) };
+  }
+
+  /** Commit loading immediately; the read remains fenced by selection and cancellation. */
+  navigate(target: LinkTarget, signal: AbortSignal): void {
+    if (this.disposed || signal.aborted) return;
+    const id = target.segments[1];
+    if (target.segments.length !== 2 || target.segments[0] !== "tickets"
+      || id === undefined || !/^[0-9a-f]{64}$/.test(id) || target.fragment !== undefined) {
+      this.selectTicket(null);
+      this.update({ error: "Unsupported Backlog link." });
+      return;
+    }
+    // Re-select even an unchanged failed destination so explicit retry performs a fresh read.
+    this.stashEdit();
+    this.loadSequence++;
+    this.requestedVersion = null;
+    this.navigationSignal = signal;
+    this.linkedTicketId = id;
+    this.update({ selectedTicketId: id, detail: { ticketId: id, ticket: null, edit: null }, error: null });
+    this.revealLinkedTicket();
+    void this.loadTicket(id, this.ticket(id)?.version ?? null);
+  }
+
+  private revealLinkedTicket(): void {
+    const id = this.linkedTicketId;
+    if (id === null || this.navigationSignal?.aborted) return;
+    const epic = this.visibleEpics.find((candidate) => this.visibleTickets(candidate.epicId)
+      .some((ticket) => ticket.ticketId === id));
+    if (epic) this.expandEpic(epic.epicId);
+  }
+
   /** Epics a Ticket may move to: every Epic not archived, except its own. */
   moveDestinations(ticket: TicketSummary): readonly Epic[] {
     return sortEpics(this._state.snapshot.epics.filter((epic) => !epic.archived && epic.epicId !== ticket.epicId));
@@ -283,6 +320,7 @@ export class BacklogController {
     this.update({ snapshot, loaded: true, expandedEpicIds: expanded });
     if (selectedTicketId !== this._state.selectedTicketId) this.selectTicket(selectedTicketId);
     else this.refreshDetail();
+    this.revealLinkedTicket();
   }
 
   /** Applies a roster event, reassembling multi-part rosters by cursor and part order. */
@@ -401,7 +439,9 @@ export class BacklogController {
    * is kept as its draft and reopens when that Ticket is selected again.
    */
   selectTicket(ticketId: string | null): void {
-    if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail !== null)) {
+    this.navigationSignal = undefined;
+    this.linkedTicketId = null;
+    if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail?.ticket != null)) {
       this.update({ error: null });
       return;
     }
@@ -577,20 +617,25 @@ export class BacklogController {
 
   private async loadTicket(ticketId: string, listedVersion: string | null = null): Promise<void> {
     const sequence = ++this.loadSequence;
+    const signal = this.navigationSignal;
     this.requestedVersion = listedVersion;
     try {
       const ticket = await this.client.request("backlog.ticket.get", { ticketId });
       const detail = this._state.detail;
-      if (sequence !== this.loadSequence || detail?.ticketId !== ticketId) return;
+      if (this.disposed || signal?.aborted || sequence !== this.loadSequence || detail?.ticketId !== ticketId) return;
       // An answer older than what the pane already shows (a save just landed) changes nothing.
       if (detail.ticket !== null && detail.ticket.version > ticket.version) return;
       const stored = detail.edit === null ? this.drafts.get(ticketId) : undefined;
       if (stored !== undefined) this.drafts.delete(ticketId);
-      this.update({ detail: { ...detail, ticket, edit: stored === undefined ? detail.edit : restoreEdit(stored, ticket) } });
+      this.update({ detail: { ...detail, ticket, edit: stored === undefined ? detail.edit : restoreEdit(stored, ticket) }, error: null });
     } catch (error) {
-      if (isAbortError(error) || this.disposed || sequence !== this.loadSequence) return;
+      if (isAbortError(error) || this.disposed || signal?.aborted || sequence !== this.loadSequence) return;
       this.requestedVersion = null;
-      this.update({ error: describeError(error) });
+      const missing = packageErrorCode(error) === "backlog.not_found";
+      this.update({
+        ...(missing ? { detail: { ticketId, ticket: null, edit: this._state.detail?.edit ?? null } } : {}),
+        error: missing ? "Ticket not found." : describeError(error),
+      });
     }
   }
 

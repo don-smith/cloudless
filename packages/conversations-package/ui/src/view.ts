@@ -1,4 +1,4 @@
-import { authorLabel, renderMarkdown, shortenedIdentity } from "./markdown";
+import { authorLabel, renderMarkdownInto, shortenedIdentity } from "./markdown";
 import type { ConversationsController, ControllerState } from "./controller";
 
 const KIT_CLASS = {
@@ -59,6 +59,7 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
  * never replaced; only its disabled state, placeholder, and value are patched.
  */
 export class ConversationsView {
+  private linkCleanups: (() => void)[] = [];
   private readonly root: ShadowRoot | HTMLElement;
   private readonly controller: ConversationsController;
   private readonly shell: HTMLDivElement;
@@ -96,6 +97,7 @@ export class ConversationsView {
     root: ShadowRoot | HTMLElement,
     controller: ConversationsController,
     title: string,
+    private readonly follow: (href: string) => void = () => undefined,
   ) {
     this.root = root;
     this.controller = controller;
@@ -322,6 +324,8 @@ export class ConversationsView {
   // ------------------------------------------------------------------
 
   dispose(): void {
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     this.disposed = true;
     this.history.removeEventListener("scroll", this.onHistoryScroll);
     this.resizeObserver?.disconnect();
@@ -592,6 +596,8 @@ export class ConversationsView {
       && !previousRows.some(row => row.dataset.messageId === newTailId);
 
     for (const row of previousRows) this.resizeObserver?.unobserve(row);
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     this.history.replaceChildren();
     const principals = new Map(state.principals.principals.map(principal => [principal.identity, principal]));
     const counts = new Map<string, number>();
@@ -636,7 +642,7 @@ export class ConversationsView {
 
       const body = document.createElement("div");
       body.className = "message-markdown";
-      body.innerHTML = renderMarkdown(message.markdown);
+      this.linkCleanups.push(renderMarkdownInto(body, message.markdown, this.follow));
 
       row.append(body);
       this.history.append(row);

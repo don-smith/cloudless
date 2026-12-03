@@ -1601,3 +1601,33 @@ describe("remembered Channel drafts", () => {
     await unmount();
   });
 });
+
+
+describe("Channel message internal link sources", () => {
+  it("follows only on activation and removes listeners on unmount", async () => {
+    const href = "teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%c3%a9";
+    const fake = createFakePackageClient({ requests: {
+      "conversations.snapshot": () => snapshot(),
+      "conversations.channel.open": () => page(`[Document](${href})`),
+    }, subscriptions: { "conversations.changes": () => undefined } });
+    const root = shadowRoot();
+    const follow = vi.fn();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: null, onNavigate: () => () => undefined, setCurrentResource: () => undefined,
+      follow, copyLink: async () => ({ ok: true }),
+    } }));
+    const before = fake.calls.length;
+    const anchor = root.querySelector<HTMLAnchorElement>(".message-markdown a")!;
+    expect(anchor.getAttribute("href")).toBe(href);
+    expect(anchor.hasAttribute("target")).toBe(false);
+    expect(follow).not.toHaveBeenCalled();
+    const click = new MouseEvent("click", { cancelable: true, bubbles: true });
+    anchor.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(follow).toHaveBeenCalledExactlyOnceWith(href);
+    expect(fake.calls.length).toBe(before);
+    await unmount();
+    anchor.dispatchEvent(new MouseEvent("click"));
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+});

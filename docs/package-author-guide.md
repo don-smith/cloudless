@@ -157,6 +157,8 @@ The Shell header offers **Copy link** for the reported Current Resource, or disa
 
 The Shell owns routing, fresh availability, mount lifetime, and clipboard authority. The Package validates path vocabulary and presents loading, unknown, unavailable, or operational failures without redirecting to a default resource. Preserve existing edits and drafts. Rendering performs no availability lookups. Admit the app scheme at both Markdown parser and sanitizer boundaries, then attach the SDK's sanitized-anchor activation helper. Keep ordinary editor clicks as editing and use the editor's modifier policy for activation. Do not fall back to browser navigation, Tauri, or parent DOM access.
 
+Preserve an internal Markdown destination exactly, including its escape spelling. Recognize `teamarness:` without validating the whole address during rendering: malformed app addresses must reach Shell feedback when selected, not an external opener. Internal anchors have no `_blank` target. Call the activation helper's cleanup before replacing rendered content and during disposal. The bundled `markdown.ts` modules expose `renderMarkdownInto` examples for Ticket bodies, Channel messages, and Document comments; their view adapters pass `context.links.follow` without querying any destination.
+
 ### Package UI frame restrictions
 
 The Shell runs each Package UI Mount in its own sandboxed frame with an opaque origin. Inside it:

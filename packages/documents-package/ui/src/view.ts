@@ -1,7 +1,7 @@
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
 import { DocumentEditor, hasBody } from "./editor/view";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdownInto } from "./markdown";
 import { documentFolders, folderAncestors } from "./folders";
 import type { DocumentFolder } from "./folders";
 
@@ -211,6 +211,7 @@ function folderChooser(label: string, changed: () => void) {
  * renders so a remote change never discards what a Member is typing.
  */
 export class DocumentsView {
+  private linkCleanups: (() => void)[] = [];
   private readonly page: HTMLElement;
   private readonly status: HTMLElement;
   private readonly warnings: HTMLElement;
@@ -281,7 +282,7 @@ export class DocumentsView {
     }
   };
 
-  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string) {
+  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string, private readonly follow: (href: string) => void = () => undefined) {
     this.controller = controller;
     this.page = document.createElement("div");
     this.page.className = "teamarness-page documents-page";
@@ -614,7 +615,7 @@ export class DocumentsView {
     }
     const body = document.createElement("div");
     body.className = "comment-body";
-    if (comment.markdown !== undefined) body.innerHTML = renderMarkdown(comment.markdown);
+    if (comment.markdown !== undefined) this.linkCleanups.push(renderMarkdownInto(body, comment.markdown, this.follow));
     else {
       body.classList.add("comment-body--pending");
       body.textContent = "Waiting for history access";
@@ -636,6 +637,8 @@ export class DocumentsView {
   }
 
   private renderComments(): void {
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     const focused = (this.commentList.getRootNode() as ShadowRoot).activeElement;
     const focusKey = focused instanceof HTMLElement && this.commentList.contains(focused)
       ? focused.dataset.commentFocus : undefined;
@@ -774,6 +777,8 @@ export class DocumentsView {
   }
 
   dispose(): void {
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     this.editor.destroy();
     this.resizeObserver?.disconnect();
     this.page.getRootNode().removeEventListener("click", this.onOutsideClick);

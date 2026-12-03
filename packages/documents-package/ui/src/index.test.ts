@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
 import type { PackageValue } from "@teamarness/package-ui-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
 import { mount } from "./index";
 import documentsCss from "./styles.css?raw";
@@ -1366,5 +1366,42 @@ describe("Documents selection and remembered place", () => {
     expect((again.querySelector(".editor-surface") as HTMLElement).scrollTop).toBe(120);
     expect(again.querySelector('.document-title[aria-current="true"]')?.textContent).toBe("Q4 plan");
     await remount();
+  });
+});
+
+
+describe("Document comment internal link sources", () => {
+  it("dispatches sanitized malformed links without preflight and cleans replaced anchors", async () => {
+    const fake = createFakePackageClient({ requests: {
+      "documents.snapshot": () => snapshot(),
+      "documents.document.open": () => ({ documentId: doc, editable: true }),
+      "documents.comments": () => ({ comments: [{ id: "4".repeat(64), documentId: doc,
+        author: "bob", position: "01", resolved: false, isLocal: false, markdown: "[Ticket](teamarness:bad)" }] }),
+    }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const follow = vi.fn();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: null, onNavigate: () => () => undefined, setCurrentResource: () => undefined,
+      follow, copyLink: async () => ({ ok: true }),
+    } }));
+    (root.querySelector(".document-title") as HTMLButtonElement).click();
+    await settle(() => root.querySelector(".comment-body a") !== null);
+    const before = fake.calls.length;
+    const anchor = root.querySelector<HTMLAnchorElement>(".comment-body a")!;
+    expect(anchor.getAttribute("href")).toBe("teamarness:bad");
+    expect(anchor.hasAttribute("target")).toBe(false);
+    expect(follow).not.toHaveBeenCalled();
+    const click = new MouseEvent("click", { cancelable: true, bubbles: true });
+    anchor.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(follow).toHaveBeenCalledExactlyOnceWith("teamarness:bad");
+    expect(fake.calls.length).toBe(before);
+    await fake.emit("documents.changes", snapshot());
+    anchor.dispatchEvent(new MouseEvent("click"));
+    expect(follow).toHaveBeenCalledTimes(1);
+    const current = root.querySelector<HTMLAnchorElement>(".comment-body a")!;
+    await unmount();
+    current.dispatchEvent(new MouseEvent("click"));
+    expect(follow).toHaveBeenCalledTimes(1);
   });
 });

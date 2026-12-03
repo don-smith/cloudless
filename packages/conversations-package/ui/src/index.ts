@@ -41,7 +41,7 @@ export async function mount(
     if (!disposed) view?.render();
   });
   try {
-    view = new ConversationsView(context.root, controller, context.package.displayName);
+    view = new ConversationsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
     await controller.initialize();
     view.render();
 

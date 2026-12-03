@@ -1,3 +1,4 @@
+import { activateInternalLinkAnchors, isInternalLinkHref } from "@teamarness/package-ui-sdk";
 /**
  * Ticket body Markdown, copied from the Conversations Package (Packages share no code) and widened
  * for Tickets: tables and read-only task-list checkboxes. Raw HTML is never parsed, media never
@@ -9,7 +10,7 @@ import type { RenderRule } from "markdown-it/lib/renderer.mjs";
 import Token from "markdown-it/lib/token.mjs";
 
 const SAFE_SCHEMES = /^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i;
-const SAFE_URI = /^(?:(?:https?|mailto|tel):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
+const SAFE_URI = /^(?:(?:https?|mailto|tel|teamarness):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
 const ALLOWED_TAGS = [
   "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre",
   "s", "strong", "ul", "table", "thead", "tbody", "tr", "th", "td", "input",
@@ -21,6 +22,8 @@ const WORD_ATTR = ["target", "rel", "type", "checked", "disabled", "align"];
 const TASK_MARKER = /^\[([ xX])\](?:[ \t]+|$)/;
 
 function safeLink(url: string): boolean {
+  // Malformed app addresses still reach selection-time Shell feedback.
+  if (isInternalLinkHref(url)) return true;
   try {
     return SAFE_SCHEMES.test(decodeURIComponent(url).trim()) && SAFE_URI.test(url.trim());
   } catch {
@@ -35,6 +38,8 @@ function escapeText(value: string): string {
 // The default preset already parses tables and strikethrough; `html: false` escapes raw HTML.
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false, typographer: false });
 markdown.validateLink = safeLink;
+const normalizeLink = markdown.normalizeLink;
+markdown.normalizeLink = (href) => isInternalLinkHref(href) ? href : normalizeLink(href);
 markdown.renderer.rules.image = (tokens: Token[], index: number): string => {
   const token = tokens[index];
   const alt = token?.children?.map((child) => child.content).join("") || token?.content || token?.attrGet("alt") || "";
@@ -46,7 +51,7 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self): string 
   if (!token) return "";
   const href = token.attrGet("href") ?? "#";
   if (!safeLink(href)) token.attrSet("href", "#");
-  token.attrSet("target", "_blank");
+  if (!isInternalLinkHref(href)) token.attrSet("target", "_blank");
   token.attrSet("rel", "noopener noreferrer");
   return linkRule ? linkRule(tokens, index, options, env, self) : self.renderToken(tokens, index, options);
 };
@@ -141,4 +146,10 @@ export function renderMarkdown(source: string): string {
     return safeLink(url) ? whole : "]()";
   });
   return sanitizeHtml(markdown.render(normalized));
+}
+
+/** Render first, then bind only sanitized anchors. Call cleanup before replacement or disposal. */
+export function renderMarkdownInto(root: HTMLElement, source: string, follow: (href: string) => void): () => void {
+  root.innerHTML = renderMarkdown(source);
+  return activateInternalLinkAnchors(root, follow);
 }
