@@ -574,7 +574,9 @@ export class ConversationsController {
     };
     signal.addEventListener("abort", abort, { once: true });
     this.linkAbortCleanup = () => signal.removeEventListener("abort", abort);
-    await work;
+    // Both reads commit loading synchronously and own their error presentation.
+    // History continues behind generation/disposal fences after navigation completes.
+    void work;
   }
 
   private async openJump(targetId: string): Promise<void> {

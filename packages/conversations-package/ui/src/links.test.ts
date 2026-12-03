@@ -1,6 +1,6 @@
 import { typedPackageClient, type PackageValue } from "@teamarness/package-ui-sdk";
 import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConversationsController } from "./controller";
 import type { ConversationsContract, WindowPage } from "./contract.generated";
 
@@ -46,8 +46,10 @@ describe("Channel and Message links", () => {
     await controller.initialize(true);
     expect(requests).toEqual([]);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     controller.editDraft("unsent");
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(controller.draft).toBe("unsent");
     expect(controller.currentResource).toEqual({ target: { segments: ["channels", other] }, label: "#other" });
     expect(controller.state.jump?.targetId).toBe(id);
@@ -58,10 +60,12 @@ describe("Channel and Message links", () => {
     const { controller, requests } = setup();
     await controller.initialize(true);
     await controller.navigate({ segments: ["channels", "f".repeat(32)] }, signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     expect(controller.state.warning).toBe("Channel not found");
     expect(controller.currentResource).toBeNull();
     await controller.navigate({ ...target(), fragment: "no" }, signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     expect(controller.state.warning).toBe("Unsupported Conversations link");
     expect(controller.state.selectedChannelId).toBeNull();
@@ -72,6 +76,7 @@ describe("Channel and Message links", () => {
     const { controller, setEvents, requests } = setup();
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     setEvents([{ kind: "insert", id: "tail", position: "99", revision: "2", status: "ready", message: message("tail", "99") }]);
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     expect(controller.state.messages.map(row => row.id)).toEqual([id]);
@@ -88,6 +93,7 @@ describe("Channel and Message links", () => {
     const { controller, requests, setResync } = setup();
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     setResync();
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     expect(requests).toEqual(["jump", "jump"]);
@@ -99,6 +105,7 @@ describe("Channel and Message links", () => {
     setJump({ messages: [], pending: [], epoch, revision: "1", target: "missing", older: "", newer: "" });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(controller.state.warning).toBe("Message not found");
     expect(controller.currentResource?.target.segments).toEqual(["channels", other]);
     controller.dispose();
@@ -108,6 +115,7 @@ describe("Channel and Message links", () => {
     setJump({ messages: [], pending: [{ id, position: "40", status: "pending" }], epoch, revision: "1", target: "pending" });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(controller.state.jump?.status).toBe("pending");
     const sequence = controller.state.jump?.sequence;
     await controller.retryPending();
@@ -115,6 +123,7 @@ describe("Channel and Message links", () => {
     expect(controller.state.jump?.sequence).toBe(sequence);
     setJump({ messages: [], pending: [{ id, position: "40", status: "unavailable" }], epoch, revision: "1", target: "unavailable" });
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(controller.state.jump?.status).toBe("unavailable");
     expect(controller.state.warning).toBeNull();
     controller.dispose();
@@ -124,6 +133,7 @@ describe("Channel and Message links", () => {
     setJump({ messages: [], pending: [], epoch, revision: "1", target: "missing" });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     setJump({ messages: [message(id, "40")], pending: [], epoch, revision: "2", target: "ready" });
     setEvents([{ kind: "insert", id, position: "40", revision: "2", status: "ready", message: message(id, "40") }]);
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
@@ -137,6 +147,7 @@ describe("Channel and Message links", () => {
     setJump({ messages: [message(id, "40")], pending: [], epoch, revision: "1", target: "ready" });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     setEvents([{ kind: "insert", id: "adjacent", position: "41", revision: "2", status: "ready", message: message("adjacent", "41") }]);
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     expect(controller.state.messages.map(row => row.id)).toEqual([id, "adjacent"]);
@@ -181,6 +192,7 @@ describe("Channel and Message links", () => {
     });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     const paging = controller.loadOlder();
     setEvents([{ kind: "insert", id: "late", position: "35", revision: "2", status: "ready", message: message("late", "35") }]);
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
@@ -198,6 +210,7 @@ describe("Channel and Message links", () => {
     } });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(controller.state.warning).toBe("Conversation history is temporarily unavailable.");
     expect(controller.state.olderError).toBe(true);
     failed = false;
@@ -212,6 +225,7 @@ describe("Channel and Message links", () => {
     await controller.initialize(true);
     const abort = new AbortController();
     await controller.navigate(target(), abort.signal);
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     setResync();
     await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
     abort.abort();

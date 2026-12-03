@@ -147,6 +147,8 @@ export class PackagePortHost {
 
   public cancelNavigation(): void { this.links?.cancel(); }
 
+  public resumeResourceReports(): void { this.links?.resumeResourceReports(); }
+
   public navigate(target: LinkTarget): void { this.links?.navigate(target); }
 
   public sendTheme(theme: ThemeSnapshot): void {

@@ -31,6 +31,7 @@ describe("Message link presentation", () => {
     await controller.initialize(true);
     controller.applyPrincipals({ available: true, cursor: "1", principals: [{ identity: "agent", principalId: "a", kind: "agent", stewardPrincipalId: "p", name: "Helper", fingerprint: "agent" }] });
     await controller.navigate({ segments: ["channels", channel, "messages", id] }, new AbortController().signal);
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     const line = root.querySelector(".message-author-line")!;
     expect([...line.children].map(child => child.className)).toEqual(["message-author", "message-copy-link", "message-agent-attribution"]);
     const copy = line.querySelector<HTMLButtonElement>(".message-copy-link")!;
@@ -48,6 +49,7 @@ describe("Message link presentation", () => {
     await controller.initialize(true);
     const target = { segments: ["channels", channel, "messages", id] };
     await controller.navigate(target, new AbortController().signal);
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(root.querySelector(".message--link-target")?.getAttribute("data-message-id")).toBe(id);
     expect(root.textContent).toContain("Jump to latest");
@@ -61,6 +63,7 @@ describe("Message link presentation", () => {
     vi.advanceTimersByTime(2500);
     expect(root.querySelector(".message--link-target")).toBeNull();
     await controller.navigate(target, new AbortController().signal);
+    await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     expect(scroll).toHaveBeenCalledTimes(2);
     controller.dispose(); view.dispose(); root.remove(); scroll.mockRestore(); vi.useRealTimers();
   });

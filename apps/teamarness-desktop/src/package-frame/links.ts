@@ -1,4 +1,4 @@
-import { boundedLinkLabel, type CopyLinkResult, type CurrentResource, type LinkTarget, type PackageLinks } from "@teamarness/package-ui-sdk";
+import { MAX_INTERNAL_LINK_BYTES, boundedLinkLabel, type CopyLinkResult, type CurrentResource, type LinkTarget, type PackageLinks } from "@teamarness/package-ui-sdk";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./deadline";
 import { parseCurrentResource, type FrameToShellMessage, type NavigationOutcome } from "./protocol";
 
@@ -12,6 +12,8 @@ export class FrameLinks {
   private revision: number;
   private pending: LinkTarget | null;
   private active: AbortController | null = null;
+  // Committed loading may still own cancellable background work after its handler returns.
+  private presentation: AbortController | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private copyId = 0;
   private copy: { id: number; settle(result: CopyLinkResult): void; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -30,7 +32,7 @@ export class FrameLinks {
         return () => {
           if (this.handler !== handler) return;
           this.handler = null;
-          this.active?.abort();
+          this.abortNavigation();
           if (this.ready && !this.disposed) this.post({ kind: "links_ready", available: false });
         };
       },
@@ -40,7 +42,12 @@ export class FrameLinks {
         if (!this.ready) { this.initialResource = value; return; }
         this.post({ kind: "links_current", revision: this.revision, resource: value });
       },
-      follow: (href) => { if (!this.disposed) this.post({ kind: "links_follow", href }); },
+      follow: (href) => {
+        if (this.disposed) return;
+        // Empty is deliberately invalid, never a truncated navigable destination.
+        // Keep ordinary oversized content on the bounded invalid-address feedback path.
+        this.post({ kind: "links_follow", href: new TextEncoder().encode(href).length <= MAX_INTERNAL_LINK_BYTES ? href : "" });
+      },
       copyLink: (resource) => this.copyLink(resource),
     });
   }
@@ -61,7 +68,7 @@ export class FrameLinks {
     if (this.disposed || revision <= this.revision) return;
     this.revision = revision;
     this.pending = null;
-    this.active?.abort();
+    this.abortNavigation();
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -70,15 +77,21 @@ export class FrameLinks {
     if (this.disposed || revision <= this.revision) return;
     this.revision = revision;
     this.pending = target;
-    this.active?.abort();
+    this.abortNavigation();
     this.deadline();
     queueMicrotask(() => { this.drain(); });
+  }
+
+  private abortNavigation(): void {
+    this.active?.abort();
+    this.presentation?.abort();
+    this.presentation = null;
   }
 
   private deadline(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      this.active?.abort();
+      this.abortNavigation();
       this.pending = null;
       this.complete(this.handler ? "timeout" : "unsupported");
     }, FRAME_CONNECT_TIMEOUT_MS);
@@ -93,7 +106,12 @@ export class FrameLinks {
     const active = new AbortController();
     this.active = active;
     void Promise.resolve().then(() => { if (!this.disposed && !active.signal.aborted) return this.handler?.(target, active.signal); }).then(
-      () => { if (!active.signal.aborted && revision === this.revision) this.complete("complete"); },
+      () => {
+        if (!active.signal.aborted && revision === this.revision) {
+          this.presentation = active;
+          this.complete("complete");
+        }
+      },
       () => { if (!active.signal.aborted && revision === this.revision) this.complete("failed"); },
     ).finally(() => { this.active = null; this.drain(); });
   }
@@ -111,7 +129,7 @@ export class FrameLinks {
   }
 
   private copyLink(resource: CurrentResource): Promise<CopyLinkResult> {
-    if (this.disposed || this.copy) return Promise.resolve({ ok: false, error: "Copy link is unavailable" });
+    if (this.disposed || this.copy || this.pending || this.active?.signal.aborted) return Promise.resolve({ ok: false, error: "Copy link is unavailable" });
     let parsed: CurrentResource;
     try { parsed = this.resource(resource); } catch { return Promise.resolve({ ok: false, error: "Invalid Current Resource" }); }
     const id = ++this.copyId;
@@ -131,7 +149,7 @@ export class FrameLinks {
 
   public dispose(): void {
     this.disposed = true;
-    this.active?.abort();
+    this.abortNavigation();
     this.pending = null;
     if (this.timer !== null) clearTimeout(this.timer);
     if (this.copy) this.copied(this.copy.id, { ok: false, error: "Package interface closed" });

@@ -98,7 +98,7 @@ export function boundedLinkLabel(label: string): string {
 }
 
 export function formatInternalLinkMarkdown(link: InternalLink, label: string): string {
-  const escaped = boundedLinkLabel(label).replace(/[\\`*_{}[\]()<>#+.!|~=-]/g, "\\$&");
+  const escaped = boundedLinkLabel(label).replace(/[\\`*_{}[\]()<>#+.!|~=&-]/g, "\\$&");
   return `[${escaped}](${formatInternalLink(link)})`;
 }
 

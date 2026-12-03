@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { parseFrameMessage, type FrameToShellMessage } from "./protocol";
 import { FrameLinks } from "./links";
 
 afterEach(() => { vi.useRealTimers(); });
@@ -109,4 +110,19 @@ it("publishes ordinary initial selection only after successful mount completion"
   links.mounted();
   expect(messages).toContainEqual({ kind: "links_current", revision: 0, resource: { target: { segments: ["ordinary"] }, label: "Ordinary" } });
   links.dispose();
+});
+
+it.each([8192, 8193])("bounds %i-byte UTF-8 follow input without rewriting it to another valid address", size => {
+  const messages: FrameToShellMessage[] = [];
+  const links = new FrameLinks(null, message => messages.push(message));
+  const prefix = "teamarness://com.example.widgets.team/";
+  const remainder = size - prefix.length;
+  const href = prefix + "é".repeat(Math.floor(remainder / 2)) + "x".repeat(remainder % 2);
+  expect(new TextEncoder().encode(href)).toHaveLength(size);
+  links.api.follow(href);
+  expect(messages).toEqual([{ kind: "links_follow", href: size === 8192 ? href : "" }]);
+  expect(parseFrameMessage(messages[0])).toEqual(messages[0]);
+  expect(parseFrameMessage({ kind: "links_follow", href, extra: true })).toBeNull();
+  links.dispose(); links.api.follow(href);
+  expect(messages).toHaveLength(1);
 });

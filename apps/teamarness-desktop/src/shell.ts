@@ -45,6 +45,7 @@ type PackageRouter = Readonly<{
   refresh(strict?: boolean): Promise<PackageHostSnapshot>;
   select(instance: PackageInstanceKey, view?: PackageUiView, expectedTier?: PackageTier): Promise<void>;
   cancelResource(): void;
+  resumeResourceReports(): void;
   openResource(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): Promise<void>;
   reloadUi(): Promise<void>;
   hide(): Promise<void>;
@@ -150,7 +151,12 @@ export class Shell {
       },
       clear: () => { this.linkPending = true; this.options.packageShell.cancelResource(); this.clearCurrentResource(); },
       open: (destination) => this.openLinkDestination(destination),
-      fail: (message, recovery) => { this.linkRecovery = recovery ?? null; this.showLinkFeedback(message, true); },
+      fail: (message, recovery) => {
+        this.linkPending = false;
+        this.options.packageShell.resumeResourceReports();
+        this.linkRecovery = recovery ?? null;
+        this.showLinkFeedback(message, true);
+      },
     });
     this.linkFeedback = new StatusMessageSlot(() => { this.renderLinkHeader(); }, options.timers);
     this.shellFrame.packageMount.hidden = true;

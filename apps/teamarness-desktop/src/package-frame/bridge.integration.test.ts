@@ -456,3 +456,24 @@ it.each([["Ticket body", renderTicket], ["Channel Message", renderMessage], ["Do
     cleanup();
   },
 );
+
+// Copied labels are plain text, unlike user-authored Markdown entity syntax.
+for (const [name, render] of Object.entries({ ticket: renderTicket, message: renderMessage, comment: renderComment })) {
+  it(`${name} preserves literal copied labels and exact hrefs through its real renderer`, () => {
+    const link = { packageIdentity: "dev.teamarness.backlog", tier: "team" as const, segments: ["tickets", "a".repeat(64)] };
+    const href = `teamarness://dev.teamarness.backlog.team/tickets/${"a".repeat(64)}`;
+    for (const label of ["&copy;", "&nbsp;", "A &amp; B", "A & B", "Café 中文", "&#169;", "A [B]\\*C*_`D`\nnext (x)! <y>"]) {
+      const root = document.createElement("div");
+      const follow = vi.fn();
+      const release = render(root, formatInternalLinkMarkdown(link, label), follow);
+      expect(root.querySelector("a")?.textContent).toBe(label.replace("\n", " "));
+      expect(root.querySelector("a")?.getAttribute("href")).toBe(href);
+      expect(follow).not.toHaveBeenCalled();
+      release();
+    }
+    const root = document.createElement("div");
+    const release = render(root, `[&copy;](${href})`, () => undefined);
+    expect(root.querySelector("a")?.textContent).toBe("©");
+    release();
+  });
+}

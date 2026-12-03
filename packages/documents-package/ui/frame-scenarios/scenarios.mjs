@@ -200,10 +200,15 @@ export const SCENARIOS = [
     async run(h) {
       await h.addView("A1", "A");
       await h.addView("B1", "B");
-      const href = `teamarness://dev.teamarness.documents.team/documents/${DOCUMENT}#caf%C3%A9`;
-      h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
+      const href = `teamarness://dev.teamarness.documents.team/documents/${DOCUMENT}#caf%C3%A9-plan`;
+      h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\tplan\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
       const before = await h.converge(["A1", "B1"]);
       const records = h.workspace.records.length;
+      assert.equal(await h.editor("A1").locator("h2").textContent(), "Café\tplan", "schema-valid tab retained");
+      await h.page.evaluate(([view, resource]) => window.__deliver(view, { kind: "copyLink", resource }),
+        ["A1", { target: { segments: ["documents", DOCUMENT] }, label: "Scenario document" }]);
+      await h.waitFor(() => h.copyResults.length === 1, "copy failure result");
+      assert.deepEqual(h.copyResults[0], { ok: false, error: "Not a clipboard qualification harness" });
       assert.equal(h.follows.length, 0, "rendering never follows");
       const anchor = h.editor("A1").locator("a");
       await anchor.click();
@@ -219,7 +224,7 @@ export const SCENARIOS = [
         await h.page.evaluate(([view, target]) => window.__deliver(view, { kind: "navigate", target }),
           ["A1", { segments: ["documents", DOCUMENT], ...(fragment ? { fragment } : {}) }]);
       };
-      await navigate("café");
+      await navigate("café-plan");
       const position = () => h.rawFrame("A1").evaluate(() => {
         const root = document.getElementById("teamarness-package-host").shadowRoot;
         const surface = root.querySelector(".editor-surface");
@@ -230,17 +235,17 @@ export const SCENARIOS = [
       await h.waitFor(async () => { const p = await position(); return p.top > 100 && Math.abs(p.delta) <= 2; }, "heading at viewport top");
       await h.editor("A1").locator("h2").click();
       await press(h, LINE_START);
-      await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === "café", "heading current resource");
-      assert.equal(h.currentResources.get("A1").label, "Scenario document — Café");
+      await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === "café-plan", "heading current resource");
+      assert.equal(h.currentResources.get("A1").label, "Scenario document — Café plan");
       await h.page.locator("#clipboard").focus();
-      assert.equal(h.currentResources.get("A1").target.fragment, "café", "Shell focus preserves heading");
+      assert.equal(h.currentResources.get("A1").target.fragment, "café-plan", "Shell focus preserves heading");
       await h.editor("A1").locator("h2").click();
       await press(h, LINE_START);
       await press(h, "Shift+ArrowRight");
       await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === undefined, "range copies Document");
       await navigate("missing");
       await h.waitFor(async () => (await position()).top === 0, "missing heading falls back to top");
-      await navigate("café");
+      await navigate("café-plan");
       await h.waitFor(async () => (await position()).top > 100, "repeated same-session heading jump");
       await navigate();
       await h.waitFor(async () => (await position()).top === 0, "plain Document opens at top");

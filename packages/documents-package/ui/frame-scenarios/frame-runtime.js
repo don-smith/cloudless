@@ -77,10 +77,20 @@ window.addEventListener("message", (event) => {
     navigationAbort?.abort();
     navigationAbort = new AbortController();
     void navigate?.(message.target, navigationAbort.signal);
+  } else if (message.kind === "copyLink") {
+    void links.copyLink(message.resource).then((result) => toParent({ kind: "copyResult", result }));
   } else if (message.kind === "mount") {
     void mount(message);
   }
 });
+
+const links = {
+  initialTarget: null,
+  onNavigate: (handler) => { navigate = handler; return () => { navigate = null; }; },
+  setCurrentResource: (resource) => toParent({ kind: "currentResource", resource }),
+  follow: (href) => toParent({ kind: "follow", href }),
+  copyLink: async () => ({ ok: false, error: "Not a clipboard qualification harness" }),
+};
 
 async function mount(message) {
   try {
@@ -99,13 +109,7 @@ async function mount(message) {
       workspace: Object.freeze({ id: "frame-scenarios", name: "Frame scenarios" }),
       uiHostVersion: 4,
       view: "main",
-      links: {
-        initialTarget: null,
-        onNavigate: (handler) => { navigate = handler; return () => { navigate = null; }; },
-        setCurrentResource: (resource) => toParent({ kind: "currentResource", resource }),
-        follow: (href) => toParent({ kind: "follow", href }),
-        copyLink: async () => ({ ok: false, message: "Not a clipboard qualification harness" }),
-      },
+      links,
       themeTokens: [],
       client,
     }));

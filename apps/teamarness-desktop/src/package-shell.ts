@@ -41,6 +41,7 @@ interface MountController {
   setBlocked(blocked: boolean): void;
   mount(instance: PackageInstanceKey, target: unknown, onFailure: () => void, view: PackageUiView, destination?: PackageLinkDestination, expectedTier?: PackageTier): Promise<unknown>;
   cancelResource?(): void;
+  resumeResourceReports?(): void;
   navigateResource?(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): boolean;
   unmount(): Promise<void>;
   suspendBackend(instance: PackageInstanceKey): Promise<void>;
@@ -127,6 +128,8 @@ export class PackageShell {
   }
 
   public cancelResource(): void { this.mounts.cancelResource?.(); }
+
+  public resumeResourceReports(): void { if (!this.blocked) this.mounts.resumeResourceReports?.(); }
 
   public async openResource(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): Promise<void> {
     if (this.blocked) return;

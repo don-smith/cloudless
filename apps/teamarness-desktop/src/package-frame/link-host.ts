@@ -48,6 +48,11 @@ export class LinkHost {
     this.post({ kind: "links_cancel", revision: this.revision });
   }
 
+  /** A failed follow left this source selected. Require a new current-revision report. */
+  public resumeResourceReports(): void {
+    if (!this.disposed && !this.completing) this.acceptsReports = true;
+  }
+
   public navigate(target: LinkTarget): void {
     if (this.disposed) return;
     this.actions.current(null);

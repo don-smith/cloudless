@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { FrameLinks } from "./links";
 import { LinkHost } from "./link-host";
 import type { CurrentResource } from "@teamarness/package-ui-sdk";
 afterEach(() => { vi.useRealTimers(); });
@@ -89,4 +90,46 @@ it("cancels the frame revision when the Shell deadline expires before runtime re
   h.host.receive({ kind: "links_complete", revision: 1, outcome: "complete" });
   expect(h.outcomes).toEqual(["timeout"]);
   h.host.dispose();
+});
+
+it("resumes only fresh current-revision reports after failed-follow cancellation", () => {
+  const h = harness();
+  h.host.receive({ kind: "links_current", revision: 0, resource });
+  h.host.cancel(); h.host.resumeResourceReports();
+  expect(h.resources).toEqual([resource, null]);
+  h.host.receive({ kind: "links_current", revision: 0, resource });
+  expect(h.resources).toEqual([resource, null]);
+  h.host.receive({ kind: "links_current", revision: 1, resource });
+  expect(h.resources).toEqual([resource, null, resource]);
+  h.host.dispose(); h.host.resumeResourceReports();
+  h.host.receive({ kind: "links_current", revision: 1, resource });
+  expect(h.resources.at(-1)).toBeNull();
+});
+
+it("never authorizes an uncooperative aborted handler when a surviving source resumes", async () => {
+  vi.useFakeTimers();
+  const resources: (CurrentResource | null)[] = [];
+  const copied: CurrentResource[] = [];
+  let finish!: () => void;
+  const frame = new FrameLinks(null, message => { host.receive(message); });
+  const host = new LinkHost(null, message => {
+    if (message.kind === "links_navigate") frame.navigate(message.revision, message.target);
+    if (message.kind === "links_cancel") frame.cancel(message.revision);
+    if (message.kind === "links_copied") frame.copied(message.id, message.result);
+  }, { current: value => resources.push(value), follow: async () => undefined, outcome: () => undefined,
+    copy: async value => { copied.push(value); return { ok: true }; } });
+  frame.api.onNavigate(() => new Promise<void>(resolve => { finish = resolve; }));
+  host.didMount(); frame.mounted(); host.navigate(resource.target);
+  await vi.advanceTimersByTimeAsync(0);
+  host.cancel(); host.resumeResourceReports();
+  frame.api.setCurrentResource(resource);
+  expect(await frame.api.copyLink(resource)).toEqual({ ok: false, error: "Copy link is unavailable" });
+  expect(resources.every(value => value === null)).toBe(true);
+  expect(copied).toEqual([]);
+  finish(); await vi.advanceTimersByTimeAsync(0);
+  expect(resources.every(value => value === null)).toBe(true);
+  frame.api.setCurrentResource(resource);
+  expect(resources.at(-1)).toEqual(resource);
+  expect(await frame.api.copyLink(resource)).toEqual({ ok: true });
+  host.dispose(); frame.dispose();
 });

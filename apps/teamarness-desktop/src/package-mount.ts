@@ -168,7 +168,7 @@ const staticThemeSource: PackageThemeSource = Object.freeze({
 
 export class PackageMountController {
   private current: MountedPackageUi | null = null;
-  private live: { origin: PackageLinkOrigin; navigate(target: LinkTarget): void; cancel(): void; ready(): boolean } | null = null;
+  private live: { origin: PackageLinkOrigin; navigate(target: LinkTarget): void; cancel(): void; resumeResourceReports(): void; ready(): boolean } | null = null;
   private blocked = false;
   private admission = 0;
   private selection = 0;
@@ -397,7 +397,7 @@ export class PackageMountController {
     });
     this.current = mounted;
     this.linkNavigation?.opened(origin);
-    this.live = { origin, navigate: (target) => { host?.navigate(target); }, cancel: () => { host?.cancelNavigation(); }, ready: () => mountSent };
+    this.live = { origin, navigate: (target) => { host?.navigate(target); }, cancel: () => { host?.cancelNavigation(); }, resumeResourceReports: () => { host?.resumeResourceReports(); }, ready: () => mountSent };
     this.cancelOpening = () => { openingCancelled = true; settleMounted?.(new Error("Package navigation superseded")); settleMounted = null; };
     this.interrupt = () => {
       clearConnectTimer();
@@ -456,6 +456,8 @@ export class PackageMountController {
   }
 
   public cancelResource(): void { if (this.live?.origin.isCurrent()) this.live.cancel(); }
+
+  public resumeResourceReports(): void { if (this.live?.origin.isCurrent()) this.live.resumeResourceReports(); }
 
   public setBlocked(blocked: boolean): void {
     if (blocked === this.blocked) return;

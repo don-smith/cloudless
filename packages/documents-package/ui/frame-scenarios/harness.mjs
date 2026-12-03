@@ -33,6 +33,7 @@ export class Harness {
     this.copied = [];
     this.currentResources = new Map();
     this.follows = [];
+    this.copyResults = [];
     this.delivery = Promise.resolve();
     workspace.deliver = (view, message) => {
       this.delivery = this.delivery
@@ -47,6 +48,7 @@ export class Harness {
       case "error": this.errors.push({ view, error: message.error }); return null;
       case "fault": this.errors.push({ view, error: `mount fault: ${message.error}` }); return null;
       case "currentResource": this.currentResources.set(view, message.resource); return null;
+      case "copyResult": this.copyResults.push(message.result); return null;
       case "follow": this.follows.push({ view, href: message.href }); return null;
       case "copied": this.copied.push({ view, text: message.text }); return null;
       default: {

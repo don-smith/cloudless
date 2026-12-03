@@ -320,6 +320,7 @@ function harness(
     copy: packageBehavior.copy ?? (async (text) => { calls.push(`copy:${text}`); }),
     packageShell: {
       cancelResource: () => undefined,
+      resumeResourceReports: () => undefined,
       reloadUi: async () => undefined,
       openResource: async (instance, generation, destination) => { calls.push(`resource:${instance.packageIdentity}:${generation}:${destination.target.segments.join("/")}`); },
       setBlocked: (blocked) => { calls.push(`blocked:${blocked}`); },
@@ -1079,6 +1080,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     packageShell: {
       openResource: async () => undefined,
       cancelResource: () => undefined,
+      resumeResourceReports: () => undefined,
       reloadUi: async () => undefined,
       setBlocked: (blocked) => { calls.push(`blocked:${blocked}`); },
       select: async () => { calls.push("mount"); },

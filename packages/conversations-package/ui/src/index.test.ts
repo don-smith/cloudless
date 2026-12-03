@@ -1658,7 +1658,7 @@ describe("Conversations linking mount", () => {
     expect(headReads).toBe(0);
     expect(reported.at(-1)).toBeNull();
     await handler(target, new AbortController().signal);
-    expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#general" });
+    await vi.waitFor(() => expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#general" }));
     root.querySelector<HTMLButtonElement>(".message-copy-link")!.click();
     expect(copied).toEqual([{ target, label: "Message by bob in #general" }]);
     await fake.emit("conversations.changes", { ...snapshot(), channels: [{ ...snapshot().channels[0]!, slug: "renamed" }] });

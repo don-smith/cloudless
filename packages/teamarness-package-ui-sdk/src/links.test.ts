@@ -81,3 +81,9 @@ describe("Markdown copy labels", () => {
     expect(() => boundedLinkLabel("\ud800")).toThrow();
   });
 });
+
+it("escapes named entities only when constructing Markdown from plain labels", () => {
+  expect(formatInternalLinkMarkdown({ packageIdentity: "a.b", tier: "team", segments: ["one"] }, "&copy; &nbsp; A &amp; B & C"))
+    .toBe("[\\&copy; \\&nbsp; A \\&amp; B \\& C](teamarness://a.b.team/one)");
+  expect(() => boundedLinkLabel("Hello\tworld")).toThrow("Invalid Internal Link label");
+});
