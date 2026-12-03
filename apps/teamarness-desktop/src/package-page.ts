@@ -82,7 +82,7 @@ export type PackagePagePresentation = Readonly<{
   instance: Readonly<{ availability: string; generation: number | null }> | null;
   diagnostics: readonly string[];
   controls: readonly PackagePageAction[];
-  /** Whether the Package declares a settings view and runs in this Workspace, so **Configuration** is offered. */
+  /** Whether settings are declared for an Instance in this Workspace. Lifecycle determines whether they can run. */
   settings: boolean;
 }>;
 
@@ -234,15 +234,16 @@ export class PackagePageController {
   /**
    * Renders the page header, its tabs, and the message area, with the About
    * groups when `tab` is `about`. The Shell mounts the settings view below
-   * them for `configuration`, so that tab renders no panel here.
+   * them for runnable Configuration; otherwise this controller renders management/status.
    */
-  public render(snapshot: PackageHostSnapshot | null, tab: PackagePageTab = "about"): string {
+  public render(snapshot: PackageHostSnapshot | null, tab: PackagePageTab = "about", managementFallback = false): string {
     const target = this.target;
     if (!target) return "";
     const presentation = buildPackagePagePresentation(snapshot, target);
     if (!presentation) return renderMissing(snapshot === null);
     return renderPackagePage(presentation, {
       tab,
+      managementFallback,
       catalog: this.catalog,
       working: this.working,
       feedback: this.feedback.current(),
@@ -408,6 +409,7 @@ const ACTION_LABELS: Readonly<Record<PackagePageAction, string>> = {
 
 type RenderState = Readonly<{
   tab: PackagePageTab;
+  managementFallback: boolean;
   catalog: CatalogState;
   working: PackagePageAction | null;
   feedback: PageFeedback | null;
@@ -430,17 +432,17 @@ function renderPackagePage(presentation: PackagePagePresentation, state: RenderS
       renderDiagnostics(presentation),
       renderManage(presentation, state, button),
     ].join("")}</div>`
-    : "";
-  return `<section class="shell-screen package-page" aria-labelledby="package-page-heading" data-package-page-tab-selected="${state.tab}">${header}${renderTabs(presentation, state.tab)}${renderMessage(presentation, state, button)}${panel}</section>`;
+    : state.managementFallback ? `<div id="package-page-panel-configuration" class="package-page-panel" role="tabpanel" aria-labelledby="package-page-tab-configuration">${renderWorkspaceState(presentation)}${renderDiagnostics(presentation)}${renderManage(presentation, state, button)}</div>` : "";
+  return `<section class="shell-screen package-page" aria-labelledby="package-page-heading" data-package-page-tab-selected="${state.tab}">${header}${renderTabs(presentation, state.tab, state.managementFallback)}${renderMessage(presentation, state, button)}${panel}</section>`;
 }
 
-/** The underline tabs. **Configuration** is there only when the Package declares a settings view and runs here. */
-function renderTabs(presentation: PackagePagePresentation, selected: PackagePageTab): string {
+/** Configuration remains reachable when only management/status is available. */
+function renderTabs(presentation: PackagePagePresentation, selected: PackagePageTab, managementFallback: boolean): string {
   const tab = (id: PackagePageTab, label: string, controls: string): string => {
     const current = id === selected;
     return `<button type="button" class="package-page-tab" role="tab" id="package-page-tab-${id}" aria-controls="${controls}" aria-selected="${current ? "true" : "false"}" tabindex="${current ? "0" : "-1"}" data-package-page-tab="${id}">${label}</button>`;
   };
-  return `<div class="package-page-tabs" role="tablist" aria-label="${escape(`${presentation.name} sections`)}" data-package-page-tabs>${tab("about", "About", "package-page-panel-about")}${presentation.settings ? tab("configuration", "Configuration", "package-mount") : ""}</div>`;
+  return `<div class="package-page-tabs" role="tablist" aria-label="${escape(`${presentation.name} sections`)}" data-package-page-tabs>${tab("about", "About", "package-page-panel-about")}${tab("configuration", "Configuration", managementFallback ? "package-page-panel-configuration" : "package-mount")}</div>`;
 }
 
 /** The result of the last action, at the top of the page in a space that is always kept. */

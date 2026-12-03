@@ -128,13 +128,13 @@ the Shell explains its unavailability rather than opening About silently. Existi
 unmount/request/subscription cleanup, the page header/tabs and focus. No Backend operation,
 Tauri command, URL selector, Semantic Capability or frame permission is added.
 
-The Package page in the Shell then shows a **Configuration** tab. It mounts the settings view of the Package in the current Workspace, below the Shell's page header and tabs. Selecting **About** or leaving the page unmounts it. Both views use the same Backend, client, and UI contract.
+The Package page always offers **Configuration**. When declared settings are runnable, this tab mounts the settings view in the current Workspace, below the Shell's page header and tabs. Otherwise it shows Shell-owned status and applicable management controls, without starting unavailable settings. Selecting **About** or leaving the page unmounts it. Both views use the same Backend, client, and UI contract.
 
 A manifest with another value, or with `"settings"` twice, fails admission with `manifest_malformed` and a pointer such as `/ui/views/0`. When the Shell asks for a view the manifest does not declare, the Host refuses the mount with `ui_view_not_declared`. A UI that declares no views can ignore `context.view`, because it is always `"main"`. In tests, `createTestMountContext({ root, client, view: "settings" })` from `@teamarness/package-ui-sdk/testing` builds a settings context. The view defaults to `"main"`.
 
 ### Internal Link author contract
 
-Mount contract 4 supplies the Host-derived `context.package.tier` and defines optional `context.links`. Feature-detect the optional interface; a version number alone does not advertise handler support. Existing UIs need no linking handler to mount. `navigation.openSettings()` keeps its target-free semantics.
+Mount contract 4 supplies the Host-derived `context.package.tier` and optional `context.links`. The desktop frame runtime implements this interface. Feature-detect the optional interface; a version number alone does not advertise handler support. Existing UIs need no linking handler to mount. `navigation.openSettings()` keeps its target-free semantics.
 
 Addresses use `teamarness://<full-package-identity>.<team|personal>/<path>[#fragment]` in the current Workspace. Use the actual admission tier, never `source` or Port Contract Identity. A local Team override stays Team. Wrong-tier addresses never redirect to the opposite tier. Addresses contain no Workspace ID and grant no access to destination data.
 
@@ -152,6 +152,8 @@ Use the [SDK Internal Link reference](../packages/teamarness-package-ui-sdk/READ
 Register one `links.onNavigate` handler and return its cleanup during unmount. If `initialTarget` is non-null, suppress remembered selection and let only the handler open it. Complete when a target presentation is committed, including loading or domain failure, not when remote content arrives. Observe cancellation or controller generations before committing asynchronous results. The runtime bounds work to one active handler and one latest pending target with a 10-second deadline; a timeout is recoverable navigation failure, not not-found.
 
 Report committed selection through `setCurrentResource({ target, label })`, or null when none is linkable. Clear the old value during replacement. Known metadata with pending content can remain linkable. Use `copyLink` for an own-resource action; the Shell supplies identity and tier from the mount and returns clipboard success or failure. `follow` is a void intent because navigation can destroy its own frame.
+
+The Shell header offers **Copy link** for the reported Current Resource, or disables it with “No resource selected”. About and Configuration supply their own addresses. Clipboard success or failure appears as an accessible Shell notification.
 
 The Shell owns routing, fresh availability, mount lifetime, and clipboard authority. The Package validates path vocabulary and presents loading, unknown, unavailable, or operational failures without redirecting to a default resource. Preserve existing edits and drafts. Rendering performs no availability lookups. Admit the app scheme at both Markdown parser and sanitizer boundaries, then attach the SDK's sanitized-anchor activation helper. Keep ordinary editor clicks as editing and use the editor's modifier policy for activation. Do not fall back to browser navigation, Tauri, or parent DOM access.
 
@@ -440,7 +442,7 @@ A Package UI runs in a sandboxed frame with an opaque origin, so it reaches neit
 2. Build the final Backend executable, ESM entrypoint, declared assets, and UI contract in the Package repository.
 3. Assemble the Package Directory and write final sizes and SHA-256 digests into `teamarness.package.json`. `npm run build` does both and validates the result.
 4. Install the Package Directory from the Shell: on the Workspace page, select **+** (**Add Personal Package**), choose the folder, check the preview, and select **Trust and install**. It starts without a restart. [Local Package registration](local-package-registration.md) describes the flow, the Package page, and the hand-written registration file.
-5. Confirm the Package UI's display-safe readiness labels and exercise requests, subscriptions, restart, and data continuity. The Package page offers **Restart**, **Pause**, and **Resume**, and a **Configuration** tab when you declare a settings view. The Workspace page offers Recover Backend and Dispose only for a Package Instance that needs recovery. Use development logs for protocol diagnostics rather than adding identifiers, trust enums, lifecycle enums, or process generations to normal Package UI.
+5. Confirm the Package UI's display-safe readiness labels and exercise requests, subscriptions, restart, and data continuity. The Package page offers **Restart**, **Pause**, and **Resume**, and a **Configuration** tab with runnable settings or management/status. The Workspace page offers Recover Backend and Dispose only for a Package Instance that needs recovery. Use development logs for protocol diagnostics rather than adding identifiers, trust enums, lifecycle enums, or process generations to normal Package UI.
 6. Rebuild in place when needed, then select **Reload** on the Package page. Reload admits the new bytes in every Workspace and keeps the Package Data Directory. There is no source watch: Teamarness admits new bytes only when you reload or restart it.
 
 ## Promotion to application distribution

@@ -290,6 +290,7 @@ function harness(
   packageBehavior: Readonly<{
     refresh?: () => Promise<PackageHostSnapshot>;
     hide?: () => Promise<void>;
+    copy?: (text: string) => Promise<void>;
     lifecycle?: (action: "suspend" | "recover" | "dispose", instance: PackageInstanceKey) => Promise<PackageLifecycleResult>;
   }> = {},
   workspaceRail: HTMLElement = new Region() as unknown as HTMLElement,
@@ -313,12 +314,18 @@ function harness(
     contextualNavigation,
     shellScreen,
     packageMount: new Region() as unknown as HTMLElement,
+    packageLinks: new Region() as unknown as HTMLElement,
   };
   const shell = new Shell(frame, {
+    copy: packageBehavior.copy ?? (async (text) => { calls.push(`copy:${text}`); }),
     packageShell: {
+      cancelResource: () => undefined,
+      reloadUi: async () => undefined,
+      openResource: async (instance, generation, destination) => { calls.push(`resource:${instance.packageIdentity}:${generation}:${destination.target.segments.join("/")}`); },
       setBlocked: (blocked) => { calls.push(`blocked:${blocked}`); },
       refresh: packageBehavior.refresh ?? (async () => packages),
-      select: async (instance, view = "main") => {
+      select: async (instance, view = "main", expectedTier) => {
+        if (expectedTier) calls.push(`expected-tier:${expectedTier}`);
         calls.push(view === "main" ? `mount:${instance.packageIdentity}` : `mount:${instance.packageIdentity}:${view}`);
       },
       hide: () => {
@@ -1063,12 +1070,16 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     contextualNavigation: nav as unknown as HTMLElement,
     shellScreen: screen as unknown as HTMLElement,
     packageMount: new Region() as unknown as HTMLElement,
+    packageLinks: new Region() as unknown as HTMLElement,
   };
   const calls: string[] = [];
   const publications: Promise<void>[] = [];
   const controller = new ShellController(native, (model) => { publications.push(shell.updateWorkspace(model)); });
   const shell = new Shell(frame, {
     packageShell: {
+      openResource: async () => undefined,
+      cancelResource: () => undefined,
+      reloadUi: async () => undefined,
       setBlocked: (blocked) => { calls.push(`blocked:${blocked}`); },
       select: async () => { calls.push("mount"); },
       hide: async () => { calls.push("hide"); },
@@ -1810,4 +1821,92 @@ describe("mount-bound own-Package settings navigation", () => {
     expect(test.calls).not.toContain("mount:com.example.one:settings");
     expect(test.frame.packageMount.hidden).toBe(true);
   });
+});
+
+describe("Package Internal Links", () => {
+  const origin = (current = true) => ({ instance: packageKey, processGeneration: 414, tier: "team" as const, view: "main" as const, isCurrent: () => current });
+  const resource = { target: { segments: ["widgets", "one"] }, label: "Widget [one]" };
+  it("copies from the selected live mount with loader authority, then clears on replacement and departure", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    expect(test.frame.packageLinks?.innerHTML).toContain('disabled aria-describedby="no-resource-selected"');
+    test.shell.reportCurrentResource(origin(), resource);
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
+    expect(test.calls).toContain("copy:[Widget \\[one\\]](teamarness://com.example.one.team/widgets/one)");
+    expect(test.frame.packageLinks?.innerHTML).toContain('role="status"');
+    await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/widgets/two");
+    expect(test.calls).toContain("resource:com.example.one:414:widgets/two");
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    test.shell.reportCurrentResource(origin(false), resource);
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    test.shell.reportCurrentResource(origin(), resource);
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+  });
+  it("uses loader tier for copying even when an earlier snapshot says Team", async () => {
+    const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource({ ...origin(), tier: "personal" }, resource);
+    await test.shell.copyCurrentLink();
+    expect(test.calls).toContain("copy:[Widget \\[one\\]](teamarness://com.example.one.personal/widgets/one)");
+  });
+  it("opens Configuration management without settings, copies its Shell-owned address, and keeps About available", async () => {
+    const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/_/configuration");
+    expect(test.shell.route()).toEqual({ kind: "package-page", ...packageKey, tab: "configuration" });
+    expect(test.frame.shellScreen.innerHTML).toContain('id="package-page-panel-configuration"');
+    expect(test.frame.shellScreen.innerHTML).toContain("This Workspace");
+    expect(test.calls).not.toContain("mount:com.example.one:settings");
+    await test.shell.copyCurrentLink();
+    expect(test.calls).toContain("copy:[One — Configuration](teamarness://com.example.one.team/_/configuration)");
+    await test.shell.navigate({ kind: "package-page", ...packageKey });
+    await test.shell.copyCurrentLink();
+    expect(test.calls).toContain("copy:[One — About](teamarness://com.example.one.team/_/about)");
+  });
+  it("reports clipboard refusal accessibly and suppresses late success after a Workspace switch", async () => {
+    let finish!: () => void;
+    let rejectCopy = true;
+    const test = harness(undefined, { copy: async () => {
+      if (rejectCopy) throw new Error("permission denied");
+      await new Promise<void>((resolve) => { finish = resolve; });
+    } });
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    expect((await test.shell.copyCurrentLink()).ok).toBe(false);
+    expect(test.frame.packageLinks?.innerHTML).toContain('role="alert"');
+    rejectCopy = false;
+    const copying = test.shell.copyCurrentLink();
+    await test.shell.updateWorkspace(model(otherWorkspace.id));
+    finish(); expect((await copying).ok).toBe(false);
+    expect(test.frame.packageLinks?.innerHTML).not.toContain("Link copied.");
+  });
+  it("rejects old generation and update-gated reports and follows", async () => {
+    const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    test.shell.updatePackages({ ...packages, instances: [{ ...packages.instances[0]!, processGeneration: 415 }] });
+    expect((await test.shell.copyCurrentLink()).ok).toBe(false);
+    await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/widgets/two");
+    expect(test.calls.some((call) => call.startsWith("resource:"))).toBe(false);
+    test.shell.setApplicationUpdating(true);
+    test.shell.reportCurrentResource({ ...origin(), processGeneration: 415 }, resource);
+    expect((await test.shell.copyCurrentLink()).ok).toBe(false);
+  });
+});
+it("checks a Configuration link's expected tier at mount and copies live settings with loader tier", async () => {
+  const declared = { ...packages, packages: packages.packages.map((entry) => ({ ...entry, views: ["settings" as const] })) };
+  const test = harness(undefined, { refresh: async () => declared });
+  await test.shell.updateWorkspace(model()); test.shell.updatePackages(declared);
+  await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+  const origin = { instance: packageKey, processGeneration: 414, tier: "team" as const, view: "main" as const, isCurrent: () => true };
+  await test.shell.followPackageLink(origin, "teamarness://com.example.one.team/_/configuration");
+  expect(test.calls).toContain("expected-tier:team");
+  // An ordinary Configuration selection can obtain a newer actual tier from the Host.
+  await test.shell.navigate({ kind: "package-page", ...packageKey, tab: "configuration" });
+  test.shell.packageLinkOpened({ ...origin, tier: "personal", view: "settings" });
+  await test.shell.copyCurrentLink();
+  expect(test.calls).toContain("copy:[One — Configuration](teamarness://com.example.one.personal/_/configuration)");
 });

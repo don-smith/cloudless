@@ -1,5 +1,7 @@
 import {
   TEAMARNESS_THEME_TOKENS,
+  formatInternalLink, boundedLinkLabel, MAX_INTERNAL_LINK_BYTES,
+  type LinkTarget, type CurrentResource, type CopyLinkResult,
   type PackagePresentation,
   type PackageUiView,
   type PackageValue,
@@ -9,7 +11,7 @@ import {
 
 /**
  * The private Package UI bridge protocol. Both halves ship in one Shell build.
- * Version 6 adds admission tier to the strict mount payload. Version 5 added
+ * Version 6 adds admission tier, initial targets, and bounded resource navigation/copy messages. Version 5 added
  * settings-view sizing (`content_height`, `visible_region`); version 4 added target-free
  * own-settings intents and mount availability; version 3 added `view`.
  */
@@ -99,7 +101,14 @@ export type BridgeErrorEnvelope = Readonly<{
   packageError: BridgePackageError | null;
 }>;
 
+export type NavigationOutcome = "complete" | "failed" | "timeout" | "unsupported";
+
 export type FrameToShellMessage =
+  | Readonly<{ kind: "links_ready"; available: boolean }>
+  | Readonly<{ kind: "links_complete"; revision: number; outcome: NavigationOutcome }>
+  | Readonly<{ kind: "links_current"; revision: number; resource: CurrentResource | null }>
+  | Readonly<{ kind: "links_follow"; href: string }>
+  | Readonly<{ kind: "links_copy"; id: number; revision: number; resource: CurrentResource }>
   | Readonly<{ kind: "hello"; protocol: number }>
   | Readonly<{ kind: "mounted" }>
   | Readonly<{ kind: "open_settings" }>
@@ -113,6 +122,9 @@ export type FrameToShellMessage =
   | Readonly<{ kind: "unmounted"; ok: boolean }>;
 
 export type ShellToFrameMessage =
+  | Readonly<{ kind: "links_cancel"; revision: number }>
+  | Readonly<{ kind: "links_navigate"; revision: number; target: LinkTarget }>
+  | Readonly<{ kind: "links_copied"; id: number; result: CopyLinkResult }>
   | Readonly<{
     kind: "mount";
     entrypoint: string;
@@ -121,6 +133,7 @@ export type ShellToFrameMessage =
     view: PackageUiView;
     uiHostVersion: number;
     openSettings: boolean;
+    initialTarget: LinkTarget | null;
     theme: ThemeSnapshot;
   }>
   | Readonly<{ kind: "theme"; theme: ThemeSnapshot }>
@@ -269,9 +282,53 @@ export function parseBridgeErrorEnvelope(value: unknown): BridgeErrorEnvelope | 
   });
 }
 
+export function parseLinkTarget(value: unknown): LinkTarget | null {
+  if (!isPlainObject(value) || !hasExactKeys(value, "fragment" in value ? ["segments", "fragment"] : ["segments"])) return null;
+  if (!Array.isArray(value.segments) || value.segments.length > MAX_INTERNAL_LINK_BYTES
+    || !value.segments.every((part) => typeof part === "string")
+    || ("fragment" in value && typeof value.fragment !== "string")) return null;
+  const target: LinkTarget = { segments: value.segments, ...(typeof value.fragment === "string" ? { fragment: value.fragment } : {}) };
+  try { formatInternalLink({ packageIdentity: "a.b", tier: "team", ...target }); } catch { return null; }
+  return Object.freeze({ ...target, segments: Object.freeze([...target.segments]) });
+}
+
+export function parseCurrentResource(value: unknown): CurrentResource | null {
+  if (!isPlainObject(value) || !hasExactKeys(value, ["target", "label"]) || typeof value.label !== "string") return null;
+  const target = parseLinkTarget(value.target);
+  if (!target || target.segments[0] === "_") return null;
+  try { if (boundedLinkLabel(value.label) !== value.label) return null; } catch { return null; }
+  return Object.freeze({ target, label: value.label });
+}
+
+function isRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function parseFrameMessage(data: unknown): FrameToShellMessage | null {
   if (!isPlainObject(data) || typeof data.kind !== "string") return null;
   switch (data.kind) {
+    case "links_ready":
+      return hasExactKeys(data, ["kind", "available"]) && typeof data.available === "boolean"
+        ? Object.freeze({ kind: "links_ready", available: data.available }) : null;
+    case "links_complete":
+      return hasExactKeys(data, ["kind", "revision", "outcome"]) && isMessageId(data.revision)
+        && ["complete", "failed", "timeout", "unsupported"].includes(data.outcome as string)
+        ? Object.freeze({ kind: "links_complete", revision: data.revision, outcome: data.outcome as NavigationOutcome }) : null;
+    case "links_current": {
+      if (!hasExactKeys(data, ["kind", "revision", "resource"]) || !isRevision(data.revision)) return null;
+      const resource = data.resource === null ? null : parseCurrentResource(data.resource);
+      if (data.resource !== null && resource === null) return null;
+      return Object.freeze({ kind: "links_current", revision: data.revision, resource });
+    }
+    case "links_follow":
+      return hasExactKeys(data, ["kind", "href"]) && typeof data.href === "string"
+        && new TextEncoder().encode(data.href).length <= MAX_INTERNAL_LINK_BYTES
+        ? Object.freeze({ kind: "links_follow", href: data.href }) : null;
+    case "links_copy": {
+      if (!hasExactKeys(data, ["kind", "id", "revision", "resource"]) || !isMessageId(data.id) || !isRevision(data.revision)) return null;
+      const resource = parseCurrentResource(data.resource);
+      return resource ? Object.freeze({ kind: "links_copy", id: data.id, revision: data.revision, resource }) : null;
+    }
     case "hello":
       if (!hasExactKeys(data, ["kind", "protocol"])) return null;
       if (data.protocol !== FRAME_BRIDGE_PROTOCOL) return null;
@@ -343,13 +400,33 @@ function parseWorkspace(value: unknown): WorkspacePresentation | null {
 export function parseShellMessage(data: unknown): ShellToFrameMessage | null {
   if (!isPlainObject(data) || typeof data.kind !== "string") return null;
   switch (data.kind) {
+    case "links_cancel":
+      return hasExactKeys(data, ["kind", "revision"]) && isMessageId(data.revision)
+        ? Object.freeze({ kind: "links_cancel", revision: data.revision }) : null;
+    case "links_navigate": {
+      if (!hasExactKeys(data, ["kind", "revision", "target"]) || !isMessageId(data.revision)) return null;
+      const target = parseLinkTarget(data.target);
+      return target ? Object.freeze({ kind: "links_navigate", revision: data.revision, target }) : null;
+    }
+    case "links_copied": {
+      if (!hasExactKeys(data, ["kind", "id", "result"]) || !isMessageId(data.id) || !isPlainObject(data.result)) return null;
+      const result = data.result;
+      if (result.ok === true && hasExactKeys(result, ["ok"])) return Object.freeze({ kind: "links_copied", id: data.id, result: { ok: true as const } });
+      if (result.ok === false && hasExactKeys(result, ["ok", "error"]) && typeof result.error === "string"
+        && result.error.length > 0 && new TextEncoder().encode(result.error).length <= 512) {
+        return Object.freeze({ kind: "links_copied", id: data.id, result: { ok: false, error: result.error } });
+      }
+      return null;
+    }
     case "mount": {
-      const keys = ["kind", "entrypoint", "package", "workspace", "view", "uiHostVersion", "openSettings", "theme"];
+      const keys = ["kind", "entrypoint", "package", "workspace", "view", "uiHostVersion", "openSettings", "initialTarget", "theme"];
       if (!hasExactKeys(data, keys)) return null;
       if (typeof data.entrypoint !== "string" || data.entrypoint.length === 0) return null;
       if (typeof data.openSettings !== "boolean") return null;
       if (data.view !== "main" && data.view !== "settings") return null;
       if (typeof data.uiHostVersion !== "number" || !Number.isSafeInteger(data.uiHostVersion)) return null;
+      const initialTarget = data.initialTarget === null ? null : parseLinkTarget(data.initialTarget);
+      if (data.initialTarget !== null && !initialTarget) return null;
       const presentation = parsePresentation(data.package);
       const workspace = parseWorkspace(data.workspace);
       const theme = parseThemeSnapshot(data.theme);
@@ -362,6 +439,7 @@ export function parseShellMessage(data: unknown): ShellToFrameMessage | null {
         view: data.view,
         uiHostVersion: data.uiHostVersion,
         openSettings: data.openSettings,
+        initialTarget,
         theme,
       });
     }

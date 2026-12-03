@@ -139,6 +139,7 @@ describe("Package UI bridge protocol", () => {
         view: "main",
         uiHostVersion: 4,
         openSettings: false,
+    initialTarget: null,
         theme: themeSnapshot(),
       },
       { kind: "theme", theme: themeSnapshot() },
@@ -195,6 +196,7 @@ describe("Package UI bridge protocol", () => {
       view: "settings",
       uiHostVersion: 4,
       openSettings: false,
+    initialTarget: null,
       theme: themeSnapshot(),
     };
     for (const tier of ["team", "personal"]) {
@@ -267,4 +269,29 @@ it("accepts only bounded whole-pixel settings sizing messages on private bridge 
   for (const region of [{ top: -1, height: 1 }, { top: 0, height: 0.5 }, { top: 0 }, { top: 0, height: 1, extra: 1 }]) {
     expect(parseShellMessage({ kind: "visible_region", ...region })).toBeNull();
   }
+});
+
+describe("Internal Link messages", () => {
+  const resource = { target: { segments: ["custom", "α"] }, label: "Widget" };
+  it("rebuilds exact-key targets and rejects selectors, extra fields, reserved own resources and oversize labels", () => {
+    const current = { kind: "links_current", revision: 2, resource };
+    expect(parseFrameMessage(current)).toEqual(current);
+    for (const invalid of [
+      { ...current, packageIdentity: "org.attacker.other" },
+      { ...current, revision: -1 },
+      { ...current, resource: { ...resource, target: { segments: [".."] } } },
+      { ...current, resource: { ...resource, target: { segments: ["_", "about"] } } },
+      { ...current, resource: { ...resource, label: "é".repeat(257) } },
+      { ...current, resource: { ...resource, target: { segments: ["custom"], selector: "body" } } },
+    ]) expect(parseFrameMessage(invalid)).toBeNull();
+    expect(parseFrameMessage({ kind: "links_follow", href: "teamarness:malformed" })).not.toBeNull();
+    expect(parseFrameMessage({ kind: "links_follow", href: "x".repeat(8193) })).toBeNull();
+  });
+  it("bounds correlated copy results and requires positive delivery revisions", () => {
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: false, error: "Clipboard refused" } })).not.toBeNull();
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: false, error: "x".repeat(513) } })).toBeNull();
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: true, value: "destination data" } })).toBeNull();
+    expect(parseShellMessage({ kind: "links_navigate", revision: 0, target: resource.target })).toBeNull();
+    expect(parseShellMessage({ kind: "links_navigate", revision: 1, target: resource.target })).not.toBeNull();
+  });
 });

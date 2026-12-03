@@ -406,6 +406,7 @@ describe("generic Package UI mount", () => {
       view: "main",
       uiHostVersion: 4,
       openSettings: false,
+    initialTarget: null,
       theme: themeSnapshot("#0b725d"),
     });
     expect(JSON.stringify(scripted.received)).not.toContain("1".repeat(32));
@@ -816,12 +817,13 @@ it("captures live mount identity and routes repeat intents outside its own unmou
   await shown.mounted;
   expect(captured?.instance).toEqual(instance);
   expect(captured?.processGeneration).toBe(1);
-  expect(Object.keys(captured ?? {}).sort()).toEqual(["instance", "isCurrent", "processGeneration"]);
+  expect(Object.keys(captured ?? {}).sort()).toEqual(["instance", "isCurrent", "processGeneration", "tier", "view"]);
   expect(shown.scripted.received[0]).toEqual({
     kind: "mount", entrypoint: "ui/index.js",
     package: { identity: instance.packageIdentity, version: "1.0.0", displayName: "Fixture", source: "bundled", tier: "team", trust: "application_bundled", lifecycle: "active", processGeneration: "1" },
     workspace: { id: instance.workspaceId, name: "Fixture Workspace" },
-    view: "main", uiHostVersion: 4, openSettings: true, theme: themeSnapshot("#0b725d"),
+    view: "main", uiHostVersion: 4, openSettings: true,
+    initialTarget: null, theme: themeSnapshot("#0b725d"),
   });
   shown.scripted.send({ kind: "open_settings" });
   shown.scripted.send({ kind: "open_settings" });
@@ -855,4 +857,55 @@ it("omits navigation for settings mounts and when not offered, and revokes origi
     await settle();
     expect(opened).toBe(0);
   }
+});
+
+it("delivers repeated custom targets in the same live main mount and refuses reuse across generation or tier", async () => {
+  const test = harness();
+  const controller = test.controller();
+  const shown = await mountThrough(test, controller);
+  const destination = { tier: "team" as const, target: { segments: ["custom", "two"] } };
+  expect(controller.navigateResource(instance, 1, destination)).toBe(true);
+  await settle();
+  expect(test.frames).toHaveLength(1);
+  expect(shown.scripted.received).toContainEqual({ kind: "links_navigate", revision: 1, target: { segments: ["custom", "two"] } });
+  expect(shown.scripted.received.some((message) => message.kind === "unmount")).toBe(false);
+  expect(controller.navigateResource(instance, 2, destination)).toBe(false);
+  expect(controller.navigateResource(instance, 1, { ...destination, tier: "personal" })).toBe(false);
+  const closing = controller.unmount(); await settle(); shown.scripted.send({ kind: "unmounted", ok: true }); await closing;
+  expect(controller.navigateResource(instance, 1, destination)).toBe(false);
+});
+
+it("refuses a loader tier mismatch before creating or delivering to a frame", async () => {
+  const test = harness();
+  const controller = test.controller();
+  await expect(controller.mount(instance, {}, undefined, "main", { tier: "personal", target: { segments: ["custom"] } })).rejects.toThrow("admission tier");
+  expect(test.frames).toEqual([]);
+  expect(test.calls).toEqual(["close:mount-1"]);
+});
+
+it("bounds readiness when a connected frame never finishes mounting", async () => {
+  const test = harness(); const controller = test.controller();
+  const mounting = controller.mount(instance, {});
+  void mounting.catch(() => undefined);
+  await settle();
+  test.frames[0]!.load(); const scripted = scriptFrame(test.frames[0]!);
+  scripted.send({ kind: "hello", protocol: FRAME_BRIDGE_PROTOCOL }); await settle();
+  test.timers.fire(FRAME_CONNECT_TIMEOUT_MS); await settle();
+  await expect(mounting).rejects.toThrow("connect_timeout");
+  expect(test.calls).toContain("close:mount-1");
+});
+it("retires an opening mount on route departure without waiting for its mount deadline", async () => {
+  const test = harness(); const controller = test.controller();
+  const mounting = controller.mount(instance, {}); void mounting.catch(() => undefined);
+  await settle();
+  const leaving = controller.unmount();
+  await settle();
+  expect(test.calls).toContain("close:mount-1");
+  await expect(mounting).rejects.toThrow();
+  await leaving;
+});
+it("does not mount runnable settings in the opposite tier of a Configuration link", async () => {
+  const test = harness();
+  await expect(test.controller().mount(instance, {}, undefined, "settings", undefined, "personal")).rejects.toThrow("admission tier");
+  expect(test.frames).toEqual([]);
 });

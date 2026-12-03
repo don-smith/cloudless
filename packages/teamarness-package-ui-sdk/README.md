@@ -81,7 +81,7 @@ formatInternalLinkMarkdown({
 
 ### Optional `context.links`
 
-Feature-detect `links` even on contract 4. Hosts without linking support omit it. Existing UIs mount without it; this interface does not replace target-free `navigation.openSettings()`.
+Feature-detect `links` even on contract 4. The desktop frame runtime supplies it; hosts without linking support omit it. Existing UIs mount without it; this interface does not replace target-free `navigation.openSettings()`.
 
 | Member | Package obligation |
 |---|---|
@@ -92,6 +92,10 @@ Feature-detect `links` even on contract 4. Hosts without linking support omit it
 | `copyLink(resource)` | Request an own-resource Markdown copy. Returns `{ ok: true }` or `{ ok: false, error }`; no arbitrary clipboard text or destination data. |
 
 Initial delivery waits for successful mount completion and registration. Handler completion means a committed presentation, which may be loading, pending, not-found, or unavailable; it does not wait for remote content. New navigation aborts older work. Check the signal or controller generation before asynchronous state commits. One active call and at most one latest pending target are retained. The 10-second deadline produces retry/reload feedback, not a missing-resource claim; an uncooperative handler cannot run concurrently with its replacement.
+
+The runtime delivers a cold target once after `mount()` returns and a handler is registered. Registration may finish later within the 10-second budget. Without a handler, resource navigation reports “This Package does not support resource links.” Shell-owned About and Configuration remain available. Do not await delivery from inside `mount()`, because delivery waits for mount completion.
+
+Copy requests allow one outstanding operation per frame and expire after 10 seconds. Disposal resolves an outstanding request as failure. Follow intents retain only the latest pending destination; neither following nor copying grants clipboard, parent-DOM, or destination-data access. A same-Package main-view link reuses the live frame; ordinary sidebar selection still remounts it.
 
 Known metadata may remain linkable while content is pending, but an unconfirmed heading cannot. Preserve existing drafts and edit behavior. Follow/copy authority expires with the live mount, Workspace, and process generation. Clean up handlers and anchor listeners during unmount. For rendered Markdown, attach the anchor helper only after sanitization; keep editor modifier-click policy in the editor adapter. Neither rendering nor registration performs a destination lookup.
 

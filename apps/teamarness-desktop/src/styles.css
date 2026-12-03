@@ -598,3 +598,12 @@ button.danger:disabled { cursor: not-allowed; opacity: 0.5; }
 /* The Package information failure also appears in the narrow navigation column. */
 .contextual-navigation .status-message { min-height: 0; }
 .contextual-navigation .status-message p { flex-basis: 100%; font-size: 0.85rem; }
+
+.package-link-header { padding: .5rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); }
+.package-link-header[hidden] { display: none; }
+.package-link-actions { display: flex; align-items: center; gap: .75rem; }
+.package-link-actions span { font-size: .85rem; }
+
+.selected-content:has(> .package-link-header:not([hidden])) { display: flex; flex-direction: column; }
+.selected-content > .package-link-header { flex: none; }
+.selected-content:has(> .package-link-header:not([hidden])) > #package-mount:not([data-placement]) { flex: 1; min-height: 0; height: auto; }

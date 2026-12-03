@@ -4,6 +4,7 @@ import {
   type PackageUiModule,
   type PackageUnmount,
 } from "@teamarness/package-ui-sdk";
+import { FrameLinks } from "./links";
 import type { SettingsLayout, VisibleRegion } from "./frame-layout";
 import { createPortPackageClient } from "./port-client";
 import {
@@ -96,6 +97,7 @@ export function runPackageFrame(env: FrameEnvironment): void {
 }
 
 function startBridge(env: FrameEnvironment, port: PortLike): void {
+  let links: FrameLinks | null = null;
   let themeSheet: CSSStyleSheet | null = null;
   let mountStarted = false;
   let unmountStarted = false;
@@ -121,6 +123,7 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
   };
 
   const runMount = async (message: Extract<ShellToFrameMessage, { kind: "mount" }>): Promise<void> => {
+    links = new FrameLinks(message.initialTarget, (value) => { if (!unmountStarted) port.postMessage(value); });
     let root: ShadowRoot;
     let module: PackageUiModule;
     try {
@@ -142,6 +145,7 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
       }
       module = loaded as PackageUiModule;
     } catch {
+      links.dispose();
       postFault("load");
       return;
     }
@@ -154,6 +158,7 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
         uiHostVersion: message.uiHostVersion,
         themeTokens: TEAMARNESS_THEME_TOKENS,
         client: bridge.client,
+        links: links.api,
         ...(message.openSettings ? { navigation: Object.freeze({
           openSettings: (): void => {
             if (!unmountStarted) port.postMessage({ kind: "open_settings" });
@@ -163,8 +168,11 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
       const unmount = await module.mount(context);
       if (typeof unmount !== "function") throw new Error("Package UI mount did not return an unmount function");
       packageUnmount = unmount;
+      if (unmountStarted) { links.dispose(); await packageUnmount(); return; }
       port.postMessage({ kind: "mounted" });
+      links.mounted();
     } catch {
+      links.dispose();
       postFault("mount");
     }
   };
@@ -172,6 +180,7 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
   const runUnmount = async (): Promise<void> => {
     if (unmountStarted) return;
     unmountStarted = true;
+    links?.dispose();
     layout?.stop();
     layout = null;
     let ok = true;
@@ -189,6 +198,9 @@ function startBridge(env: FrameEnvironment, port: PortLike): void {
     if (message === null) return;
     if (bridge.handle(message)) return;
     switch (message.kind) {
+      case "links_cancel": links?.cancel(message.revision); return;
+      case "links_navigate": links?.navigate(message.revision, message.target); return;
+      case "links_copied": links?.copied(message.id, message.result); return;
       case "mount":
         if (mountStarted) return;
         mountStarted = true;

@@ -29,6 +29,14 @@ const packageShell = createPackageShell(
       available: (origin) => shell.canOpenPackageSettings(origin),
       open: (origin) => shell.openPackageSettings(origin),
     },
+    {
+      opened: (origin) => { shell.packageLinkOpened(origin); },
+      current: (origin, resource) => { shell.reportCurrentResource(origin, resource); },
+      cancelFollow: (origin) => { shell.cancelPackageFollow(origin); },
+      follow: (origin, href) => shell.followPackageLink(origin, href),
+      copy: (origin, resource) => shell.copyPackageLink(origin, resource),
+      outcome: (origin, outcome) => { shell.packageLinkOutcome(origin, outcome); },
+    },
   ),
   frame.packageMount,
 );
