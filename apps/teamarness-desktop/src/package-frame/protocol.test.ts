@@ -125,6 +125,7 @@ describe("Package UI bridge protocol", () => {
       version: "1.0.0",
       displayName: "Reference Package",
       source: "bundled",
+      tier: "team",
       trust: "application_bundled",
       lifecycle: "active",
       processGeneration: "1",
@@ -136,7 +137,7 @@ describe("Package UI bridge protocol", () => {
         package: presentation,
         workspace: { id: "ff".repeat(16), name: "Workspace" },
         view: "main",
-        uiHostVersion: 3,
+        uiHostVersion: 4,
         openSettings: false,
         theme: themeSnapshot(),
       },
@@ -185,16 +186,24 @@ describe("Package UI bridge protocol", () => {
         version: "1.0.0",
         displayName: "Reference Package",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
       },
       workspace: { id: "ff".repeat(16), name: "Workspace" },
       view: "settings",
-      uiHostVersion: 3,
+      uiHostVersion: 4,
       openSettings: false,
       theme: themeSnapshot(),
     };
+    for (const tier of ["team", "personal"]) {
+      const local = { ...mount, package: { ...mount.package, source: "local", tier } };
+      expect(parseShellMessage(local)).toEqual(local);
+    }
+    for (const tier of [undefined, "Team", "unknown", null]) {
+      expect(parseShellMessage({ ...mount, package: { ...mount.package, tier } })).toBeNull();
+    }
     const parsed = parseShellMessage(mount);
     expect(parsed).toEqual(mount);
     expect(parseShellMessage({ ...mount, openSettings: "true" })).toBeNull();
@@ -240,14 +249,14 @@ describe("Package UI bridge protocol", () => {
 
 // Verifies: TEAM.SYS.SHELL-R05, TEAM.SYS.PKG-R19.
 it("accepts only the exact target-free settings intent on the private bridge", () => {
-  expect(FRAME_BRIDGE_PROTOCOL).toBe(5);
+  expect(FRAME_BRIDGE_PROTOCOL).toBe(6);
   expect(parseFrameMessage({ kind: "open_settings" })).toEqual({ kind: "open_settings" });
   for (const key of ["url", "route", "target", "workspaceId", "packageIdentity", "mount", "id"]) {
     expect(parseFrameMessage({ kind: "open_settings", [key]: "foreign" })).toBeNull();
   }
 });
 
-it("accepts only bounded whole-pixel settings sizing messages on private bridge 5", () => {
+it("accepts only bounded whole-pixel settings sizing messages on private bridge 6", () => {
   expect(parseFrameMessage({ kind: "content_height", height: 0 })).toEqual({ kind: "content_height", height: 0 });
   expect(parseFrameMessage({ kind: "content_height", height: MAX_FRAME_EXTENT_PX })).toEqual({ kind: "content_height", height: MAX_FRAME_EXTENT_PX });
   for (const height of [-1, 1.5, MAX_FRAME_EXTENT_PX + 1, Number.NaN, "10", null]) {

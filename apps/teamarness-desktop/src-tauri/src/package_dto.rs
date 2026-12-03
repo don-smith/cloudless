@@ -160,6 +160,7 @@ pub struct UiLoaderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPackageContextDto {
+    tier: String,
     identity: String,
     version: String,
     display_name: String,
@@ -184,6 +185,7 @@ impl From<UiLoaderDescriptor> for UiLoaderDto {
             ui_host_version: value.ui_host_version,
             contract_digest: value.contract_digest,
             package: UiPackageContextDto {
+                tier: wire_name(value.package.tier),
                 identity: value.package.identity.into(),
                 version: value.package.version,
                 display_name: value.package.display_name,
@@ -627,9 +629,10 @@ mod tests {
             )
             .unwrap(),
             entrypoint: "ui/index.js".into(),
-            ui_host_version: 3,
+            ui_host_version: 4,
             contract_digest: "a".repeat(64),
             package: teamarness_package_host::UiPackageContext {
+                tier: teamarness_package_host::PackageTier::Team,
                 identity: "com.example.fixture".parse().unwrap(),
                 version: "1.0.0".into(),
                 display_name: "Fixture".into(),
@@ -658,6 +661,19 @@ mod tests {
             serde_json::to_value(UiLoaderDto::from(nested)).unwrap()["nestedContent"],
             serde_json::Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn loader_preserves_actual_tier_for_local_sources() {
+        let mut value = bridge_fixture()["openMount"]["loader"].clone();
+        for tier in ["team", "personal"] {
+            value["package"]["tier"] = serde_json::json!(tier);
+            let descriptor: UiLoaderDescriptor = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(UiLoaderDto::from(descriptor)).unwrap(),
+                value
+            );
+        }
     }
 
     #[test]

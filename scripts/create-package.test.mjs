@@ -141,7 +141,12 @@ test("copies canonical SDK production trees and records exact provenance", async
     assert.equal(provenance.templateVersion, FOUNDATION_TEMPLATE_VERSION);
     assert.equal(provenance.templateVersion, 2);
     assert.equal(provenance.packageProcessProtocol, "1.1");
-    assert.equal(provenance.uiHostVersion, 3);
+    assert.equal(provenance.uiHostVersion, 4);
+    const sdkIndex = await readFile(join(output, "vendor/teamarness/package-ui-sdk/src/index.ts"), "utf8");
+    assert.match(sdkIndex, /PACKAGE_UI_HOST_VERSION = 4/);
+    assert.match(sdkIndex, /export \* from "\.\/links"/);
+    assert.equal(await readFile(join(output, "vendor/teamarness/package-ui-sdk/src/links.ts"), "utf8"),
+      await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/src/links.ts"), "utf8"));
     assert.equal(provenance.sdkSource, "vendored-from-teamarness-checkout");
     assert.equal(provenance.sdkUpgrade, "unsupported-in-place");
     assert.equal(provenance.requestNamespace, "emojart");

@@ -262,25 +262,33 @@ describe("author surface", () => {
   it("exports only the author contract and no transport or Tauri host pieces", async () => {
     const surface = await import("./index");
     expect(Object.keys(surface).sort()).toEqual([
+      "MAX_INTERNAL_LINK_BYTES",
+      "MAX_LINK_LABEL_BYTES",
       "PACKAGE_REQUEST_ERROR_KIND",
       "PACKAGE_UI_HOST_VERSION",
       "PACKAGE_UI_VIEWS",
       "TEAMARNESS_THEME_TOKENS",
+      "activateInternalLinkAnchors",
       "adoptPackageStyles",
+      "boundedLinkLabel",
       "describePackageError",
+      "formatInternalLink",
+      "formatInternalLinkMarkdown",
       "installPackageUiKit",
       "isAbortError",
+      "isInternalLinkHref",
       "isPackageRequestError",
       "packageErrorCode",
+      "parseInternalLink",
       "typedPackageClient",
     ]);
   });
 });
 
 describe("mount contract version and views", () => {
-  it("is mount contract version 3 with a main and a settings view", async () => {
+  it("is mount contract version 4 with a main and a settings view", async () => {
     const surface = await import("./index");
-    expect(surface.PACKAGE_UI_HOST_VERSION).toBe(3);
+    expect(surface.PACKAGE_UI_HOST_VERSION).toBe(4);
     expect(surface.PACKAGE_UI_VIEWS).toEqual(["main", "settings"]);
     expect(Object.isFrozen(surface.PACKAGE_UI_VIEWS)).toBe(true);
   });

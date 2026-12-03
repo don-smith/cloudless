@@ -8,11 +8,12 @@ import {
 } from "@teamarness/package-ui-sdk";
 
 /**
- * The private Package UI bridge protocol. Both halves ship in one Shell build. Version 5 adds
+ * The private Package UI bridge protocol. Both halves ship in one Shell build.
+ * Version 6 adds admission tier to the strict mount payload. Version 5 added
  * settings-view sizing (`content_height`, `visible_region`); version 4 added target-free
  * own-settings intents and mount availability; version 3 added `view`.
  */
-export const FRAME_BRIDGE_PROTOCOL = 5;
+export const FRAME_BRIDGE_PROTOCOL = 6;
 /** The largest frame extent, in CSS pixels, either side reports for settings-view sizing. */
 export const MAX_FRAME_EXTENT_PX = 1_000_000;
 export const CONNECT_KIND = "teamarness.bridge.connect";
@@ -320,15 +321,16 @@ export function parseFrameMessage(data: unknown): FrameToShellMessage | null {
 
 function parsePresentation(value: unknown): PackagePresentation | null {
   if (!isPlainObject(value)) return null;
-  const keys = ["identity", "version", "displayName", "source", "trust", "lifecycle", "processGeneration"];
+  const keys = ["identity", "version", "displayName", "source", "tier", "trust", "lifecycle", "processGeneration"];
   if (!hasExactKeys(value, keys)) return null;
-  const { identity, version, displayName, source, trust, lifecycle, processGeneration } = value;
+  const { identity, version, displayName, source, tier, trust, lifecycle, processGeneration } = value;
   if (typeof identity !== "string" || typeof version !== "string" || typeof displayName !== "string") return null;
+  if (tier !== "team" && tier !== "personal") return null;
   if (source !== "bundled" && source !== "local") return null;
   if (trust !== "application_bundled" && trust !== "trusted_native_code_v1") return null;
   if (lifecycle !== "active") return null;
   if (typeof processGeneration !== "string" || !DECIMAL_SEQUENCE.test(processGeneration)) return null;
-  return Object.freeze({ identity, version, displayName, source, trust, lifecycle, processGeneration });
+  return Object.freeze({ identity, version, displayName, source, tier, trust, lifecycle, processGeneration });
 }
 
 function parseWorkspace(value: unknown): WorkspacePresentation | null {

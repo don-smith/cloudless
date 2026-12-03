@@ -1,3 +1,6 @@
+export * from "./links";
+import type { PackageLinks, PackageTier } from "./links";
+
 export const TEAMARNESS_THEME_TOKENS = Object.freeze([
   "--teamarness-color-background",
   "--teamarness-color-panel",
@@ -280,6 +283,8 @@ export type PackagePresentation = Readonly<{
   version: string;
   displayName: string;
   source: "bundled" | "local";
+  /** Actual admission tier, supplied by the Host in mount contract 4. */
+  tier: PackageTier;
   trust: "application_bundled" | "trusted_native_code_v1";
   lifecycle: "active";
   /** A decimal string, as the Package Process Protocol and the Rust SDK carry it. */
@@ -407,10 +412,10 @@ export type PackageUiView = "main" | "settings";
 export const PACKAGE_UI_VIEWS: readonly PackageUiView[] = Object.freeze(["main", "settings"]);
 
 /**
- * The version of the mount contract this SDK describes. Version 3 adds optional own-Package
- * settings navigation; version 2 added `view`. Earlier UIs keep working.
+ * The version of the mount contract this SDK describes. Version 4 adds admission tier and optional
+ * linking. Version 3 added own-Package settings navigation; version 2 added `view`.
  */
-export const PACKAGE_UI_HOST_VERSION = 3;
+export const PACKAGE_UI_HOST_VERSION = 4;
 
 export type PackageMountContext = Readonly<{
   root: ShadowRoot;
@@ -423,6 +428,8 @@ export type PackageMountContext = Readonly<{
   client: PackageClient;
   /** Omitted when own-Package Configuration is unavailable. An intent, not a completion promise. */
   navigation?: Readonly<{ openSettings(): void }>;
+  /** Optional: feature-detect even on contract 4. Resource navigation requires a registered handler. */
+  links?: PackageLinks;
 }>;
 
 export type PackageUnmount = () => void | Promise<void>;

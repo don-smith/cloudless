@@ -148,6 +148,8 @@ export function createTestMountContext(input: {
   displayName?: string;
   view?: PackageUiView;
   navigation?: PackageMountContext["navigation"];
+  tier?: PackageMountContext["package"]["tier"];
+  links?: PackageMountContext["links"];
 }): PackageMountContext {
   return Object.freeze({
     root: input.root as ShadowRoot,
@@ -156,6 +158,7 @@ export function createTestMountContext(input: {
       version: "1.0.0",
       displayName: input.displayName ?? "Test Package",
       source: "bundled",
+      tier: input.tier ?? "team",
       trust: "application_bundled",
       lifecycle: "active",
       processGeneration: "1",
@@ -165,6 +168,7 @@ export function createTestMountContext(input: {
     uiHostVersion: PACKAGE_UI_HOST_VERSION,
     themeTokens: TEAMARNESS_THEME_TOKENS,
     client: input.client,
+    ...(input.links ? { links: input.links } : {}),
     ...(input.navigation ? { navigation: Object.freeze({ openSettings: input.navigation.openSettings }) } : {}),
   });
 }

@@ -41,13 +41,14 @@ function descriptor(number: number, view: PackageUiView = "main"): OpenPackageMo
       token: String(number).repeat(32),
       entrypoint: "ui/index.js",
       view,
-      uiHostVersion: 3,
+      uiHostVersion: 4,
       contractDigest: "a".repeat(64),
       package: {
         identity: instance.packageIdentity,
         version: "1.0.0",
         displayName: "Fixture",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: 1,
@@ -396,13 +397,14 @@ describe("generic Package UI mount", () => {
         version: "1.0.0",
         displayName: "Fixture",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
       },
       workspace: { id: instance.workspaceId, name: "Fixture Workspace" },
       view: "main",
-      uiHostVersion: 3,
+      uiHostVersion: 4,
       openSettings: false,
       theme: themeSnapshot("#0b725d"),
     });
@@ -817,9 +819,9 @@ it("captures live mount identity and routes repeat intents outside its own unmou
   expect(Object.keys(captured ?? {}).sort()).toEqual(["instance", "isCurrent", "processGeneration"]);
   expect(shown.scripted.received[0]).toEqual({
     kind: "mount", entrypoint: "ui/index.js",
-    package: { identity: instance.packageIdentity, version: "1.0.0", displayName: "Fixture", source: "bundled", trust: "application_bundled", lifecycle: "active", processGeneration: "1" },
+    package: { identity: instance.packageIdentity, version: "1.0.0", displayName: "Fixture", source: "bundled", tier: "team", trust: "application_bundled", lifecycle: "active", processGeneration: "1" },
     workspace: { id: instance.workspaceId, name: "Fixture Workspace" },
-    view: "main", uiHostVersion: 3, openSettings: true, theme: themeSnapshot("#0b725d"),
+    view: "main", uiHostVersion: 4, openSettings: true, theme: themeSnapshot("#0b725d"),
   });
   shown.scripted.send({ kind: "open_settings" });
   shown.scripted.send({ kind: "open_settings" });

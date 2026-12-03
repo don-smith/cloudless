@@ -132,6 +132,29 @@ The Package page in the Shell then shows a **Configuration** tab. It mounts the 
 
 A manifest with another value, or with `"settings"` twice, fails admission with `manifest_malformed` and a pointer such as `/ui/views/0`. When the Shell asks for a view the manifest does not declare, the Host refuses the mount with `ui_view_not_declared`. A UI that declares no views can ignore `context.view`, because it is always `"main"`. In tests, `createTestMountContext({ root, client, view: "settings" })` from `@teamarness/package-ui-sdk/testing` builds a settings context. The view defaults to `"main"`.
 
+### Internal Link author contract
+
+Mount contract 4 supplies the Host-derived `context.package.tier` and defines optional `context.links`. Feature-detect the optional interface; a version number alone does not advertise handler support. Existing UIs need no linking handler to mount. `navigation.openSettings()` keeps its target-free semantics.
+
+Addresses use `teamarness://<full-package-identity>.<team|personal>/<path>[#fragment]` in the current Workspace. Use the actual admission tier, never `source` or Port Contract Identity. A local Team override stays Team. Wrong-tier addresses never redirect to the opposite tier. Addresses contain no Workspace ID and grant no access to destination data.
+
+A Package owns all paths except the reserved first segment `_`. The Shell owns `/_/about` and `/_/configuration`. Use stable full IDs and preserve published path meanings across implementation changes. The bundled resource vocabulary is:
+
+| Package | Resource path |
+|---|---|
+| Backlog | `/tickets/<full-ticket-id>` |
+| Documents | `/documents/<full-document-id>[#heading-slug]` |
+| Conversations | `/channels/<channel-id>` or `/channels/<channel-id>/messages/<message-id>` |
+| Exhibits | `/snapshots/<full-snapshot-id>` (exact shared Snapshot, never latest or a local-only Draft) |
+
+Use the [SDK Internal Link reference](../packages/teamarness-package-ui-sdk/README.md#internal-links-mount-contract-4) for types, grammar, formatting, and bounds. Its pure parser decodes once without browser URL normalization. Addresses are bounded to 8 KiB and are never shortened; copy labels are bounded to 512 UTF-8 bytes, collapse line breaks, and escape Markdown delimiters.
+
+Register one `links.onNavigate` handler and return its cleanup during unmount. If `initialTarget` is non-null, suppress remembered selection and let only the handler open it. Complete when a target presentation is committed, including loading or domain failure, not when remote content arrives. Observe cancellation or controller generations before committing asynchronous results. The runtime bounds work to one active handler and one latest pending target with a 10-second deadline; a timeout is recoverable navigation failure, not not-found.
+
+Report committed selection through `setCurrentResource({ target, label })`, or null when none is linkable. Clear the old value during replacement. Known metadata with pending content can remain linkable. Use `copyLink` for an own-resource action; the Shell supplies identity and tier from the mount and returns clipboard success or failure. `follow` is a void intent because navigation can destroy its own frame.
+
+The Shell owns routing, fresh availability, mount lifetime, and clipboard authority. The Package validates path vocabulary and presents loading, unknown, unavailable, or operational failures without redirecting to a default resource. Preserve existing edits and drafts. Rendering performs no availability lookups. Admit the app scheme at both Markdown parser and sanitizer boundaries, then attach the SDK's sanitized-anchor activation helper. Keep ordinary editor clicks as editing and use the editor's modifier policy for activation. Do not fall back to browser navigation, Tauri, or parent DOM access.
+
 ### Package UI frame restrictions
 
 The Shell runs each Package UI Mount in its own sandboxed frame with an opaque origin. Inside it:
@@ -393,7 +416,7 @@ Three things cross the Package boundary, and each carries its own version.
 |---|---|---|
 | Package Process Protocol | 1.0–1.1 | the frame set, the lifecycle operations, the `initialize` handshake |
 | Semantic Capability family | one per family, for example the record log's | that family's request and event shapes, bounds, vocabularies, and error codes |
-| Package UI bridge | `uiHostVersion` 3 | the mount contract your `mount(context)` is given. Version 3 adds optional `context.navigation.openSettings()`; version 2 added `context.view`. Earlier UIs keep working |
+| Package UI bridge | `uiHostVersion` 4 | the mount contract your `mount(context)` is given. Version 4 adds actual `package.tier` and optional `links`; version 3 added optional `context.navigation.openSettings()`; version 2 added `context.view`. Earlier UIs keep working |
 
 A capability is negotiated at activation: you declare a family and the versions of it you accept, the Host offers a major and a range of minors, and the highest minor both accept is granted. Within a major, a minor only adds — new optional request fields, new event kinds you may ignore, wider bounds. Nothing is removed or narrowed, and a value added to a closed vocabulary such as the record log's `availability` states is a new major, not a minor, so your Package never has to interpret a state it does not know.
 

@@ -111,7 +111,8 @@ describe("createTestMountContext", () => {
     expect(context.client).toBe(fake.client);
     expect(context.package.displayName).toBe("Demo");
     expect(context.package.processGeneration).toBe("1");
-    expect(context.uiHostVersion).toBe(3);
+    expect(context.package.tier).toBe("team");
+    expect(context.uiHostVersion).toBe(4);
     expect(context.view).toBe("main");
     expect(context.themeTokens).toContain("--teamarness-color-accent");
   });
@@ -134,4 +135,22 @@ it("omits unavailable navigation and passes only the optional own-settings callb
   expect(Object.keys(available.navigation ?? {})).toEqual(["openSettings"]);
   expect(available.navigation?.openSettings()).toBeUndefined();
   expect(opened).toBe(1);
+});
+
+it("passes the optional linking author contract and actual tier without inventing runtime support", () => {
+  const client = createFakePackageClient().client;
+  const unavailable = createTestMountContext({ root: {}, client });
+  expect(unavailable.links).toBeUndefined();
+  const resource = { target: { segments: ["cards", "full-id"] }, label: "Card" };
+  const links: NonNullable<import("./index").PackageMountContext["links"]> = {
+    initialTarget: resource.target,
+    onNavigate: () => () => undefined,
+    setCurrentResource: () => undefined,
+    follow: () => undefined,
+    copyLink: async () => ({ ok: true }),
+  };
+  const context = createTestMountContext({ root: {}, client, tier: "personal", links });
+  expect(context.package.tier).toBe("personal");
+  expect(context.links).toBe(links);
+  expect(context.links?.initialTarget).toEqual({ segments: ["cards", "full-id"] });
 });
