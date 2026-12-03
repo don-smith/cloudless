@@ -190,6 +190,8 @@ export class ConversationsController {
   private _state: ControllerState;
   private generation = 0;
   private explicitSelection = false;
+  private metadataAcquired = false;
+  private metadataTarget: LinkTarget | null = null;
   private linkAbortCleanup: (() => void) | null = null;
   private linkCancelled = false;
   private disposed = false;
@@ -369,6 +371,7 @@ export class ConversationsController {
     try {
       const snapshot = await this.client.request("conversations.snapshot", {});
       if (this.disposed) return;
+      this.metadataAcquired = true;
       if (this.generation !== initialGeneration || this.explicitSelection) {
         this._state = { ...this._state, channels: snapshot.channels, availability: snapshot.availability,
           warnings: snapshot.warnings ?? [], loading: this.generation === initialGeneration ? false : this._state.loading };
@@ -461,6 +464,7 @@ export class ConversationsController {
   async selectChannel(channelId: string, force = false): Promise<void> {
     if (this.disposed) return;
     this.linkAbortCleanup?.(); this.linkAbortCleanup = null;
+    this.metadataTarget = null;
     force ||= this.linkCancelled || (this.explicitSelection && this.feed === null);
     this.linkCancelled = false;
     this.explicitSelection = false;
@@ -542,10 +546,27 @@ export class ConversationsController {
     if (this.disposed || signal.aborted) return;
     this.linkAbortCleanup?.(); this.linkAbortCleanup = null;
     this.linkCancelled = false;
+    this.metadataTarget = null;
     this.explicitSelection = true;
     const [kind, channelId, messages, messageId] = target.segments;
     const valid = target.fragment === undefined && kind === "channels" && /^[0-9a-f]{32}$/.test(channelId ?? "")
       && (target.segments.length === 2 || (target.segments.length === 4 && messages === "messages" && /^[0-9a-f]{32}$/.test(messageId ?? "")));
+    if (valid && !this.metadataAcquired) {
+      this.retireHistory();
+      this.switchDraft(null);
+      this.metadataTarget = target;
+      const generation = this.generation;
+      this._state = { ...this._state, selectedChannelId: channelId!, loading: true,
+        warning: "Conversations is temporarily unavailable." };
+      const abort = () => {
+        this.retireHistory(); this.linkCancelled = true; this.notify();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      this.linkAbortCleanup = () => signal.removeEventListener("abort", abort);
+      this.notify();
+      void this.loadLinkMetadata(target, signal, generation);
+      return;
+    }
     const channel = valid ? this._state.channels.find(row => row.id === channelId) : undefined;
     if (!channel) {
       this.retireHistory();
@@ -575,6 +596,26 @@ export class ConversationsController {
     // Both reads commit loading synchronously and own their error presentation.
     // History continues behind generation/disposal fences after navigation completes.
     void work;
+  }
+
+  /** One metadata request per explicit delivery/retry; stream ACK is not metadata readiness. */
+  private async loadLinkMetadata(target: LinkTarget, signal: AbortSignal, generation: number): Promise<void> {
+    try {
+      const snapshot = await this.client.request("conversations.snapshot", {});
+      if (this.disposed || signal.aborted || generation !== this.generation) return;
+      // A successful stream event may already have supplied fresher metadata.
+      if (!this.metadataAcquired) {
+        this.metadataAcquired = true;
+        this._state = { ...this._state, channels: snapshot.channels, availability: snapshot.availability,
+          warnings: snapshot.warnings ?? [] };
+      }
+      await this.navigate(target, signal);
+    } catch {
+      if (this.disposed || signal.aborted || generation !== this.generation) return;
+      this._state = { ...this._state, loading: false, olderError: true,
+        warning: "Conversations is temporarily unavailable." };
+      this.notify();
+    }
   }
 
   private async openJump(targetId: string): Promise<void> {
@@ -629,6 +670,8 @@ export class ConversationsController {
 
   private inWindow(position: string): boolean {
     const jump = this._state.jump;
+    if (jump && this.feed && !this._state.loading && jump.lower === null && jump.upper === null
+      && jump.older === null && jump.newer === null) return true;
     return !!jump && jump.lower !== null && jump.upper !== null
       && (position >= jump.lower || jump.older === null) && (position <= jump.upper || jump.newer === null);
   }
@@ -760,6 +803,10 @@ export class ConversationsController {
   async retryOlder(): Promise<void> {
     if (this.disposed || !this._state.selectedChannelId) return;
     if (!this._state.olderError || this.historyRebuilding) return;
+    if (this.metadataTarget) {
+      await this.navigate(this.metadataTarget, new AbortController().signal);
+      return;
+    }
     const retryHead = this.headFailed;
     this._state = { ...this._state, olderError: false, warning: null,
       retryingHead: retryHead,
@@ -813,6 +860,7 @@ export class ConversationsController {
       if (this.disposed) return;
       const snapshot = await this.client.request("conversations.snapshot", {});
       if (this.disposed) return;
+      this.metadataAcquired = true;
       this._state = { ...this._state, loading: false, creating: false };
       this.applySnapshot(snapshot);
     } catch (error) {
@@ -843,6 +891,7 @@ export class ConversationsController {
       if (this.disposed) return;
       const snapshot = await this.client.request("conversations.snapshot", {});
       if (this.disposed) return;
+      this.metadataAcquired = true;
       this._state = {
         ...this._state,
         loading: false,
@@ -908,6 +957,7 @@ export class ConversationsController {
    */
   applySnapshot(snapshot: ConversationSnapshot): void | Promise<void> {
     if (this.disposed) return;
+    this.metadataAcquired = true;
     const channels = snapshot.channels;
     const availability = snapshot.availability;
     const general = channels.find((c) => c.slug === "general");
@@ -960,6 +1010,7 @@ export class ConversationsController {
 
   /** An unavailable destination cannot own the previous Channel's history recovery. */
   private retireHistory(): void {
+    this.metadataTarget = null;
     ++this.generation; ++this.historyGeneration;
     this.feed = null; this.headFailed = false; this.historyRebuilding = false;
     this.removedDuringOlder = null; this.olderSkippedInFlight = null;
@@ -1083,6 +1134,10 @@ export class ConversationsController {
               // Invalidate only that page; a future page will cover the insert otherwise.
               if (this.removedDuringOlder) this.olderSkippedInFlight?.add(event.position);
             } else {
+              const jump = this._state.jump;
+              if (jump) this._state = { ...this._state, jump: { ...jump,
+                lower: jump.lower === null || event.position < jump.lower ? event.position : jump.lower,
+                upper: jump.upper === null || event.position > jump.upper ? event.position : jump.upper } };
               if (event.message) {
                 removeLoaded(event.id);
                 messages ??= [...this._state.messages];

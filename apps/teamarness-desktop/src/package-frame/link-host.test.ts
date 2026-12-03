@@ -133,3 +133,91 @@ it("never authorizes an uncooperative aborted handler when a surviving source re
   expect(await frame.api.copyLink(resource)).toEqual({ ok: true });
   host.dispose(); frame.dispose();
 });
+
+import { parseFrameMessage, parseShellMessage, type FrameToShellMessage } from './protocol';
+it('SF006 negative controls: parsed protocol, uncooperative execution fence, stale revision and disposal', async () => {
+  vi.useFakeTimers();
+  const accepted: unknown[] = [], copies: unknown[] = [], outcomes: unknown[] = [], starts: string[] = [], wire: FrameToShellMessage[] = [];
+  let release!: () => void;
+  const resource = { target: { segments: ['widgets', 'b'] }, label: 'B' };
+  const frame = new FrameLinks(null, raw => { const m = parseFrameMessage(raw); expect(m).not.toBeNull(); wire.push(m!); host.receive(m!); });
+  const host = new LinkHost(null, raw => {
+    const m = parseShellMessage(raw); expect(m).not.toBeNull();
+    if (m!.kind === 'links_navigate') frame.navigate(m!.revision, m!.target);
+    if (m!.kind === 'links_cancel') frame.cancel(m!.revision);
+    if (m!.kind === 'links_copied') frame.copied(m!.id, m!.result);
+  }, { current: r => accepted.push(r), copy: async r => { copies.push(r); return { ok: true }; }, follow: async () => {}, outcome: o => outcomes.push(o) });
+  frame.api.onNavigate(async (target, signal) => {
+    starts.push(target.segments[0]!);
+    if (target.segments[0] === 'slow') {
+      await new Promise<void>(resolve => { release = resolve; });
+      // Deliberately ignores cancellation until settling: no second concurrent execution permitted.
+      frame.api.setCurrentResource({ target, label: 'Late aborted' });
+      expect(signal.aborted).toBe(true);
+    } else frame.api.setCurrentResource(resource);
+  });
+  try {
+    host.didMount(); frame.mounted(); host.navigate({ segments: ['slow'] });
+    await vi.advanceTimersByTimeAsync(0);
+    host.cancel(); host.resumeResourceReports();
+    const before = wire.length;
+    frame.api.setCurrentResource(resource);
+    expect(await frame.api.copyLink(resource)).toEqual({ ok: false, error: 'Copy link is unavailable' });
+    expect(wire).toHaveLength(before); expect(copies).toEqual([]);
+    host.navigate({ segments: ['next'] }); await vi.advanceTimersByTimeAsync(0);
+    expect(starts).toEqual(['slow']);
+    release(); await vi.advanceTimersByTimeAsync(0);
+    expect(starts).toEqual(['slow', 'next']); expect(outcomes).toEqual(['complete']); expect(accepted.at(-1)).toEqual(resource);
+    expect(accepted).not.toContainEqual({ target: { segments: ['slow'] }, label: 'Late aborted' });
+    const length = accepted.length;
+    host.receive(parseFrameMessage({ kind: 'links_current', revision: 1, resource: { target: { segments: ['old'] }, label: 'Late failed revision' } })!);
+    host.receive(parseFrameMessage({ kind: 'links_complete', revision: 1, outcome: 'failed' })!);
+    expect(accepted).toHaveLength(length); expect(outcomes).toEqual(['complete']);
+    expect(await frame.api.copyLink(resource)).toEqual({ ok: true });
+    host.dispose(); frame.dispose();
+    const disposedLength = accepted.length;
+    frame.api.setCurrentResource(resource);
+    expect(await frame.api.copyLink(resource)).toEqual({ ok: false, error: 'Copy link is unavailable' });
+    expect(accepted).toHaveLength(disposedLength);
+  } finally { host.dispose(); frame.dispose(); vi.useRealTimers(); }
+});
+
+it("retires failed-delivery messages before accepting fresh local ownership", async () => {
+  vi.useFakeTimers();
+  const reports: (CurrentResource | null)[] = [], outcomes: string[] = [];
+  let signal!: AbortSignal;
+  const frame = new FrameLinks(null, message => host.receive(parseFrameMessage(message)!));
+  const host = new LinkHost(null, message => {
+    const parsed = parseShellMessage(message)!;
+    if (parsed.kind === "links_navigate") frame.navigate(parsed.revision, parsed.target);
+    if (parsed.kind === "links_cancel") frame.cancel(parsed.revision);
+  }, { current: value => reports.push(value), follow: async () => undefined,
+    copy: async () => ({ ok: true }), outcome: value => outcomes.push(value) });
+  frame.api.onNavigate((_target, incoming) => {
+    signal = incoming;
+    signal.addEventListener("abort", () => frame.api.setCurrentResource(resource));
+    throw new Error("handler failed");
+  });
+  host.didMount(); frame.mounted(); host.navigate(resource.target);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(signal.aborted).toBe(true);
+  expect(outcomes).toEqual(["failed"]);
+  expect(reports.every(value => value === null)).toBe(true);
+  host.receive(parseFrameMessage({ kind: "links_current", revision: 1, resource })!);
+  host.receive(parseFrameMessage({ kind: "links_complete", revision: 1, outcome: "failed" })!);
+  expect(reports.every(value => value === null)).toBe(true);
+  expect(outcomes).toEqual(["failed"]);
+  frame.api.setCurrentResource(resource);
+  expect(reports.at(-1)).toEqual(resource);
+  host.dispose(); frame.dispose();
+});
+it.each([true, false])("does not admit new-revision reports after timeout/unsupported (handler unavailable: %s)", async unavailable => {
+  vi.useFakeTimers();
+  const h = harness(true);
+  h.host.receive({ kind: "links_ready", available: !unavailable });
+  await vi.advanceTimersByTimeAsync(10_000);
+  h.host.receive({ kind: "links_current", revision: 2, resource });
+  expect(h.resources).toEqual([null]);
+  expect(h.outcomes).toEqual([unavailable ? "unsupported" : "timeout"]);
+  h.host.dispose();
+});

@@ -690,12 +690,21 @@ export class ExhibitsWorkflows {
     }
   }
 
+  /** A local action takes ownership of the surviving selection, never of an old link read. */
+  private snapshotAction(snapshot: SnapshotSummary, action: (generation: number) => void): void {
+    if (this.disposed || this.busy || this.snapshot !== snapshot) return;
+    if (this.navigationSignal) {
+      this.navigationSignal = undefined;
+      ++this.generation;
+    }
+    action(this.generation);
+  }
+
   private renderSnapshot(): void {
     const snapshot = this.snapshot;
     if (this.disposed || !snapshot) return;
-    const generation = this.generation;
     const removed = this.status?.locallyRemoved ?? snapshot.locallyRemoved;
-    const retention = () => {
+    const retention = () => this.snapshotAction(snapshot, (generation) => {
       const request = { snapshotId: snapshot.snapshotId, operationId: operationId() };
       const operation = removed ? "snapshot.restore" : "snapshot.remove";
       void this.run(async () => {
@@ -706,8 +715,8 @@ export class ExhibitsWorkflows {
         if (!removed) { this.snapshotShown = false; this.actions.clear(); }
         void this.refreshShared();
       });
-    };
-    const archive = () => {
+    });
+    const archive = () => this.snapshotAction(snapshot, (generation) => {
       const request = { snapshotId: snapshot.snapshotId, archived: !snapshot.archived, operationId: operationId() };
       const apply = async () => {
         const result = await this.client.request("snapshot.archive", request);
@@ -718,24 +727,24 @@ export class ExhibitsWorkflows {
         }
       };
       void this.run(apply);
-    };
+    });
     const primary = removed
       ? iconButton("download", "Download to this device", retention, "is-primary")
       : snapshot.conflict
         ? iconButton("branch", "Continue under a new name", () => { this.popup = "rename"; this.renameValue = ""; this.render(); }, "is-primary")
-        : iconButton("branch", "Create Draft from share", () => this.continueInto(snapshot, snapshot.exhibitId, generation), "is-primary");
+        : iconButton("branch", "Create Draft from share", () => this.snapshotAction(snapshot, generation => this.continueInto(snapshot, snapshot.exhibitId, generation)), "is-primary");
     const menu = [
       this.menuItem("archive", snapshot.archived ? "Unarchive for everyone" : "Archive for everyone", archive),
       this.menuItem(removed ? "download" : "removed", removed ? "Download to this device" : "Remove from this device", retention),
-      this.menuItem("refresh", "Check availability", () => void this.run(async () => {
+      this.menuItem("refresh", "Check availability", () => this.snapshotAction(snapshot, generation => void this.run(async () => {
         const status = await this.client.request("snapshot.status", { snapshotId: snapshot.snapshotId });
         if (this.current(generation)) { this.status = status; if (status.locallyRemoved) { this.snapshotShown = false; this.actions.clear(); } }
-      })),
+      }))),
     ];
     const content = this.header(snapshot.title,
       removed ? { icon: "removed", text: "Removed from this device" } : { icon: "shared", text: snapshot.archived ? "Shared · Archived" : "Shared" },
       this.byline("Shared", authorOf(snapshot), "person"), [primary], menu);
-    if (this.popup === "rename") content.append(this.renamePopover(snapshot, generation));
+    if (this.popup === "rename") content.append(this.renamePopover(snapshot));
     if (snapshot.conflict) content.append(this.notice("warning", CONFLICT));
     if (removed) content.append(this.notice("removed", "Removed from this device. Download it to view it again.", "info"));
     else if (this.status && !this.status.ready) {
@@ -748,7 +757,7 @@ export class ExhibitsWorkflows {
     this.details.replaceChildren(content);
   }
 
-  private renamePopover(snapshot: SnapshotSummary, generation: number): HTMLFormElement {
+  private renamePopover(snapshot: SnapshotSummary): HTMLFormElement {
     const form = node("form", undefined, "exhibits-popover");
     const label = node("label", "Name for your copy");
     const input = node("input"); input.value = this.renameValue; input.required = true; input.maxLength = 80;
@@ -767,7 +776,7 @@ export class ExhibitsWorkflows {
       // Continuing into a listed Exhibit would replace or join it; ask for another name instead.
       if (this.groups().some((g) => g.id === exhibitId)) { this.message = NAME_IN_USE; this.render(); return; }
       this.popup = undefined;
-      this.continueInto(snapshot, exhibitId, generation, title);
+      this.snapshotAction(snapshot, generation => this.continueInto(snapshot, exhibitId, generation, title));
     });
     return form;
   }

@@ -28,4 +28,12 @@ describe("heading links", () => {
     expect(headingLinks(doc)).toEqual([{ slug: "hello-world", text: "Hello world", pos: 8 }]);
     expect(doc.toJSON()).toEqual(before);
   });
+  it("keeps global collisions after normalization and scalar truncation", () => {
+    expect(headingLinks(headings("Ｒｅｐｅａｔ", "repeat-1", "Repeat", "repeat-2", "repeat")).map(h => h.slug))
+      .toEqual(["repeat", "repeat-1", "repeat-2", "repeat-2-1", "repeat-3"]);
+    const base = "𐐨".repeat(128);
+    expect(headingLinks(headings("𐐀".repeat(128) + "A", base + "B", base + "C")).map(h => h.slug))
+      .toEqual([base, base + "-1", base + "-2"]);
+  });
+
 });

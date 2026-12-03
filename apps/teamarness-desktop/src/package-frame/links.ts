@@ -112,8 +112,15 @@ export class FrameLinks {
           this.complete("complete");
         }
       },
-      () => { if (!active.signal.aborted && revision === this.revision) this.complete("failed"); },
-    ).finally(() => { this.active = null; this.drain(); });
+      () => {
+        if (!active.signal.aborted && revision === this.revision) {
+          // Rejection settles execution, but any work it started loses delivery authority.
+          active.abort();
+          this.active = null;
+          this.complete("failed");
+        }
+      },
+    ).finally(() => { if (this.active === active) this.active = null; this.drain(); });
   }
 
   private complete(outcome: NavigationOutcome): void {

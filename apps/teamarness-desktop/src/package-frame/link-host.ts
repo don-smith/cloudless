@@ -134,7 +134,12 @@ export class LinkHost {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.completing = false;
-    if (outcome !== "complete") { this.acceptsReports = false; this.actions.current(null); }
+    if (outcome === "failed") {
+      // Only a settled rejection permits local recovery. Retire queued delivery reports
+      // before admitting fresh reports; timeout/unsupported still require navigation.
+      this.cancel();
+      this.resumeResourceReports();
+    } else if (outcome !== "complete") { this.acceptsReports = false; this.actions.current(null); }
     this.actions.outcome(outcome);
   }
 

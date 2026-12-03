@@ -439,9 +439,15 @@ export class BacklogController {
    * is kept as its draft and reopens when that Ticket is selected again.
    */
   selectTicket(ticketId: string | null): void {
+    if (this.navigationSignal) {
+      // Requested versions belong to the old read, even when its answer was cancelled.
+      ++this.loadSequence;
+      this.requestedVersion = null;
+    }
     this.navigationSignal = undefined;
     this.linkedTicketId = null;
     if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail?.ticket != null)) {
+      this.refreshDetail();
       this.update({ error: null });
       return;
     }

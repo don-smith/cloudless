@@ -1,8 +1,10 @@
+import Ajv from 'ajv';
+import contract from '../../ui-contract.json';
 import { typedPackageClient, type PackageValue } from "@teamarness/package-ui-sdk";
 import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { ConversationsController } from "./controller";
-import type { ConversationsContract, WindowPage } from "./contract.generated";
+import type { ConversationsContract } from "./contract.generated";
 
 const channel = "0".repeat(32);
 const other = "1".repeat(32);
@@ -19,14 +21,14 @@ function setup(overrides: Record<string, (value: PackageValue) => PackageValue |
   const requests: string[] = [];
   let events: PackageValue[] = [];
   let resync = false;
-  let jump: WindowPage = { messages: [message(id, "40")], pending: [], epoch, revision: "1", target: "ready", older: "opaque-old", newer: "opaque-new" };
+  let jump: ConversationsContract["requests"]["conversations.channel.jump"]["response"] = { messages: [message(id, "40")], pending: [], epoch, revision: "1", target: "ready", older: "opaque-old", newer: "opaque-new" };
   const fake = createFakePackageClient({ requests: {
     "conversations.snapshot": () => snapshot,
     "conversations.draft.get": () => ({ text: "" }),
     "conversations.draft.set": () => ({}),
-    "conversations.channel.open": () => { requests.push("head"); return { messages: [message("tail", "99")], epoch, revision: "1" }; },
+    "conversations.channel.open": (): ConversationsContract["requests"]["conversations.channel.open"]["response"] => { requests.push("head"); return { messages: [message("tail", "99")], epoch, revision: "1" }; },
     "conversations.channel.jump": () => { requests.push("jump"); return jump; },
-    "conversations.channel.window.page": (value) => {
+    "conversations.channel.window.page": (value): ConversationsContract["requests"]["conversations.channel.window.page"]["response"] => {
       const direction = (value as { direction: string }).direction;
       requests.push(direction);
       return { messages: [message(direction, direction === "older" ? "30" : "50"), message(id, "40")], pending: [], epoch, revision: "1" };
@@ -37,7 +39,11 @@ function setup(overrides: Record<string, (value: PackageValue) => PackageValue |
   } });
   const controller = new ConversationsController(typedPackageClient<ConversationsContract>(fake.client), () => undefined);
   return { controller, requests, fake, setEvents: (value: PackageValue[]) => { events = value; },
-    setResync: () => { resync = true; }, setJump: (value: typeof jump) => { jump = value; } };
+    setResync: () => { resync = true; }, setJump: (value: typeof jump) => {
+      const validate = new Ajv().compile({ ...contract.$defs.windowPage, $defs: contract.$defs });
+      expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
+      jump = value;
+    } };
 }
 
 describe("Channel and Message links", () => {
@@ -102,7 +108,7 @@ describe("Channel and Message links", () => {
   });
   it("keeps the known Channel for a missing Message", async () => {
     const { controller, setJump } = setup();
-    setJump({ messages: [], pending: [], epoch, revision: "1", target: "missing", older: "", newer: "" });
+    setJump({ messages: [], pending: [], epoch, revision: "1", target: "missing" });
     await controller.initialize(true);
     await controller.navigate(target(), signal());
     await vi.waitFor(() => expect(controller.state.loading).toBe(false));
