@@ -196,6 +196,61 @@ async function copyMarkdown(h, view, engine, expected) {
 
 export const SCENARIOS = [
   {
+    name: "internal links and heading locations preserve collaborative content",
+    async run(h) {
+      await h.addView("A1", "A");
+      await h.addView("B1", "B");
+      const href = `teamarness://dev.teamarness.documents.team/documents/${DOCUMENT}#caf%C3%A9`;
+      h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
+      const before = await h.converge(["A1", "B1"]);
+      const records = h.workspace.records.length;
+      assert.equal(h.follows.length, 0, "rendering never follows");
+      const anchor = h.editor("A1").locator("a");
+      await anchor.click();
+      assert.equal(h.follows.length, 0, "ordinary click edits");
+      await anchor.click({ modifiers: [MOD] });
+      await h.waitFor(() => h.follows.length === 1, "modifier follow");
+      assert.equal(h.follows[0].href, href);
+      await caret(h, "A1", 0, "start");
+      await press(h, "ArrowRight");
+      await press(h, `${MOD}+Enter`);
+      await h.waitFor(() => h.follows.length === 2, "keyboard follow");
+      const navigate = async (fragment) => {
+        await h.page.evaluate(([view, target]) => window.__deliver(view, { kind: "navigate", target }),
+          ["A1", { segments: ["documents", DOCUMENT], ...(fragment ? { fragment } : {}) }]);
+      };
+      await navigate("café");
+      const position = () => h.rawFrame("A1").evaluate(() => {
+        const root = document.getElementById("teamarness-package-host").shadowRoot;
+        const surface = root.querySelector(".editor-surface");
+        const target = root.querySelector(".ProseMirror h2");
+        return { top: surface.scrollTop, delta: target.getBoundingClientRect().top - surface.getBoundingClientRect().top,
+          height: surface.clientHeight };
+      });
+      await h.waitFor(async () => { const p = await position(); return p.top > 100 && Math.abs(p.delta) <= 2; }, "heading at viewport top");
+      await h.editor("A1").locator("h2").click();
+      await press(h, LINE_START);
+      await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === "café", "heading current resource");
+      assert.equal(h.currentResources.get("A1").label, "Scenario document — Café");
+      await h.page.locator("#clipboard").focus();
+      assert.equal(h.currentResources.get("A1").target.fragment, "café", "Shell focus preserves heading");
+      await h.editor("A1").locator("h2").click();
+      await press(h, LINE_START);
+      await press(h, "Shift+ArrowRight");
+      await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === undefined, "range copies Document");
+      await navigate("missing");
+      await h.waitFor(async () => (await position()).top === 0, "missing heading falls back to top");
+      await navigate("café");
+      await h.waitFor(async () => (await position()).top > 100, "repeated same-session heading jump");
+      await navigate();
+      await h.waitFor(async () => (await position()).top === 0, "plain Document opens at top");
+      assert.equal(await h.converge(["A1", "B1"]), before);
+      assert.equal(h.workspace.records.length, records, "selection and navigation author no changes");
+      assert.equal(h.page.frames().length, 3, "no iframe navigation or popup");
+      return "Real editor under the existing sandbox; test runtime, not the production link bridge.";
+    },
+  },
+  {
     name: "folder navigation and placement controls",
     async run(h) {
       const listing = h.workspace.listing;

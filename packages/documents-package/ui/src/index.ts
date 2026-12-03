@@ -30,6 +30,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     });
   }
   let disposed = false;
+  let cleanupNavigate: (() => void) | undefined;
   let nameRetry: ReturnType<typeof setTimeout> | undefined;
   let nameSubscription: Awaited<ReturnType<typeof client.subscribe>> | null = null;
   let nameRetryDelay = 1000;
@@ -38,8 +39,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     if (!disposed) view?.render();
   });
   try {
-    view = new DocumentsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
-    await controller.initialize();
+    view = new DocumentsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href), (resource) => context.links?.setCurrentResource(resource));
+    cleanupNavigate = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
+    await controller.initialize(context.links?.initialTarget != null);
     view.render();
     const subscription = await client.subscribe("documents.changes", {}, (snapshot) => {
       if (!disposed) controller.applySnapshot(snapshot);
@@ -79,6 +81,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
       if (disposed) return;
       disposed = true;
       if (nameRetry) clearTimeout(nameRetry);
+      cleanupNavigate?.();
       controller.dispose();
       view?.dispose();
       try {
@@ -95,6 +98,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   } catch (error) {
     disposed = true;
     if (nameRetry) clearTimeout(nameRetry);
+    cleanupNavigate?.();
     controller.dispose();
     view?.dispose();
     cleanupStyles();

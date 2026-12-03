@@ -146,7 +146,7 @@ describe("folder placement", () => {
 });
 
 describe("switching Documents", () => {
-  it("shows the closed-lost notice once the next Document has opened", async () => {
+  it("shows the closed-lost notice once the linked next Document has opened", async () => {
     const first = "4".repeat(64);
     const second = "5".repeat(64);
     const fake = createFakePackageClient({
@@ -158,6 +158,10 @@ describe("switching Documents", () => {
       subscriptions: { "documents.document.session": () => undefined },
     });
     const controller = new DocumentsController(fake.client, () => undefined);
+    controller.applySnapshot({ availability: "current", collections: [], documents: [
+      { id: first, collectionId: "1".repeat(64), folder: "", title: "First", archived: false },
+      { id: second, collectionId: "1".repeat(64), folder: "", title: "Second", archived: false },
+    ] });
     await controller.openDocumentById(first);
     await fake.emit("documents.document.session", {
       event: "begin", documentId: first, sessionPeer: "7", version: "0", chunks: 1, editable: true,
@@ -172,7 +176,7 @@ describe("switching Documents", () => {
     await tick();
     expect(session.state.outstanding).toBe(1);
 
-    await controller.openDocumentById(second);
+    await controller.navigate({ segments: ["documents", second] }, new AbortController().signal);
     expect(controller.state.openDocumentId).toBe(second);
     expect(controller.state.error).toMatch(/could not be confirmed as saved/);
   }, 10_000);

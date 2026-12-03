@@ -479,3 +479,26 @@ fn the_loss_check_passes_escaping_and_resolved_references() {
     );
     assert_eq!(lost_tokens(&many).unwrap().len(), MAX_LOST_TOKENS);
 }
+
+#[test]
+fn internal_destinations_survive_unrelated_markdown_revisions() {
+    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let original = format!("[A heading]({href})\n\nBefore.\n");
+    let doc = revised_document(&original);
+    for (index, text) in ["Edited on disk.", "Edited in the app."].iter().enumerate() {
+        revise(
+            &doc,
+            &format!("[A heading]({href})\n\n{text}\n"),
+            0x10 + index as u64,
+        );
+        let markdown = export(&doc).unwrap();
+        let destination = markdown
+            .split("](")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        assert_eq!(destination, href);
+    }
+}

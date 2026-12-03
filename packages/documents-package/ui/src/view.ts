@@ -1,3 +1,5 @@
+import { boundedLinkLabel } from "@teamarness/package-ui-sdk";
+import type { CurrentResource } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
 import { DocumentEditor, hasBody } from "./editor/view";
@@ -282,7 +284,7 @@ export class DocumentsView {
     }
   };
 
-  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string, private readonly follow: (href: string) => void = () => undefined) {
+  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string, private readonly follow: (href: string) => void = () => undefined, private readonly reportResource: (resource: CurrentResource | null) => void = () => undefined) {
     this.controller = controller;
     this.page = document.createElement("div");
     this.page.className = "teamarness-page documents-page";
@@ -431,6 +433,8 @@ export class DocumentsView {
         unsentBytes: () => controller.editorSession?.unexportedBytes ?? 0,
         flush: () => controller.editorSession?.flush(),
       },
+      follow: this.follow,
+      onSelectionChange: () => this.reportCurrentResource(),
       onCopyMarkdown: () => this.copyMarkdown(),
       onComment: () => {
         this.draftQuote = this.editor.quote();
@@ -694,11 +698,15 @@ export class DocumentsView {
     this.editor.element.hidden = !shown;
     this.editorPlaceholder.hidden = open === null || shown;
     if (shown) {
-      const restored = this.controller.takeRestoredScroll(open.id);
-      if (restored !== undefined) this.editor.scroller.scrollTop = restored;
+      const location = this.controller.takeLinkLocation(open.id);
+      if (location) this.editor.scrollToLocation(location.fragment);
+      else {
+        const restored = this.controller.takeRestoredScroll(open.id);
+        if (restored !== undefined) this.editor.scroller.scrollTop = restored;
+      }
     }
     if (open === null) {
-      this.editorTitle.textContent = "Choose a Document";
+      this.editorTitle.textContent = this.controller.state.linkError ?? "Choose a Document";
       this.editorStatus.textContent = "";
       this.closeCopyPanel();
       return;
@@ -765,18 +773,29 @@ export class DocumentsView {
     }
     this.documentForm.submit.disabled = busy || this.controller.selectedCollection === null;
     const open = this.controller.openDocument;
-    const location = open ? JSON.stringify([open.id, open.collectionId, open.folder]) : null;
-    if (open && location !== this.revealedDocumentLocation) {
+    const visible = open && (showArchived || !open.archived) && this.controller.visibleCollections.some((c) => c.id === open.collectionId);
+    const location = visible ? JSON.stringify([open.id, open.collectionId, open.folder]) : null;
+    if (open && visible && location !== this.revealedDocumentLocation) {
       this.expanded.add(open.collectionId);
       for (const path of folderAncestors(open.folder)) this.collapsedFolders.delete(`${open.collectionId}:${path}`);
     }
     this.revealedDocumentLocation = location;
     this.renderCollections();
     this.renderEditor();
+    this.reportCurrentResource();
     this.renderRails();
   }
 
+  private reportCurrentResource(): void {
+    const open = this.controller.openDocument;
+    if (!open || this.controller.state.linkError) { this.reportResource(null); return; }
+    const heading = this.editor.currentHeading;
+    this.reportResource({ target: { segments: ["documents", open.id], ...(heading ? { fragment: heading.slug } : {}) },
+      label: boundedLinkLabel(heading ? `${open.title} — ${heading.text}` : open.title) });
+  }
+
   dispose(): void {
+    this.reportResource(null);
     for (const cleanup of this.linkCleanups) cleanup();
     this.linkCleanups = [];
     this.editor.destroy();

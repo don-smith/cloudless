@@ -605,3 +605,44 @@ describe("Preserved Blocks", () => {
     expect(view.state.doc.textContent).toContain("source");
   });
 });
+
+
+describe("internal editor links", () => {
+  it("accepts exact encoded app destinations and rejects hostile schemes", () => {
+    expect(acceptableHref("teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9")).toBe(true);
+    expect(acceptableHref("javascript:alert(1)")).toBe(false);
+  });
+  it("follows only modifier activation, preserves selection on blur and never edits the body", () => {
+    const followed: string[] = [];
+    const changed = vi.fn();
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => undefined },
+      onCopyMarkdown: () => undefined, onComment: () => undefined, follow: (href) => followed.push(href), onSelectionChange: changed });
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(GENESIS)));
+    editor.bind(loro, true);
+    const view = editor.editorView!;
+    const href = "teamarness://broken#%ZZ";
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, [
+      schema.node("heading", { level: 2 }, schema.text("Café")),
+      schema.node("paragraph", null, schema.text("Go", [schema.mark("link", { href })])),
+    ]));
+    select(view, 2);
+    expect(editor.currentHeading).toMatchObject({ slug: "café", text: "Café" });
+    view.dom.dispatchEvent(new FocusEvent("blur"));
+    expect(editor.currentHeading?.slug).toBe("café");
+    select(view, 1, 3);
+    expect(editor.currentHeading).toBeNull();
+    const before = view.state.doc.toJSON();
+    const anchor = view.dom.querySelector("a")!;
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(followed).toEqual([]);
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    select(view, 7);
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(followed).toEqual([href, href, href]);
+    expect(view.state.doc.toJSON()).toEqual(before);
+    expect(changed).toHaveBeenCalled();
+    editor.destroy();
+  });
+});

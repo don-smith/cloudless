@@ -22,6 +22,8 @@ const THEME = `:root {
   --teamarness-font-mono: ui-monospace, monospace; --teamarness-radius-control: 6px; --teamarness-radius-panel: 8px;
 }`;
 
+let navigate = null;
+let navigationAbort = null;
 let nextId = 0;
 const pending = new Map();
 const listeners = new Map();
@@ -71,6 +73,10 @@ window.addEventListener("message", (event) => {
     const entry = listeners.get(message.id);
     listeners.delete(message.id);
     entry?.options?.onTerminated?.(message.error ?? null);
+  } else if (message.kind === "navigate") {
+    navigationAbort?.abort();
+    navigationAbort = new AbortController();
+    void navigate?.(message.target, navigationAbort.signal);
   } else if (message.kind === "mount") {
     void mount(message);
   }
@@ -88,10 +94,18 @@ async function mount(message) {
       root,
       package: Object.freeze({
         identity: "dev.teamarness.documents", version: "1.0.0", displayName: message.displayName,
-        source: "bundled", trust: "application_bundled", lifecycle: "active", processGeneration: "1",
+        source: "bundled", tier: "team", trust: "application_bundled", lifecycle: "active", processGeneration: "1",
       }),
       workspace: Object.freeze({ id: "frame-scenarios", name: "Frame scenarios" }),
-      uiHostVersion: 1,
+      uiHostVersion: 4,
+      view: "main",
+      links: {
+        initialTarget: null,
+        onNavigate: (handler) => { navigate = handler; return () => { navigate = null; }; },
+        setCurrentResource: (resource) => toParent({ kind: "currentResource", resource }),
+        follow: (href) => toParent({ kind: "follow", href }),
+        copyLink: async () => ({ ok: false, message: "Not a clipboard qualification harness" }),
+      },
       themeTokens: [],
       client,
     }));

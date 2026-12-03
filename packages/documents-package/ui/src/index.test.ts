@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import type { PackageValue } from "@teamarness/package-ui-sdk";
+import type { CurrentResource, LinkTarget, PackageValue } from "@teamarness/package-ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
 import { mount } from "./index";
@@ -1403,5 +1403,47 @@ describe("Document comment internal link sources", () => {
     await unmount();
     current.dispatchEvent(new MouseEvent("click"));
     expect(follow).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("Document links through the mounted view", () => {
+  it("reports the known pending Document, preserves renamed identity and clears missing selection", async () => {
+    let current = snapshot();
+    current = { ...current, documents: [{ ...current.documents[0]!, folder: "One/Two" }] };
+    let handler!: (target: LinkTarget, signal: AbortSignal) => void | Promise<void>;
+    let resource: CurrentResource | null = null;
+    const fake = createFakePackageClient({ requests: {
+      "documents.snapshot": () => current,
+      "documents.place.get": () => { throw new Error("explicit target must skip restoration"); },
+      "documents.comments": () => ({ comments: [] }),
+    }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    const cleanup = vi.fn();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: { segments: ["documents", doc], fragment: "two" },
+      onNavigate: (next) => { handler = next; return cleanup; },
+      setCurrentResource: (next) => { resource = next; }, follow: () => undefined,
+      copyLink: async () => ({ ok: true }),
+    } }));
+    expect(resource).toBeNull();
+    await handler({ segments: ["documents", doc], fragment: "two" }, new AbortController().signal);
+    expect(resource).toEqual({ target: { segments: ["documents", doc] }, label: "Q4 plan" });
+    expect(root.querySelector('.document-title[aria-current="true"]')?.textContent).toBe("Q4 plan");
+    expect(texts(root, ".folder-button").join(" ")).toContain("Two");
+    await opened(fake, { snapshot: ALL_NODES });
+    expect(root.querySelector(".ProseMirror")).not.toBeNull();
+    current = { ...current, documents: [{ ...current.documents[0]!, title: "Renamed", folder: "Moved/Deep" }] };
+    await fake.emit("documents.changes", current);
+    expect(resource).toEqual({ target: { segments: ["documents", doc], fragment: "one" }, label: "Renamed — One" });
+    await handler({ segments: ["documents", "f".repeat(64)] }, new AbortController().signal);
+    await fake.emit("documents.changes", current);
+    expect(root.querySelector(".editor-title")?.textContent).toBe("Document not found");
+    expect(resource).toBeNull();
+    await unmount();
+    expect(cleanup).toHaveBeenCalledOnce();
+    host.remove();
   });
 });

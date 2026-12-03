@@ -159,6 +159,10 @@ The Shell owns routing, fresh availability, mount lifetime, and clipboard author
 
 Preserve an internal Markdown destination exactly, including its escape spelling. Recognize `teamarness:` without validating the whole address during rendering: malformed app addresses must reach Shell feedback when selected, not an external opener. Internal anchors have no `_blank` target. Call the activation helper's cleanup before replacing rendered content and during disposal. The bundled `markdown.ts` modules expose `renderMarkdownInto` examples for Ticket bodies, Channel messages, and Document comments; their view adapters pass `context.links.follow` without querying any destination.
 
+Documents also preserves internal hrefs in its editor link marks. Ctrl/Cmd-click and Ctrl/Cmd-Enter follow the link; plain clicks edit. Document targets open at the top, while heading fragments scroll after the body is ready. A missing fragment also opens at the top. These actions change no collaborative body content.
+
+Documents derives heading slugs in presentation order: NFKC, locale-independent lowercase, Unicode letters, numbers, and combining marks plus hyphens and underscores, whitespace collapsed to hyphens, and edge hyphens trimmed. Bases are limited to 128 Unicode scalars, trimmed again, and fall back to `section`. Duplicate slugs receive the first unused `-1`, `-2`, and subsequent suffix, including collisions with literal numbered bases. Heading edits and reordering can change these locations. A collapsed cursor in a heading reports `Document title — heading text`; a range or cursor elsewhere reports the Document. Blur preserves that selection for Shell copying. No slug attributes are stored or exported.
+
 ### Package UI frame restrictions
 
 The Shell runs each Package UI Mount in its own sandboxed frame with an opaque origin. Inside it:
