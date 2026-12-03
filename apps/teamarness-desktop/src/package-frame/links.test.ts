@@ -126,3 +126,18 @@ it.each([8192, 8193])("bounds %i-byte UTF-8 follow input without rewriting it to
   links.dispose(); links.api.follow(href);
   expect(messages).toHaveLength(1);
 });
+
+it("rejects malformed copy targets locally without emitting a wire request", async () => {
+  const messages: FrameToShellMessage[] = [];
+  const links = new FrameLinks(null, message => messages.push(message));
+  for (const segments of [new Array<string>(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [], [""]]) {
+    const pending = links.api.copyLink({ target: { segments: segments as string[] }, label: "Resource" });
+    expect(messages).toEqual([]);
+    expect(await pending).toEqual({ ok: false, error: "Invalid Current Resource" });
+  }
+  const valid = links.api.copyLink({ target: { segments: ["items", "one"] }, label: "Resource" });
+  expect(messages).toHaveLength(1);
+  expect(parseFrameMessage(messages[0])).toEqual(messages[0]);
+  links.dispose();
+  await valid;
+});

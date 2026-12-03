@@ -5,12 +5,12 @@ import { PackageShell, BrowserPackageShellView } from '../package-shell';
 import type { PackageMountBridge, PackageFrameDom, PackageLinkOrigin } from '../package-mount';
 import type { Membership } from '../contracts';
 import type { PackageHostSnapshot, PackageManagementBridge } from '../package-contracts';
-import type { PackageMountContext, PackageSubscription, CurrentResource } from '@teamarness/package-ui-sdk';
+import type { PackageMountContext, PackageSubscription, CurrentResource, LinkTarget, PackageTier } from '@teamarness/package-ui-sdk';
 import type { FrameToShellMessage, ShellToFrameMessage } from './protocol';
 import type { FrameWindow } from './runtime';
 import { PackageMountController } from '../package-mount';
 import { runPackageFrame, PACKAGE_HOST_ELEMENT_ID } from './runtime';
-import { parseFrameMessage } from './protocol';
+import { parseFrameMessage, parseShellMessage } from './protocol';
 import { parseInternalLink } from '../../../../packages/teamarness-package-ui-sdk/src/links';
 import { createInstallationPackageVisibility } from '../package-visibility';
 import { mount as mountBacklog } from '../../../../packages/backlog-package/ui/src/index';
@@ -27,11 +27,19 @@ const identity = 'com.example.backlog';
 const key = { packageIdentity: identity, workspaceId: fixture.workspace.id };
 const prefix = `teamarness://${identity}.team/`;
 
-async function harness() {
+async function harness(custom?: { identity: string; tier: PackageTier; cold: boolean }) {
+  const mountedIdentities: string[] = [], seen: LinkTarget[] = [];
+  const destination = custom?.identity ?? identity;
+  const destinationKey = { ...key, packageIdentity: destination };
   const backend = createFakeBacklog({ epics: [{ epicId: epic, title: 'Epic', archived: false, createdOrder: order(1) }],
     tickets: [{ ticketId: idA, epicId: epic, title: 'Ticket A', body: '[bad](teamarness:bad)' }, { ticketId: idB, epicId: epic, title: 'Ticket B' }] });
-  const snapshot: PackageHostSnapshot = { revision: 1, state: 'running', packages: [{ identity, version: '1.0.0', displayName: 'Backlog', source: 'bundled', trust: 'application_bundled', uiContractDigest: 'a'.repeat(64) }],
-    instances: [{ key, lifecycle: 'active', processGeneration: 1, mountState: 'mounted' }], diagnostics: [], registrations: [] };
+  let snapshot: PackageHostSnapshot = { revision: 1, state: 'running', packages: [{ identity: destination, version: '1.0.0', displayName: 'Backlog', source: 'bundled', trust: 'application_bundled', uiContractDigest: 'a'.repeat(64) }],
+    instances: [{ key: destinationKey, lifecycle: 'active', processGeneration: 1, mountState: 'mounted' }], diagnostics: [], registrations: [] };
+  if (custom?.tier === 'personal') snapshot = { ...snapshot, registrations: [{ expectedIdentity: destination, directory: '/fixture', tier: 'personal', override: false, status: { kind: 'admitted' } }] };
+  if (custom?.cold) snapshot = { ...snapshot,
+    packages: [...snapshot.packages, { ...snapshot.packages[0]!, identity: 'org.example.source' }],
+    instances: [...snapshot.instances, { ...snapshot.instances[0]!, key: { ...key, packageIdentity: 'org.example.source' } }],
+  };
   let rejectRefresh = false, opens = 0, follows = 0, settledFollows = 0, refreshes = 0;
   let refreshGate: Promise<void> | null = null;
   let context: PackageMountContext, root: ShadowRoot, origin: PackageLinkOrigin;
@@ -52,9 +60,9 @@ async function harness() {
       closeSubscription: async (input) => { await subscriptions.get(input.subscription)?.close(); subscriptions.delete(input.subscription); },
       reportUiFault: async (input) => { faults.push(input); },
     },
-    openMount: async (_key, view) => ({ mount: `mount-${++opens}`, loader: {
+    openMount: async (requested, view) => ({ mount: `mount-${++opens}`, loader: {
       token: 'a'.repeat(32), entrypoint: 'ui/index.js', view, uiHostVersion: 4, contractDigest: 'a'.repeat(64), nestedContent: false,
-      package: { identity, version: '1.0.0', displayName: 'Backlog', source: 'bundled', tier: 'team', trust: 'application_bundled', lifecycle: 'active', processGeneration: 1 },
+      package: { identity: requested.packageIdentity, version: '1.0.0', displayName: 'Backlog', source: 'bundled', tier: requested.packageIdentity === destination ? (custom?.tier ?? 'team') : 'team', trust: 'application_bundled', lifecycle: 'active', processGeneration: 1 },
       workspace: { id: fixture.workspace.id, name: 'Workspace' },
     } }),
     closeMount: async () => {}, reportUiFault: async (input) => { faults.push(input); },
@@ -68,7 +76,16 @@ async function harness() {
       window: { parent, addEventListener: (type, listener) => { if (type === 'message') listeners.push(listener); }, removeEventListener: () => {} },
       document: { getElementById: id => id === PACKAGE_HOST_ELEMENT_ID ? host : null, adoptedStyleSheets: [] },
       runtimeUrl: `teamarness-package://localhost/${'a'.repeat(32)}/__teamarness/frame-runtime.js`,
-      importModule: async () => ({ mount: async (ctx: PackageMountContext) => { context = ctx; root = ctx.root; return mountBacklog(ctx); } }),
+      importModule: async () => ({ mount: async (ctx: PackageMountContext) => {
+        context = ctx; root = ctx.root; mountedIdentities.push(ctx.package.identity);
+        if (!custom) return mountBacklog(ctx);
+        const node = document.createElement('p'); node.textContent = 'Initial'; root.append(node);
+        const unregister = ctx.links!.onNavigate(target => {
+          seen.push(target); node.textContent = 'Custom target opened';
+          ctx.links!.setCurrentResource({ target, label: 'Custom' });
+        });
+        return unregister;
+      } }),
       createStyleSheet: () => new CSSStyleSheet(),
     });
     return {
@@ -111,7 +128,7 @@ async function harness() {
   const model = { installation: fixture.installation, workspaces: [fixture.workspace], memberships: { [fixture.workspace.id]: fixture.membership as Membership }, principals: {}, activeWorkspaceId: fixture.workspace.id, loading: false, error: null, notice: null, membershipRefreshUnavailable: null, feedbackSection: null };
   await shell.updateWorkspace(model);
   shell.updatePackages(snapshot);
-  await shell.navigate({ kind: 'package-instance', instance: key });
+  await shell.navigate({ kind: 'package-instance', instance: custom?.cold ? { ...key, packageIdentity: 'org.example.source' } : destinationKey });
   await backend.publish();
   async function select(id: string) {
     const button = root.querySelector<HTMLButtonElement>(`[data-ticket-id="${id}"] .ticket-title`);
@@ -120,9 +137,12 @@ async function harness() {
     expect(backend.reads().at(-1)).toBe(id);
     expect(root.querySelector(`[data-ticket-id="${id}"] .ticket-title`)?.getAttribute('aria-current')).toBe('true');
   }
-  await vi.waitFor(() => expect(root?.querySelector(`[data-ticket-id="${idA}"] .ticket-title`)).toBeTruthy());
-  await select(idA);
-  return { shell, frame, backend, select, wire, incoming, faults, copied, reported, snapshot, model,
+  if (custom) await vi.waitFor(() => expect(mountedIdentities).toHaveLength(1));
+  else {
+    await vi.waitFor(() => expect(root?.querySelector(`[data-ticket-id="${idA}"] .ticket-title`)).toBeTruthy());
+    await select(idA);
+  }
+  return { shell, frame, backend, select, mountedIdentities, seen, wire, incoming, faults, copied, reported, snapshot, model,
     close: cleanup.at(-1)!,
     holdRefresh: () => {
       let fail!: (error: Error) => void;
@@ -270,3 +290,75 @@ for (const change of ["Workspace", "generation", "tier", "update", "disposal"] a
     expect(h.faults).toEqual([]);
   });
 }
+
+for (const cold of [false, true]) for (const tier of ['team', 'personal'] as const) {
+  for (const identity of ['a.b', 'a'.repeat(63) + '.' + 'b'.repeat(62) + '.c']) {
+    it(`rejects canonical expansion before ${cold ? 'cold' : 'live'} delivery with ${identity}.${tier}`, async () => {
+      const h = await harness({ identity, tier, cold });
+      const prefix = `teamarness://${identity}.${tier}/`;
+      const beforeRefresh = h.refreshes;
+      for (const [raw, encoded] of [['!', '%21'], ['é', '%C3%A9']]) {
+        for (const fragment of [false, true]) {
+          const start = prefix + (fragment ? 'item#' : '');
+          const count = Math.floor((8192 - start.length) / encoded!.length);
+          const padding = 'x'.repeat(8193 - start.length - count * encoded!.length);
+          const href = start + raw!.repeat(count) + padding;
+          expect(new TextEncoder().encode(href).length).toBeLessThan(8192);
+          const follows = h.settledFollows;
+          const root = document.createElement('div');
+          const unbind = ticket(root, `[go](${href})`, h.context.links!.follow);
+          const anchor = root.querySelector<HTMLAnchorElement>('a')!;
+          expect(anchor.getAttribute('href')).toBe(href); anchor.click();
+          await vi.waitFor(() => expect(h.settledFollows).toBe(follows + 1));
+          expect(h.frame.packageLinks.textContent).toContain('Invalid Internal Link.');
+          expect(anchor.getAttribute('href')).toBe(href);
+          expect(h.wire.filter(message => message.kind === 'links_follow').at(-1)).toEqual({ kind: 'links_follow', href });
+          expect(h.seen).toEqual([]); expect(h.opens).toBe(1); expect(h.faults).toEqual([]);
+          expect(h.refreshes).toBe(beforeRefresh); // reject before changing destination availability/mount
+          expect(h.incoming.some(message => message.kind === 'links_navigate')).toBe(false);
+          unbind();
+        }
+      }
+    });
+    it(`delivers exact 8192-byte raw and encoded custom targets ${cold ? 'cold' : 'live'} with ${identity}.${tier}`, async () => {
+      const h = await harness({ identity, tier, cold });
+      const prefix = `teamarness://${identity}.${tier}/`;
+      for (const [raw, encoded] of [['!', '%21'], ['é', '%C3%A9']]) {
+        for (const fragment of [false, true]) {
+          const start = prefix + (fragment ? 'item#' : '');
+          const count = Math.floor((8192 - start.length) / encoded!.length);
+          const padding = 'x'.repeat(8192 - start.length - count * encoded!.length);
+          const decoded = raw!.repeat(count) + padding;
+          const expected = fragment ? { segments: ['item'], fragment: decoded } : { segments: [decoded] };
+          const canonical = start + encoded!.repeat(count) + padding;
+          expect(canonical).toHaveLength(8192);
+          for (const href of [start + decoded, canonical]) {
+            const before = h.seen.length;
+            h.context.links!.follow(href);
+            await vi.waitFor(() => expect(h.seen).toHaveLength(before + 1));
+            expect(h.seen.at(-1)).toEqual(expected);
+            await vi.waitFor(() => expect(h.reported.at(-1)?.target).toEqual(expected));
+            expect(await h.shell.copyCurrentLink()).toEqual({ ok: true });
+            expect(h.copied.at(-1)).toBe(`[Custom](${canonical})`);
+            expect(h.faults).toEqual([]);
+          }
+        }
+      }
+      expect(h.opens).toBe(cold ? 2 : 1);
+      expect(h.mountedIdentities).toEqual(cold ? ['org.example.source', identity] : [identity]);
+      expect(h.incoming.filter(message => message.kind === 'mount' || message.kind === 'links_navigate').every(message => parseShellMessage(message) !== null)).toBe(true);
+    });
+  }
+}
+
+it('rejects malformed own-resource copies without wire emission or source retirement', async () => {
+  const h = await harness();
+  for (const segments of [new Array<string>(1), Object.assign(new Array<string>(3), { 0: 'items', 2: 'one' }), [undefined], [], ['']]) {
+    expect(await h.context.links!.copyLink({ target: { segments: segments as string[] }, label: 'Resource' }))
+      .toEqual({ ok: false, error: 'Invalid Current Resource' });
+  }
+  expect(h.wire.some(message => message.kind === 'links_copy')).toBe(false);
+  expect(h.faults).toEqual([]); expect(h.origin.isCurrent()).toBe(true); expect(h.copied).toEqual([]);
+  expect(await h.context.links!.copyLink({ target: { segments: ['tickets', idA] }, label: 'Ticket A' })).toEqual({ ok: true });
+  expect(h.copied).toEqual([`[Ticket A](${prefix}tickets/${idA})`]);
+});

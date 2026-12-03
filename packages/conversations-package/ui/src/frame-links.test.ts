@@ -4,8 +4,10 @@ import { mount } from './index';
 import { FrameLinks } from '../../../../apps/teamarness-desktop/src/package-frame/links';
 import { LinkHost } from '../../../../apps/teamarness-desktop/src/package-frame/link-host';
 import { FRAME_CONNECT_TIMEOUT_MS } from '../../../../apps/teamarness-desktop/src/package-frame/deadline';
-import { createFakePackageClient, createTestMountContext } from '../../../teamarness-package-ui-sdk/src/testing';
+import { createFakePackageClient, createTestMountContext, createPackageRequestError } from '../../../teamarness-package-ui-sdk/src/testing';
 import type { FrameToShellMessage } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
+import { parseInternalLink } from '@teamarness/package-ui-sdk';
+import { parseLinkTarget } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
 import type { PackageValue, LinkTarget } from '../../../teamarness-package-ui-sdk/src/index';
 
 const channel = '1'.repeat(32), other = '2'.repeat(32), messageA = 'a'.repeat(32), messageB = 'b'.repeat(32);
@@ -29,12 +31,16 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); vi
 async function setup(initialTarget: LinkTarget, withHost = false) {
   vi.useFakeTimers();
   const wire: FrameToShellMessage[] = [], outcomes: string[] = [];
-  const reads: { operation: string; payload: PackageValue; resolve(value: PackageValue): void; reject(error: Error): void }[] = [];
+  const reads: { operation: string; payload: PackageValue; resolve(value: PackageValue): void; reject(error: unknown): void }[] = [];
   const requestHistory = (operation: string) => (payload: PackageValue) => new Promise<PackageValue>((resolve, reject) => reads.push({ operation, payload, resolve, reject }));
+  const drafts = new Map<string, string>();
   const backend = createFakePackageClient({ requests: {
     'conversations.snapshot': () => snapshot,
-    'conversations.draft.get': () => ({ text: '' }),
-    'conversations.draft.set': () => ({}),
+    'conversations.draft.get': payload => ({ text: drafts.get((payload as { channelId: string }).channelId) ?? '' }),
+    'conversations.draft.set': payload => {
+      const { channelId, text } = payload as { channelId: string; text: string };
+      drafts.set(channelId, text); return {};
+    },
     'conversations.channel.open': requestHistory('open'),
     'conversations.channel.jump': requestHistory('jump'),
     'conversations.channel.changes': () => ({ events: [], continuation: '1', highWater: '1' }),
@@ -54,7 +60,7 @@ async function setup(initialTarget: LinkTarget, withHost = false) {
   const completions = () => wire.filter(m => m.kind === 'links_complete');
   const status = () => root.querySelector('.history-status')?.textContent;
   const rows = () => [...root.querySelectorAll('[data-message-id]')].map(row => row.getAttribute('data-message-id'));
-  return { root, frame, host, reads, completions, status, rows, outcomes, close: cleanup.at(-1)! };
+  return { root, frame, host, reads, backend, completions, status, rows, outcomes, close: cleanup.at(-1)! };
 }
 
 
@@ -142,4 +148,94 @@ it.each([targetA, channelTarget])('cancels background history after loading has 
   await vi.advanceTimersByTimeAsync(0);
   h.reads[1]!.resolve(page(messageB)); await vi.advanceTimersByTimeAsync(0);
   expect(h.rows()).toEqual([messageB]);
+});
+
+const storageFailure = () => createPackageRequestError({ stage: 'ui', retryable: true,
+  packageError: { code: 'conversations.storage_failed', retryable: true } });
+const retryButton = (root: ShadowRoot) => root.querySelector<HTMLButtonElement>('.retry-older')!;
+async function deliverHref(h: Awaited<ReturnType<typeof setup>>, href: string) {
+  const link = parseInternalLink(href);
+  expect(link).not.toBeNull();
+  const target = parseLinkTarget({ segments: link!.segments, ...(link!.fragment ? { fragment: link!.fragment } : {}) });
+  expect(target).not.toBeNull();
+  h.frame.navigate(2, target!); await vi.advanceTimersByTimeAsync(0);
+}
+
+it.each([false, true])('retires failed Message retry on unsupported delivery (snapshot first: %s)', async snapshotFirst => {
+  const h = await setup(targetA);
+  h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
+  expect(retryButton(h.root).hidden).toBe(false);
+  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  if (snapshotFirst) { await h.backend.emit('conversations.changes', snapshot); await vi.advanceTimersByTimeAsync(0); }
+  expect(h.root.textContent).toContain('Unsupported Conversations link');
+  expect(retryButton(h.root).hidden).toBe(true);
+  // Even a queued activation on the old rendered control cannot erase the explanation.
+  retryButton(h.root).click(); await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await h.backend.emit('conversations.changes', snapshot); await vi.advanceTimersByTimeAsync(0);
+  expect(h.root.textContent).toContain('Unsupported Conversations link');
+  expect(h.status()).toBe(''); expect(h.reads).toHaveLength(1);
+  expect(h.root.querySelector('[data-channel-id][aria-current="true"]')).toBeNull();
+  h.root.querySelector<HTMLButtonElement>(`[data-channel-id="${channel}"]`)!.click(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.reads).toHaveLength(2); expect(h.reads[1]!.operation).toBe('open');
+  h.reads[1]!.resolve(page()); await vi.advanceTimersByTimeAsync(0);
+  expect(h.rows()).toEqual([messageA]); expect(h.status()).toBe('');
+});
+
+it('retires failed history ownership for an absent non-null Channel without requesting it', async () => {
+  const h = await setup(targetA);
+  h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
+  await deliverHref(h, `teamarness://dev.teamarness.conversations.team/channels/${'f'.repeat(32)}`);
+  expect(h.root.textContent).toContain('Channel not found'); expect(retryButton(h.root).hidden).toBe(true);
+  retryButton(h.root).click(); await vi.advanceTimersByTimeAsync(0);
+  await h.backend.emit('conversations.changes', snapshot); await vi.advanceTimersByTimeAsync(0);
+  expect(h.reads).toHaveLength(1); expect(h.status()).toBe('');
+  expect(h.root.textContent).toContain('Channel not found');
+});
+
+it.each([['Message', targetA, 'jump'], ['Channel', channelTarget, 'open']] as const)('keeps ordinary %s history Retry applicable', async (_kind, target, operation) => {
+  const h = await setup(target);
+  h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
+  expect(retryButton(h.root).hidden).toBe(false); retryButton(h.root).click(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.reads).toHaveLength(2); expect(h.reads[1]!.operation).toBe(operation);
+  expect(h.reads[1]!.payload).toEqual(h.reads[0]!.payload);
+  h.reads[1]!.resolve(page()); await vi.advanceTimersByTimeAsync(0);
+  expect(h.rows()).toEqual([messageA]); expect(retryButton(h.root).hidden).toBe(true); expect(h.status()).toBe('');
+});
+
+it.each(['conversations.unknown_channel', 'conversations.channel_hidden'])('keeps %s distinct from retryable history failure', async code => {
+  const h = await setup(targetA);
+  h.reads[0]!.reject(createPackageRequestError({ packageError: { code } })); await vi.advanceTimersByTimeAsync(0);
+  expect(h.root.textContent).toContain('Channel not found'); expect(retryButton(h.root).hidden).toBe(true);
+  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  expect(h.root.textContent).toContain('Unsupported Conversations link'); expect(h.status()).toBe('');
+});
+
+it('keeps a missing Message in its known Channel without a stale Retry', async () => {
+  const h = await setup(targetA);
+  h.reads[0]!.resolve(page(messageA, 'missing')); await vi.advanceTimersByTimeAsync(0);
+  expect(h.root.textContent).toContain('#known-a'); expect(h.root.textContent).toContain('Message not found');
+  expect(retryButton(h.root).hidden).toBe(true);
+});
+
+it('retires retry ownership when a snapshot makes an explicit failed Channel unavailable', async () => {
+  const h = await setup(targetA);
+  h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
+  await h.backend.emit('conversations.changes', { ...snapshot, channels: [snapshot.channels[1]!] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.root.textContent).toContain('Channel not found'); expect(retryButton(h.root).hidden).toBe(true);
+  retryButton(h.root).click(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.reads).toHaveLength(1); expect(h.status()).toBe('');
+});
+
+it('clears destination-owned pending history feedback without losing a Channel draft', async () => {
+  const h = await setup(targetA);
+  h.reads[0]!.resolve(page(messageA, 'pending')); await vi.advanceTimersByTimeAsync(0);
+  const composer = h.root.querySelector<HTMLTextAreaElement>('textarea')!;
+  composer.value = 'Unsent draft'; composer.dispatchEvent(new Event('input'));
+  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  expect(h.status()).toBe(''); expect(h.root.textContent).toContain('Unsupported Conversations link');
+  h.root.querySelector<HTMLButtonElement>(`[data-channel-id="${channel}"]`)!.click(); await vi.advanceTimersByTimeAsync(0);
+  h.reads[1]!.resolve(page()); await vi.advanceTimersByTimeAsync(0);
+  expect(composer.value).toBe('Unsent draft');
 });

@@ -548,11 +548,9 @@ export class ConversationsController {
       && (target.segments.length === 2 || (target.segments.length === 4 && messages === "messages" && /^[0-9a-f]{32}$/.test(messageId ?? "")));
     const channel = valid ? this._state.channels.find(row => row.id === channelId) : undefined;
     if (!channel) {
-      ++this.generation; ++this.historyGeneration;
-      this.feed = null;
+      this.retireHistory();
       this.switchDraft(null);
-      this._state = { ...this._state, selectedChannelId: valid ? channelId! : null, jump: null,
-        messages: [], loading: false, loadingOlder: false, loadingNewer: false, hasMore: false, nextBefore: null,
+      this._state = { ...this._state, selectedChannelId: valid ? channelId! : null,
         warning: valid ? "Channel not found" : "Unsupported Conversations link" };
       this.notify();
       return;
@@ -760,7 +758,7 @@ export class ConversationsController {
 
   /** A failed request is retried only by an explicit action, never by scrolling. */
   async retryOlder(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || !this._state.selectedChannelId) return;
     if (!this._state.olderError || this.historyRebuilding) return;
     const retryHead = this.headFailed;
     this._state = { ...this._state, olderError: false, warning: null,
@@ -937,10 +935,8 @@ export class ConversationsController {
     }
 
     if (this.explicitSelection && !selectedExists && this._state.selectedChannelId !== null) {
-      ++this.generation;
-      this.feed = null;
-      this._state = { ...this._state, channels, availability, messages: [], jump: null,
-        loading: false, loadingOlder: false, loadingNewer: false, warning: "Channel not found" };
+      this.retireHistory();
+      this._state = { ...this._state, channels, availability, warning: "Channel not found" };
       this.notify();
       return;
     }
@@ -960,6 +956,18 @@ export class ConversationsController {
     }
     // A failed open resumes only on explicit retry, never on another snapshot.
     return;
+  }
+
+  /** An unavailable destination cannot own the previous Channel's history recovery. */
+  private retireHistory(): void {
+    ++this.generation; ++this.historyGeneration;
+    this.feed = null; this.headFailed = false; this.historyRebuilding = false;
+    this.removedDuringOlder = null; this.olderSkippedInFlight = null;
+    this.openingChannel = null; this.openDirty = false;
+    this._state = { ...this._state, jump: null, messages: [], hasMore: false, nextBefore: null,
+      loading: false, loadingOlder: false, loadingNewer: false, retryingHead: false,
+      olderError: false, newerError: false, feedError: false, resolveError: false,
+      pendingHistory: 0, unavailableHistory: 0, posting: false, confirmingHide: false };
   }
 
   /** A response watermark belongs to the raw row selection, not to `open` completion. */

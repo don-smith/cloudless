@@ -87,3 +87,47 @@ it("escapes named entities only when constructing Markdown from plain labels", (
     .toBe("[\\&copy; \\&nbsp; A \\&amp; B \\& C](teamarness://a.b.team/one)");
   expect(() => boundedLinkLabel("Hello\tworld")).toThrow("Invalid Internal Link label");
 });
+
+// The bound applies to canonical encoding with the real authority, not just incoming spelling.
+it.each(["a.b", "a".repeat(63) + "." + "b".repeat(62) + ".c"])("bounds canonical targets for %s", packageIdentity => {
+  for (const tier of ["team", "personal"] as const) {
+    for (const [raw, encoded] of [["!", "%21"], ["é", "%C3%A9"], ["😀", "%F0%9F%98%80"]]) {
+      for (const fragment of [false, true]) {
+        const prefix = `teamarness://${packageIdentity}.${tier}/` + (fragment ? "item#" : "");
+        const count = Math.floor((8192 - prefix.length) / encoded!.length);
+        const padding = "x".repeat(8192 - prefix.length - count * encoded!.length);
+        const canonical = prefix + encoded!.repeat(count) + padding;
+        const incoming = prefix + raw!.repeat(count) + padding;
+        expect(canonical).toHaveLength(8192);
+        const parsed = parseInternalLink(incoming);
+        expect(parsed).not.toBeNull();
+        expect(formatInternalLink(parsed!)).toBe(canonical);
+        expect(parseInternalLink(canonical)).toEqual(parsed);
+        expect(parseInternalLink(canonical.toLowerCase())).toEqual(parsed);
+        expect(parseInternalLink(incoming + "x")).toBeNull();
+        expect(parseInternalLink(canonical + "x")).toBeNull();
+        const oversized = fragment ? { ...parsed!, fragment: parsed!.fragment + "x" }
+          : { ...parsed!, segments: [parsed!.segments[0] + "x"] };
+        expect(() => formatInternalLink(oversized)).toThrow("Internal Link exceeds 8 KiB");
+      }
+    }
+  }
+});
+
+it("rejects malformed own-resource arrays and keeps dense targets stable", () => {
+  for (const segments of [new Array<string>(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [], [""], new Array<string>(8193)]) {
+    expect(() => formatInternalLink({ packageIdentity: "a.b", tier: "team", segments: segments as string[] })).toThrow();
+  }
+  const link = { packageIdentity: "a.b", tier: "team" as const, segments: ["items", "é%!"], fragment: "heading" };
+  expect(parseInternalLink(formatInternalLink(link))).toEqual(link);
+  expect(parseInternalLink(formatInternalLink(parseInternalLink(formatInternalLink(link))!))).toEqual(link);
+});
+
+it("keeps generic control validation strict", () => {
+  for (let code = 0; code <= 0x9f; code++) {
+    if (code > 0x1f && code < 0x7f) continue;
+    const control = String.fromCodePoint(code);
+    expect(parseInternalLink(`teamarness://a.b.team/hello${encodeURIComponent(control)}world`)).toBeNull();
+    if (control !== "\r" && control !== "\n") expect(() => boundedLinkLabel(`Hello${control}world`)).toThrow();
+  }
+});

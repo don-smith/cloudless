@@ -37,9 +37,12 @@ function validText(text: string): boolean {
 }
 
 function validTarget(target: LinkTarget): boolean {
-  return target.segments.length > 0 && target.segments.every((segment) =>
-    validText(segment) && segment !== "." && segment !== ".." && !/[/\\]/.test(segment))
-    && (target.fragment === undefined || validText(target.fragment));
+  if (!Array.isArray(target.segments) || target.segments.length === 0 || target.segments.length > MAX_INTERNAL_LINK_BYTES) return false;
+  // Iteration visits holes as undefined; Array.every/map would silently skip them.
+  for (const segment of target.segments) {
+    if (typeof segment !== "string" || !validText(segment) || segment === "." || segment === ".." || /[/\\]/.test(segment)) return false;
+  }
+  return target.fragment === undefined || (typeof target.fragment === "string" && validText(target.fragment));
 }
 
 /** Recognize even malformed app addresses so they never fall through to browser navigation. */
@@ -62,7 +65,10 @@ export function parseInternalLink(href: string): InternalLink | null {
     const segments = Object.freeze(match[2]!.split("/").map((segment) => decodeURIComponent(segment)));
     const fragment = match[3] === undefined ? undefined : decodeURIComponent(match[3]);
     const target = { segments, ...(fragment === undefined ? {} : { fragment }) };
-    return validTarget(target) ? Object.freeze({ packageIdentity, tier, ...target }) : null;
+    const link: InternalLink = { packageIdentity, tier, ...target };
+    // Bound both incoming spelling and canonical encoding, including the actual authority.
+    formatInternalLink(link);
+    return Object.freeze(link);
   } catch {
     return null;
   }

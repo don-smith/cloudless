@@ -289,7 +289,9 @@ export class DocumentsController {
       },
     });
     this.session = session;
-    await session.start();
+    // Presentation is committed. The session owns startup retry and late-stream cleanup;
+    // Client subscription acknowledgment must not hold navigation completion open.
+    void session.start();
   }
 
   private async retryOpen(documentId: string, sequence: number): Promise<void> {

@@ -791,7 +791,7 @@ export class DocumentsView {
     if (!open || this.controller.state.linkError) { this.reportResource(null); return; }
     const heading = this.editor.currentHeading;
     this.reportResource({ target: { segments: ["documents", open.id], ...(heading ? { fragment: heading.slug } : {}) },
-      label: boundedLinkLabel(heading ? `${open.title} — ${heading.text.replace(/\s+/gu, " ")}` : open.title) });
+      label: boundedLinkLabel(heading ? `${open.title} — ${heading.text.replace(/[\s\p{Cc}]+/gu, " ")}` : open.title) });
   }
 
   dispose(): void {

@@ -201,10 +201,10 @@ export const SCENARIOS = [
       await h.addView("A1", "A");
       await h.addView("B1", "B");
       const href = `teamarness://dev.teamarness.documents.team/documents/${DOCUMENT}#caf%C3%A9-plan`;
-      h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\tplan\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
+      h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\t\u001b\u0085plan\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
       const before = await h.converge(["A1", "B1"]);
       const records = h.workspace.records.length;
-      assert.equal(await h.editor("A1").locator("h2").textContent(), "Café\tplan", "schema-valid tab retained");
+      assert.equal(await h.editor("A1").locator("h2").textContent(), "Café\t\u001b\u0085plan", "schema-valid tab, ESC and NEL retained");
       await h.page.evaluate(([view, resource]) => window.__deliver(view, { kind: "copyLink", resource }),
         ["A1", { target: { segments: ["documents", DOCUMENT] }, label: "Scenario document" }]);
       await h.waitFor(() => h.copyResults.length === 1, "copy failure result");
@@ -238,7 +238,10 @@ export const SCENARIOS = [
       await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === "café-plan", "heading current resource");
       assert.equal(h.currentResources.get("A1").label, "Scenario document — Café plan");
       await h.page.locator("#clipboard").focus();
+      h.workspace.publishListing();
+      await h.delivery;
       assert.equal(h.currentResources.get("A1").target.fragment, "café-plan", "Shell focus preserves heading");
+      assert.equal(h.currentResources.get("A1").label, "Scenario document — Café plan", "post-blur render keeps a safe label");
       await h.editor("A1").locator("h2").click();
       await press(h, LINE_START);
       await press(h, "Shift+ArrowRight");

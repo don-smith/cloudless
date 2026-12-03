@@ -357,3 +357,16 @@ test("vendor report compares a project with the current checkout without writing
     await rm(parent, { recursive: true, force: true });
   }
 });
+
+test("generated SDK bundled-path guidance uses a portable canonical reference", async () => {
+  const parent = await temporaryDirectory();
+  try {
+    const output = join(parent, "package");
+    await createPackageProject({ output, identity: "org.example.links", displayName: "Links" });
+    const readme = await readFile(join(output, "vendor/teamarness/package-ui-sdk/README.md"), "utf8");
+    assert.match(readme, /https:\/\/github.com\/learn-ai-engineering\/teamarness\/blob\/main\/docs\/package-author-guide.md#internal-link-author-contract/);
+    assert.doesNotMatch(readme, /\]\(\.\.\/\.\.\/docs\/package-author-guide.md/);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});

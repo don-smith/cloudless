@@ -12,7 +12,7 @@ import { DocumentEditor } from './editor/view';
 import { schema } from './editor/schema';
 import type { DocumentsContract } from './contract.generated';
 
-function fixtureSnapshot(): Uint8Array {
+function fixtureSnapshot(text: string): Uint8Array {
   const loro = new LoroDoc();
   loro.import(new Uint8Array(readFileSync(join(import.meta.dirname, '../../fixtures/body-trees/from-rust/00-genesis.loro'))));
   const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => undefined },
@@ -21,18 +21,25 @@ function fixtureSnapshot(): Uint8Array {
   const pm = editor.editorView!;
   pm.dispatch(pm.state.tr.replaceWith(0, pm.state.doc.content.size, [
     schema.node('paragraph', null, schema.text('Start')),
-    schema.node('heading', { level: 2 }, schema.text('Hello\tworld')),
+    schema.node('heading', { level: 2 }, schema.text(text)),
     schema.node('heading', { level: 2 }, schema.text('Plain heading')),
   ]));
   pm.state.doc.check();
-  expect(pm.state.doc.child(1).textContent).toBe('Hello\tworld');
+  expect(pm.state.doc.child(1).textContent).toBe(text);
   loro.commit();
   const bytes = loro.export({ mode: 'snapshot' });
   editor.destroy();
   return bytes;
 }
 
-it('reports a safe tabbed heading label on selection and render without changing the body', async () => {
+// These controls survive Markdown import and the body schema (markdown_corpus.rs).
+const headingControls = Array.from({ length: 0xa0 }, (_, code) => code)
+  .filter(code => (code > 0 && code < 0x20 && code !== 0x0a && code !== 0x0d) || code >= 0x7f);
+const cases = headingControls.map(code => ({ name: `U+${code.toString(16)}`, text: `Hello${String.fromCodePoint(code)}world`,
+  slug: /\s/u.test(String.fromCodePoint(code)) ? 'hello-world' : 'helloworld', label: 'Q4 plan — Hello world' }));
+cases.push({ name: 'bounded Unicode', text: 'é'.repeat(300) + '\u001b', slug: 'é'.repeat(128), label: 'Q4 plan — ' + 'é'.repeat(250) },
+  { name: 'mixed Unicode controls', text: '雪\u001b\u0085\t😀 café', slug: '雪-café', label: 'Q4 plan — 雪 😀 café' });
+it.each(cases)('reports safe $name on selection, render and after blur without body changes', async ({ text, slug, label }) => {
   const id = '3'.repeat(64);
   const collectionId = '1'.repeat(64);
   const snapshot = { availability: 'current', warnings: [],
@@ -53,7 +60,7 @@ it('reports a safe tabbed heading label on selection and render without changing
   try {
     await controller.initialize(true);
     await controller.navigate({ segments: ['documents', id] }, new AbortController().signal);
-    const bytes = fixtureSnapshot();
+    const bytes = fixtureSnapshot(text);
     await fake.emit('documents.document.session', { event: 'begin', documentId: id, sessionPeer: '7', version: '0', chunks: 1, editable: true });
     await fake.emit('documents.document.session', { event: 'chunk', documentId: id, chunkIndex: 0, chunk: Buffer.from(bytes).toString('base64') });
     await fake.emit('documents.document.session', { event: 'end', documentId: id });
@@ -72,11 +79,14 @@ it('reports a safe tabbed heading label on selection and render without changing
     const loroBefore = controller.editorSession!.doc!.toJSON();
     const versionBefore = [...controller.editorSession!.doc!.version().encode()];
     expect(() => pm.dispatch(pm.state.tr.setSelection(TextSelection.create(pm.state.doc, tabPos + 2)))).not.toThrow();
-    expect(editor.currentHeading).toEqual({ slug: 'hello-world', text: 'Hello\tworld', pos: tabPos });
-    const expected = { target: { segments: ['documents', id], fragment: 'hello-world' }, label: 'Q4 plan — Hello world' };
+    expect(editor.currentHeading).toEqual({ slug, text, pos: tabPos });
+    const expected = { target: { segments: ['documents', id], fragment: slug }, label };
     expect(reports.at(-1)).toEqual(expected);
+    expect(new TextEncoder().encode(label).length).toBeLessThanOrEqual(512);
     expect(() => view!.render()).not.toThrow();
     pm.dom.dispatchEvent(new FocusEvent('blur'));
+    expect(() => view.render()).not.toThrow();
+    expect(root.querySelector('.ProseMirror h2')?.textContent).toBe(text);
     expect(reports.at(-1)).toEqual(expected);
     expect(pm.state.doc.toJSON()).toEqual(before);
     expect(controller.editorSession!.doc!.toJSON()).toEqual(loroBefore);

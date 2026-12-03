@@ -285,11 +285,12 @@ export function parseBridgeErrorEnvelope(value: unknown): BridgeErrorEnvelope | 
 export function parseLinkTarget(value: unknown): LinkTarget | null {
   if (!isPlainObject(value) || !hasExactKeys(value, "fragment" in value ? ["segments", "fragment"] : ["segments"])) return null;
   if (!Array.isArray(value.segments) || value.segments.length > MAX_INTERNAL_LINK_BYTES
-    || !value.segments.every((part) => typeof part === "string")
     || ("fragment" in value && typeof value.fragment !== "string")) return null;
-  const target: LinkTarget = { segments: value.segments, ...(typeof value.fragment === "string" ? { fragment: value.fragment } : {}) };
+  const segments: unknown[] = [...value.segments];
+  if (!segments.every((part): part is string => typeof part === "string")) return null;
+  const target: LinkTarget = { segments: Object.freeze(segments), ...(typeof value.fragment === "string" ? { fragment: value.fragment } : {}) };
   try { formatInternalLink({ packageIdentity: "a.b", tier: "team", ...target }); } catch { return null; }
-  return Object.freeze({ ...target, segments: Object.freeze([...target.segments]) });
+  return Object.freeze(target);
 }
 
 export function parseCurrentResource(value: unknown): CurrentResource | null {

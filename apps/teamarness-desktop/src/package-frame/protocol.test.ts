@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { TEAMARNESS_THEME_TOKENS } from "@teamarness/package-ui-sdk";
 import {
+  parseLinkTarget,
+  parseCurrentResource,
   CONNECT_KIND,
   FRAME_BRIDGE_PROTOCOL,
   MAX_PAYLOAD_BYTES,
@@ -294,4 +296,17 @@ describe("Internal Link messages", () => {
     expect(parseShellMessage({ kind: "links_navigate", revision: 0, target: resource.target })).toBeNull();
     expect(parseShellMessage({ kind: "links_navigate", revision: 1, target: resource.target })).not.toBeNull();
   });
+});
+
+it("rejects sparse targets before reconstruction and reparses every accepted target", () => {
+  for (const segments of [new Array(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [], [""], new Array(8193)]) {
+    expect(parseLinkTarget({ segments })).toBeNull();
+    expect(parseCurrentResource({ target: { segments }, label: "Resource" })).toBeNull();
+  }
+  const target = { segments: ["items", "é%!"], fragment: "heading" };
+  const parsed = parseLinkTarget(target);
+  expect(parsed).toEqual(target);
+  expect(parseLinkTarget(parsed)).toEqual(target);
+  const resource = { target, label: "Resource" };
+  expect(parseCurrentResource(parseCurrentResource(resource))).toEqual(resource);
 });
