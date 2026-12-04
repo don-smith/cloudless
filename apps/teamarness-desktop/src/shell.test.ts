@@ -1832,11 +1832,14 @@ describe("Package Internal Links", () => {
     const test = harness();
     await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
-    expect(test.frame.packageLinks?.innerHTML).toContain('disabled aria-describedby="no-resource-selected"');
+    expect(test.frame.packageLinks?.innerHTML).toContain('aria-label="No shared resource selected" title="No shared resource selected" aria-disabled="true"');
+    expect(test.frame.packageLinks?.innerHTML).not.toContain("No resource selected");
     test.shell.reportCurrentResource(origin(), resource);
+    expect(test.frame.packageLinks?.innerHTML).toContain('aria-label="Copy link" title="Copy link">');
     expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
     expect(test.calls).toContain("copy:[Widget \\[one\\]](teamarness://com.example.one.team/widgets/one)");
-    expect(test.frame.packageLinks?.innerHTML).toContain('role="status"');
+    expect(test.frame.packageLinks?.innerHTML).not.toContain("Link copied.");
+    expect(test.frame.packageLinks?.innerHTML).not.toContain('role="alert"');
     await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/widgets/two");
     expect(test.calls).toContain("resource:com.example.one:414:widgets/two");
     expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });

@@ -17,6 +17,7 @@ import {
   type PackageManagementController,
   type RegistrationState,
 } from "./package-install";
+import { copyButtonMarkup } from "@teamarness/package-ui-sdk";
 import { lifecycleDescriptor } from "./presentation";
 import { renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
 
@@ -146,7 +147,8 @@ export class PackagePageController {
     return requested;
   }
 
-  public async action(action: string | undefined, snapshot: PackageHostSnapshot | null): Promise<void> {
+  /** Resolves `true` when a copy action put its text on the clipboard, so its control can confirm it. */
+  public async action(action: string | undefined, snapshot: PackageHostSnapshot | null): Promise<boolean | void> {
     const target = this.target;
     if (!target || this.working) return;
     const presentation = buildPackagePagePresentation(snapshot, target);
@@ -165,8 +167,7 @@ export class PackagePageController {
         return;
       case "copy-homepage":
         if (!presentation.homepage) return;
-        await this.run(action, () => this.hooks.copy(presentation.homepage!), "Homepage copied.", "Could not copy the homepage.", false);
-        return;
+        return this.run(action, () => this.hooks.copy(presentation.homepage!), "Homepage copied.", "Could not copy the homepage.", false);
       case "reload":
         if (!allowed("reload")) return;
         this.feedback.clear();
@@ -258,7 +259,7 @@ export class PackagePageController {
     success: string,
     failure: string,
     showWorking = true,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.working = action;
     this.feedback.clear();
     this.management.clearRegistrationMessage();
@@ -273,6 +274,7 @@ export class PackagePageController {
     this.working = null;
     this.feedback.set(feedback);
     this.hooks.changed();
+    return !feedback.failed;
   }
 
   private async loadCatalog(revision: number | null): Promise<void> {
@@ -403,7 +405,7 @@ const ACTION_LABELS: Readonly<Record<PackagePageAction, string>> = {
   dispose: "Dispose",
   "restart-app": "Restart Teamarness",
   "retry-catalog": "Retry",
-  "copy-homepage": "Copy",
+  "copy-homepage": "Copy homepage",
   "dismiss-message": "Dismiss",
 };
 
@@ -426,7 +428,7 @@ function renderPackagePage(presentation: PackagePagePresentation, state: RenderS
   const header = `<header class="package-page-header"><p class="package-page-kind">${escape(presentation.personal ? "Personal Package" : "Team Package")}</p><h1 id="package-page-heading" class="package-page-title" tabindex="-1" data-package-page-focus>${escape(presentation.name)}</h1>${presentation.description === null ? "" : `<p class="package-page-subtitle">${escape(presentation.description)}</p>`}</header>`;
   const panel = state.tab === "about"
     ? `<div id="package-page-panel-about" class="package-page-panel" role="tabpanel" aria-labelledby="package-page-tab-about">${[
-      renderDetails(presentation, button),
+      renderDetails(presentation, button, busy),
       renderCatalog(presentation, state, button),
       renderWorkspaceState(presentation),
       renderDiagnostics(presentation),
@@ -460,14 +462,20 @@ function group(id: string, title: string, intro: string, body: string): string {
   return `<section class="package-page-group" aria-labelledby="package-page-${id}-heading"><div class="package-page-group-intro"><h2 id="package-page-${id}-heading">${escape(title)}</h2><p>${escape(intro)}</p></div><div class="package-page-group-body">${body}</div></section>`;
 }
 
+/** Icon only, beside the field it copies; its name and tooltip say what it copies. */
+function copyHomepageButton(busy: boolean): string {
+  const label = ACTION_LABELS["copy-homepage"];
+  return `<button type="button" class="secondary package-page-copy" data-package-page-action="copy-homepage" aria-label="${label}" title="${label}"${busy ? " disabled" : ""}>${copyButtonMarkup()}</button>`;
+}
+
 function row(term: string, value: string | null): string {
   return value === null ? "" : `<div><dt>${escape(term)}</dt><dd>${escape(value)}</dd></div>`;
 }
 
-function renderDetails(presentation: PackagePagePresentation, button: ButtonRenderer): string {
+function renderDetails(presentation: PackagePagePresentation, button: ButtonRenderer, busy: boolean): string {
   const homepage = presentation.homepage === null
     ? ""
-    : `<div><dt>Homepage</dt><dd class="package-page-copyable"><input readonly aria-label="Homepage of ${escape(presentation.name)}" value="${escape(presentation.homepage)}">${button("copy-homepage", true)}</dd></div>`;
+    : `<div><dt>Homepage</dt><dd class="package-page-copyable"><input readonly aria-label="Homepage of ${escape(presentation.name)}" value="${escape(presentation.homepage)}">${copyHomepageButton(busy)}</dd></div>`;
   return group("details", "Details", "What this Package is and where it comes from.", `<dl>${[
     row("Package Identity", presentation.identity),
     row("Version", presentation.version),

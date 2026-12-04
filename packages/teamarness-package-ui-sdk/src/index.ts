@@ -1,4 +1,5 @@
 export * from "./links";
+export * from "./copy-icons";
 import type { PackageLinks, PackageTier } from "./links";
 
 export const TEAMARNESS_THEME_TOKENS = Object.freeze([
@@ -67,6 +68,9 @@ const PACKAGE_UI_KIT_CSS = `
     color: var(--teamarness-color-text);
     padding: 1rem;
   }
+  /* Copy controls: the shared icon, optionally followed by the action's text. */
+  .teamarness-copy-icon { display: inline-flex; vertical-align: -0.2em; }
+  .teamarness-copy-icon + .teamarness-copy-label { margin-inline-start: 0.4em; }
   .teamarness-stack { display: flex; flex-direction: column; gap: 0.75rem; }
   .teamarness-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
   /* Page structure: opt-in primitives whose values mirror the Shell's own screens. */

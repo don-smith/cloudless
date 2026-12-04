@@ -43,7 +43,7 @@ export async function mount(
   });
   try {
     view = new ConversationsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href),
-      (resource) => { void context.links?.copyLink(resource); });
+      (resource) => context.links?.copyLink(resource));
     unregisterLinks = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
     await controller.initialize(context.links?.initialTarget != null);
     view.render();

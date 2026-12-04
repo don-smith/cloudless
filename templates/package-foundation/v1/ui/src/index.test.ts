@@ -3,6 +3,7 @@ import {
   createPackageRequestError,
   createTestMountContext,
 } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import { describe, expect, it } from "vitest";
 
 import { mount } from "./index";
@@ -69,6 +70,7 @@ describe("generated Package UI", () => {
   it("mounts synchronously and shows the greeting and read count", async () => {
     const root = new FakeElement("shadow-root");
     const client = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "__REQUEST_NAMESPACE__.read": () => ({
           message: "Hello from __REQUEST_NAMESPACE__",
@@ -97,6 +99,7 @@ describe("generated Package UI", () => {
   it("shows the Package error code when read fails", async () => {
     const root = new FakeElement("shadow-root");
     const client = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "__REQUEST_NAMESPACE__.read": () => {
           throw createPackageRequestError({
@@ -121,6 +124,7 @@ describe("generated Package UI", () => {
     const root = new FakeElement("shadow-root");
     let observed: AbortSignal | undefined;
     const client = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "__REQUEST_NAMESPACE__.read": (_payload, signal) => {
           observed = signal;
@@ -141,6 +145,7 @@ describe("generated Package UI", () => {
   it("unmount is idempotent", () => {
     const root = new FakeElement("shadow-root");
     const client = createFakePackageClient({
+      contract: uiContract,
       requests: { "__REQUEST_NAMESPACE__.read": () => ({ message: "", displayName: "", readCount: 1 }) },
     });
 

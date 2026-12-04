@@ -1,4 +1,4 @@
-import { formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
+import { copyButtonMarkup, createCopySuccessIndicator, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
 import { PackageLinksRouter, packageAdmissionTier, type PackageLinkRoute } from "./package-links";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
 import { parseCurrentResource, type NavigationOutcome } from "./package-frame/protocol";
@@ -74,7 +74,8 @@ type WorkspaceActions = Readonly<{
   addAgent(workspaceId: string, name: string): Promise<void>;
   removeAgent(workspaceId: string, agentId: string): Promise<void>;
   renameAgent(workspaceId: string, agentId: string, name: string): Promise<void>;
-  copyInvitation(workspaceId: string): Promise<void>;
+  /** Resolves `true` when the Invitation was copied. */
+  copyInvitation(workspaceId: string): Promise<boolean | void>;
   refreshMembership(workspaceId: string): Promise<void>;
   retry(): Promise<void>;
   dismissError(): void;
@@ -105,6 +106,10 @@ export class Shell {
   private lastLink: string | null = null;
   private copySequence = 0;
   private copying = false;
+  /** The global Copy link's success icon; Package-originated copies confirm in their own controls. */
+  private readonly copySuccess = createCopySuccessIndicator({ onRestore: () => { this.announceLink(""); } });
+  /** Copy actions on Shell screens (Workspace Invitation, Package homepage) confirm on their button. */
+  private readonly screenCopySuccess = createCopySuccessIndicator();
   private linkPending = false;
   private selectedRoute: ShellRoute = { kind: "workspace-chooser" };
   private workspaceModel: ShellModel | null = null;
@@ -254,9 +259,13 @@ export class Shell {
   }
 
   public async copyPackageLink(origin: PackageLinkOrigin, resource: CurrentResource): Promise<CopyLinkResult> {
+    return this.copyOwnResource(origin, resource, false);
+  }
+
+  private async copyOwnResource(origin: PackageLinkOrigin, resource: CurrentResource, confirm: boolean): Promise<CopyLinkResult> {
     if (!this.currentLinkOrigin(origin) || !parseCurrentResource(resource)) return { ok: false, error: "No resource selected" };
     return this.copyResource({ ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier }, resource.label,
-      () => this.currentLinkOrigin(origin));
+      () => this.currentLinkOrigin(origin), confirm);
   }
 
   public async copyCurrentLink(): Promise<CopyLinkResult> {
@@ -267,13 +276,18 @@ export class Shell {
         ? this.liveLinkOrigin.tier : packageAdmissionTier(this.packageSnapshot, route.packageIdentity);
       const page = buildPackagePagePresentation(this.packageSnapshot, route);
       if (tier && page) return this.copyResource({ packageIdentity: route.packageIdentity, tier, segments: ["_", route.tab ?? "about"] },
-        `${page.name} — ${route.tab === "configuration" ? "Configuration" : "About"}`, () => this.selectedRoute === route);
+        `${page.name} — ${route.tab === "configuration" ? "Configuration" : "About"}`, () => this.selectedRoute === route, true);
     }
     const current = this.currentResource;
-    return current ? this.copyPackageLink(current.origin, current.resource) : { ok: false, error: "No resource selected" };
+    return current ? this.copyOwnResource(current.origin, current.resource, true) : { ok: false, error: "No resource selected" };
   }
 
-  private async copyResource(link: InternalLink, label: string, current: () => boolean): Promise<CopyLinkResult> {
+  /**
+   * Writes one link to the clipboard. Success clears an earlier failure; when `confirm` is set (the
+   * global Copy link) it also swaps that button's icon and announces the copy. A Package's own copy
+   * control confirms in the Package. Failure keeps its visible message and recovery actions.
+   */
+  private async copyResource(link: InternalLink, label: string, current: () => boolean, confirm: boolean): Promise<CopyLinkResult> {
     if (this.copying) return { ok: false, error: "Copy link is already pending" };
     const sequence = ++this.copySequence;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -286,12 +300,38 @@ export class Shell {
         timer = setTimeout(() => { reject(new Error("Clipboard timed out")); }, FRAME_CONNECT_TIMEOUT_MS);
       })]);
       if (sequence !== this.copySequence || !current() || this.applicationUpdating) return { ok: false, error: "Selection changed" };
-      this.showLinkFeedback("Link copied.", false);
+      if (this.linkFeedback.current()) { this.linkFeedback.clear(); this.renderLinkHeader(); }
+      if (confirm) this.confirmLinkCopied();
       return { ok: true };
     } catch {
       if (sequence === this.copySequence && current() && !this.applicationUpdating) this.showLinkFeedback("Could not copy link.", true);
       return { ok: false, error: "Could not copy link" };
     } finally { clearTimeout(timer); }
+  }
+
+  private confirmLinkCopied(): void {
+    const header = this.shellFrame.packageLinks;
+    if (!header || !hasQueries(header)) return;
+    const button = header.querySelector("[data-copy-link]");
+    if (!button || button.getAttribute("aria-disabled") === "true") return;
+    this.copySuccess.show(button, "global");
+    this.announceLink("Link copied");
+  }
+
+  /** Shows success on the copy button now rendered for `selector`; the screen may have re-rendered. */
+  private confirmScreenCopy(selector: string, key: string): void {
+    const screen = this.shellFrame.shellScreen;
+    if (!hasQueries(screen)) return;
+    const button = screen.querySelector(selector);
+    if (button) this.screenCopySuccess.show(button, key);
+  }
+
+  /** A visually hidden polite announcement, so the icon swap is not the only confirmation. */
+  private announceLink(text: string): void {
+    const header = this.shellFrame.packageLinks;
+    if (!header || !hasQueries(header)) return;
+    const live = header.querySelector("[data-link-announcement]");
+    if (live) live.textContent = text;
   }
 
   private renderLinkHeader(): void {
@@ -303,9 +343,18 @@ export class Shell {
     if (header.hidden) return;
     const page = route.kind === "package-page" ? buildPackagePagePresentation(this.packageSnapshot, route) : null;
     const enabled = !this.linkPending && (page !== null || (this.currentResource !== null && this.currentLinkOrigin(this.currentResource.origin)));
-    header.innerHTML = `<div class="package-link-actions"><button type="button" data-copy-link${enabled ? "" : ' disabled aria-describedby="no-resource-selected"'}>Copy link</button>${enabled ? "" : '<span id="no-resource-selected">No resource selected</span>'}</div>${renderStatusMessageSlot(this.linkFeedback?.current() ?? null, "data-link-dismiss", this.linkFeedback?.current()?.failed ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}` : "")}`;
-    if (!hasQueries(header)) return;
-    header.querySelector("[data-copy-link]")?.addEventListener("click", () => { void this.copyCurrentLink(); });
+    // Icon only, so it can later sit beside an address bar. `aria-disabled` rather than `disabled`
+    // keeps the tooltip explaining why nothing can be copied: WKWebView may not show it otherwise.
+    const copyName = enabled ? "Copy link" : "No shared resource selected";
+    header.innerHTML = `<div class="package-link-actions"><button type="button" class="package-copy-link" data-copy-link aria-label="${copyName}" title="${copyName}"${enabled ? "" : ' aria-disabled="true"'}>${copyButtonMarkup()}</button><span class="visually-hidden" role="status" aria-live="polite" data-link-announcement></span></div>${renderStatusMessageSlot(this.linkFeedback?.current() ?? null, "data-link-dismiss", this.linkFeedback?.current()?.failed ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}` : "")}`;
+    if (!hasQueries(header)) { if (!enabled) this.copySuccess.cancel(); return; }
+    const copy = header.querySelector("[data-copy-link]");
+    if (copy && enabled) this.copySuccess.adopt(copy, "global"); else this.copySuccess.cancel();
+    copy?.addEventListener("click", () => {
+      if (copy.getAttribute("aria-disabled") === "true") return;
+      this.copySuccess.cancel();
+      void this.copyCurrentLink();
+    });
     header.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderLinkHeader(); });
     header.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.links.follow(this.lastLink); });
     header.querySelector("[data-link-manage]")?.addEventListener("click", () => {
@@ -751,9 +800,15 @@ export class Shell {
         if (identity && workspaceId) void this.navigate({ kind: "package-page", workspaceId, packageIdentity: identity });
       });
     });
+    const homepageKey = `homepage:${this.packagePage.current()?.packageIdentity ?? ""}`;
     screen.querySelectorAll<HTMLButtonElement>("[data-package-page-action]").forEach((button) => {
+      const action = button.dataset.packagePageAction;
+      if (action === "copy-homepage") this.screenCopySuccess.adopt(button, homepageKey);
       button.addEventListener("click", () => {
-        void this.packagePage.action(button.dataset.packagePageAction, this.packageSnapshot);
+        if (action === "copy-homepage") this.screenCopySuccess.cancel();
+        void this.packagePage.action(action, this.packageSnapshot).then((copied) => {
+          if (copied === true && action === "copy-homepage") this.confirmScreenCopy('[data-package-page-action="copy-homepage"]', homepageKey);
+        });
       });
     });
     screen.querySelectorAll<HTMLButtonElement>("[data-package-page-tab]").forEach((button) => {
@@ -884,8 +939,13 @@ export class Shell {
         });
         name.addEventListener("blur", () => { if (!this.replacingScreen) finish(true); });
       });
-      this.shellFrame.shellScreen.querySelector<HTMLButtonElement>("#copy-invitation")?.addEventListener("click", () => {
-        void this.options.workspaceActions.copyInvitation(workspaceId);
+      const invitation = this.shellFrame.shellScreen.querySelector<HTMLButtonElement>("#copy-invitation");
+      if (invitation) this.screenCopySuccess.adopt(invitation, `invitation:${workspaceId}`);
+      invitation?.addEventListener("click", () => {
+        this.screenCopySuccess.cancel();
+        void this.options.workspaceActions.copyInvitation(workspaceId).then((copied) => {
+          if (copied === true) this.confirmScreenCopy("#copy-invitation", `invitation:${workspaceId}`);
+        });
       });
       for (const selector of ["#refresh-membership", "#retry-membership-refresh"]) {
         this.shellFrame.shellScreen.querySelector<HTMLButtonElement>(selector)?.addEventListener("click", () => {

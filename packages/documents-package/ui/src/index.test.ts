@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import type { CurrentResource, LinkTarget, PackageValue } from "@teamarness/package-ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
@@ -38,6 +39,7 @@ function backend(current: () => DocumentsSnapshot) {
     return { ok: true as const, id: "9".repeat(64) };
   };
   const fake = createFakePackageClient({
+    contract: uiContract,
     requests: {
       "documents.snapshot": () => current(),
       "documents.collection.create": record("documents.collection.create"),
@@ -247,7 +249,7 @@ describe("Documents mount", () => {
 
   it("keeps a refused foldered create draft and shows the invalid-folder error without retrying", async () => {
     const calls: unknown[] = [];
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       'documents.snapshot': snapshot,
       'documents.document.create': (payload) => { calls.push(payload); throw { code: 'documents.invalid_folder' }; },
     }, subscriptions: { 'documents.changes': () => undefined } });
@@ -271,7 +273,7 @@ describe("Documents mount", () => {
   it("retains folder drafts through live updates, invalid-folder refusals, and older command completions", async () => {
     let finish: ((value: { ok: true; id: string }) => void) | undefined;
     let invalid = true;
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       'documents.snapshot': snapshot,
       'documents.document.create': () => new Promise<{ ok: true; id: string }>((resolve) => { finish = resolve; }),
       'documents.document.place': () => {
@@ -463,7 +465,7 @@ describe("Documents mount", () => {
   });
 
   it("shows the editor placeholder only while a Document is open", async () => {
-    const fake = createFakePackageClient({ requests: { "documents.snapshot": () => snapshot() },
+    const fake = createFakePackageClient({ contract: uiContract, requests: { "documents.snapshot": () => snapshot() },
       subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
     const root = document.createElement("div").attachShadow({ mode: "open" });
     const unmount = await mount(createTestMountContext({ client: fake.client, root }));
@@ -479,6 +481,7 @@ describe("Documents mount", () => {
   });
   it("opens a Document through its editor session and renders its body without Markdown", async () => {
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: { "documents.snapshot": () => snapshot() },
       subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined },
     });
@@ -512,6 +515,7 @@ describe("Documents mount", () => {
   it("quotes the rendered selection when commenting on it", async () => {
     const added: PackageValue[] = [];
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.comments": () => ({ comments: [] }),
@@ -549,6 +553,7 @@ describe("Documents mount", () => {
     for (let start = 0; start < markdown.length; start += 24 * 1024) parts.push(markdown.slice(start, start + 24 * 1024));
     const digest = createHash("sha256").update(markdown).digest("hex");
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.comments": () => ({ comments: [] }),
@@ -579,8 +584,14 @@ describe("Documents mount", () => {
       await opened(fake, { snapshot: ALL_NODES });
       await tick();
       const copy = root.querySelector(".editor-copy-markdown") as HTMLButtonElement;
+      const icon = (button: Element) => button.querySelector<HTMLElement>("[data-teamarness-copy-icon]")?.dataset.teamarnessCopyIcon;
+      // B4: the shared copy icon in front of the existing text.
+      expect(copy.textContent).toBe("Copy as Markdown");
+      expect(copy.firstElementChild?.matches("[data-teamarness-copy-icon]")).toBe(true);
+      expect(icon(copy)).toBe("copy");
       copy.click();
       await settle(() => written.length === 1);
+      await settle(() => icon(copy) === "copied");
       expect(written).toEqual([markdown]);
       expect(fake.calls.filter((call) => call.operation === "documents.document.markdown").map((call) => (call.payload as { chunkIndex: number }).chunkIndex))
         .toEqual(parts.map((_, index) => index));
@@ -592,9 +603,30 @@ describe("Documents mount", () => {
       const panel = root.querySelector(".markdown-copy") as HTMLElement;
       await settle(() => !panel.hidden);
       expect((panel.querySelector("textarea") as HTMLTextAreaElement).value).toBe(markdown);
+      expect(icon(copy)).toBe("copy");
       [...panel.querySelectorAll("button")].find((button) => button.textContent === "Close")!.click();
       expect(panel.hidden).toBe(true);
+
+      // The fallback panel's Copy keeps its text; success closes the panel and confirms on the toolbar.
+      copy.click();
+      await settle(() => !panel.hidden);
+      const panelCopy = [...panel.querySelectorAll("button")].find((button) => button.textContent === "Copy")!;
+      expect(icon(panelCopy)).toBe("copy");
+      // The test DOM has no execCommand; the fallback panel's copy is decided by its result.
+      let commandResult = false;
+      Object.defineProperty(document, "execCommand", { configurable: true, value: () => commandResult });
+      panelCopy.click();
+      expect(panel.hidden).toBe(false);
+      expect(root.querySelector(".editor-copy-status")?.textContent).toBe("Select the text and copy it.");
+      expect(icon(panelCopy)).toBe("copy");
+      expect(icon(copy)).toBe("copy");
+      commandResult = true;
+      panelCopy.click();
+      expect(panel.hidden).toBe(true);
+      expect(root.querySelector(".editor-copy-status")?.textContent).toBe("Copied as Markdown");
+      expect(icon(copy)).toBe("copied");
     } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
       await unmount();
       if (original) Object.defineProperty(globalThis.navigator, "clipboard", original);
       else delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
@@ -603,6 +635,7 @@ describe("Documents mount", () => {
   it("shows a terminal conflict warning without retrying", async () => {
     let opens = 0;
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.document.open": () => { opens++; return { documentId: doc, editable: false, reason: "identity_conflict" }; },
@@ -624,6 +657,7 @@ describe("Documents mount", () => {
     let opens = 0;
     const record = "e".repeat(64);
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.document.open": () => { opens++; return { documentId: doc, editable: false, reason: "import_failure", diagnosticRecordId: record }; },
@@ -646,6 +680,7 @@ describe("Documents mount", () => {
   it("retries pending history after availability changes and reloads once the body is editable", async () => {
     let opens = 0;
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => ({ ...snapshot(), availability: "waiting_for_history_access" }),
         "documents.document.open": () => { opens++; return { documentId: doc, editable: opens > 1 }; },
@@ -678,6 +713,7 @@ describe("Documents mount", () => {
     ];
     const added: unknown[] = [];
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.document.open": () => ({ documentId: doc, editable: true }),
@@ -730,7 +766,7 @@ describe("Documents mount", () => {
     const commentId = 'a'.repeat(64);
     let resolved = false;
     const calls: Array<{ operation: string; payload: PackageValue }> = [];
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       'documents.snapshot': () => snapshot(),
       'documents.document.open': () => ({ documentId: doc, editable: true }),
       'documents.comments': () => ({ comments: [{ id: commentId, documentId: doc, author: 'me',
@@ -773,7 +809,7 @@ describe("Documents mount", () => {
       { id: other, collectionId: planning, folder: "", title: 'Other', archived: false }] };
     const added: unknown[] = [];
     let fail = true;
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => current,
       "documents.document.open": (payload) => ({ documentId: (payload as { documentId: string }).documentId, editable: true }),
       "documents.comments": (payload) => ({ comments: (payload as { documentId: string }).documentId === doc
@@ -816,6 +852,7 @@ describe("Documents mount", () => {
     const child = "5".repeat(64);
     const requests: unknown[] = [];
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.document.open": () => ({ documentId: doc, editable: true }),
@@ -857,6 +894,7 @@ describe("Documents mount", () => {
     let resolved = false;
     const requests: unknown[] = [];
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.document.open": () => ({ documentId: doc, editable: true }),
@@ -890,7 +928,7 @@ describe("Documents mount", () => {
   });
 
   it("uses the bold Collection name as its only expansion control without closing the editor", async () => {
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => snapshot(),
       "documents.document.open": () => ({ documentId: doc, editable: true }),
     }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
@@ -1002,7 +1040,7 @@ describe("Documents mount", () => {
   });
 
   it("toggles and resizes both rails without replacing the editor or composer", async () => {
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => snapshot(),
       "documents.document.open": () => ({ documentId: doc, editable: true }),
     }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
@@ -1073,7 +1111,7 @@ describe("Documents mount", () => {
       let complete!: (result: { ok: true; id: string }) => void;
       const pending = new Promise<{ ok: true; id: string }>((resolve) => { complete = resolve; });
       const calls: PackageValue[] = [];
-      const fake = createFakePackageClient({ requests: {
+      const fake = createFakePackageClient({ contract: uiContract, requests: {
         'documents.snapshot': () => current,
         [operation]: (payload) => { calls.push(payload); return pending; },
       }, subscriptions: { 'documents.changes': () => undefined } });
@@ -1183,7 +1221,7 @@ describe("Documents mount", () => {
 
   it('retains focus on a reply cue through a pushed snapshot', async () => {
     const parent = '5'.repeat(64);
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       'documents.snapshot': () => snapshot(),
       'documents.document.open': () => ({ documentId: doc, editable: true }),
       'documents.comments': () => ({ comments: [{ id: parent, documentId: doc, author: 'me', position: '01', resolved: false, isLocal: true, markdown: 'Parent' }] }),
@@ -1216,6 +1254,7 @@ describe("Documents mount", () => {
 
   it("surfaces a request error without losing the listing", async () => {
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.collection.create": () => {
@@ -1257,6 +1296,7 @@ describe("Documents selection and remembered place", () => {
   function placeBackend(place: PackageValue | (() => PackageValue)) {
     const saved: PackageValue[] = [];
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.snapshot": () => listing(),
         "documents.comments": () => ({ comments: [] }),
@@ -1325,7 +1365,7 @@ describe("Documents selection and remembered place", () => {
     expect(again.querySelector(".collection-button[data-selected=true]")?.textContent).toBe("Research");
     await remount();
     // A Backend without a remembered place (or one that fails) still mounts as before.
-    const failing = createFakePackageClient({ requests: { "documents.snapshot": () => listing() },
+    const failing = createFakePackageClient({ contract: uiContract, requests: { "documents.snapshot": () => listing() },
       subscriptions: { "documents.changes": () => undefined } });
     const plain = document.createElement("div").attachShadow({ mode: "open" });
     const unmountPlain = await mount(createTestMountContext({ client: failing.client, root: plain }));
@@ -1372,7 +1412,7 @@ describe("Documents selection and remembered place", () => {
 
 describe("Document comment internal link sources", () => {
   it("dispatches sanitized malformed links without preflight and cleans replaced anchors", async () => {
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => snapshot(),
       "documents.document.open": () => ({ documentId: doc, editable: true }),
       "documents.comments": () => ({ comments: [{ id: "4".repeat(64), documentId: doc,
@@ -1413,7 +1453,7 @@ describe("Document links through the mounted view", () => {
     current = { ...current, documents: [{ ...current.documents[0]!, folder: "One/Two" }] };
     let handler!: (target: LinkTarget, signal: AbortSignal) => void | Promise<void>;
     let resource: CurrentResource | null = null;
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => current,
       "documents.place.get": () => { throw new Error("explicit target must skip restoration"); },
       "documents.comments": () => ({ comments: [] }),

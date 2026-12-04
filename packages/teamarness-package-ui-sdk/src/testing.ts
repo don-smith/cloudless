@@ -6,6 +6,8 @@
  * the same shapes the Shell uses.
  */
 
+import Ajv from "ajv";
+
 import {
   PACKAGE_REQUEST_ERROR_KIND,
   PACKAGE_UI_HOST_VERSION,
@@ -52,12 +54,27 @@ export function createPackageRequestError(
 /** One request a UI made through the fake client. */
 export type RecordedCall = Readonly<{ operation: string; payload: PackageValue }>;
 
+/**
+ * The parts of a Package's `ui-contract.json` the fake client checks scripted answers against.
+ * Pass the imported file itself: `import contract from "../../ui-contract.json"`.
+ */
+export type PackageUiContractSchemas = Readonly<{
+  $defs?: object;
+  requests: { readonly [operation: string]: Readonly<{ response: object }> };
+  subscriptions?: { readonly [operation: string]: Readonly<{ event: object }> };
+}>;
+
 export type FakePackageClient = Readonly<{
   client: PackageClient;
   /** Every request and subscription the UI made, in order. */
   calls: ReadonlyArray<RecordedCall>;
-  /** Delivers one event to every open subscription on `operation`. */
+  /** Delivers one contract-valid event to every open subscription on `operation`. */
   emit(operation: string, event: PackageValue): Promise<void>;
+  /**
+   * Delivers an event without checking it against the contract, for a test that exercises how a
+   * UI handles a malformed event. Every other event goes through `emit`.
+   */
+  emitDeliberatelyMalformed(operation: string, event: PackageValue): Promise<void>;
   /** Ends every open subscription on `operation`, with a Package error or normally. */
   terminate(operation: string, error: PackageRequestError | null): void;
 }>;
@@ -71,35 +88,117 @@ type OpenSubscription = {
   closed: boolean;
 };
 
+const deliberatelyMalformed = new WeakSet<RequestHandler>();
+
+/**
+ * Marks one request handler whose reply deliberately breaks the contract, so a test can exercise
+ * how a UI handles a Backend the Host would refuse. The fake client returns that handler's reply
+ * unchecked; every other reply must satisfy the operation's response schema.
+ */
+export function deliberatelyMalformedReply<H extends RequestHandler>(handler: H): H {
+  deliberatelyMalformed.add(handler);
+  return handler;
+}
+
+type Check = (value: unknown) => string | null;
+
+/** Compiles each operation's schema once, with the contract's shared definitions in scope. */
+function contractChecks(contract: PackageUiContractSchemas) {
+  const ajv = new Ajv({ allErrors: true });
+  const compiled = new Map<string, Check>();
+  const compile = (key: string, schema: object): Check => {
+    let check = compiled.get(key);
+    if (check === undefined) {
+      const validate = ajv.compile({ ...schema, $defs: contract.$defs ?? {} });
+      check = (value) => (validate(value) ? null : (validate.errors ?? [])
+        .map((error) => `${error.dataPath || "(root)"} ${error.message ?? "is invalid"} ${JSON.stringify(error.params)}`)
+        .join("; "));
+      compiled.set(key, check);
+    }
+    return check;
+  };
+  // Check what the Host would receive: the answer after it crosses the wire as JSON.
+  const wire = (value: unknown): unknown => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+  return {
+    response(operation: string, value: unknown): string | null {
+      const entry = Object.hasOwn(contract.requests, operation) ? contract.requests[operation] : undefined;
+      if (entry === undefined) return "the operation is not in the contract's requests";
+      return compile(`request:${operation}`, entry.response)(wire(value));
+    },
+    event(operation: string, value: unknown): string | null {
+      const subscriptions = contract.subscriptions ?? {};
+      const entry = Object.hasOwn(subscriptions, operation) ? subscriptions[operation] : undefined;
+      if (entry === undefined) return "the operation is not in the contract's subscriptions";
+      return compile(`subscription:${operation}`, entry.event)(wire(value));
+    },
+  };
+}
+
+function contractViolation(message: string): Error {
+  return Object.assign(new Error(message), { name: "PackageContractViolation" });
+}
+
 /**
  * A client that answers from scripted handlers and records what it was asked.
+ *
+ * Every scripted reply and emitted event is checked against the Package's `ui-contract.json`,
+ * because the Host refuses anything else. A reply that fails rejects the UI's request the way the
+ * Host does, with `ui_contract_violation`, and also throws a `PackageContractViolation` naming the
+ * operation outside the UI's error handling, so the test fails even when the UI catches the
+ * rejection. Use `deliberatelyMalformedReply` or `emitDeliberatelyMalformed` for a test whose
+ * point is a malformed answer.
  *
  * An operation with no handler rejects the way the Host does when a UI names something the
  * contract does not describe.
  */
-export function createFakePackageClient(handlers?: {
+export function createFakePackageClient(handlers: {
+  contract: PackageUiContractSchemas;
   requests?: { readonly [operation: string]: RequestHandler };
   subscriptions?: { readonly [operation: string]: SubscriptionHandler };
 }): FakePackageClient {
+  if (typeof handlers?.contract?.requests !== "object" || handlers.contract.requests === null) {
+    throw new TypeError("createFakePackageClient needs the Package's ui-contract.json as `contract`");
+  }
+  const checks = contractChecks(handlers.contract);
   const calls: RecordedCall[] = [];
   const open = new Map<string, Set<OpenSubscription>>();
 
   const unhandled = (): PackageRequestError =>
     createPackageRequestError({ code: "ui_contract_violation", stage: "ui" });
 
+  const deliver = async (operation: string, event: PackageValue) => {
+    for (const entry of open.get(operation) ?? []) {
+      if (entry.closed) continue;
+      await entry.listener(event);
+    }
+  };
+
   const client: PackageClient = {
     async request(operation, payload, options) {
       calls.push(Object.freeze({ operation, payload }));
-      const handler = handlers?.requests?.[operation];
+      const handler = handlers.requests?.[operation];
       if (handler === undefined) throw unhandled();
       if (options?.signal?.aborted === true) {
         throw Object.assign(new Error("aborted"), { name: "AbortError" });
       }
-      return (await handler(payload, options?.signal)) as never;
+      const reply = await handler(payload, options?.signal);
+      if (!deliberatelyMalformed.has(handler)) {
+        const problem = checks.response(operation, reply);
+        if (problem !== null) {
+          const violation = contractViolation(
+            `Scripted reply to ${operation} does not satisfy its ui-contract.json response: ${problem}`,
+          );
+          queueMicrotask(() => {
+            throw violation;
+          });
+          throw unhandled();
+        }
+      }
+      return reply as never;
     },
     async subscribe(operation, payload, listener, options) {
       calls.push(Object.freeze({ operation, payload }));
-      const handler = handlers?.subscriptions?.[operation];
+      const handler = handlers.subscriptions?.[operation];
       if (handler === undefined) throw unhandled();
       await handler(payload);
       const entry: OpenSubscription = {
@@ -125,11 +224,15 @@ export function createFakePackageClient(handlers?: {
     client,
     calls,
     async emit(operation, event) {
-      for (const entry of open.get(operation) ?? []) {
-        if (entry.closed) continue;
-        await entry.listener(event);
+      const problem = checks.event(operation, event);
+      if (problem !== null) {
+        throw contractViolation(
+          `Scripted ${operation} event does not satisfy its ui-contract.json event: ${problem}`,
+        );
       }
+      await deliver(operation, event);
     },
+    emitDeliberatelyMalformed: deliver,
     terminate(operation, error) {
       for (const entry of open.get(operation) ?? []) {
         if (entry.closed) continue;

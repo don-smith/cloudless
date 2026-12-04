@@ -1,4 +1,7 @@
+/// <reference types="node" />
 import Ajv from 'ajv';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import exhibitContract from '../../../../packages/exhibits-package/ui-contract.json';
 import backlogContract from '../../../../packages/backlog-package/ui-contract.json';
 const ajv = new Ajv({allErrors:true});
@@ -42,7 +45,7 @@ const identity = 'com.example.backlog';
 const key = { packageIdentity: identity, workspaceId: fixture.workspace.id };
 const prefix = `teamarness://${identity}.team/`;
 
-async function harness(custom?: { identity: string; tier: PackageTier; cold: boolean }, exhibits = false) {
+async function harness(custom?: { identity: string; tier: PackageTier; cold: boolean }, exhibits = false, actions: { copyInvitation?: (workspaceId: string) => Promise<boolean | void> } = {}) {
   const mountedIdentities: string[] = [], seen: LinkTarget[] = [];
   const destination = custom?.identity ?? identity;
   const destinationKey = { ...key, packageIdentity: destination };
@@ -156,7 +159,7 @@ async function harness(custom?: { identity: string; tier: PackageTier; cold: boo
       remove: async () => { throw new Error('unused'); }, writeOverride: async () => { throw new Error('unused'); },
       restart: noop, restartPackage: noop, authoringCatalog: async () => [],
     } satisfies PackageManagementBridge,
-    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, copyInvitation: noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
+    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, copyInvitation: actions.copyInvitation ?? noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
   });
   cleanup.push(async () => { await mounts.unmount(); for (const port of ports) port.close(); });
@@ -204,7 +207,7 @@ const snapshotA = {snapshotId: '1'.repeat(64), rootId: '1'.repeat(64), exhibitId
 function exhibitsFixture() {
  let removed = false, openNumber = 0;
  const status = () => ({snapshotId:snapshotA.snapshotId, ready:!removed, locallyRemoved:removed, states:removed ? [] : [{state:'present',reason:'none',count:1}]});
- const fake = createFakePackageClient({requests:{
+ const fake = createFakePackageClient({ contract: exhibitContract, requests:{
  'exhibit.list': () => ({exhibits:[]}),
  'snapshot.preferences': () => ({showArchived:false}),
  'snapshot.list': () => ({snapshots:[{...snapshotA, locallyRemoved:removed}], highWater:'0'.repeat(64), showArchived:false}),
@@ -431,7 +434,7 @@ function button(root: ShadowRoot | HTMLElement, label: string) {
  const found=[...root.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent===label || b.getAttribute('aria-label')===label);
  expect(found, `actual rendered button ${label}`).toBeTruthy(); return found!;
 }
-function click(root: ShadowRoot | HTMLElement, label:string) { const b=button(root,label); expect(b.disabled).toBe(false); b.click(); }
+function click(root: ShadowRoot | HTMLElement, label:string) { const b=button(root,label); expect(b.disabled).toBe(false); expect(b.getAttribute('aria-disabled')).not.toBe('true'); b.click(); }
 async function linkedA(h: Awaited<ReturnType<typeof harness>>) {
  h.root.querySelector<HTMLAnchorElement>(`a[href="${prefix}tickets/${idA}"]`)!.click();
  await vi.waitFor(()=>expect(h.wire.some(m=>m.kind==='links_complete' && m.outcome==='complete')).toBe(true));
@@ -600,9 +603,10 @@ it('SF006 real mounted custom handler rejection then actual local B control', as
   await localB(h);
   expect(h.origin.isCurrent()).toBe(true); expect(h.opens).toBe(1); expect(h.faults).toEqual([]);
   expect(draft.value).toBe('unsaved draft');
-  const button = h.frame.packageLinks.querySelector<HTMLButtonElement>('[data-copy-link]')!;
   const result = await h.context.links!.copyLink(ownB);
-  expect(button.disabled, 'Fresh local B should restore header copying').toBe(false);
+  const button = h.frame.packageLinks.querySelector<HTMLButtonElement>('[data-copy-link]')!;
+  expect(button.getAttribute('aria-disabled'), 'Fresh local B should restore header copying').toBeNull();
+  expect(button.getAttribute('aria-label')).toBe('Copy link');
   expect(result).toEqual({ ok: true });
   button.click();
   await vi.waitFor(() => expect(h.copied).toHaveLength(3));
@@ -636,4 +640,114 @@ it('SF006 controls: normal completion and malformed router failure recover local
   expect(await h.context.links!.copyLink(ownB)).toEqual({ ok: true });
   expect(await h.shell.copyCurrentLink()).toEqual({ ok: true });
   expect(h.opens).toBe(1); expect(h.faults).toEqual([]);
+});
+
+// B2: the global Copy link, through the real Shell header and a mounted Backlog.
+const copyButton = (h: Awaited<ReturnType<typeof harness>>) => h.frame.packageLinks.querySelector<HTMLButtonElement>('[data-copy-link]')!;
+const iconState = (element: Element) => element.querySelector<HTMLElement>('[data-teamarness-copy-icon]')?.dataset.teamarnessCopyIcon;
+async function flush() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
+it('B2 global Copy link is an accent icon with a tooltip, and an explanatory no-op without a shared resource', async () => {
+  const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+  expect(css).toMatch(/\.package-copy-link \{[^}]*color: var\(--teamarness-color-accent\)/);
+  expect(css).toMatch(/\.package-copy-link\[aria-disabled="true"\] \{[^}]*color: var\(--teamarness-color-text-muted\)/);
+  const h = await harness();
+  const enabled = copyButton(h);
+  expect(enabled.getAttribute('aria-label')).toBe('Copy link');
+  expect(enabled.title).toBe('Copy link');
+  expect(enabled.classList.contains('package-copy-link')).toBe(true);
+  expect(enabled.hasAttribute('aria-disabled')).toBe(false);
+  expect(enabled.textContent).toBe('');
+  expect(iconState(enabled)).toBe('copy');
+
+  h.context.links!.follow(`teamarness://${identity}.personal/tickets/${idA}`);
+  await vi.waitFor(() => expect(copyButton(h).getAttribute('aria-disabled')).toBe('true'));
+  const idle = copyButton(h);
+  expect(idle.getAttribute('aria-label')).toBe('No shared resource selected');
+  expect(idle.title).toBe('No shared resource selected');
+  // Not `disabled`, so WKWebView still shows the tooltip.
+  expect(idle.disabled).toBe(false);
+  expect(idle.hasAttribute('disabled')).toBe(false);
+  expect(iconState(idle)).toBe('copy');
+  expect(h.frame.packageLinks.textContent).not.toContain('No resource selected');
+  const copies = h.copied.length;
+  const feedback = h.frame.packageLinks.textContent;
+  idle.click(); await drain();
+  expect(h.copied).toHaveLength(copies);
+  expect(h.frame.packageLinks.textContent).toBe(feedback);
+  expect(iconState(copyButton(h))).toBe('copy');
+});
+it('B2 success swaps the icon and restores it without a "Link copied." message; failure keeps its feedback', async () => {
+  const h = await harness();
+  h.rejectCopy(true); click(h.frame.packageLinks, 'Copy link');
+  await vi.waitFor(() => expect(h.frame.packageLinks.textContent).toContain('Could not copy link.'));
+  expect(h.frame.packageLinks.querySelector('[role="alert"]')).not.toBeNull();
+  expect(button(h.frame.packageLinks, 'Reload UI')).toBeTruthy();
+  expect(iconState(copyButton(h))).toBe('copy');
+  h.rejectCopy(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const copies = h.copied.length;
+    click(h.frame.packageLinks, 'Copy link'); await flush();
+    expect(h.copied).toHaveLength(copies + 1);
+    expect(iconState(copyButton(h))).toBe('copied');
+    expect(h.frame.packageLinks.textContent).not.toContain('Link copied.');
+    expect(h.frame.packageLinks.textContent).not.toContain('Could not copy link.');
+    const live = h.frame.packageLinks.querySelector<HTMLElement>('[data-link-announcement]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.classList.contains('visually-hidden')).toBe(true);
+    expect(live.textContent).toBe('Link copied');
+    vi.advanceTimersByTime(1999);
+    expect(iconState(copyButton(h))).toBe('copied');
+    // A repeated click restarts the confirmation instead of stacking restores.
+    click(h.frame.packageLinks, 'Copy link'); await flush();
+    expect(h.copied).toHaveLength(copies + 2);
+    vi.advanceTimersByTime(1999);
+    expect(iconState(copyButton(h))).toBe('copied');
+    vi.advanceTimersByTime(1);
+    expect(iconState(copyButton(h))).toBe('copy');
+    expect(live.textContent).toBe('');
+  } finally { vi.useRealTimers(); }
+});
+it('B3 a Package-originated copy is confirmed by the Package, not by the Shell header', async () => {
+  const h = await harness();
+  expect(await h.context.links!.copyLink({ target: { segments: ['tickets', idA] }, label: 'Ticket A' })).toEqual({ ok: true });
+  expect(iconState(copyButton(h))).toBe('copy');
+  expect(h.frame.packageLinks.querySelector('[data-link-announcement]')?.textContent).toBe('');
+  expect(h.frame.packageLinks.textContent).not.toContain('Link copied');
+});
+
+// B4: Shell-rendered copy actions use the SDK icon and confirm on the button that was used.
+it('B4 Package homepage Copy is an icon-only "Copy homepage" control that confirms on success and keeps failure text', async () => {
+  const h = await harness();
+  h.shell.updatePackages({ ...h.snapshot, revision: h.snapshot.revision + 1,
+    packages: h.snapshot.packages.map(entry => ({ ...entry, homepage: 'https://example.com/backlog' })) });
+  await h.shell.navigate({ kind: 'package-page', ...key });
+  const homepage = () => h.frame.shellScreen.querySelector<HTMLButtonElement>('[data-package-page-action="copy-homepage"]')!;
+  await vi.waitFor(() => expect(homepage()).toBeTruthy());
+  expect(homepage().textContent).toBe('');
+  expect(homepage().getAttribute('aria-label')).toBe('Copy homepage');
+  expect(homepage().title).toBe('Copy homepage');
+  expect(iconState(homepage())).toBe('copy');
+  h.rejectCopy(true); homepage().click();
+  await vi.waitFor(() => expect(h.frame.shellScreen.textContent).toContain('Could not copy the homepage.'));
+  expect(iconState(homepage())).toBe('copy');
+  h.rejectCopy(false); homepage().click();
+  await vi.waitFor(() => expect(h.copied.at(-1)).toBe('https://example.com/backlog'));
+  await vi.waitFor(() => expect(iconState(homepage())).toBe('copied'));
+  expect(h.frame.shellScreen.textContent).not.toContain('Could not copy the homepage.');
+});
+it('B4 Copy Workspace Invitation keeps its text after the copy icon and confirms only a completed copy', async () => {
+  const results = [false, true];
+  const h = await harness(undefined, false, { copyInvitation: async () => results.shift() });
+  await h.shell.navigate({ kind: 'workspace-settings', workspaceId: fixture.workspace.id });
+  const invitation = () => h.frame.shellScreen.querySelector<HTMLButtonElement>('#copy-invitation')!;
+  await vi.waitFor(() => expect(invitation()).toBeTruthy());
+  expect(invitation().textContent).toBe('Copy Workspace Invitation');
+  expect(invitation().firstElementChild?.matches('[data-teamarness-copy-icon]')).toBe(true);
+  expect(iconState(invitation())).toBe('copy');
+  invitation().click(); await drain();
+  expect(iconState(invitation())).toBe('copy');
+  invitation().click(); await drain();
+  expect(iconState(invitation())).toBe('copied');
+  expect(invitation().textContent).toBe('Copy Workspace Invitation');
 });

@@ -8,10 +8,10 @@ import { createFakeBacklog, order, recordId } from "./test-support/fake-backend"
 import type { FakeBacklog } from "./test-support/fake-backend";
 
 const EPIC = recordId(1);
-const ALICE = { principalId: "a".repeat(32), identity: "1".repeat(64), kind: "person", name: "Alice", fingerprint: "111111111111" };
-const BOB = { principalId: "b".repeat(32), identity: "2".repeat(64), kind: "person", name: "Bob", fingerprint: "222222222222" };
-const HELPER = { principalId: "c".repeat(32), identity: "3".repeat(64), kind: "agent", name: "Helper", fingerprint: "333333333333" };
-const FORMER = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
+const ALICE = { principalId: "a".repeat(64), identity: "1".repeat(64), kind: "person", name: "Alice", fingerprint: "111111111111" };
+const BOB = { principalId: "b".repeat(64), identity: "2".repeat(64), kind: "person", name: "Bob", fingerprint: "222222222222" };
+const HELPER = { principalId: "c".repeat(64), identity: "3".repeat(64), kind: "agent", name: "Helper", fingerprint: "333333333333" };
+const FORMER = "f0e1d2c3b4a5968778695a4b3c2d1e0f".repeat(2);
 const CREATED = Date.UTC(2026, 9, 30, 9, 15);
 const EDITED = Date.UTC(2026, 9, 31, 16, 40);
 

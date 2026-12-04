@@ -1,4 +1,4 @@
-import { isInternalLinkHref } from "@teamarness/package-ui-sdk";
+import { isInternalLinkHref, setCopyButtonContent } from "@teamarness/package-ui-sdk";
 import { baseKeymap, chainCommands, exitCode, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -386,8 +386,13 @@ export type DocumentEditorOptions = Readonly<{
  * session's Loro document through `loro-prosemirror`. It never shows Markdown source, except a
  * Preserved Block's, read-only in its frame.
  */
+/** The editor root's class while Meta or Control is held: internal links then show a pointer. */
+const FOLLOW_LINKS_CLASS = "document-editor--follow-links";
+
 export class DocumentEditor {
   readonly element: HTMLElement;
+  /** The toolbar's Copy as Markdown button, where a completed copy is confirmed. */
+  readonly copyMarkdownButton: HTMLButtonElement;
   private readonly toolbar: HTMLElement;
   private readonly surface: HTMLElement;
   private readonly notice: HTMLElement;
@@ -401,6 +406,12 @@ export class DocumentEditor {
   private doc: LoroDoc | null = null;
   private editable = false;
   private linkRange: { from: number; to: number } | null = null;
+  private readonly followModifier = (event: KeyboardEvent): void => {
+    this.element.classList.toggle(FOLLOW_LINKS_CLASS, event.metaKey || event.ctrlKey);
+  };
+  private readonly clearFollowModifier = (): void => {
+    this.element.classList.remove(FOLLOW_LINKS_CLASS);
+  };
 
   constructor(options: DocumentEditorOptions) {
     this.options = options;
@@ -464,8 +475,9 @@ export class DocumentEditor {
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "editor-tool editor-copy-markdown";
-    copy.textContent = "Copy as Markdown";
+    setCopyButtonContent(copy, "Copy as Markdown");
     copy.addEventListener("click", () => options.onCopyMarkdown());
+    this.copyMarkdownButton = copy;
     const comment = document.createElement("button");
     comment.type = "button";
     comment.className = "editor-tool editor-comment";
@@ -534,6 +546,13 @@ export class DocumentEditor {
     this.surface.className = "editor-surface";
     this.element.append(this.toolbar, this.linkForm, this.notice, this.surface);
     this.refreshToolbar();
+
+    // Meta or Control plus click follows an internal link; show that while the key is held.
+    const owner = this.element.ownerDocument;
+    owner.addEventListener("keydown", this.followModifier, true);
+    owner.addEventListener("keyup", this.followModifier, true);
+    owner.addEventListener("visibilitychange", this.clearFollowModifier);
+    owner.defaultView?.addEventListener("blur", this.clearFollowModifier);
   }
 
   /** The element that scrolls the body. */
@@ -599,6 +618,12 @@ export class DocumentEditor {
   }
 
   destroy(): void {
+    const owner = this.element.ownerDocument;
+    owner.removeEventListener("keydown", this.followModifier, true);
+    owner.removeEventListener("keyup", this.followModifier, true);
+    owner.removeEventListener("visibilitychange", this.clearFollowModifier);
+    owner.defaultView?.removeEventListener("blur", this.clearFollowModifier);
+    this.clearFollowModifier();
     this.view?.destroy();
     this.view = null;
     this.doc = null;

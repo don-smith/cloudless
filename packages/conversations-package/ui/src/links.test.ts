@@ -22,7 +22,7 @@ function setup(overrides: Record<string, (value: PackageValue) => PackageValue |
   let events: PackageValue[] = [];
   let resync = false;
   let jump: ConversationsContract["requests"]["conversations.channel.jump"]["response"] = { messages: [message(id, "40")], pending: [], epoch, revision: "1", target: "ready", older: "opaque-old", newer: "opaque-new" };
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract, requests: {
     "conversations.snapshot": () => snapshot,
     "conversations.draft.get": () => ({ text: "" }),
     "conversations.draft.set": () => ({}),
@@ -33,7 +33,16 @@ function setup(overrides: Record<string, (value: PackageValue) => PackageValue |
       requests.push(direction);
       return { messages: [message(direction, direction === "older" ? "30" : "50"), message(id, "40")], pending: [], epoch, revision: "1" };
     },
-    "conversations.channel.changes": () => ({ events, continuation: "2", highWater: "2", resyncRequired: resync }),
+    // Like the store, answer only events after the requested cursor, with the head as both cursors.
+    "conversations.channel.changes": (value) => {
+      const after = BigInt((value as { after: string }).after);
+      const head = events.reduce((max, event) => {
+        const revision = BigInt((event as { revision: string }).revision);
+        return revision > max ? revision : max;
+      }, 1n);
+      const later = events.filter(event => BigInt((event as { revision: string }).revision) > after);
+      return { events: later, continuation: String(head), highWater: String(head), resyncRequired: resync };
+    },
     "conversations.channel.resolve": () => ({ messages: [message(id, "40")], pending: [], missing: [] }),
     ...overrides,
   } });
@@ -90,6 +99,15 @@ describe("Channel and Message links", () => {
     await controller.loadNewer();
     expect(controller.state.messages.map(row => row.id)).toEqual(["older", id, "newer"]);
     expect(requests).not.toContain("head");
+    // Paging replays from the captured cursor; the feed must stay healthy and keep replaying.
+    expect(controller.state.feedError).toBe(false);
+    setEvents([
+      { kind: "insert", id: "tail", position: "99", revision: "2", status: "ready", message: message("tail", "99") },
+      { kind: "insert", id: "between", position: "45", revision: "3", status: "ready", message: message("between", "45") },
+    ]);
+    await controller.applySnapshot(snapshot as import("./index").ConversationSnapshot);
+    await vi.waitFor(() => expect(controller.state.messages.map(row => row.id)).toEqual(["older", id, "between", "newer"]));
+    expect(controller.state.feedError).toBe(false);
     await controller.jumpToLatest();
     expect(controller.state.jump).toBeNull();
     expect(requests.at(-1)).toBe("head");
@@ -161,7 +179,7 @@ describe("Channel and Message links", () => {
   });
   it("cancels outstanding jump results on another link, local same-Channel selection, and disposal", async () => {
     const pending: ((value: PackageValue) => void)[] = [];
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract, requests: {
       "conversations.snapshot": () => snapshot,
       "conversations.draft.get": () => ({ text: "" }),
       "conversations.channel.jump": () => new Promise<PackageValue>(resolve => pending.push(resolve)),

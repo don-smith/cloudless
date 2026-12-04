@@ -1,4 +1,5 @@
 import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import { describe, expect, it } from "vitest";
 import { DocumentsController } from "./controller";
 
@@ -11,7 +12,7 @@ const target = (documentId = id, fragment?: string) => ({ segments: ["documents"
 function setup() {
   const opened: string[] = [];
   let placeReads = 0;
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
     "documents.snapshot": () => snapshot,
     "documents.place.get": () => { placeReads++; return { documentId: id, scrollTop: 123 }; },
     "documents.comments": () => ({ comments: [] }),
@@ -82,7 +83,7 @@ describe("Document link navigation", () => {
   });
   it("a delayed remembered place cannot replace explicit navigation", async () => {
     let release!: (value: { documentId: string }) => void;
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => snapshot,
       "documents.place.get": () => new Promise((resolve) => { release = resolve; }),
       "documents.comments": () => ({ comments: [] }),
@@ -100,7 +101,7 @@ describe("Document link navigation", () => {
   });
   it("local same-Document selection cancels a pending link-open continuation", async () => {
     let release!: () => void;
-    const fake = createFakePackageClient({ requests: { "documents.comments": () => ({ comments: [] }) },
+    const fake = createFakePackageClient({ contract: uiContract, requests: { "documents.comments": () => ({ comments: [] }) },
       subscriptions: { "documents.document.session": () => new Promise<void>((resolve) => { release = resolve; }) } });
     const controller = new DocumentsController(fake.client, () => undefined);
     controller.applySnapshot(snapshot);

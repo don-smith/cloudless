@@ -6,6 +6,7 @@ import { LoroDoc } from 'loro-crdt';
 import { TextSelection } from 'prosemirror-state';
 import { typedPackageClient } from '@teamarness/package-ui-sdk';
 import { createFakePackageClient } from '@teamarness/package-ui-sdk/testing';
+import uiContract from '../../../ui-contract.json';
 import { DocumentsController } from '../controller';
 import { DocumentsView } from '../view';
 import { DocumentEditor } from './view';
@@ -60,7 +61,7 @@ it('CR011 mounted DocumentsView actual selection transactions reallocate unchang
   const id = '3'.repeat(64), collectionId = '1'.repeat(64), n = 128;
   const snapshot = { availability: 'current', warnings: [], collections: [{ id: collectionId, name: 'Planning', archived: false }],
     documents: [{ id, collectionId, folder: '', title: 'Q4 plan', archived: false }] };
-  const fake = createFakePackageClient({ requests: { 'documents.snapshot': () => snapshot, 'documents.comments': () => ({ comments: [] }), 'documents.place.set': () => ({ ok: true }) }, subscriptions: { 'documents.document.session': () => undefined } });
+  const fake = createFakePackageClient({ contract: uiContract, requests: { 'documents.snapshot': () => snapshot, 'documents.comments': () => ({ comments: [] }), 'documents.place.set': () => ({}) }, subscriptions: { 'documents.document.session': () => undefined } });
   const host = document.createElement('div'); document.body.append(host); const root = host.attachShadow({ mode: 'open' });
   const reports: (import("@teamarness/package-ui-sdk").CurrentResource | null)[] = [];
   const controller = new DocumentsController(typedPackageClient<DocumentsContract>(fake.client), () => view?.render());

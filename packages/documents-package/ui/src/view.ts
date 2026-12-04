@@ -1,4 +1,4 @@
-import { boundedLinkLabel } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent } from "@teamarness/package-ui-sdk";
 import type { CurrentResource } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
@@ -29,6 +29,13 @@ function button(label: string, className: string, onClick: () => void): HTMLButt
   element.className = className;
   element.textContent = label;
   element.addEventListener("click", onClick);
+  return element;
+}
+
+/** A button with the shared copy icon in front of its text. */
+function copyButton(label: string, className: string, onClick: () => void): HTMLButtonElement {
+  const element = button(label, className, onClick);
+  setCopyButtonContent(element, label);
   return element;
 }
 
@@ -239,6 +246,8 @@ export class DocumentsView {
   private readonly copyPanel: HTMLElement;
   private readonly copyText: HTMLTextAreaElement;
   private copySequence = 0;
+  /** A completed Markdown copy is confirmed on the toolbar's Copy as Markdown button. */
+  private readonly copySuccess = createCopySuccessIndicator();
   /** The selection quote of the Comment being written. */
   private draftQuote: string | null = null;
   private readonly rail: HTMLElement;
@@ -458,11 +467,14 @@ export class DocumentsView {
     const copyActions = document.createElement("div");
     copyActions.className = "markdown-copy-actions";
     copyActions.append(
-      button("Copy", KIT.primary, () => {
+      copyButton("Copy", KIT.primary, () => {
         const copied = copyWithCommand(this.copyText.value);
         this.copyStatus.textContent = copied ? "Copied as Markdown" : "Select the text and copy it.";
-        if (copied) this.closeCopyPanel();
-        else this.copyText.select();
+        if (copied) {
+          // The panel closes, so the toolbar button that opened it confirms the copy.
+          this.closeCopyPanel();
+          this.copySuccess.show(this.editor.copyMarkdownButton);
+        } else this.copyText.select();
       }),
       button("Close", KIT.secondary, () => this.closeCopyPanel()),
     );
@@ -736,6 +748,7 @@ export class DocumentsView {
       this.replyTo = null;
       this.draftQuote = null;
       this.copySequence += 1;
+      this.copySuccess.cancel();
       this.copyStatus.textContent = "";
     }
     this.status.textContent = AVAILABILITY_LABEL[snapshot.availability];
@@ -798,6 +811,7 @@ export class DocumentsView {
     this.reportResource(null);
     for (const cleanup of this.linkCleanups) cleanup();
     this.linkCleanups = [];
+    this.copySuccess.dispose();
     this.editor.destroy();
     this.resizeObserver?.disconnect();
     this.page.getRootNode().removeEventListener("click", this.onOutsideClick);
@@ -813,6 +827,7 @@ export class DocumentsView {
    */
   private copyMarkdown(): void {
     const sequence = ++this.copySequence;
+    this.copySuccess.cancel();
     this.copyStatus.textContent = "Copying…";
     const text = this.controller.documentMarkdown();
     const clipboard = clipboardAllowed() ? navigator.clipboard : undefined;
@@ -827,7 +842,9 @@ export class DocumentsView {
       written = Promise.reject(error);
     }
     written.then(() => {
-      if (sequence === this.copySequence) this.copyStatus.textContent = "Copied as Markdown";
+      if (sequence !== this.copySequence) return;
+      this.copyStatus.textContent = "Copied as Markdown";
+      this.copySuccess.show(this.editor.copyMarkdownButton);
     }, async () => {
       let value: string;
       try {

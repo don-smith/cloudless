@@ -262,6 +262,9 @@ describe("author surface", () => {
   it("exports only the author contract and no transport or Tauri host pieces", async () => {
     const surface = await import("./index");
     expect(Object.keys(surface).sort()).toEqual([
+      "COPIED_ICON_SVG",
+      "COPY_ICON_SVG",
+      "COPY_SUCCESS_DURATION_MS",
       "MAX_INTERNAL_LINK_BYTES",
       "MAX_LINK_LABEL_BYTES",
       "PACKAGE_REQUEST_ERROR_KIND",
@@ -271,6 +274,8 @@ describe("author surface", () => {
       "activateInternalLinkAnchors",
       "adoptPackageStyles",
       "boundedLinkLabel",
+      "copyButtonMarkup",
+      "createCopySuccessIndicator",
       "describePackageError",
       "formatInternalLink",
       "formatInternalLinkMarkdown",
@@ -280,6 +285,7 @@ describe("author surface", () => {
       "isPackageRequestError",
       "packageErrorCode",
       "parseInternalLink",
+      "setCopyButtonContent",
       "typedPackageClient",
     ]);
   });

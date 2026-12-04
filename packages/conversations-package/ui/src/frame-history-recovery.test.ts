@@ -75,7 +75,7 @@ async function setup(options: { target?: LinkTarget; snapshotFails?: boolean; sn
     'conversations.draft.set': p => { drafts.set((p as {channelId:string}).channelId, (p as {text:string}).text); return {}; },
     'conversations.channel.resolve': () => ({ messages: [], pending: [], missing: [] }),
   };
-  const fake = createFakePackageClient({ requests: Object.fromEntries(Object.entries(handlers).map(([op, fn]) => [op, async (p: PackageValue) => {
+  const fake = createFakePackageClient({ contract, requests: Object.fromEntries(Object.entries(handlers).map(([op, fn]) => [op, async (p: PackageValue) => {
     check((contract.requests as Record<string, {request:object; response:object}>)[op]!.request, p);
     return check((contract.requests as Record<string, {request:object; response:object}>)[op]!.response, await fn(p));
   }])), subscriptions: { 'conversations.changes': () => undefined, 'conversations.principals': () => undefined } });

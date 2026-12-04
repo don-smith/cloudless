@@ -222,6 +222,14 @@ Commit the generated module and run the same command with `--check` from `typech
 
 `@teamarness/package-ui-sdk/testing` is a second entry point, outside the main export list, for a Package UI's own tests: `createTestMountContext` builds a `PackageMountContext` over a real Shadow Root, `createFakePackageClient` answers requests and subscriptions from handlers and records every call as a `RecordedCall`, and `createPackageRequestError` builds the rejection a Host would send, including a `packageError`. The fake client's `emit` delivers one event to every open subscription on an operation, and `terminate` ends them with a Package error or normally, so a UI's `onTerminated` path is testable without a Host.
 
+`createFakePackageClient` requires the Package's own contract, `createFakePackageClient({ contract, requests, subscriptions })` with `import contract from "../../ui-contract.json"`. It checks every scripted reply against the operation's `response` schema and every emitted event against the subscription's `event` schema, as the Host does. A reply that fails, or one for an operation the contract does not describe, rejects the UI's request with `ui_contract_violation` and throws a `PackageContractViolation` that names the operation, so the test fails even when the UI catches the rejection. A test that exercises how a UI handles a malformed answer says so: wrap that handler in `deliberatelyMalformedReply(handler)`, or send the event with `emitDeliberatelyMalformed`. Handler errors are not checked.
+
+## Copy controls
+
+Every copy action, in the Shell and in each Package, shows the same icon. `COPY_ICON_SVG` is two overlapping rounded rectangles and `COPIED_ICON_SVG` is a check mark. Both are 24×24 stroke icons drawn in `currentColor`. `setCopyButtonContent(button, label?)` gives a button the copy icon, followed by `label` when the action keeps its text; `copyButtonMarkup(label?)` returns the same content, escaped, for string rendering. Give an icon-only button an accessible name and a `title`.
+
+`createCopySuccessIndicator()` confirms a completed copy. `show(button, key?)` swaps that button's icon for the check mark for `COPY_SUCCESS_DURATION_MS` (2 seconds) and then restores it. Call `cancel()` when a new copy starts, and `dispose()` when the view goes away; both cancel the pending restore. A UI that re-creates its buttons calls `adopt(newButton, key)` while rendering, so the confirmation stays on the same item. Show it only after the copy succeeded, for example after `context.links.copyLink` resolves `{ ok: true }`, and keep failure text visible.
+
 ## Package-owned composition
 
 Build the Package's information architecture in Package markup. For example, this Package-owned header and secondary navigation use tokens and flow helpers without asking the Shell to interpret Package routes:

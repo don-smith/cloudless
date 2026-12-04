@@ -49,7 +49,7 @@ async function setup(initialTarget: LinkTarget, withHost = false) {
     expect(validate(value), JSON.stringify(validate.errors)).toBe(true); resolve(value);
   }, reject }));
   const drafts = new Map<string, string>();
-  const backend = createFakePackageClient({ requests: {
+  const backend = createFakePackageClient({ contract, requests: {
     'conversations.snapshot': () => snapshot,
     'conversations.draft.get': payload => ({ text: drafts.get((payload as { channelId: string }).channelId) ?? '' }),
     'conversations.draft.set': payload => {

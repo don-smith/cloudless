@@ -1,4 +1,4 @@
-import { boundedLinkLabel, type CurrentResource } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent, type CopyLinkResult, type CurrentResource } from "@teamarness/package-ui-sdk";
 import { authorLabel, renderMarkdownInto, shortenedIdentity } from "./markdown";
 import type { ConversationsController, ControllerState } from "./controller";
 
@@ -100,13 +100,15 @@ export class ConversationsView {
   private readonly olderButton: HTMLButtonElement;
   private readonly newerButton: HTMLButtonElement;
   private readonly latestButton: HTMLButtonElement;
+  /** Each Message's copy button shows success once the Shell confirms its copy. */
+  private readonly copySuccess = createCopySuccessIndicator();
 
   constructor(
     root: ShadowRoot | HTMLElement,
     controller: ConversationsController,
     title: string,
     private readonly follow: (href: string) => void = () => undefined,
-    private readonly copyMessage: (resource: CurrentResource) => void = () => undefined,
+    private readonly copyMessage: (resource: CurrentResource) => Promise<CopyLinkResult | undefined> | void = () => undefined,
   ) {
     this.root = root;
     this.controller = controller;
@@ -357,6 +359,7 @@ export class ConversationsView {
     for (const cleanup of this.linkCleanups) cleanup();
     this.linkCleanups = [];
     this.disposed = true;
+    this.copySuccess.dispose();
     this.history.removeEventListener("scroll", this.onHistoryScroll);
     this.resizeObserver?.disconnect();
     if (this.fillTimer !== null) clearTimeout(this.fillTimer);
@@ -686,12 +689,23 @@ export class ConversationsView {
       authorLine.append(author);
       const copy = document.createElement("button");
       copy.type = "button"; copy.className = "message-copy-link";
-      copy.textContent = "Copy link"; copy.setAttribute("aria-label", "Copy message link");
+      setCopyButtonContent(copy);
+      copy.setAttribute("aria-label", "Copy message link"); copy.title = "Copy link";
       copy.addEventListener("click", () => {
         const channel = this.controller.state.channels.find(row => row.id === this.controller.state.selectedChannelId);
-        if (channel) this.copyMessage({ target: { segments: ["channels", channel.id, "messages", message.id] },
+        if (!channel) return;
+        this.copySuccess.cancel();
+        const copying = this.copyMessage({ target: { segments: ["channels", channel.id, "messages", message.id] },
           label: boundedLinkLabel(`Message by ${author.textContent} in #${channel.slug}`) });
+        void Promise.resolve(copying).then((result) => {
+          if (result?.ok !== true || this.disposed) return;
+          // A render since the click replaced the row; confirm on the button now shown for it.
+          const current = [...this.history.querySelectorAll<HTMLElement>(".message")]
+            .find(row => row.dataset.messageId === message.id)?.querySelector(".message-copy-link");
+          if (current) this.copySuccess.show(current, message.id);
+        }, () => undefined);
       });
+      this.copySuccess.adopt(copy, message.id);
       authorLine.append(copy);
       if (!message.isLocal && principal?.kind === "agent") {
         const steward = state.principals.principals.find(candidate =>

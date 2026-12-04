@@ -6,6 +6,7 @@ import { LoroDoc } from 'loro-crdt';
 import { TextSelection } from 'prosemirror-state';
 import { typedPackageClient } from '@teamarness/package-ui-sdk';
 import { createFakePackageClient } from '@teamarness/package-ui-sdk/testing';
+import uiContract from '../../ui-contract.json';
 import { DocumentsController } from './controller';
 import { DocumentsView } from './view';
 import { DocumentEditor } from './editor/view';
@@ -45,10 +46,10 @@ it.each(cases)('reports safe $name on selection, render and after blur without b
   const snapshot = { availability: 'current', warnings: [],
     collections: [{ id: collectionId, name: 'Planning', archived: false }],
     documents: [{ id, collectionId, folder: '', title: 'Q4 plan', archived: false }] };
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
     'documents.snapshot': () => snapshot,
     'documents.comments': () => ({ comments: [] }),
-    'documents.place.set': () => ({ ok: true }),
+    'documents.place.set': () => ({}),
   }, subscriptions: { 'documents.document.session': () => undefined } });
   const host = document.createElement('div');
   document.body.append(host);

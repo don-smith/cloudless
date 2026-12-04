@@ -29,6 +29,7 @@ const hooks = registerHooks({
 });
 const { mount } = await import("../packages/exhibits-package/ui/src/index.ts");
 const { createFakePackageClient, createTestMountContext } = await import("../packages/teamarness-package-ui-sdk/src/testing.ts");
+const contract = JSON.parse(readFileSync(new URL("../packages/exhibits-package/ui-contract.json", import.meta.url), "utf8"));
 after(async () => { hooks.deregister(); await window.happyDOM.close(); });
 
 const smoke = ts.createSourceFile("smoke.mjs", readFileSync(new URL("./smoke-packaged-app.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -57,7 +58,7 @@ async function settle() { for (let n = 0; n < 60; n++) await Promise.resolve(); 
 
 async function scenario(stage, { beforeReply = false, states = ["captured", "ready", "admitted", "committed", "complete"], statusError = false, errorCode, busy = false } = {}) {
   let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus, state = "captured";
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
     "draft.history": () => ({ incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [{ revision: 4, title: "Private demo",
@@ -66,7 +67,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
     "snapshot.publication.pending": () => ({ publication: operationId && !complete && !["complete", "cancelled"].includes(state)
       ? { operationId, state, ...(errorCode ? { errorCode } : {}) } : null }),
     "snapshot.preferences": () => ({ showArchived: false }),
-    "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: "0".repeat(64), showArchived: false }),
     "snapshot.publish": async (p) => {
       operationId = p.operationId;
       if (beforeReply) { complete = true; await fake.emit("snapshots.changed", {}); }
@@ -190,13 +191,13 @@ async function mediaReadiness(mode) {
   let clock = 0, releaseOpen, observerStarted, clickUncertain = false;
   const opening = new Promise((resolve) => { releaseOpen = resolve; });
   const opened = { revision: 4, url: "teamarness-content://localhost/media-revision-4/index.html" };
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "fixture-media", title: "Exhibit media fixture", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => mode === "ready" || mode.startsWith("uncertain-") ? opened : opening,
     "draft.history": () => ({ incarnation: "b".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [] }),
     "snapshot.publication.pending": () => ({ publication: null }),
     "snapshot.preferences": () => ({ showArchived: false }),
-    "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: "0".repeat(64), showArchived: false }),
     "snapshot.publish": (p) => ({ operationId: p.operationId, state: "captured" }),
     "snapshot.publication.status": (p) => ({ operationId: p.operationId, state: "complete" }),
   }, subscriptions: { "exhibits.changed": () => {}, "snapshots.changed": () => {} } });

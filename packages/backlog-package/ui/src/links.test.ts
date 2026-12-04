@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { typedPackageClient, type CurrentResource, type LinkTarget, type PackageLinks } from "@teamarness/package-ui-sdk";
 import { createTestMountContext, createFakePackageClient, createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import { describe, expect, it, vi } from "vitest";
 import type { BacklogContract, Ticket } from "./contract.generated";
 import { BacklogController } from "./controller";
@@ -113,7 +114,7 @@ describe("Backlog Ticket links", () => {
 
   it("fences aborted and out-of-order reads, including local navigation", async () => {
     const reads: { id: string; resolve: (ticket: Ticket) => void }[] = [];
-    const fake = createFakePackageClient({ requests: { "backlog.ticket.get": (payload) => new Promise<Ticket>((resolve) => {
+    const fake = createFakePackageClient({ contract: uiContract, requests: { "backlog.ticket.get": (payload) => new Promise<Ticket>((resolve) => {
       reads.push({ id: (payload as { ticketId: string }).ticketId, resolve });
     }) } });
     const controller = new BacklogController(typedPackageClient<BacklogContract>(fake.client), () => undefined);
@@ -147,7 +148,7 @@ describe("Backlog Ticket links", () => {
   });
 
   it("does not describe operational failure as a missing Ticket", async () => {
-    const fake = createFakePackageClient({ requests: { "backlog.ticket.get": () => {
+    const fake = createFakePackageClient({ contract: uiContract, requests: { "backlog.ticket.get": () => {
       throw createPackageRequestError({ packageError: { code: "backlog.unavailable", details: {} } });
     } } });
     const controller = new BacklogController(typedPackageClient<BacklogContract>(fake.client), () => undefined);

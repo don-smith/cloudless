@@ -6,6 +6,7 @@ import {
   createTestMountContext,
   type FakePackageClient,
 } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import type { PackageUnmount, PackageValue } from "@teamarness/package-ui-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { mount } from "./index";
@@ -45,6 +46,7 @@ async function mountExhibits(input?: {
     revisions: new Map<string, number>([[NEWER.id, NEWER.revision], [OLDER.id, OLDER.revision]]),
   };
   const fake = createFakePackageClient({
+    contract: uiContract,
     requests: {
       "exhibit.list": (payload) => (input?.list ? input.list(payload) : state.listing),
       "exhibit.open": (payload) => {

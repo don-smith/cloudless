@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import { describe, expect, it } from "vitest";
 import { DocumentsController, MARKDOWN_READ_ATTEMPTS, readChunkedMarkdown } from "./controller";
 
@@ -80,7 +81,7 @@ describe("folder placement", () => {
     const collectionId = "1".repeat(64);
     const calls: unknown[] = [];
     const record = (operation: string) => (payload: unknown) => { calls.push({ operation, payload }); return { ok: true, id: DOCUMENT }; };
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.document.create": record("create"),
       "documents.document.place": record("place"),
       "documents.document.move": record("move"),
@@ -104,7 +105,7 @@ describe("folder placement", () => {
 
   it("shows invalid-folder guidance and does not retry an uncertain placement", async () => {
     let calls = 0;
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.document.place": () => { calls++; throw { code: calls === 1 ? "documents.invalid_folder" : "outcome_uncertain" }; },
     } });
     const controller = new DocumentsController(fake.client, () => undefined);
@@ -119,7 +120,7 @@ describe("folder placement", () => {
 
   it("keeps the selected session and unacknowledged body on folder invalidation", async () => {
     const collectionId = "1".repeat(64);
-    const fake = createFakePackageClient({ requests: {
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.comments": () => ({ comments: [] }),
       "documents.document.update": () => new Promise<never>(() => undefined),
     }, subscriptions: { "documents.document.session": () => undefined } });
@@ -150,6 +151,7 @@ describe("switching Documents", () => {
     const first = "4".repeat(64);
     const second = "5".repeat(64);
     const fake = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "documents.comments": () => ({ comments: [] }),
         // The Backend never acknowledges the update, so it is still outstanding at the switch.
