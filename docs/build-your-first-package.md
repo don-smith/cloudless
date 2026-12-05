@@ -120,7 +120,9 @@ npm ci
 
 The generator requires an absent or empty output directory. It does not add Emojart to the Teamarness Cargo or npm workspaces, and later Teamarness builds will not rebuild it for you.
 
-The generated project already has a small end-to-end request named `emojart.read`. The UI calls it and displays a greeting returned by the Backend. That small path is useful. You are extending a working Package rather than assembling every protocol detail from nothing.
+The generated project already has a small end-to-end request named `emojart.read`. The UI calls it and displays a greeting returned by the Backend. That small path is useful.
+
+The generated UI also has the same panels as the bundled Packages. One left panel, **Items**, sits beside the main view. It is built with the UI SDK's `createPanelLayout`, so it collapses to a strip, expands when you click the strip, resizes by pointer and keyboard, and overlays the main view when the frame is narrower than 760 px. The UI remembers that layout across a Package switch through two more requests, `emojart.ui_state.get` and `emojart.ui_state.put`. The UI saves the layout with the SDK's `createRememberedState` helper, and the Backend keeps it in memory only, so it survives a switch to another Package but not a restart. Keep these two requests and the panel when you build Emojart. You are extending a working Package rather than assembling every protocol detail from nothing.
 
 The files you will work with are:
 
@@ -168,7 +170,7 @@ Start by making the agent explain the project it is about to change. This catche
 Check the agent's map against the file list above. In particular, confirm:
 
 - the Package identity is `dev.teamarness.emojart`;
-- the only initial product request is `emojart.read`;
+- the only initial product request is `emojart.read`, beside the template's `emojart.ui_state.get` and `emojart.ui_state.put`, which remember the panel layout;
 - `AGENTS.md` describes the Teamarness boundary, Package ownership, and required checks;
 - the project contains `teamarness-authoring.json`, `Cargo.lock`, and `package-lock.json`;
 - dependencies under `vendor/teamarness/` use relative project paths; and
@@ -194,7 +196,7 @@ The Backend also owns saved records because its lifetime and data do not depend 
 
 > Replace the greeting foundation with the Emojart contract and Backend behavior. Work only in this generated project.
 >
-> Declare `emojart.read`, `emojart.generate`, and `emojart.save` in the closed `ui-contract.json`. Keep `subscriptions` empty and add no capabilities or assets.
+> Declare `emojart.read`, `emojart.generate`, and `emojart.save` in the closed `ui-contract.json`. Keep the template's `emojart.ui_state.get` and `emojart.ui_state.put` requests, their `uiState` and panel-layout definitions, and their Backend handlers unchanged. Keep `subscriptions` empty and add no capabilities or assets.
 >
 > Use these product shapes in the contract:
 >
@@ -231,7 +233,7 @@ The Backend also owns saved records because its lifetime and data do not depend 
 
 ### Human checkpoint 2
 
-Review the contract before the implementation details. It should describe the complete product conversation and nothing else.
+Review the contract before the implementation details. It should describe the complete product conversation, plus the template's two UI-state requests, and nothing else.
 
 Then inspect the Backend tests. Confirm that they show:
 
@@ -259,7 +261,7 @@ The UI owns interaction and presentation. It keeps the selected controls, asks t
 >
 > Export `mount(context)` and return an idempotent unmount function. On mount, call `emojart.read`, select the first palette and pattern, and request an initial draft. Put the palette dropdown first and the pattern dropdown second so the controls read naturally as combinations such as "Ocean Spiral" or "Garden Patchwork". Keep the dropdowns, but show no visible labels above or beside them. Give them the accessible names `Palette` and `Pattern` with `aria-label`.
 >
-> Add Generate and Save buttons, a fixed 16 by 12 artwork grid, a saved-art list, and visible request errors. Show the Package's own error code — `packageErrorCode(error)` returns `emojart.storage_failed` when the Backend refused, and `null` when Teamarness owned the failure — and use `describePackageError(error)` for the sentence. Ignore an abort with `isAbortError(error)`; never render raw `details`. Name artwork and saved-art choices in palette-then-pattern order.
+> Add Generate and Save buttons, a fixed 16 by 12 artwork grid, a saved-art list, and visible request errors. Keep the template's SDK panel layout and its remembered layout: put the saved-art list in the left panel, retitled **Saved art**, and the controls and artwork in the main view. Do not write your own resize or collapse code. Show the Package's own error code — `packageErrorCode(error)` returns `emojart.storage_failed` when the Backend refused, and `null` when Teamarness owned the failure — and use `describePackageError(error)` for the sentence. Ignore an abort with `isAbortError(error)`; never render raw `details`. Name artwork and saved-art choices in palette-then-pattern order.
 >
 > Generate must preserve the selected controls and send only algorithm and palette IDs. Keep the complete draft returned by the Backend. Save must send that draft's canonical recipe, including its seed, so Save stores the artwork currently on screen. Selecting saved art must display it without generating a replacement. Expose the artwork as `role="img"`, give it a useful accessible label, and mark the 192 decorative cells `aria-hidden="true"`.
 >
@@ -275,7 +277,8 @@ Read the UI tests as a description of the user flow. Confirm that:
 - Generate asks the Backend for a new result without resetting the controls;
 - Save sends the complete visible recipe, including its seed, rather than cells;
 - selecting saved art does not trigger another generation; and
-- all Package communication goes through the provided client.
+- all Package communication goes through the provided client; and
+- the saved-art list is a panel that collapses, expands and resizes, and keeps its width and collapsed state when you switch to another Package and back.
 
 At this point the product split should be visible in the code. TypeScript presents the feature. Rust owns what the feature means and what it saves.
 
@@ -328,7 +331,7 @@ cd /absolute/path/to/teamarness
 npm run dev -- first-package
 ```
 
-1. Open the Workspace page: select **Workspace settings** beside the Workspace name.
+1. Open Workspace settings: select the gear (**Workspace settings**) in the Shell toolbar, then select the **Packages** tab.
 2. In **Package Instances**, select **+** (**Add Personal Package**).
 3. Select **Choose folder** and pick `dist/dev.teamarness.emojart` inside your Emojart project. You can also select **Paste a path** and enter its absolute path.
 4. Check the preview: the identity is `dev.teamarness.emojart`. Select **Continue**.
@@ -336,9 +339,9 @@ npm run dev -- first-package
 
 Emojart starts at once, without a restart. The Shell writes the registration for this Installation into `.teamarness-dev/first-package/packages/registrations.v1.json`. [Local Package registration](local-package-registration.md) describes that file if you want to write it by hand.
 
-Confirm the Shell presents bundled Backlog as `Team` and registered local Emojart as `Personal`; the [Source and trust](#source-and-trust) callout says what those aliases do and do not mean. If either is missing, record the badge observation as unresolved instead of marking it complete.
+Confirm the Shell presents bundled Backlog as `Team` and registered local Emojart as `Personal` in **Package Instances**, and that Home and the address bar list mark Emojart with a **Personal** tag; the [Source and trust](#source-and-trust) callout says what those aliases do and do not mean. If either is missing, record the badge observation as unresolved instead of marking it complete.
 
-In the Shell, confirm that Backlog still opens and that Emojart now appears alongside it. Open Emojart and work through the feature:
+In the Shell, confirm that Backlog still opens and that Emojart now appears beside it on Home and in the address bar list. Open Emojart and work through the feature:
 
 1. Try all four patterns and all four palettes.
 2. Generate repeatedly with one pair of controls and confirm the result changes.
@@ -347,6 +350,7 @@ In the Shell, confirm that Backlog still opens and that Emojart now appears alon
 5. Confirm both saved pieces return unchanged.
 6. Create or select a second Workspace and open Emojart there.
 7. Confirm that the second Workspace starts with no saved pieces.
+8. Collapse or resize the **Saved art** panel, open Backlog, then select **Back**. Emojart returns with the same layout.
 
 The last check demonstrates the Package instance boundary. The same Emojart Package is available to the Installation, but each Workspace gets its own Backend state and Package Data Directory.
 
@@ -356,7 +360,7 @@ For each change to Emojart:
 
 1. edit and test in the Emojart project;
 2. run `npm run build` to replace the Package Directory;
-3. open the Emojart Package page, for example by selecting Emojart in the **Package Instances** section of the Workspace page; and
+3. open the Emojart Package page, for example by selecting Emojart in the **Package Instances** section of the **Packages** tab of Workspace settings; and
 4. select **Reload**.
 
 Reload admits the new build in every Workspace and keeps Emojart's saved pieces. Teamarness keeps running. There is no hot reload: Teamarness does not watch the Package Directory, so a rebuild takes effect only when you select **Reload** or restart Teamarness.
