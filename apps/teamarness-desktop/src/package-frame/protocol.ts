@@ -284,7 +284,8 @@ export function parseBridgeErrorEnvelope(value: unknown): BridgeErrorEnvelope | 
 
 export function parseLinkTarget(value: unknown): LinkTarget | null {
   if (!isPlainObject(value) || !hasExactKeys(value, "fragment" in value ? ["segments", "fragment"] : ["segments"])) return null;
-  if (!Array.isArray(value.segments) || value.segments.length > MAX_INTERNAL_LINK_BYTES
+  // A Package root is a Shell-side `select`, never a frame target (ADR 0055), so the wire contract is unchanged.
+  if (!Array.isArray(value.segments) || value.segments.length === 0 || value.segments.length > MAX_INTERNAL_LINK_BYTES
     || ("fragment" in value && typeof value.fragment !== "string")) return null;
   const segments: unknown[] = [...value.segments];
   if (!segments.every((part): part is string => typeof part === "string")) return null;

@@ -37,7 +37,9 @@ function validText(text: string): boolean {
 }
 
 function validTarget(target: LinkTarget): boolean {
-  if (!Array.isArray(target.segments) || target.segments.length === 0 || target.segments.length > MAX_INTERNAL_LINK_BYTES) return false;
+  if (!Array.isArray(target.segments) || target.segments.length > MAX_INTERNAL_LINK_BYTES) return false;
+  // The Package root (ADR 0055) is the empty path, and it has no fragment.
+  if (target.segments.length === 0) return target.fragment === undefined;
   // Iteration visits holes as undefined; Array.every/map would silently skip them.
   for (const segment of target.segments) {
     if (typeof segment !== "string" || !validText(segment) || segment === "." || segment === ".." || /[/\\]/.test(segment)) return false;
@@ -50,11 +52,14 @@ export function isInternalLinkHref(href: string): boolean {
   return /^teamarness:/i.test(href);
 }
 
-/** Decode once, without WHATWG URL dot normalization. Invalid addresses return null. */
+/**
+ * Decode once, without WHATWG URL dot normalization. Invalid addresses return null. A single
+ * trailing slash with no fragment is the Package root, with no segments (ADR 0055).
+ */
 export function parseInternalLink(href: string): InternalLink | null {
   if (href.length > MAX_INTERNAL_LINK_BYTES || href !== href.trim() || loneSurrogate.test(href) || controls.test(href)
     || encoder.encode(href).length > MAX_INTERNAL_LINK_BYTES) return null;
-  const match = /^teamarness:\/\/([^/?#]+)\/([^?#]+)(?:#([^?#]+))?$/i.exec(href);
+  const match = /^teamarness:\/\/([^/?#]+)\/(?:([^?#]+)(?:#([^?#]+))?)?$/i.exec(href);
   if (!match) return null;
   const authority = match[1]!;
   const dot = authority.lastIndexOf(".");
@@ -62,7 +67,7 @@ export function parseInternalLink(href: string): InternalLink | null {
   const tier = authority.slice(dot + 1);
   if (!validIdentity(packageIdentity) || (tier !== "team" && tier !== "personal")) return null;
   try {
-    const segments = Object.freeze(match[2]!.split("/").map((segment) => decodeURIComponent(segment)));
+    const segments = Object.freeze(match[2] === undefined ? [] : match[2].split("/").map((segment) => decodeURIComponent(segment)));
     const fragment = match[3] === undefined ? undefined : decodeURIComponent(match[3]);
     const target = { segments, ...(fragment === undefined ? {} : { fragment }) };
     const link: InternalLink = { packageIdentity, tier, ...target };

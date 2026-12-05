@@ -393,16 +393,16 @@ describe("persistent Shell frame", () => {
     expect(test.frame.shellScreen.innerHTML).toContain("Workspace Invitations");
   });
 
-  it("selects overview at startup and whenever the active Workspace switches", async () => {
+  it("selects Home at startup and whenever the active Workspace switches to one with no history", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
-    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
 
     await test.shell.updateWorkspace(model(otherWorkspace.id));
-    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
     expect(test.routes).toEqual([
-      { kind: "workspace-settings", workspaceId: workspace.id },
-      { kind: "workspace-settings", workspaceId: otherWorkspace.id },
+      { kind: "home", workspaceId: workspace.id },
+      { kind: "home", workspaceId: otherWorkspace.id },
     ]);
   });
 
@@ -813,6 +813,7 @@ describe("Workspace Agent Shell controls", () => {
       renameAgent: async (id, agentId, name) => { calls.push(`rename:${id}:${agentId}:${name}`); },
     });
     await test.shell.updateWorkspace({ ...model(), memberships: { [workspace.id]: { ...membership, members: [...membership.members, agent] } }, principals: { [workspace.id]: { ...fixture.principals, principals: [...fixture.principals.principals, principal] } as PrincipalsSnapshot } });
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
     screen.addAgent.click();
     // The field keeps the name until the Agent is added, then clears.
     await vi.waitFor(() => expect(screen.agentName.value).toBe(""));
@@ -1013,7 +1014,7 @@ it.each(["publication", "navigation", "active-workspace", "terminal"] as const)(
         expect(shell.route()).toEqual({ kind: "package-instance", instance: privatePackageKey });
         expect(frame.packageMount.hidden).toBe(false);
       } else if (next === "active-workspace") {
-        expect(shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+        expect(shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
         expect(frame.contextualNavigation.innerHTML).toContain("<h1>Other</h1>");
         expect(frame.packageMount.hidden).toBe(true);
       } else {
@@ -1163,7 +1164,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     expect(publications).toHaveLength(completedPublications);
     expect(rail.innerHTML).toContain('data-workspace-index="1" aria-current="page"');
     expect(nav.innerHTML).toContain("<h1>Other</h1>");
-    expect(shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+    expect(shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
     expect(screen.innerHTML).toContain(operation === "create" ? "Created Other" : "Joined Other");
     expect(frame.packageMount.hidden).toBe(true);
     expect(frame.shellScreen.hidden).toBe(false);
@@ -1175,7 +1176,8 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     rail.choices[0]!.click();
     await Promise.all(publications);
     expect(controller.snapshot().activeWorkspaceId).toBe(workspace.id);
-    expect(shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
+    // That Workspace's current history entry is the Package it showed before Restart.
+    await vi.waitFor(() => { expect(shell.route()).toEqual({ kind: "package-instance", instance: packageKey }); });
     rail.choices[1]!.click();
     await Promise.all(publications);
     nav.settings.click();
@@ -1765,7 +1767,7 @@ describe("mount-bound own-Package settings navigation", () => {
     await test.shell.updateWorkspace(model(otherWorkspace.id));
     finish?.(declaring);
     await pending;
-    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
     await test.shell.updateWorkspace(model());
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
     const replaced = test.shell.openPackageSettings(origin());
@@ -1914,4 +1916,145 @@ it("checks a Configuration link's expected tier at mount and copies live setting
   test.shell.packageLinkOpened({ ...origin, tier: "personal", view: "settings" });
   await test.shell.copyCurrentLink();
   expect(test.calls).toContain("copy:[One — Configuration](teamarness://com.example.one.personal/_/configuration)");
+});
+
+describe("Shell addresses and per-Workspace history (ADR 0055)", () => {
+  const origin = (current = true) => ({ instance: packageKey, processGeneration: 414, tier: "team" as const, view: "main" as const, isCurrent: () => current });
+  const resource = { target: { segments: ["widgets", "one"] }, label: "Widget one" };
+  const addresses = (shell: Shell): readonly string[] => shell.history().entries.map(({ address }) => address);
+  const ROOT = "teamarness://com.example.one.team/";
+  const WIDGET = "teamarness://com.example.one.team/widgets/one";
+
+  it("opens Home at start and on a switch to a Workspace with no history", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model());
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    expect(test.frame.shellScreen.innerHTML).toContain('aria-labelledby="home-heading"');
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home"]);
+    await test.shell.updateWorkspace(model(otherWorkspace.id));
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home"]);
+  });
+
+  it("records Shell navigation and a launched Package as one entry once it reports its restored selection", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", "teamarness://shell/settings", ROOT]);
+    expect(test.shell.history().entries.at(-1)).toEqual({ address: ROOT, label: "One", packageName: "One", tier: "team" });
+    test.shell.reportCurrentResource(origin(), resource);
+    test.shell.reportCurrentResource(origin(), resource);
+    test.shell.reportCurrentResource(origin(), null);
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", "teamarness://shell/settings", WIDGET]);
+    test.shell.reportCurrentResource(origin(), { target: { segments: ["widgets", "two"] }, label: "Widget two" });
+    expect(addresses(test.shell).at(-1)).toBe("teamarness://com.example.one.team/widgets/two");
+    expect(test.shell.history().index).toBe(3);
+    // Reports from a stale mount never reach history.
+    test.shell.reportCurrentResource(origin(false), { target: { segments: ["widgets", "three"] }, label: "Widget three" });
+    expect(addresses(test.shell)).toHaveLength(4);
+  });
+
+  it("restores a Workspace's current entry through the follow path on a switch, without recording it", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    await test.shell.updateWorkspace(model(otherWorkspace.id));
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+    test.calls.length = 0;
+    await test.shell.updateWorkspace(model());
+    await vi.waitFor(() => expect(test.calls).toContain("resource:com.example.one:414:widgets/one"));
+    expect(test.shell.route()).toEqual({ kind: "package-instance", instance: packageKey });
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", WIDGET]);
+    await test.shell.updateWorkspace(model(otherWorkspace.id));
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", "teamarness://shell/settings"]);
+  });
+
+  it("goes Back and Forward by replaying entries, without recording them", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    await test.shell.back();
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
+    expect(test.shell.history().index).toBe(1);
+    await test.shell.back();
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    expect(await test.shell.back()).toBe(false);
+    test.calls.length = 0;
+    await test.shell.goToHistory(2);
+    await vi.waitFor(() => expect(test.calls).toContain("resource:com.example.one:414:widgets/one"));
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", "teamarness://shell/settings", WIDGET]);
+    expect(test.shell.history().index).toBe(2);
+    expect(test.shell.recentHistory().map(({ address }) => address)).toEqual([WIDGET, "teamarness://shell/home", "teamarness://shell/settings"]);
+  });
+
+  it("keeps the index when a replayed Package is no longer available", async () => {
+    let snapshot = packages;
+    const test = harness(undefined, { refresh: async () => snapshot });
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    snapshot = { ...packages, instances: packages.instances.filter(({ key }) => key !== packageKey) };
+    await test.shell.back();
+    await vi.waitFor(() => expect(test.frame.packageLinks?.innerHTML).toContain("This Package is unavailable."));
+    expect(test.shell.history().index).toBe(1);
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", WIDGET, "teamarness://shell/settings"]);
+    await test.shell.forward();
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
+  });
+
+  it("opens a Package root as a plain select with no target, and fails a wrong-tier root explicitly", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.openAddress(`[One](${ROOT})`);
+    expect(test.shell.route()).toEqual({ kind: "package-instance", instance: packageKey });
+    expect(test.calls).toContain("expected-tier:team");
+    expect(test.calls).toContain("mount:com.example.one");
+    expect(test.calls.some((call) => call.startsWith("resource:"))).toBe(false);
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", ROOT]);
+    await test.shell.openAddress("teamarness://com.example.one.personal/");
+    expect(test.frame.packageLinks?.innerHTML).toContain("This link addresses a different Package admission tier.");
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", ROOT]);
+  });
+
+  it("opens Shell addresses from the address input and from Package links, and fails unknown ones explicitly", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.openAddress("<teamarness://shell/settings/members>");
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
+    expect(addresses(test.shell).at(-1)).toBe("teamarness://shell/settings/members");
+    await test.shell.openAddress("teamarness://shell/settings/unknown");
+    expect(test.frame.packageLinks?.innerHTML).toContain("Unsupported Shell page link.");
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
+    await test.shell.openAddress("not a link");
+    expect(test.frame.packageLinks?.innerHTML).toContain("Invalid Internal Link.");
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    await test.shell.followPackageLink(origin(), "teamarness://shell/home");
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", "teamarness://shell/settings/members", ROOT, "teamarness://shell/home"]);
+  });
+
+  it("does not record the replay after an application update or a Configuration loss", async () => {
+    const declared = { ...packages, packages: packages.packages.map((entry) => ({ ...entry, views: ["settings" as const] })) };
+    const test = harness(undefined, { refresh: async () => declared });
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(declared);
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    test.shell.reportCurrentResource(origin(), resource);
+    test.shell.setApplicationUpdating(true);
+    test.shell.setApplicationUpdating(false);
+    await vi.waitFor(() => expect(test.calls.filter((call) => call === "mount:com.example.one")).toHaveLength(2));
+    expect(addresses(test.shell)).toEqual(["teamarness://shell/home", WIDGET]);
+    await test.shell.navigate({ kind: "package-page", ...packageKey, tab: "configuration" });
+    expect(addresses(test.shell).at(-1)).toBe("teamarness://com.example.one.team/_/configuration");
+    const before = test.shell.history();
+    test.shell.updatePackages(packages);
+    await vi.waitFor(() => expect(test.frame.shellScreen.innerHTML).toContain("Configuration is unavailable"));
+    expect(test.shell.history()).toEqual(before);
+  });
 });

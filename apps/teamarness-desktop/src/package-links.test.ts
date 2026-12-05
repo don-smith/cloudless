@@ -77,3 +77,28 @@ it("matches known refused Personal registration metadata for Shell pages but not
   expect(h.destinations).toHaveLength(1);
   expect(h.failures).toHaveLength(2);
 });
+it("follows a Package root as a plain select with no target, after the same availability and tier checks", async () => {
+  const h = harness();
+  await h.router.follow("teamarness://org.example.widgets.team/");
+  expect(h.destinations).toEqual([{ instance: snapshot.instances[0]!.key, tier: "team", generation: 2, target: { segments: [] }, page: null }]);
+  await h.router.follow("teamarness://org.example.widgets.personal/");
+  expect(h.failures.at(-1)).toBe("This link addresses a different Package admission tier.");
+  await h.router.follow("teamarness://org.example.missing.team/");
+  expect(h.failures.at(-1)).toBe("This Package is not installed in this Workspace.");
+  h.snapshot({ ...snapshot, instances: [{ ...snapshot.instances[0]!, lifecycle: "suspended" }] });
+  await h.router.follow("teamarness://org.example.widgets.team/");
+  expect(h.failures.at(-1)).toMatch(/unavailable/);
+  await h.router.follow("teamarness://org.example.widgets.team/#part");
+  expect(h.failures.at(-1)).toBe("Invalid Internal Link.");
+  expect(h.destinations).toHaveLength(1);
+});
+it("passes the navigation intent through to the destination", async () => {
+  const intents: unknown[] = [];
+  const router = new PackageLinksRouter({
+    workspace: () => "w", blocked: () => false, refresh: async () => snapshot, clear: () => undefined, fail: () => undefined,
+    open: async (_destination, intent) => { intents.push(intent); },
+  });
+  await router.follow("teamarness://org.example.widgets.team/widgets/one");
+  await router.follow("teamarness://org.example.widgets.team/widgets/one", () => true, "traverse");
+  expect(intents).toEqual(["push", "traverse"]);
+});

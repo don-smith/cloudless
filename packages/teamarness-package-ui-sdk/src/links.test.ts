@@ -31,7 +31,7 @@ describe("Internal Link grammar (ADR 0054)", () => {
     "teamarness://single.team/x", "teamarness://a.-b.team/x", "teamarness://a.b-.team/x",
     "teamarness://a.1b.team/x", "teamarness://a.b_c.team/x", "teamarness://a..b.team/x",
     "teamarness://user@a.b.team/x", "teamarness://a.b.team:12/x", "teamarness://a.b.team",
-    "teamarness://a.b.team/", "teamarness://a.b.team//x", "teamarness://a.b.team/x/",
+    "teamarness://a.b.team/#x", "teamarness://a.b.team//", "teamarness://a.b.team//x", "teamarness://a.b.team/x/",
     "teamarness://a.b.team/./x", "teamarness://a.b.team/x/../y", "teamarness://a.b.team/%2e%2E",
     "teamarness://a.b.team/a%2fb", "teamarness://a.b.team/a%5Cb", "teamarness://a.b.team/a\\b",
     "teamarness://a.b.team/x?query", "teamarness://a.b.team/x#h?q", "teamarness://a.b.team/x#",
@@ -56,6 +56,24 @@ describe("Internal Link grammar (ADR 0054)", () => {
     expect(parseInternalLink(`teamarness://${"a".repeat(64)}.b.team/x`)).toBeNull();
     expect(() => formatInternalLink({ ...target, segments: [".."] })).toThrow();
     expect(() => formatInternalLink({ ...target, fragment: "" })).toThrow();
+  });
+
+  it("accepts the Package root as the empty path, only with one slash and no fragment (ADR 0055)", () => {
+    const root = { packageIdentity: "a.b", tier: "team" as const, segments: [] };
+    expect(parseInternalLink("teamarness://a.b.team/")).toEqual(root);
+    expect(formatInternalLink(root)).toBe("teamarness://a.b.team/");
+    expect(formatInternalLink({ ...root, tier: "personal" })).toBe("teamarness://a.b.personal/");
+    expect(parseInternalLink(formatInternalLink(root))).toEqual(root);
+    expect(() => formatInternalLink({ ...root, fragment: "heading" })).toThrow();
+    expect(parseInternalLink("teamarness://a.b.team")).toBeNull();
+    expect(parseInternalLink("teamarness://a.b.team/#heading")).toBeNull();
+  });
+
+  it("keeps rejecting the Shell-reserved authority, so Shell addresses stay out of Packages", () => {
+    for (const href of ["teamarness://shell/home", "teamarness://shell/settings", "teamarness://shell/settings/members", "teamarness://shell/"]) {
+      expect(parseInternalLink(href)).toBeNull();
+    }
+    expect(() => formatInternalLink({ packageIdentity: "shell", tier: "team", segments: ["home"] })).toThrow();
   });
 
   it("recognizes malformed app links as app intents, without recognizing other schemes", () => {
@@ -115,7 +133,7 @@ it.each(["a.b", "a".repeat(63) + "." + "b".repeat(62) + ".c"])("bounds canonical
 });
 
 it("rejects malformed own-resource arrays and keeps dense targets stable", () => {
-  for (const segments of [new Array<string>(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [], [""], new Array<string>(8193)]) {
+  for (const segments of [new Array<string>(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [""], new Array<string>(8193)]) {
     expect(() => formatInternalLink({ packageIdentity: "a.b", tier: "team", segments: segments as string[] })).toThrow();
   }
   const link = { packageIdentity: "a.b", tier: "team" as const, segments: ["items", "é%!"], fragment: "heading" };

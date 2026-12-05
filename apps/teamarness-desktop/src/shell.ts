@@ -1,4 +1,4 @@
-import { copyButtonMarkup, createCopySuccessIndicator, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
+import { copyButtonMarkup, createCopySuccessIndicator, formatInternalLink, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
 import { PackageLinksRouter, packageAdmissionTier, type PackageLinkRoute } from "./package-links";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
 import { parseCurrentResource, type NavigationOutcome } from "./package-frame/protocol";
@@ -20,10 +20,16 @@ import { captureDrafts, restoreDrafts } from "./form-drafts";
 import type { InstallationThemeController, ThemePreference } from "./theme";
 import { THEME_OPTIONS } from "./theme-icons";
 import { renderShell, type ShellModel } from "./view";
+import { formatShellAddress, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
+import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
 
 export type ShellRoute =
+  /** Add or join a Workspace. It is not Workspace-relative, so it has no address. */
   | Readonly<{ kind: "workspace-chooser" }>
-  | Readonly<{ kind: "workspace-settings"; workspaceId: string }>
+  /** The Workspace's Home, `teamarness://shell/home`. */
+  | Readonly<{ kind: "home"; workspaceId: string }>
+  /** Workspace settings. `tab` is General when absent (`teamarness://shell/settings[/members|/packages]`). */
+  | Readonly<{ kind: "workspace-settings"; workspaceId: string; tab?: Exclude<SettingsTab, "general"> }>
   /** The main view of an open Package UI. */
   | Readonly<{ kind: "package-instance"; instance: PackageInstanceKey }>
   /**
@@ -141,6 +147,8 @@ export class Shell {
   private recoveryNavigation: number | null = null;
   private readonly packageManagement: PackageManagementController;
   private readonly packagePage: PackagePageController;
+  /** Per-Workspace Back/Forward history (ADR 0055). Fed by Shell navigation and Current Resource reports only. */
+  private readonly navigationHistory = new ShellNavigation();
 
   public constructor(
     private readonly shellFrame: ShellFrame,
@@ -155,13 +163,8 @@ export class Shell {
         return snapshot;
       },
       clear: () => { this.linkPending = true; this.options.packageShell.cancelResource(); this.clearCurrentResource(); },
-      open: (destination) => this.openLinkDestination(destination),
-      fail: (message, recovery) => {
-        this.linkPending = false;
-        this.options.packageShell.resumeResourceReports();
-        this.linkRecovery = recovery ?? null;
-        this.showLinkFeedback(message, true);
-      },
+      open: (destination, intent) => this.openLinkDestination(destination, intent),
+      fail: (message, recovery) => { this.failLink(message, recovery); },
     });
     this.linkFeedback = new StatusMessageSlot(() => { this.renderLinkHeader(); }, options.timers);
     this.shellFrame.packageMount.hidden = true;
@@ -221,6 +224,8 @@ export class Shell {
     if (!this.currentLinkOrigin(origin) || origin.view !== "main" || this.linkPending) return;
     this.copySequence += 1;
     this.currentResource = resource && parseCurrentResource(resource) ? { origin, resource } : null;
+    // History sees only the canonical address and label the Package already reported; `null` records nothing.
+    if (this.currentResource) this.navigationHistory.observeCurrentResource(this.resourceEntry(origin, this.currentResource.resource));
     this.renderLinkHeader();
   }
 
@@ -233,7 +238,76 @@ export class Shell {
     this.lastLink = href;
     this.linkRecovery = null;
     this.linkFeedback.clear();
-    await this.links.follow(href, () => this.currentLinkOrigin(origin));
+    await this.routeAddress(href, "push", () => this.currentLinkOrigin(origin));
+  }
+
+  /**
+   * Opens what the person typed or pasted: a `teamarness://` address, or a Markdown or
+   * angle-bracket link that wraps one. The outcome matches following that link.
+   */
+  public async openAddress(input: string): Promise<void> {
+    if (this.applicationUpdating) return;
+    const href = unwrapLinkInput(input);
+    this.lastLink = href;
+    this.linkRecovery = null;
+    this.linkFeedback.clear();
+    await this.routeAddress(href, "push");
+  }
+
+  /** The active Workspace's history: entries and the current index. */
+  public history(): HistoryView { return this.navigationHistory.entries(); }
+
+  /** Distinct recently visited addresses in the active Workspace, newest first. */
+  public recentHistory(limit?: number): readonly NavigationEntry[] { return this.navigationHistory.recent(limit); }
+
+  /** Replays the previous entry. Resolves `false` when there is none. */
+  public async back(): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.back());
+  }
+
+  public async forward(): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.forward());
+  }
+
+  public async goToHistory(index: number): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.go(index));
+  }
+
+  /** Replays a history entry through the ordinary router. A failed replay leaves the index where it moved. */
+  private async traverse(entry: NavigationEntry | null): Promise<boolean> {
+    if (!entry) return false;
+    this.lastLink = entry.address;
+    this.linkRecovery = null;
+    this.linkFeedback.clear();
+    await this.routeAddress(entry.address, "traverse");
+    return true;
+  }
+
+  /**
+   * The Shell router: Shell addresses first, then Package addresses and roots through
+   * `PackageLinksRouter`. Unknown or malformed addresses fail explicitly.
+   */
+  private async routeAddress(href: string, intent: NavigationIntent, originCurrent: () => boolean = () => true): Promise<void> {
+    const shellAddress = parseShellAddress(href);
+    if (shellAddress === null) {
+      await this.links.follow(href, originCurrent, intent);
+      return;
+    }
+    if (this.applicationUpdating || !originCurrent()) return;
+    this.links.invalidate();
+    const workspaceId = this.workspaceModel?.activeWorkspaceId ?? null;
+    if (!shellAddress.ok) { this.failLink(shellAddress.reason); return; }
+    if (workspaceId === null) { this.failLink("Open a Workspace to use this link."); return; }
+    await this.navigate(shellRoute(shellAddress.address, workspaceId), false, undefined, intent);
+    if (intent === "traverse") this.navigationHistory.settleTraversal();
+  }
+
+  private failLink(message: string, recovery?: PackageInstanceKey): void {
+    this.linkPending = false;
+    this.options.packageShell.resumeResourceReports();
+    this.linkRecovery = recovery ?? null;
+    this.navigationHistory.settleTraversal();
+    this.showLinkFeedback(message, true);
   }
 
   public packageLinkOutcome(origin: PackageLinkOrigin, outcome: NavigationOutcome): void {
@@ -245,12 +319,12 @@ export class Shell {
       : "Resource navigation failed. Retry the link or reload the Package interface.", true);
   }
 
-  private async openLinkDestination(destination: PackageLinkRoute): Promise<void> {
+  private async openLinkDestination(destination: PackageLinkRoute, intent: NavigationIntent = "push"): Promise<void> {
     if (destination.page) {
-      await this.navigate({ kind: "package-page", ...destination.instance, tab: destination.page }, false, destination);
+      await this.navigate({ kind: "package-page", ...destination.instance, tab: destination.page }, false, destination, intent);
       return;
     }
-    await this.navigate({ kind: "package-instance", instance: destination.instance }, false, destination);
+    await this.navigate({ kind: "package-instance", instance: destination.instance }, false, destination, intent);
   }
 
   private showLinkFeedback(message: string, failed: boolean): void {
@@ -356,7 +430,7 @@ export class Shell {
       void this.copyCurrentLink();
     });
     header.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderLinkHeader(); });
-    header.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.links.follow(this.lastLink); });
+    header.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.routeAddress(this.lastLink, "push"); });
     header.querySelector("[data-link-manage]")?.addEventListener("click", () => {
       if (this.linkRecovery) void this.navigate({ kind: "package-page", ...this.linkRecovery, tab: "configuration" });
     });
@@ -392,18 +466,42 @@ export class Shell {
         this.setRoute({ kind: "workspace-chooser" });
       }
       this.observedActiveWorkspaceId = null;
+      this.navigationHistory.switchWorkspace(null);
     } else if (model.activeWorkspaceId !== null && model.activeWorkspaceId !== this.observedActiveWorkspaceId) {
-      this.observedActiveWorkspaceId = model.activeWorkspaceId;
-      this.deactivatePackage();
-      this.setRoute({ kind: "workspace-settings", workspaceId: model.activeWorkspaceId });
+      this.switchWorkspace(model.activeWorkspaceId);
     }
     if (await this.preparePresentation()) {
       this.renderAll();
       if (this.recoveryNavigation === this.navigation) {
         this.recoveryNavigation = null;
-        void this.navigate(this.selectedRoute);
+        // Recovery after an update replays the current route; it is not a new history entry.
+        void this.navigate(this.selectedRoute, false, undefined, "traverse");
       }
     }
+  }
+
+  /**
+   * The Workspace-switch policy (ADR 0055): show that Workspace's current history entry, replayed,
+   * or Home when it has none. App start is the first switch.
+   */
+  private switchWorkspace(workspaceId: string): void {
+    this.observedActiveWorkspaceId = workspaceId;
+    this.deactivatePackage();
+    this.linkRecovery = null;
+    const entry = this.navigationHistory.switchWorkspace(workspaceId);
+    const shellAddress = entry ? parseShellAddress(entry.address) : null;
+    if (shellAddress?.ok) {
+      this.setRoute(shellRoute(shellAddress.address, workspaceId));
+      return;
+    }
+    // Home shows until a Package entry's replay opens it, or explains why it cannot.
+    this.setRoute({ kind: "home", workspaceId });
+    if (!entry) {
+      this.navigationHistory.record(shellEntry({ page: "home" }), "push");
+      return;
+    }
+    this.lastLink = entry.address;
+    void this.routeAddress(entry.address, "traverse");
   }
 
   public updatePackages(snapshot: PackageHostSnapshot): void {
@@ -471,7 +569,11 @@ export class Shell {
       && buildPackagePagePresentation(this.packageSnapshot, route)?.settings === true;
   }
 
-  public async navigate(requested: ShellRoute, unavailable = false, destination?: PackageLinkRoute): Promise<void> {
+  /**
+   * Shows a route. `intent` says how history records it: `push` (default), `replace`, or `traverse`
+   * for a replay (Back, Forward, a Workspace switch, update or Configuration recovery), which records nothing.
+   */
+  public async navigate(requested: ShellRoute, unavailable = false, destination?: PackageLinkRoute, intent: NavigationIntent = "push"): Promise<void> {
     if (this.applicationUpdating) return;
     this.links.invalidate();
     this.linkPending = false;
@@ -479,6 +581,8 @@ export class Shell {
     const navigation = ++this.navigation;
     const route = this.availableRoute(requested);
     this.setRoute(route);
+    const entry = this.routeEntry(route, destination);
+    if (entry) this.navigationHistory.record(entry, intent);
     this.configurationUnavailable = isPackageConfiguration(route) && (unavailable || !this.configurationAvailable(route));
     if (route.kind === "package-instance") {
       placePackageMount(this.shellFrame.packageMount, "pane");
@@ -486,8 +590,11 @@ export class Shell {
       this.shellFrame.packageMount.hidden = false;
       this.renderContextualNavigation();
       this.renderLinkHeader();
-      if (destination) {
+      if (destination && destination.target.segments.length > 0) {
         await this.options.packageShell.openResource(route.instance, destination.generation, { target: destination.target, tier: destination.tier });
+      } else if (destination) {
+        // A Package root opens the main view with no target, so the Package restores its remembered state.
+        await this.options.packageShell.select(route.instance, "main", destination.tier);
       } else await this.options.packageShell.select(route.instance, "main");
       return;
     }
@@ -516,6 +623,49 @@ export class Shell {
     this.shellFrame.packageMount.hidden = true;
     this.shellFrame.shellScreen.hidden = false;
     if (await this.preparePresentation()) this.renderAll();
+  }
+
+  /** The history entry for a route, or `null` for the Workspace chooser or a Package with unknown tier. */
+  private routeEntry(route: ShellRoute, destination?: PackageLinkRoute): NavigationEntry | null {
+    if (route.kind === "workspace-chooser") return null;
+    if (route.kind === "home") return shellEntry({ page: "home" });
+    if (route.kind === "workspace-settings") return shellEntry({ page: "settings", tab: route.tab ?? "general" });
+    const packageIdentity = route.kind === "package-instance" ? route.instance.packageIdentity : route.packageIdentity;
+    const tier = destination?.tier ?? (this.packageSnapshot ? packageAdmissionTier(this.packageSnapshot, packageIdentity) : null);
+    if (!tier) return null;
+    const packageName = this.packageDisplayName(packageIdentity);
+    try {
+      if (route.kind === "package-page") {
+        const tab = route.tab ?? "about";
+        return { address: formatInternalLink({ packageIdentity, tier, segments: ["_", tab] }),
+          label: `${packageName} — ${tab === "configuration" ? "Configuration" : "About"}`, packageName, tier };
+      }
+      const target = destination?.target;
+      // Until the Package reports the resource's label, a followed resource carries the Package's name.
+      const address = target && target.segments.length > 0
+        ? formatInternalLink({ ...target, packageIdentity, tier })
+        : packageRootAddress(packageIdentity, tier);
+      return { address, label: packageName, packageName, tier };
+    } catch {
+      return null;
+    }
+  }
+
+  private resourceEntry(origin: PackageLinkOrigin, resource: CurrentResource): NavigationEntry | null {
+    try {
+      return {
+        address: formatInternalLink({ ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier }),
+        label: resource.label,
+        packageName: this.packageDisplayName(origin.instance.packageIdentity),
+        tier: origin.tier,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private packageDisplayName(packageIdentity: string): string {
+    return this.packageSnapshot?.packages.find(({ identity }) => identity === packageIdentity)?.displayName ?? packageIdentity;
   }
 
   /** Keep unavailable Configuration explicit; never silently substitute About. */
@@ -681,6 +831,12 @@ export class Shell {
   private renderSelectedScreen(): void {
     if (this.applicationUpdating) return;
     if (!this.workspacePresentation || this.selectedRoute.kind === "package-instance") return;
+    if (this.selectedRoute.kind === "home") {
+      this.shellFrame.shellScreen.innerHTML = renderHome(this.workspacePresentation);
+      this.renderedRouteKey = JSON.stringify(this.selectedRoute);
+      this.bindSelectedScreen();
+      return;
+    }
     if (this.selectedRoute.kind === "package-page") {
       this.shellFrame.shellScreen.innerHTML = renderShell(this.workspacePresentation, this.selectedRoute, {
         packagePage: `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packagePage.render(this.packageSnapshot, this.selectedRoute.tab ?? "about", this.configurationUnavailable)}${this.configurationUnavailable ? '<p role="alert">Configuration is unavailable. The Package must be active and declare a settings view. Try reopening it after refreshing.</p>' : ""}`,
@@ -1002,7 +1158,7 @@ export class Shell {
     const route = this.selectedRoute;
     // Retire a settings frame when its destination disappears, keeping an explicit explanation.
     if (isPackageConfiguration(route) && !this.configurationUnavailable && !this.configurationAvailable(route)) {
-      void this.navigate(route);
+      void this.navigate(route, false, undefined, "traverse");
       return;
     }
     this.renderLinkHeader();
@@ -1087,6 +1243,32 @@ export function shellFrameFromDocument(root: ParentNode = document): ShellFrame 
   }
   const packageLinks = root.querySelector<HTMLElement>("#package-links") ?? undefined;
   return Object.freeze({ workspaceRail, contextualNavigation, shellScreen, packageMount, ...(packageLinks ? { packageLinks } : {}) });
+}
+
+function shellRoute(address: ShellAddress, workspaceId: string): ShellRoute {
+  if (address.page === "home") return { kind: "home", workspaceId };
+  return address.tab === "general" ? { kind: "workspace-settings", workspaceId } : { kind: "workspace-settings", workspaceId, tab: address.tab };
+}
+
+function shellEntry(address: ShellAddress): NavigationEntry {
+  return { address: formatShellAddress(address), label: shellAddressLabel(address), packageName: null, tier: null };
+}
+
+/** A temporary minimal Home; the launcher and Recent arrive with the Shell pages. */
+function renderHome(presentation: ShellPresentation): string {
+  const error = presentation.error
+    ? renderStatusMessage(
+      { message: presentation.error.message, failed: true },
+      "data-workspace-error-dismiss",
+      presentation.error.canRetry ? '<button id="retry" type="button">Retry</button>' : "",
+    )
+    : "";
+  // Home has no settings groups, so any result shows at its top.
+  const notice = !presentation.loading && presentation.notice !== null
+    ? renderStatusMessage({ message: presentation.notice, failed: false }, "")
+    : "";
+  const name = presentation.workspace?.name;
+  return `${error || notice ? `<div class="status-message-slot">${error}${notice}</div>` : ""}<section class="shell-screen" aria-labelledby="home-heading"><header class="screen-heading">${name ? `<p class="eyebrow">${escape(name)}</p>` : ""}<h1 id="home-heading">Home</h1><p>Open a Package from the Workspace navigation.</p></header></section>`;
 }
 
 function isPackageConfiguration(route: ShellRoute): route is Extract<ShellRoute, { kind: "package-page" }> {
