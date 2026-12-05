@@ -174,7 +174,7 @@ export class BacklogView {
     }
   };
 
-  constructor(root: ShadowRoot | HTMLElement, controller: BacklogController, title: string) {
+  constructor(root: ShadowRoot | HTMLElement, controller: BacklogController, title: string, follow: (href: string) => void = () => undefined) {
     this.controller = controller;
     this.page = document.createElement("div");
     this.page.className = "teamarness-page backlog-page";
@@ -310,7 +310,7 @@ export class BacklogView {
     const detail = document.createElement("section");
     detail.className = "ticket-detail";
     detail.setAttribute("aria-label", "Ticket");
-    this.detail = new TicketDetailView(detail, controller);
+    this.detail = new TicketDetailView(detail, controller, follow);
 
     shell.append(rail, detail);
     this.page.append(header, this.warnings, this.error, shell);

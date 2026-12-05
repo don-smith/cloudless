@@ -17,6 +17,7 @@ import {
   type PackageManagementController,
   type RegistrationState,
 } from "./package-install";
+import { copyButtonMarkup } from "@teamarness/package-ui-sdk";
 import { lifecycleDescriptor } from "./presentation";
 import { renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
 
@@ -82,7 +83,7 @@ export type PackagePagePresentation = Readonly<{
   instance: Readonly<{ availability: string; generation: number | null }> | null;
   diagnostics: readonly string[];
   controls: readonly PackagePageAction[];
-  /** Whether the Package declares a settings view and runs in this Workspace, so **Configuration** is offered. */
+  /** Whether settings are declared for an Instance in this Workspace. Lifecycle determines whether they can run. */
   settings: boolean;
 }>;
 
@@ -146,7 +147,8 @@ export class PackagePageController {
     return requested;
   }
 
-  public async action(action: string | undefined, snapshot: PackageHostSnapshot | null): Promise<void> {
+  /** Resolves `true` when a copy action put its text on the clipboard, so its control can confirm it. */
+  public async action(action: string | undefined, snapshot: PackageHostSnapshot | null): Promise<boolean | void> {
     const target = this.target;
     if (!target || this.working) return;
     const presentation = buildPackagePagePresentation(snapshot, target);
@@ -165,8 +167,7 @@ export class PackagePageController {
         return;
       case "copy-homepage":
         if (!presentation.homepage) return;
-        await this.run(action, () => this.hooks.copy(presentation.homepage!), "Homepage copied.", "Could not copy the homepage.", false);
-        return;
+        return this.run(action, () => this.hooks.copy(presentation.homepage!), "Homepage copied.", "Could not copy the homepage.", false);
       case "reload":
         if (!allowed("reload")) return;
         this.feedback.clear();
@@ -234,15 +235,16 @@ export class PackagePageController {
   /**
    * Renders the page header, its tabs, and the message area, with the About
    * groups when `tab` is `about`. The Shell mounts the settings view below
-   * them for `configuration`, so that tab renders no panel here.
+   * them for runnable Configuration; otherwise this controller renders management/status.
    */
-  public render(snapshot: PackageHostSnapshot | null, tab: PackagePageTab = "about"): string {
+  public render(snapshot: PackageHostSnapshot | null, tab: PackagePageTab = "about", managementFallback = false): string {
     const target = this.target;
     if (!target) return "";
     const presentation = buildPackagePagePresentation(snapshot, target);
     if (!presentation) return renderMissing(snapshot === null);
     return renderPackagePage(presentation, {
       tab,
+      managementFallback,
       catalog: this.catalog,
       working: this.working,
       feedback: this.feedback.current(),
@@ -257,7 +259,7 @@ export class PackagePageController {
     success: string,
     failure: string,
     showWorking = true,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.working = action;
     this.feedback.clear();
     this.management.clearRegistrationMessage();
@@ -272,6 +274,7 @@ export class PackagePageController {
     this.working = null;
     this.feedback.set(feedback);
     this.hooks.changed();
+    return !feedback.failed;
   }
 
   private async loadCatalog(revision: number | null): Promise<void> {
@@ -402,12 +405,13 @@ const ACTION_LABELS: Readonly<Record<PackagePageAction, string>> = {
   dispose: "Dispose",
   "restart-app": "Restart Teamarness",
   "retry-catalog": "Retry",
-  "copy-homepage": "Copy",
+  "copy-homepage": "Copy homepage",
   "dismiss-message": "Dismiss",
 };
 
 type RenderState = Readonly<{
   tab: PackagePageTab;
+  managementFallback: boolean;
   catalog: CatalogState;
   working: PackagePageAction | null;
   feedback: PageFeedback | null;
@@ -424,23 +428,23 @@ function renderPackagePage(presentation: PackagePagePresentation, state: RenderS
   const header = `<header class="package-page-header"><p class="package-page-kind">${escape(presentation.personal ? "Personal Package" : "Team Package")}</p><h1 id="package-page-heading" class="package-page-title" tabindex="-1" data-package-page-focus>${escape(presentation.name)}</h1>${presentation.description === null ? "" : `<p class="package-page-subtitle">${escape(presentation.description)}</p>`}</header>`;
   const panel = state.tab === "about"
     ? `<div id="package-page-panel-about" class="package-page-panel" role="tabpanel" aria-labelledby="package-page-tab-about">${[
-      renderDetails(presentation, button),
+      renderDetails(presentation, button, busy),
       renderCatalog(presentation, state, button),
       renderWorkspaceState(presentation),
       renderDiagnostics(presentation),
       renderManage(presentation, state, button),
     ].join("")}</div>`
-    : "";
-  return `<section class="shell-screen package-page" aria-labelledby="package-page-heading" data-package-page-tab-selected="${state.tab}">${header}${renderTabs(presentation, state.tab)}${renderMessage(presentation, state, button)}${panel}</section>`;
+    : state.managementFallback ? `<div id="package-page-panel-configuration" class="package-page-panel" role="tabpanel" aria-labelledby="package-page-tab-configuration">${renderWorkspaceState(presentation)}${renderDiagnostics(presentation)}${renderManage(presentation, state, button)}</div>` : "";
+  return `<section class="shell-screen package-page" aria-labelledby="package-page-heading" data-package-page-tab-selected="${state.tab}">${header}${renderTabs(presentation, state.tab, state.managementFallback)}${renderMessage(presentation, state, button)}${panel}</section>`;
 }
 
-/** The underline tabs. **Configuration** is there only when the Package declares a settings view and runs here. */
-function renderTabs(presentation: PackagePagePresentation, selected: PackagePageTab): string {
+/** Configuration remains reachable when only management/status is available. */
+function renderTabs(presentation: PackagePagePresentation, selected: PackagePageTab, managementFallback: boolean): string {
   const tab = (id: PackagePageTab, label: string, controls: string): string => {
     const current = id === selected;
     return `<button type="button" class="package-page-tab" role="tab" id="package-page-tab-${id}" aria-controls="${controls}" aria-selected="${current ? "true" : "false"}" tabindex="${current ? "0" : "-1"}" data-package-page-tab="${id}">${label}</button>`;
   };
-  return `<div class="package-page-tabs" role="tablist" aria-label="${escape(`${presentation.name} sections`)}" data-package-page-tabs>${tab("about", "About", "package-page-panel-about")}${presentation.settings ? tab("configuration", "Configuration", "package-mount") : ""}</div>`;
+  return `<div class="package-page-tabs" role="tablist" aria-label="${escape(`${presentation.name} sections`)}" data-package-page-tabs>${tab("about", "About", "package-page-panel-about")}${tab("configuration", "Configuration", managementFallback ? "package-page-panel-configuration" : "package-mount")}</div>`;
 }
 
 /** The result of the last action, at the top of the page in a space that is always kept. */
@@ -458,14 +462,20 @@ function group(id: string, title: string, intro: string, body: string): string {
   return `<section class="package-page-group" aria-labelledby="package-page-${id}-heading"><div class="package-page-group-intro"><h2 id="package-page-${id}-heading">${escape(title)}</h2><p>${escape(intro)}</p></div><div class="package-page-group-body">${body}</div></section>`;
 }
 
+/** Icon only, beside the field it copies; its name and tooltip say what it copies. */
+function copyHomepageButton(busy: boolean): string {
+  const label = ACTION_LABELS["copy-homepage"];
+  return `<button type="button" class="secondary package-page-copy" data-package-page-action="copy-homepage" aria-label="${label}" title="${label}"${busy ? " disabled" : ""}>${copyButtonMarkup()}</button>`;
+}
+
 function row(term: string, value: string | null): string {
   return value === null ? "" : `<div><dt>${escape(term)}</dt><dd>${escape(value)}</dd></div>`;
 }
 
-function renderDetails(presentation: PackagePagePresentation, button: ButtonRenderer): string {
+function renderDetails(presentation: PackagePagePresentation, button: ButtonRenderer, busy: boolean): string {
   const homepage = presentation.homepage === null
     ? ""
-    : `<div><dt>Homepage</dt><dd class="package-page-copyable"><input readonly aria-label="Homepage of ${escape(presentation.name)}" value="${escape(presentation.homepage)}">${button("copy-homepage", true)}</dd></div>`;
+    : `<div><dt>Homepage</dt><dd class="package-page-copyable"><input readonly aria-label="Homepage of ${escape(presentation.name)}" value="${escape(presentation.homepage)}">${copyHomepageButton(busy)}</dd></div>`;
   return group("details", "Details", "What this Package is and where it comes from.", `<dl>${[
     row("Package Identity", presentation.identity),
     row("Version", presentation.version),

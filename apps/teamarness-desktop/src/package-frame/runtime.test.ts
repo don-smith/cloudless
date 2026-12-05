@@ -118,7 +118,7 @@ function harness(options: Readonly<{
   };
 }
 
-function mountMessage(entrypoint = "ui/index.js", theme = themeSnapshot()): unknown {
+function mountMessage(entrypoint = "ui/index.js", theme = themeSnapshot()) {
   return {
     kind: "mount",
     entrypoint,
@@ -127,14 +127,16 @@ function mountMessage(entrypoint = "ui/index.js", theme = themeSnapshot()): unkn
       version: "1.0.0",
       displayName: "Reference Package",
       source: "bundled",
+      tier: "team",
       trust: "application_bundled",
       lifecycle: "active",
       processGeneration: "1",
     },
     workspace: { id: "ff".repeat(16), name: "Workspace" },
     view: "main",
-    uiHostVersion: 3,
+    uiHostVersion: 4,
     openSettings: false,
+    initialTarget: null,
     theme,
   };
 }
@@ -178,27 +180,31 @@ describe("Package UI frame runtime", () => {
     expect(test.env.document.adoptedStyleSheets[0]).toBe(test.sheets[0]);
   });
 
-  it("mounts into an open Shadow Root with the generic frozen context", async () => {
+  it.each(["team", "personal"] as const)("mounts a legacy UI with Host-supplied %s tier, independent of source", async (tier) => {
     const contexts: PackageMountContext[] = [];
     const test = harness({ module: { mount: (context) => { contexts.push(context); return () => undefined; } } });
     test.connect();
-    test.toFrame(mountMessage());
+    const message = mountMessage();
+    test.toFrame({ ...message, package: { ...message.package, source: "local", tier } });
     await settle();
 
     const context = contexts[0];
     expect(context).toBeDefined();
-    expect(Object.keys(context ?? {}).sort()).toEqual(["client", "package", "root", "themeTokens", "uiHostVersion", "view", "workspace"]);
+    expect(Object.keys(context ?? {}).sort()).toEqual(["client", "links", "package", "root", "themeTokens", "uiHostVersion", "view", "workspace"]);
     expect(context?.root).toBe(test.shadowRoots[0]);
     expect(Object.isFrozen(context)).toBe(true);
     expect(context?.themeTokens).toBe(TEAMARNESS_THEME_TOKENS);
-    expect(context?.uiHostVersion).toBe(3);
+    expect(context?.uiHostVersion).toBe(4);
     expect(context?.view).toBe("main");
     expect(context?.package.displayName).toBe("Reference Package");
+    expect(context?.package.tier).toBe(tier);
+    expect(context?.links?.initialTarget).toBeNull();
     expect(context?.workspace.name).toBe("Workspace");
     expect(JSON.stringify({ ...context, client: null, root: null })).not.toContain(TOKEN);
     expect(test.posted).toEqual([
       { kind: "hello", protocol: FRAME_BRIDGE_PROTOCOL },
       { kind: "mounted" },
+      { kind: "links_ready", available: false },
     ]);
   });
 
@@ -316,7 +322,7 @@ describe("Package UI frame runtime", () => {
     expect(test.sheets).toHaveLength(2);
     expect(test.env.document.adoptedStyleSheets).toEqual([test.sheets[1]]);
     expect(test.sheets[1]?.cssText).toContain("--teamarness-color-accent: #7de2c4;");
-    expect(events).toEqual(["root", "package", "workspace", "view", "uiHostVersion", "themeTokens", "client"]);
+    expect(events).toEqual(["root", "package", "workspace", "view", "uiHostVersion", "themeTokens", "client", "links"]);
     expect(test.posted.filter((message) => message.kind === "fault")).toEqual([]);
   });
 });
@@ -327,7 +333,7 @@ it("offers only a target-free void settings intent and retires it before unmount
   test.connect();
   test.toFrame({ ...mountMessage() as object, openSettings: true });
   await settle();
-  expect(Object.keys(context ?? {}).sort()).toEqual(["client", "navigation", "package", "root", "themeTokens", "uiHostVersion", "view", "workspace"]);
+  expect(Object.keys(context ?? {}).sort()).toEqual(["client", "links", "navigation", "package", "root", "themeTokens", "uiHostVersion", "view", "workspace"]);
   expect(Object.keys(context?.navigation ?? {})).toEqual(["openSettings"]);
   expect(context?.navigation?.openSettings()).toBeUndefined();
   expect(test.posted.at(-1)).toEqual({ kind: "open_settings" });

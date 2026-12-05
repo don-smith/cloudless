@@ -15,9 +15,8 @@ use crate::{
 
 /// The author-visible Package UI mount contract version.
 ///
-/// Version 2 adds `view` to the mount context. A UI written for version 1 ignores it and keeps
-/// working.
-const UI_HOST_VERSION: u16 = 3;
+/// Version 4 adds actual admission tier and optional linking. Earlier UIs ignore the additions.
+const UI_HOST_VERSION: u16 = 4;
 
 #[allow(clippy::result_large_err)]
 impl PackageHost {
@@ -89,6 +88,16 @@ impl PackageHost {
                 version: package.version,
                 display_name: package.display_name,
                 source: package.source,
+                tier: if self
+                    .inner
+                    .team
+                    .admitted
+                    .contains_key(&input.instance.package_identity)
+                {
+                    crate::PackageTier::Team
+                } else {
+                    crate::PackageTier::Personal
+                },
                 trust: package.trust,
                 lifecycle: LifecycleState::Active,
                 process_generation,

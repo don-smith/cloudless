@@ -29,16 +29,22 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   let nameSubscription: Awaited<ReturnType<typeof client.subscribe>> | null = null;
   let nameRetryDelay = 1000;
   let view: BacklogView | undefined;
+  let unregisterLinks: (() => void) | undefined;
   // The sync reads the controller only when it sends, after the controller exists.
   const remembered: RememberedStateSync = new RememberedStateSync(client, () => controller.rememberedState());
   const controller: BacklogController = new BacklogController(client, () => {
-    if (!disposed) view?.render();
+    if (!disposed) {
+      view?.render();
+      context.links?.setCurrentResource(controller.currentResource);
+    }
   }, remembered);
   try {
-    view = new BacklogView(context.root, controller, context.package.displayName);
+    view = new BacklogView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
     view.render();
+    context.links?.setCurrentResource(null);
+    unregisterLinks = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
     const state = await loadRemembered(client);
-    if (state !== null && !disposed) controller.restore(state);
+    if (state !== null && !disposed) controller.restore(state, !context.links?.initialTarget);
     // The Backend sends the current snapshot at once, then a new one after every change.
     const subscription = await client.subscribe("backlog.changes", {}, (snapshot) => {
       if (!disposed) controller.applySnapshot(snapshot);
@@ -79,6 +85,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     return async () => {
       if (disposed) return;
       disposed = true;
+      unregisterLinks?.();
+      context.links?.setCurrentResource(null);
       if (nameRetry) clearTimeout(nameRetry);
       // Send a pending change before the controller stops, so a Package switch keeps the draft.
       await remembered.close();
@@ -97,6 +105,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     };
   } catch (error) {
     disposed = true;
+    unregisterLinks?.();
+    context.links?.setCurrentResource(null);
     if (nameRetry) clearTimeout(nameRetry);
     void remembered.close();
     controller.dispose();

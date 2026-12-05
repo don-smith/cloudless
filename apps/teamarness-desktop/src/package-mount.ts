@@ -1,3 +1,7 @@
+import type { CurrentResource, CopyLinkResult, LinkTarget, PackageTier } from "@teamarness/package-ui-sdk";
+import type { NavigationOutcome } from "./package-frame/protocol";
+import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
+export { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
 import { TEAMARNESS_THEME_TOKENS, type TeamarnessThemeToken } from "@teamarness/package-ui-sdk";
 import type { OpenPackageMount, PackageHostTransport, PackageInstanceKey, PackageUiView } from "./package-contracts";
 import { CONNECT_KIND, FRAME_BRIDGE_PROTOCOL, type ThemeSnapshot } from "./package-frame/protocol";
@@ -6,7 +10,6 @@ import { browserThemeSource, type PackageThemeSource } from "./package-theme";
 
 export type { PackageThemeSource } from "./package-theme";
 
-export const FRAME_CONNECT_TIMEOUT_MS = 10_000;
 export const UNMOUNT_ACK_TIMEOUT_MS = 5_000;
 
 export interface PackageMountBridge {
@@ -56,6 +59,17 @@ export type PackageSettingsNavigation = Readonly<{
   available(origin: PackageSettingsOrigin): boolean;
   open(origin: PackageSettingsOrigin): Promise<void>;
 }>;
+
+export type PackageLinkOrigin = PackageSettingsOrigin & Readonly<{ tier: PackageTier; view: PackageUiView }>;
+export type PackageLinkNavigation = Readonly<{
+  opened(origin: PackageLinkOrigin): void;
+  current(origin: PackageLinkOrigin, resource: CurrentResource | null): void;
+  cancelFollow(origin: PackageLinkOrigin): void;
+  follow(origin: PackageLinkOrigin, href: string): Promise<void>;
+  copy(origin: PackageLinkOrigin, resource: CurrentResource): Promise<CopyLinkResult>;
+  outcome(origin: PackageLinkOrigin, outcome: NavigationOutcome): void;
+}>;
+export type PackageLinkDestination = Readonly<{ target: LinkTarget; tier: PackageTier }>;
 
 export interface MountedPackageUi {
   unmount(): Promise<void>;
@@ -154,8 +168,11 @@ const staticThemeSource: PackageThemeSource = Object.freeze({
 
 export class PackageMountController {
   private current: MountedPackageUi | null = null;
+  private live: { origin: PackageLinkOrigin; navigate(target: LinkTarget): void; cancel(): void; resumeResourceReports(): void; ready(): boolean } | null = null;
   private blocked = false;
   private admission = 0;
+  private selection = 0;
+  private cancelOpening: (() => void) | null = null;
   private interrupt: (() => void) | null = null;
   private transition: Promise<void> = Promise.resolve();
 
@@ -166,6 +183,7 @@ export class PackageMountController {
     private readonly timers: PackageMountTimers = globalTimers,
     private readonly createChannel: () => MessageChannel = () => new MessageChannel(),
     private readonly settingsNavigation?: PackageSettingsNavigation,
+    private readonly linkNavigation?: PackageLinkNavigation,
   ) {}
 
   public mount(
@@ -173,9 +191,13 @@ export class PackageMountController {
     target: unknown,
     onFailure: () => void = () => undefined,
     view: PackageUiView = "main",
+    destination?: PackageLinkDestination,
+    expectedTier?: PackageTier,
   ): Promise<MountedPackageUi> {
     const admission = this.admission;
-    const operation = this.transition.then(() => this.mountNow(instance, target, onFailure, admission, view));
+    const selection = ++this.selection;
+    this.cancelOpening?.();
+    const operation = this.transition.then(() => this.mountNow(instance, target, onFailure, admission, selection, view, destination, expectedTier));
     this.transition = operation.then(() => undefined, () => undefined);
     return operation;
   }
@@ -185,9 +207,12 @@ export class PackageMountController {
     target: unknown,
     onFailure: () => void,
     admission: number,
+    selection: number,
     view: PackageUiView,
+    destination?: PackageLinkDestination,
+    expectedTier?: PackageTier,
   ): Promise<MountedPackageUi> {
-    const denied = (): boolean => this.blocked || admission !== this.admission;
+    const denied = (): boolean => this.blocked || admission !== this.admission || selection !== this.selection;
     if (denied()) throw new Error("Application controls unavailable");
     await this.current?.unmount();
     if (denied()) throw new Error("Application controls unavailable");
@@ -197,9 +222,15 @@ export class PackageMountController {
       throw new Error("Application controls unavailable");
     }
     const loader = opened.loader;
+    if ((destination?.tier ?? expectedTier) !== undefined && loader.package.tier !== (destination?.tier ?? expectedTier)) {
+      await this.bridge.closeMount({ mount: opened.mount });
+      throw new Error("Package admission tier changed");
+    }
 
     let host: PackagePortHost | null = null;
+    let openingCancelled = false;
     let frameLoaded = false;
+    let mountSent = false;
     let connectTimer: unknown = null;
     let stopTheme: (() => void) | null = null;
     let stopRegion: (() => void) | null = null;
@@ -221,7 +252,7 @@ export class PackageMountController {
       connectTimer = null;
     };
     const recordFault = async (): Promise<void> => {
-      if (faultReported || hostClosed || denied()) return;
+      if (faultReported || hostClosed || openingCancelled || this.blocked || admission !== this.admission) return;
       faultReported = true;
       try {
         await this.bridge.reportUiFault({ mount: opened.mount, code: "ui_exception" });
@@ -230,6 +261,7 @@ export class PackageMountController {
       }
     };
     const reportFault = (source: PackageUiFaultSource): void => {
+      this.linkNavigation?.current(origin, null);
       console.warn("Package UI fault", { source });
       clearConnectTimer();
       settleMounted?.(new Error(`Package UI fault: ${source}`));
@@ -245,9 +277,11 @@ export class PackageMountController {
       src: `teamarness-package://localhost/${loader.token}/__teamarness/frame.html`,
       title: loader.view === "settings" ? `${loader.package.displayName} settings` : `${loader.package.displayName} interface`,
     });
-    const origin: PackageSettingsOrigin = Object.freeze({
+    const origin: PackageLinkOrigin = Object.freeze({
       instance: Object.freeze({ packageIdentity: loader.package.identity, workspaceId: loader.workspace.id }),
       processGeneration: loader.package.processGeneration,
+      tier: loader.package.tier,
+      view: loader.view,
       isCurrent: () => this.current === mounted && !unmountRequested && !hostDisposed && !hostClosed && !denied(),
     });
     const stopWatchingLoad = frame.onLoad(() => {
@@ -270,6 +304,15 @@ export class PackageMountController {
         port: channel.port1,
         transport: this.bridge.transport,
         onFault: reportFault,
+        links: {
+          current: (resource) => { this.linkNavigation?.current(origin, resource); },
+          cancelFollow: () => { if (origin.isCurrent()) this.linkNavigation?.cancelFollow(origin); },
+          follow: async (href) => { if (origin.isCurrent()) await this.linkNavigation?.follow(origin, href); },
+          copy: async (resource) => origin.isCurrent()
+            ? await this.linkNavigation?.copy(origin, resource) ?? { ok: false, error: "Copy link is unavailable" }
+            : { ok: false, error: "Package interface closed" },
+          outcome: (outcome) => { if (origin.isCurrent()) this.linkNavigation?.outcome(origin, outcome); },
+        },
         onOpenSettings: async () => {
           if (origin.isCurrent()) await this.settingsNavigation?.open(origin);
         },
@@ -277,14 +320,14 @@ export class PackageMountController {
       });
       host = started;
       started.start();
-      started.mounted.then(() => { settleMounted?.(); settleMounted = null; }, (error: unknown) => {
+      started.mounted.then(() => { this.cancelOpening = null; clearConnectTimer(); settleMounted?.(); settleMounted = null; }, (error: unknown) => {
         settleMounted?.(error);
         settleMounted = null;
       });
       frameWindow.postMessage({ kind: CONNECT_KIND, protocol: FRAME_BRIDGE_PROTOCOL }, "*", [channel.port2]);
       void started.ready.then(() => {
-        clearConnectTimer();
         if (hostDisposed) return;
+        mountSent = true;
         started.sendMount({
           entrypoint: loader.entrypoint,
           // The protocol and the Rust SDK carry the generation as a decimal string; the Tauri
@@ -293,6 +336,7 @@ export class PackageMountController {
           workspace: loader.workspace,
           view: loader.view,
           uiHostVersion: loader.uiHostVersion,
+          initialTarget: destination?.target ?? null,
           openSettings: loader.view === "main" && (this.settingsNavigation?.available(origin) ?? false),
           theme: this.theme.current(),
         });
@@ -352,6 +396,9 @@ export class PackageMountController {
       },
     });
     this.current = mounted;
+    this.linkNavigation?.opened(origin);
+    this.live = { origin, navigate: (target) => { host?.navigate(target); }, cancel: () => { host?.cancelNavigation(); }, resumeResourceReports: () => { host?.resumeResourceReports(); }, ready: () => mountSent };
+    this.cancelOpening = () => { openingCancelled = true; settleMounted?.(new Error("Package navigation superseded")); settleMounted = null; };
     this.interrupt = () => {
       clearConnectTimer();
       stopTheme?.(); stopTheme = null; themeStopped = true;
@@ -399,6 +446,19 @@ export class PackageMountController {
     });
   }
 
+  public navigateResource(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): boolean {
+    const live = this.live;
+    if (!live || !live.ready() || !live.origin.isCurrent() || live.origin.view !== "main" || live.origin.tier !== destination.tier
+      || live.origin.instance.packageIdentity !== instance.packageIdentity || live.origin.instance.workspaceId !== instance.workspaceId
+      || live.origin.processGeneration !== generation) return false;
+    live.navigate(destination.target);
+    return true;
+  }
+
+  public cancelResource(): void { if (this.live?.origin.isCurrent()) this.live.cancel(); }
+
+  public resumeResourceReports(): void { if (this.live?.origin.isCurrent()) this.live.resumeResourceReports(); }
+
   public setBlocked(blocked: boolean): void {
     if (blocked === this.blocked) return;
     this.blocked = blocked;
@@ -406,6 +466,8 @@ export class PackageMountController {
   }
 
   public unmount(): Promise<void> {
+    this.selection += 1;
+    this.cancelOpening?.();
     const operation = this.transition.then(async () => { await this.current?.unmount(); });
     this.transition = operation.then(() => undefined, () => undefined);
     return operation;

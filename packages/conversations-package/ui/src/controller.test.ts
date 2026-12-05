@@ -1,3 +1,5 @@
+import { createContractValidator, withContractValidation } from "@teamarness/package-ui-sdk/testing";
+import contract from "../../ui-contract.json";
 import { typedPackageClient } from "@teamarness/package-ui-sdk";
 import type { PackageClient, PackageValue } from "@teamarness/package-ui-sdk";
 import { createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
@@ -25,11 +27,13 @@ function classifiedClient(rejection: unknown, failOperation = "conversations.cha
       if (operation === failOperation && (operation !== "conversations.channel.open"
         || (payload as { channelId: string }).channelId === OTHER_CHANNEL)) throw rejection;
       if (operation === "conversations.channel.open") return { messages: [], epoch, revision: "0" } as unknown as T;
+      if (operation === "conversations.draft.get") return { text: "" } as unknown as T;
+      if (operation === "conversations.draft.set") return {} as unknown as T;
       return snapshot() as unknown as T;
     },
     subscribe: async () => ({ close: async () => undefined }),
   };
-  return typedPackageClient<ConversationsContract>(raw);
+  return typedPackageClient<ConversationsContract>(withContractValidation(raw, contract));
 }
 async function failedSwitch(rejection: unknown): Promise<ConversationsController> {
   const controller = new ConversationsController(classifiedClient(rejection), () => undefined);
@@ -116,14 +120,20 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function delayedClient() {
+  // Replies are held and resolved by each test, so check them synchronously as they are given;
+  // an asynchronous wrapper would add a microtask these ordering tests count.
+  const validator = createContractValidator(contract);
+  const checked = <V,>(operation: string, value: V): V => { validator.reply(operation, value); return value; };
   const pending: { operation: string; payload: PackageValue; reply: ReturnType<typeof deferred<PackageValue>> }[] = [];
   const raw: PackageClient = {
     request: <T extends PackageValue>(operation: string, payload: PackageValue): Promise<T> => {
-      if (operation === "conversations.snapshot") return Promise.resolve(snapshot()) as unknown as Promise<T>;
+      if (operation === "conversations.snapshot") return Promise.resolve(checked(operation, snapshot())) as unknown as Promise<T>;
       // Drafts answer at once, so `pending` holds only the history requests these tests drive.
-      if (operation === "conversations.draft.get") return Promise.resolve({ text: "" }) as unknown as Promise<T>;
-      if (operation === "conversations.draft.set") return Promise.resolve({}) as unknown as Promise<T>;
+      if (operation === "conversations.draft.get") return Promise.resolve(checked(operation, { text: "" })) as unknown as Promise<T>;
+      if (operation === "conversations.draft.set") return Promise.resolve(checked(operation, {})) as unknown as Promise<T>;
       const reply = deferred<PackageValue>();
+      const resolve = reply.resolve;
+      reply.resolve = (value) => { validator.reply(operation, value); resolve(value); };
       pending.push({ operation, payload, reply });
       return reply.promise as Promise<T>;
     },
@@ -141,7 +151,7 @@ describe("independent history request ownership", () => {
     fake.pending[0]!.reply.resolve({ messages: [message(64)], nextBefore: "c64", epoch, revision: "0" });
     await initial;
     const older = controller.loadOlder();
-    fake.pending[1]!.reply.resolve({ messages: [], nextBefore: "c32" });
+    fake.pending[1]!.reply.resolve({ messages: [], nextBefore: "c32", epoch, revision: "0" });
     await Promise.resolve();
     expect(fake.pending[2]?.payload).toEqual({ channelId: CHANNEL, before: "c32", limit: 32 });
     fake.pending[2]!.reply.reject(new Error("temporary page error"));
@@ -151,7 +161,7 @@ describe("independent history request ownership", () => {
     expect(fake.pending).toHaveLength(3);
     const retry = controller.retryOlder();
     expect(fake.pending[3]?.payload).toEqual({ channelId: CHANNEL, before: "c32", limit: 32 });
-    fake.pending[3]!.reply.resolve({ messages: [message(1)] });
+    fake.pending[3]!.reply.resolve({ messages: [message(1)], epoch, revision: "0" });
     await retry;
     expect(controller.state.messages.map(m => m.id)).toEqual(["1", "64"]);
     expect(controller.state.hasMore).toBe(false);
@@ -168,7 +178,7 @@ describe("independent history request ownership", () => {
     const switchRequest = controller.selectChannel(OTHER_CHANNEL);
     fake.pending[2]!.reply.resolve({ messages: [message(2)], epoch, revision: "0" });
     await switchRequest;
-    fake.pending[1]!.reply.resolve({ messages: [message(1)] });
+    fake.pending[1]!.reply.resolve({ messages: [message(1)], epoch, revision: "0" });
     await older;
     expect(controller.state.messages.map(m => m.id)).toEqual(["2"]);
     const back = controller.selectChannel(CHANNEL);

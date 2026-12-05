@@ -206,3 +206,31 @@ fn rust_loro_and_npm_loro_crdt_are_one_exact_version() {
         "Rust loro and npm loro-crdt must be the same version"
     );
 }
+
+#[test]
+fn internal_link_fixture_retains_its_encoded_destination() {
+    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let markdown = format!("## Café\n\n[Heading]({href})\n");
+    let path = fixtures().join("internal-link.loro");
+    if blessing() {
+        fs::write(
+            &path,
+            rust_tree(&markdown, 42)
+                .export(ExportMode::Snapshot)
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    let doc = snapshot_of(&path);
+    let exported = export(&doc).unwrap();
+    assert_eq!(
+        exported
+            .split("](")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap(),
+        href
+    );
+}

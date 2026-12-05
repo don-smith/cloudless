@@ -31,6 +31,9 @@ export class Harness {
     this.csp = [];
     this.errors = [];
     this.copied = [];
+    this.currentResources = new Map();
+    this.follows = [];
+    this.copyResults = [];
     this.delivery = Promise.resolve();
     workspace.deliver = (view, message) => {
       this.delivery = this.delivery
@@ -44,6 +47,9 @@ export class Harness {
       case "csp": this.csp.push({ view, ...message.violation }); return null;
       case "error": this.errors.push({ view, error: message.error }); return null;
       case "fault": this.errors.push({ view, error: `mount fault: ${message.error}` }); return null;
+      case "currentResource": this.currentResources.set(view, message.resource); return null;
+      case "copyResult": this.copyResults.push(message.result); return null;
+      case "follow": this.follows.push({ view, href: message.href }); return null;
       case "copied": this.copied.push({ view, text: message.text }); return null;
       default: {
         const installation = this.views.get(view);
@@ -60,7 +66,7 @@ export class Harness {
     const mounted = await this.page.evaluate((name) => window.__addView(name), view);
     if (mounted.kind !== "mounted") throw new Error(`${view} did not mount: ${mounted.error}`);
     const frame = this.frame(view);
-    await frame.locator(".document-title").first().click();
+    await frame.locator(`[data-tree-focus="document:select:${DOCUMENT}"]`).click();
     await frame.locator(".ProseMirror").waitFor({ state: "visible", timeout: 10_000 });
     await this.waitFor(async () => (await this.editor(view).getAttribute("contenteditable")) === "true", `${view} editable`);
   }

@@ -2,7 +2,7 @@ import type { Priority, Status, Ticket } from "./contract.generated";
 import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED } from "./controller";
 import type { AssigneeOption, BacklogController, TicketFields } from "./controller";
 import { Listbox } from "./listbox";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdownInto } from "./markdown";
 
 const KIT = {
   primary: "teamarness-control teamarness-control--primary",
@@ -80,10 +80,11 @@ export class TicketDetailView {
   private readonly actions: HTMLElement;
   private readonly saveButton: HTMLButtonElement;
   private readonly cancelButton: HTMLButtonElement;
+  private cleanupLinks: (() => void) | undefined;
   private renderedBody: string | null = null;
   private assigneeOptionsKey = "";
 
-  constructor(section: HTMLElement, controller: BacklogController) {
+  constructor(section: HTMLElement, controller: BacklogController, private readonly follow: (href: string) => void = () => undefined) {
     this.controller = controller;
     this.placeholder = element("p", "ticket-detail-placeholder", "Select a Ticket in the tree to see it here.");
     this.content = element("div", "ticket-detail-content");
@@ -169,11 +170,18 @@ export class TicketDetailView {
   }
 
   render(): void {
-    const { detail, busy } = this.controller.state;
+    const { detail, busy, error } = this.controller.state;
     const summary = this.controller.selectedTicket;
-    this.placeholder.hidden = detail !== null;
-    this.content.hidden = detail === null;
-    if (detail === null) return;
+    const failed = error !== null && !detail?.ticket;
+    this.placeholder.textContent = failed ? error : "Select a Ticket in the tree to see it here.";
+    this.placeholder.hidden = detail !== null && !failed;
+    this.content.hidden = detail === null || failed;
+    if (detail === null || failed) {
+      this.cleanupLinks?.();
+      this.cleanupLinks = undefined;
+      this.renderedBody = null;
+      return;
+    }
     const { ticket, edit } = detail;
     const shown: TicketFields | null = edit?.draft
       ?? (ticket ?? (summary && { ...summary, body: "" })) ?? null;
@@ -216,6 +224,7 @@ export class TicketDetailView {
   }
 
   dispose(): void {
+    this.cleanupLinks?.();
     this.status.dispose();
     this.priority.dispose();
     this.assignee.dispose();
@@ -239,14 +248,16 @@ export class TicketDetailView {
 
   private renderBody(ticket: Ticket | null): void {
     const source = ticket === null ? null : ticket.body;
-    if (source === this.renderedBody) return;
+    if (source !== null && source === this.renderedBody) return;
+    this.cleanupLinks?.();
+    this.cleanupLinks = undefined;
     this.renderedBody = source;
     if (source === null) {
       this.body.replaceChildren(element("p", "ticket-body-empty", "Loading…"));
     } else if (source.trim() === "") {
       this.body.replaceChildren(element("p", "ticket-body-empty", "No description yet."));
     } else {
-      this.body.innerHTML = renderMarkdown(source);
+      this.cleanupLinks = renderMarkdownInto(this.body, source, this.follow);
     }
   }
 

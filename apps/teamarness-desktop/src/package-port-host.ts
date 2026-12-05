@@ -1,3 +1,5 @@
+import { LinkHost, type LinkHostActions } from "./package-frame/link-host";
+import type { LinkTarget } from "@teamarness/package-ui-sdk";
 import type { PackagePresentation, PackageUiView, PackageValue, WorkspacePresentation } from "@teamarness/package-ui-sdk";
 import type { PackageHostTransport, PackageInstanceKey } from "./package-contracts";
 import {
@@ -34,6 +36,7 @@ export type PackagePortHostOptions = Readonly<{
   port: MessagePort;
   transport: PackageHostTransport;
   onFault(source: PackageUiFaultSource): void;
+  links?: LinkHostActions;
   onOpenSettings?: () => Promise<void>;
   /** A settings view's reported content height, in CSS pixels. */
   onContentHeight?: (height: number) => void;
@@ -46,6 +49,7 @@ export type PackageMountMessage = Readonly<{
   view: PackageUiView;
   uiHostVersion: number;
   openSettings: boolean;
+  initialTarget?: LinkTarget | null;
   theme: ThemeSnapshot;
 }>;
 
@@ -68,6 +72,8 @@ export class PackagePortHost {
   private readonly transport: PackageHostTransport;
   private readonly onFault: (source: PackageUiFaultSource) => void;
 
+  private links: LinkHost | null = null;
+  private readonly linkActions: LinkHostActions | undefined;
   private started = false;
   private disposed = false;
   private faulted = false;
@@ -100,6 +106,7 @@ export class PackagePortHost {
   public readonly mounted: Promise<void>;
 
   public constructor(options: PackagePortHostOptions) {
+    this.linkActions = options.links;
     this.mount = options.mount;
     this.instance = options.instance;
     this.packageIdentity = options.packageIdentity;
@@ -123,6 +130,7 @@ export class PackagePortHost {
   }
 
   public sendMount(input: PackageMountMessage): void {
+    if (this.linkActions) this.links = new LinkHost(input.initialTarget ?? null, (message) => { this.post(message); }, this.linkActions);
     this.settingsOffered = input.openSettings;
     this.post({
       kind: "mount",
@@ -132,9 +140,16 @@ export class PackagePortHost {
       view: input.view,
       uiHostVersion: input.uiHostVersion,
       openSettings: input.openSettings,
+      initialTarget: input.initialTarget ?? null,
       theme: input.theme,
     });
   }
+
+  public cancelNavigation(): void { this.links?.cancel(); }
+
+  public resumeResourceReports(): void { this.links?.resumeResourceReports(); }
+
+  public navigate(target: LinkTarget): void { this.links?.navigate(target); }
 
   public sendTheme(theme: ThemeSnapshot): void {
     this.post({ kind: "theme", theme });
@@ -147,6 +162,7 @@ export class PackagePortHost {
 
   public requestUnmount(): Promise<boolean> {
     this.unmounting = true;
+    this.links?.dispose();
     if (this.disposed || !this.greeted) return Promise.resolve(false);
     if (this.settleUnmount !== null) return Promise.resolve(false);
     const acknowledged = new Promise<boolean>((resolve) => { this.settleUnmount = resolve; });
@@ -157,6 +173,7 @@ export class PackagePortHost {
   public async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.links?.dispose();
     if (this.settingsTimer !== null) clearTimeout(this.settingsTimer);
     this.settingsTimer = null;
     const closing = [...this.subscriptions.values()]
@@ -218,11 +235,14 @@ export class PackagePortHost {
   }
 
   private dispatch(message: FrameToShellMessage): void {
+    if (this.links?.receive(message)) return;
+    if (message.kind.startsWith("links_")) return;
     switch (message.kind) {
       case "hello":
         this.fault("protocol");
         return;
       case "mounted":
+        this.links?.didMount();
         this.settleMounted?.();
         this.settleMounted = null;
         return;

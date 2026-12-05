@@ -1,7 +1,8 @@
-import type { PackageSubscription, TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, type LinkTarget, type CurrentResource, type PackageSubscription, type TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type {
   Actor, ExhibitsContract, ContentStatus, HistoryPage, OperationStatus, RevisionSummary, SnapshotPage, SnapshotSummary, Summary, ViewState,
 } from "./contract.generated";
+import { snapshotIdFromTarget } from "./links";
 import { icon, iconButton, type IconName } from "./icons";
 
 /** The local Draft list, read by the mount and shown in the one Exhibits list. */
@@ -86,6 +87,8 @@ const SHARING: Record<SharingState, { readonly icon: IconName; readonly text: st
 /** Owns exact workflow selection; async replies may update only the selection that issued them. */
 export class ExhibitsWorkflows {
   private generation = 0;
+  private navigationSignal: AbortSignal | undefined;
+  private navigationMessage = "";
   // Current history and publication observations have independent freshness.
   private draftRefreshGeneration = 0;
   private publicationGeneration = 0;
@@ -147,6 +150,7 @@ export class ExhibitsWorkflows {
     private readonly sidebar: HTMLElement,
     private readonly title: string,
     private readonly actions: {
+      readonly currentResource?: (resource: CurrentResource | null) => void;
       readonly pin: () => void;
       readonly show: (id: string, revision: number, url: string) => void;
       readonly clear: () => void;
@@ -169,9 +173,10 @@ export class ExhibitsWorkflows {
 
   /** Re-applies the list and selection from before the last remount; a vanished item is skipped. */
   async restoreView(): Promise<void> {
+    const generation = this.generation;
     let saved: ViewState;
     try { saved = await this.client.request("view.state", {}); } catch { return; }
-    if (this.disposed || this.selectedDraftId !== undefined || this.snapshot) return;
+    if (!this.current(generation) || this.selectedDraftId !== undefined || this.snapshot) return;
     for (const id of saved.expanded) this.expanded.add(id);
     const selection = saved.selection;
     if (selection?.kind === "draft") {
@@ -181,9 +186,52 @@ export class ExhibitsWorkflows {
     } else if (selection?.kind === "snapshot") {
       try {
         const manifest = await this.client.request("snapshot.read", { snapshotId: selection.snapshotId });
-        if (!this.disposed && this.selectedDraftId === undefined && !this.snapshot) await this.selectSnapshot(manifest);
+        if (this.current(generation) && this.selectedDraftId === undefined && !this.snapshot) await this.selectSnapshot(manifest);
       } catch { this.renderSidebar(); }
     } else this.renderSidebar();
+  }
+
+  /** Commit a loading presentation now; remote content never holds bridge completion open. */
+  navigate(target: LinkTarget, signal: AbortSignal): void {
+    if (this.disposed || signal.aborted) return;
+    const generation = ++this.generation;
+    this.navigationSignal = signal;
+    this.selectedDraftId = undefined; this.draft = undefined; this.snapshot = undefined; this.status = undefined;
+    this.busy = false; this.message = ""; this.retry = undefined; this.popup = undefined; this.pendingPin = undefined;
+    const id = snapshotIdFromTarget(target);
+    this.navigationMessage = id ? "Opening Snapshot…" : "Unsupported Exhibits link";
+    this.actions.clear(); this.render();
+    signal.addEventListener("abort", () => {
+      if (generation === this.generation || this.navigationSignal === signal) {
+        ++this.generation; this.actions.currentResource?.(null);
+      }
+    }, { once: true });
+    if (!id) return;
+    void this.client.request("snapshot.read", { snapshotId: id }).then((manifest) => {
+      if (this.current(generation)) void this.selectSnapshot(manifest, signal);
+    }).catch((error: unknown) => {
+      if (!this.current(generation)) return;
+      this.navigationMessage = codeOf(error) === "exhibits.not_found" ? "Snapshot not found"
+        : `Couldn't open Snapshot (${codeOf(error)}). Select the link again to retry.`;
+      this.render();
+    });
+  }
+
+  private reportCurrentResource(): void {
+    let resource: CurrentResource | null = null;
+    if (!this.disposed && !this.navigationSignal?.aborted) {
+      if (this.snapshot) resource = { target: { segments: ["snapshots", this.snapshot.snapshotId] }, label: boundedLinkLabel(this.snapshot.title) };
+      else if (this.draft && !this.busy && !this.retry && !this.draftReadPending && this.publicationKnown
+        && (!this.publication || ["complete", "cancelled"].includes(this.publication.state))) {
+        const draft = this.draft;
+        const revision = draft.history.revisions.find((row) => row.revision === draft.revision);
+        if (this.draftViewRevision === draft.revision && (draft.pinned || draft.history.head >= this.draftHead)
+          && revision?.shared === "shared" && revision.snapshotId) {
+          resource = { target: { segments: ["snapshots", revision.snapshotId] }, label: boundedLinkLabel(revision.title) };
+        }
+      }
+    }
+    this.actions.currentResource?.(resource);
   }
 
   /** Coalesces this turn's list and selection changes into one save. */
@@ -225,7 +273,7 @@ export class ExhibitsWorkflows {
   }
 
   async dispose(): Promise<void> {
-    this.disposed = true; ++this.generation; ++this.sharedGeneration;
+    this.disposed = true; this.actions.currentResource?.(null); ++this.generation; ++this.sharedGeneration;
     const root = this.sidebar.getRootNode();
     root.removeEventListener("pointerdown", this.dismissMenu, true);
     root.removeEventListener("keydown", this.dismissMenu, true);
@@ -551,10 +599,15 @@ export class ExhibitsWorkflows {
     });
   }
 
-  private async selectSnapshot(snapshot: SnapshotSummary): Promise<void> {
+  private async selectSnapshot(snapshot: SnapshotSummary, signal?: AbortSignal): Promise<void> {
+    this.navigationSignal = signal; this.navigationMessage = "";
     const generation = ++this.generation;
     this.selectedDraftId = undefined; this.draft = undefined; this.snapshot = snapshot; this.status = undefined; this.busy = false;
-    this.expanded.add(snapshot.exhibitId); this.saveView(); this.renameValue = ""; this.pendingPin = undefined; this.snapshotShown = false;
+    const visibleShared = this.snapshots?.snapshots.some((row) => row.snapshotId === snapshot.snapshotId);
+    const visibleLocal = this.drafts.kind === "ready" && this.drafts.exhibits.some((row) => row.id === snapshot.exhibitId)
+      && this.histories.get(snapshot.exhibitId)?.revisions.some((row) => row.snapshotId === snapshot.snapshotId);
+    if (visibleShared || visibleLocal) this.expanded.add(snapshot.exhibitId);
+    this.saveView(); this.renameValue = ""; this.pendingPin = undefined; this.snapshotShown = false;
     this.message = ""; this.retry = undefined; this.popup = undefined; this.actions.clear(); this.render(); this.renderSidebar();
     if (snapshot.locallyRemoved) return;
     await this.openSnapshot(snapshot, generation);
@@ -571,7 +624,9 @@ export class ExhibitsWorkflows {
   }
 
   private render(): void {
-    if (this.snapshot) this.renderSnapshot(); else this.renderDraft();
+    this.reportCurrentResource();
+    if (this.navigationMessage) this.details.replaceChildren(node("p", this.navigationMessage, "exhibits-loading"));
+    else if (this.snapshot) this.renderSnapshot(); else this.renderDraft();
     this.renderSidebar();
   }
 
@@ -644,12 +699,21 @@ export class ExhibitsWorkflows {
     }
   }
 
+  /** A local action takes ownership of the surviving selection, never of an old link read. */
+  private snapshotAction(snapshot: SnapshotSummary, action: (generation: number) => void): void {
+    if (this.disposed || this.busy || this.snapshot !== snapshot) return;
+    if (this.navigationSignal) {
+      this.navigationSignal = undefined;
+      ++this.generation;
+    }
+    action(this.generation);
+  }
+
   private renderSnapshot(): void {
     const snapshot = this.snapshot;
     if (this.disposed || !snapshot) return;
-    const generation = this.generation;
     const removed = this.status?.locallyRemoved ?? snapshot.locallyRemoved;
-    const retention = () => {
+    const retention = () => this.snapshotAction(snapshot, (generation) => {
       const request = { snapshotId: snapshot.snapshotId, operationId: operationId() };
       const operation = removed ? "snapshot.restore" : "snapshot.remove";
       void this.run(async () => {
@@ -660,8 +724,8 @@ export class ExhibitsWorkflows {
         if (!removed) { this.snapshotShown = false; this.actions.clear(); }
         void this.refreshShared();
       });
-    };
-    const archive = () => {
+    });
+    const archive = () => this.snapshotAction(snapshot, (generation) => {
       const request = { snapshotId: snapshot.snapshotId, archived: !snapshot.archived, operationId: operationId() };
       const apply = async () => {
         const result = await this.client.request("snapshot.archive", request);
@@ -672,24 +736,24 @@ export class ExhibitsWorkflows {
         }
       };
       void this.run(apply);
-    };
+    });
     const primary = removed
       ? iconButton("download", "Download to this device", retention, "is-primary")
       : snapshot.conflict
         ? iconButton("branch", "Continue under a new name", () => { this.popup = "rename"; this.renameValue = ""; this.render(); }, "is-primary")
-        : iconButton("branch", "Create Draft from share", () => this.continueInto(snapshot, snapshot.exhibitId, generation), "is-primary");
+        : iconButton("branch", "Create Draft from share", () => this.snapshotAction(snapshot, generation => this.continueInto(snapshot, snapshot.exhibitId, generation)), "is-primary");
     const menu = [
       this.menuItem("archive", snapshot.archived ? "Unarchive for everyone" : "Archive for everyone", archive),
       this.menuItem(removed ? "download" : "removed", removed ? "Download to this device" : "Remove from this device", retention),
-      this.menuItem("refresh", "Check availability", () => void this.run(async () => {
+      this.menuItem("refresh", "Check availability", () => this.snapshotAction(snapshot, generation => void this.run(async () => {
         const status = await this.client.request("snapshot.status", { snapshotId: snapshot.snapshotId });
         if (this.current(generation)) { this.status = status; if (status.locallyRemoved) { this.snapshotShown = false; this.actions.clear(); } }
-      })),
+      }))),
     ];
     const content = this.header(snapshot.title,
       removed ? { icon: "removed", text: "Removed from this device" } : { icon: "shared", text: snapshot.archived ? "Shared · Archived" : "Shared" },
       this.byline("Shared", authorOf(snapshot), "person"), [primary], menu);
-    if (this.popup === "rename") content.append(this.renamePopover(snapshot, generation));
+    if (this.popup === "rename") content.append(this.renamePopover(snapshot));
     if (snapshot.conflict) content.append(this.notice("warning", CONFLICT));
     if (removed) content.append(this.notice("removed", "Removed from this device. Download it to view it again.", "info"));
     else if (this.status && !this.status.ready) {
@@ -702,7 +766,7 @@ export class ExhibitsWorkflows {
     this.details.replaceChildren(content);
   }
 
-  private renamePopover(snapshot: SnapshotSummary, generation: number): HTMLFormElement {
+  private renamePopover(snapshot: SnapshotSummary): HTMLFormElement {
     const form = node("form", undefined, "exhibits-popover");
     const label = node("label", "Name for your copy");
     const input = node("input"); input.value = this.renameValue; input.required = true; input.maxLength = 80;
@@ -721,7 +785,7 @@ export class ExhibitsWorkflows {
       // Continuing into a listed Exhibit would replace or join it; ask for another name instead.
       if (this.groups().some((g) => g.id === exhibitId)) { this.message = NAME_IN_USE; this.render(); return; }
       this.popup = undefined;
-      this.continueInto(snapshot, exhibitId, generation, title);
+      this.snapshotAction(snapshot, generation => this.continueInto(snapshot, exhibitId, generation, title));
     });
     return form;
   }
@@ -756,6 +820,8 @@ export class ExhibitsWorkflows {
   }
 
   async selectDraft(id: string): Promise<void> {
+    this.navigationSignal = undefined; this.navigationMessage = "";
+    this.actions.currentResource?.(null);
     ++this.generation;
     this.snapshot = undefined; this.status = undefined; this.busy = false;
     this.expanded.add(id);
@@ -786,7 +852,7 @@ export class ExhibitsWorkflows {
 
   async draftChanged(id: string, deleted: boolean, revision = 0): Promise<void> {
     if (this.selectedDraftId !== id || this.disposed) return;
-    if (deleted) { ++this.generation; this.histories.delete(id); this.selectedDraftId = undefined; this.draft = undefined; this.details.replaceChildren(); this.renderSidebar(); return; }
+    if (deleted) { ++this.generation; this.histories.delete(id); this.selectedDraftId = undefined; this.draft = undefined; this.actions.currentResource?.(null); this.details.replaceChildren(); this.renderSidebar(); return; }
     this.draftHead = Math.max(this.draftHead, revision);
     const observedHead = this.draftHead;
     this.draftReadPending = true;
@@ -848,7 +914,7 @@ export class ExhibitsWorkflows {
     this.render();
   }
 
-  private current(generation: number): boolean { return !this.disposed && generation === this.generation; }
+  private current(generation: number): boolean { return !this.disposed && !this.navigationSignal?.aborted && generation === this.generation; }
 
   /**
    * After a publication commits, re-reads only which revisions are shared. It copies sharing

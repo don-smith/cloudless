@@ -59,10 +59,12 @@ it("reports whether a mount may nest content frames", () => {
 });
 
 it("covers both Package UI views with the loader shape", () => {
+  expect(fixture.loader.package.tier).toBe("team");
+  expect(fixture.openMount.loader.package.tier).toBe("personal");
   const loaders = [fixture.loader, fixture.openMount.loader];
   for (const loader of loaders) {
     expect(Object.keys(loader).sort()).toEqual(Object.keys(loaderKeys).sort());
-    expect(loader.uiHostVersion).toBe(3);
+    expect(loader.uiHostVersion).toBe(4);
     expect(Object.keys(loader)).toHaveLength(Object.keys(loaderKeys).length);
     expect(loader.view in views).toBe(true);
   }

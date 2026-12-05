@@ -236,12 +236,12 @@ describe("Package page layout", () => {
     expect(html).not.toContain("data-package-page-back");
   });
 
-  it("offers only About for a Package that declares no settings view", async () => {
+  it("offers Configuration management for a Package that declares no settings view", async () => {
     const test = harness();
     await test.open(AGENT);
     const html = test.html();
     expect(html).toContain('role="tab" id="package-page-tab-about" aria-controls="package-page-panel-about" aria-selected="true" tabindex="0" data-package-page-tab="about">About</button>');
-    expect(html).not.toContain("Configuration");
+    expect(html).toContain("Configuration");
     // The Shell owns the unavailable explanation; never silently show About instead.
     expect(test.html("configuration")).not.toContain('role="tabpanel" aria-labelledby="package-page-tab-about"');
     expect(test.html("configuration")).not.toContain("Capabilities and Ports");
@@ -262,14 +262,14 @@ describe("Package page layout", () => {
     expect(configuration).toContain('class="status-message-slot"');
   });
 
-  it("does not offer Configuration for a Package that does not run in this Workspace", async () => {
+  it("offers Configuration management for a Package that does not run in this Workspace", async () => {
     const current = snapshot();
     const test = harness(snapshot({
       packages: declaring(current.packages),
       instances: current.instances.filter(({ key }) => !(key.packageIdentity === AGENT && key.workspaceId === WORKSPACE)),
     }));
     await test.open(AGENT);
-    expect(test.html()).not.toContain("Configuration");
+    expect(test.html()).toContain("Configuration");
   });
 
   it("presents the settings view from the catalog entry", () => {
@@ -694,4 +694,16 @@ describe("Package page", () => {
     expect(test.html()).not.toContain("data-package-page-back");
     expect(test.html()).not.toContain("Back to");
   });
+});
+it("keeps paused Personal lifecycle recovery in the Configuration fallback without running settings", async () => {
+  const data = snapshot();
+  const paused = { ...data, instances: data.instances.map((instance) => ({ ...instance, lifecycle: "suspended" as const })) };
+  const test = harness(paused); await test.open(AGENT);
+  const html = test.page.render(paused, "configuration", true);
+  expect(html).toContain('data-package-page-tab-selected="configuration"');
+  expect(html).toContain('id="package-page-panel-configuration"');
+  expect(actions(html)).toContain("resume");
+  expect(test.calls.some((call) => call.startsWith("recover:"))).toBe(false);
+  await test.act("resume");
+  expect(test.calls).toContain(`recover:${AGENT}:${WORKSPACE}`);
 });

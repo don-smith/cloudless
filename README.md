@@ -2,6 +2,20 @@
 
 Teamarness is a local-first, peer-to-peer team workspace. The desktop combines a Rust Core Runtime, a Tauri Shell, and supervised Package Backends. It can create a Workspace, admit another Installation through an opaque copied invitation, and run the same Package Directory from the application bundle or as a Personal Package installed from the Shell.
 
+## Copy and follow Internal Links
+
+1. Open a Ticket, Document, Channel, or exact shared Snapshot, then select **Copy link** in the Shell header.
+2. Paste the Markdown into a Ticket body, Channel message, Document comment, or Document body.
+3. Select the rendered link. In the Document editor, use Ctrl/Cmd-click or Ctrl/Cmd-Enter; plain clicks keep editing.
+
+To copy a heading, place a collapsed cursor inside it before selecting **Copy link**. A range or paragraph cursor copies the Document instead. Heading edits and duplicate reordering can change its slug; a missing heading opens at the top. To copy a Message, use **Copy message link** beside its author. The Shell action still copies the Channel.
+
+Exhibits links keep the exact Snapshot, even after newer shares. A local Draft revision is linkable only when that exact revision has a confirmed shared Snapshot ID. A newer local-only head is not linkable. Opening removed bytes never restores them silently; use the explicit Download control and retry. Pending content and unavailable peers do not mean deletion.
+
+**Copy link** is disabled with “No resource selected” for empty or nonlinkable selections. About and Configuration have their own links. Configuration shows settings when runnable, otherwise management and status. Follow failure explains the condition; recovery is explicit, and selecting the same link retries with current availability.
+
+Links resolve in the current Workspace and grant no access. They contain the Package's actual Team or Personal admission tier, not its source kind. A wrong tier never redirects. Paths use full stable IDs, so renames and moves do not break resource addresses. Provider guides document construction from existing Port IDs. See the [author contract and path reference](docs/package-author-guide.md#internal-link-author-contract) for SDK adoption and compatibility. There is no address bar or browser-history feature in this milestone.
+
 ## Prerequisites
 
 - [Rust installed with rustup](https://rustup.rs/), using the repository's pinned 1.99.1 toolchain

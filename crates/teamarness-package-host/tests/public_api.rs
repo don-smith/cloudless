@@ -163,13 +163,14 @@ fn complete_command_and_outcome_vocabulary_is_constructible() {
             loader: teamarness_package_host::UiLoaderDescriptor {
                 token: UiResourceToken::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
                 entrypoint: "ui/index.js".into(),
-                ui_host_version: 3,
+                ui_host_version: 4,
                 contract_digest: "digest".into(),
                 package: teamarness_package_host::UiPackageContext {
                     identity: PackageIdentity::from_str("dev.teamarness.reference").unwrap(),
                     version: "1.0.0".into(),
                     display_name: "Reference".into(),
                     source: teamarness_package_host::PackageSourceKind::Bundled,
+                    tier: teamarness_package_host::PackageTier::Team,
                     trust: teamarness_package_host::PackageTrustKind::ApplicationBundled,
                     lifecycle: LifecycleState::Active,
                     process_generation: 1,

@@ -604,3 +604,30 @@ it.each(["select", "hide"] as const)("ignores an established mount's obsolete fa
     expect(failures.value).toBe(1);
   }
 });
+it("does not substitute a newer cached snapshot when a strict link availability read fails", async () => {
+  const firstRead = deferred<PackageHostSnapshot>();
+  const secondRead = deferred<PackageHostSnapshot>();
+  const reads = [firstRead, secondRead];
+  const shell = new PackageShell(snapshotBridge(() => reads.shift()!.promise), mounts(), view());
+  const strict = shell.refresh(true);
+  const newer = shell.refresh(); secondRead.resolve(snapshotAt(2)); await newer;
+  firstRead.reject(new Error("read unavailable"));
+  await expect(strict).rejects.toThrow("read unavailable");
+});
+it("keeps the latest explicit destination on Reload UI but clears it for ordinary sidebar selection", async () => {
+  const opened: unknown[] = [];
+  let live = false;
+  const shell = new PackageShell(snapshotBridge(async () => snapshot), {
+    ...mounts(),
+    navigateResource: () => live,
+    mount: async (_instance, _target, _failure, view, destination, expectedTier) => {
+      opened.push({ view, destination, expectedTier }); live = true;
+    },
+  }, view());
+  await shell.openResource(first, 7, { tier: "team", target: { segments: ["custom", "A"] } });
+  await shell.openResource(first, 7, { tier: "team", target: { segments: ["custom", "B"] } });
+  await shell.reloadUi();
+  expect(opened.at(-1)).toMatchObject({ destination: { tier: "team", target: { segments: ["custom", "B"] } } });
+  await shell.select(first);
+  expect(opened.at(-1)).toMatchObject({ destination: undefined });
+});

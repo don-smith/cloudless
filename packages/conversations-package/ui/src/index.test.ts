@@ -2,6 +2,7 @@
 
 import { TEAMARNESS_THEME_TOKENS } from "@teamarness/package-ui-sdk";
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import type {
   PackageClient,
   PackageMountContext,
@@ -25,6 +26,7 @@ function snapshot(): ConversationSnapshot {
 }
 
 const testEpoch = "a".repeat(32);
+const SECOND_CHANNEL = "2".repeat(32);
 function emptyPage(): ConversationPage { return { messages: [], epoch: testEpoch, revision: "0" }; }
 function page(markdown: string): ConversationPage {
   return { ...emptyPage(), messages: [message(markdown)] };
@@ -43,6 +45,7 @@ function newestFirstPage(): ConversationPage {
 
 function conversationsBackend() {
   return createFakePackageClient({
+    contract: uiContract,
     requests: {
       "conversations.snapshot": () => snapshot(),
       "conversations.channel.open": () => newestFirstPage(),
@@ -66,6 +69,7 @@ function liveHistorySource(current: () => ConversationPage["messages"]) {
       : String(rows.length - index + revision * 100).padStart(8, "0"),
   }));
   return createFakePackageClient({
+    contract: uiContract,
     requests: {
       "conversations.snapshot": () => snapshot(),
       "conversations.channel.open": () => {
@@ -99,7 +103,7 @@ describe("Workspace Person author presentation", () => {
     try {
       const root = shadowRoot();
       const author = "b".repeat(64);
-      const source = createFakePackageClient({ requests: {
+      const source = createFakePackageClient({ contract: uiContract, requests: {
         "conversations.snapshot": () => snapshot(),
         "conversations.channel.open": () => ({ ...emptyPage(), messages: [{ ...message("old"), author }] }),
       }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
@@ -144,6 +148,7 @@ describe("Workspace Person author presentation", () => {
   it("closes names even when closing changes fails", async () => {
     const root = shadowRoot();
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => snapshot(),
         "conversations.channel.open": () => emptyPage(),
@@ -169,7 +174,7 @@ describe("Workspace Person author presentation", () => {
   it("keeps signed authors and relabels an old Message after a budget-crossing roster rename", async () => {
     const root = shadowRoot();
     const author = "b".repeat(64);
-    const source = createFakePackageClient({ requests: {
+    const source = createFakePackageClient({ contract: uiContract, requests: {
       "conversations.snapshot": () => snapshot(),
       "conversations.channel.open": () => ({ ...emptyPage(), messages: [{ ...message("old"), author }] }),
     }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
@@ -198,6 +203,7 @@ describe("Workspace Person author presentation", () => {
     const bob = "b".repeat(64);
     const missing = "c".repeat(64);
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => snapshot(),
         "conversations.channel.open": () => ({ ...emptyPage(), messages: [
@@ -211,8 +217,8 @@ describe("Workspace Person author presentation", () => {
     });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     const labels = () => [...root.querySelectorAll<HTMLButtonElement>(".message-author")].map(node => node.textContent);
-    const person = (identity: string, name: string | null) => ({ identity, principalId: identity,
-      name, fingerprint: identity.slice(0, 12) });
+    const person = (identity: string, name: string | null) => ({ identity, principalId: identity, kind: "person",
+      stewardPrincipalId: null, name, fingerprint: identity.slice(0, 12) });
     expect(labels()).toEqual(["aaaaaaaa…aaaaaa", "bbbbbbbb…bbbbbb", "cccccccc…cccccc", "You"]);
     await source.emit("conversations.principals", { available: true, cursor: "1", principals: [person(alice, "🌿 A"), person(bob, "B")] });
     expect(labels()).toEqual(["🌿 A", "B", "cccccccc…cccccc", "You"]);
@@ -237,7 +243,7 @@ describe("Workspace Agent authors", () => {
     const stewardKey = "a".repeat(64);
     const agentId = "d".repeat(64);
     const stewardId = "c".repeat(64);
-    const source = createFakePackageClient({ requests: {
+    const source = createFakePackageClient({ contract: uiContract, requests: {
       "conversations.snapshot": () => snapshot(),
       "conversations.channel.open": () => ({ ...emptyPage(), messages: [
         { ...message("agent"), author: agentKey },
@@ -301,6 +307,7 @@ describe("Conversations Package surface", () => {
     const channels = options.channels ?? snapshot().channels;
     const availability = options.availability ?? "current";
     const client = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => ({ availability, channels }),
         "conversations.channel.open": () => ({ ...emptyPage(), messages: options.messages ?? [message("first")],
@@ -363,7 +370,7 @@ describe("Conversations Package surface", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = host.attachShadow({ mode: "open" });
-    const channels = [snapshot().channels[0]!, { id: "second", slug: "team", canHide: true, unreadCount: 0 }];
+    const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "team", canHide: true, unreadCount: 0 }];
     const source = backend({ channels });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     const rail = root.querySelector(".channel-rail");
@@ -373,8 +380,8 @@ describe("Conversations Package surface", () => {
     const create = heading?.querySelector<HTMLButtonElement>('button[aria-label="Create Channel"]');
     expect(create?.textContent).toBe("+");
     expect(root.querySelector('[data-channel-id="00000000000000000000000000000000"]')?.getAttribute("aria-current")).toBe("page");
-    root.querySelector<HTMLButtonElement>('[data-channel-id="second"]')?.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-channel-id="second"]')?.getAttribute("aria-current")).toBe("page"));
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${SECOND_CHANNEL}"]`)?.click();
+    await vi.waitFor(() => expect(root.querySelector(`[data-channel-id="${SECOND_CHANNEL}"]`)?.getAttribute("aria-current")).toBe("page"));
     create?.click();
     await vi.waitFor(() => expect(root.activeElement).toBe(root.querySelector('[aria-label="New Channel name"]')));
     expect(heading?.querySelector("form")).not.toBeNull();
@@ -411,18 +418,19 @@ describe("Conversations Package surface", () => {
     document.body.append(host);
     const root = host.attachShadow({ mode: "open" });
     let release!: (page: ConversationPage) => void;
-    const channels = [snapshot().channels[0]!, { id: "second", slug: "second", canHide: false, unreadCount: 0 }];
+    const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "second", canHide: false, unreadCount: 0 }];
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => ({ ...snapshot(), channels }),
-        "conversations.channel.open": (payload) => (payload as { channelId: string }).channelId === "second"
+        "conversations.channel.open": (payload) => (payload as { channelId: string }).channelId === SECOND_CHANNEL
           ? new Promise<ConversationPage>((resolve) => { release = resolve; }) : emptyPage(),
         "conversations.channel.changes": () => ({ events: [], continuation: "0", highWater: "0" }),
       },
       subscriptions: { "conversations.changes": () => undefined },
     });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
-    root.querySelector<HTMLButtonElement>('[data-channel-id="second"]')!.click();
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${SECOND_CHANNEL}"]`)!.click();
     await vi.waitFor(() => expect(root.querySelector(".history-status")?.textContent).toContain("Loading Channel history"));
     release(emptyPage());
     await vi.waitFor(() => expect(root.querySelector(".history-status")?.textContent).toBe(""));
@@ -603,6 +611,7 @@ describe("package UI kit integration", () => {
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
@@ -678,6 +687,7 @@ describe("package UI kit integration", () => {
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
@@ -728,7 +738,7 @@ describe("composer acknowledgement ownership", () => {
     await unmount();
   });
   it.each(["failure", "success"])("preserves B's draft after a late A post %s", async (outcome) => {
-    const channels = [snapshot().channels[0]!, { id: "second", slug: "second", canHide: false, unreadCount: 0 }];
+    const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "second", canHide: false, unreadCount: 0 }];
     let resolvePost!: (value: PackageValue) => void;
     let rejectPost!: (error: Error) => void;
     const client: PackageClient = {
@@ -749,8 +759,8 @@ describe("composer acknowledgement ownership", () => {
     textarea.value = "draft A";
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
     textarea.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    root.querySelector<HTMLButtonElement>('[data-channel-id="second"]')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-channel-id="second"]')?.getAttribute("aria-current")).toBe("page"));
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${SECOND_CHANNEL}"]`)!.click();
+    await vi.waitFor(() => expect(root.querySelector(`[data-channel-id="${SECOND_CHANNEL}"]`)?.getAttribute("aria-current")).toBe("page"));
     textarea.value = "draft B";
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
     if (outcome === "failure") rejectPost(new Error("post failed"));
@@ -861,6 +871,7 @@ describe("composer availability", () => {
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
@@ -1021,13 +1032,13 @@ describe("automatic older history in the Message container", () => {
   });
 
   it.each(["initial", "switch"])("shows a keyboard-operable retry, not exhaustion, after %s open failure", async (mode) => {
-    const channels = [snapshot().channels[0]!, { id: "second", slug: "second", canHide: false, unreadCount: 0 }];
+    const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "second", canHide: false, unreadCount: 0 }];
     let failures = 1;
     const client: PackageClient = {
       request: <T extends PackageValue>(operation: string, payload: PackageValue): Promise<T> => {
         if (operation === "conversations.snapshot") return Promise.resolve({ ...snapshot(), channels }) as unknown as Promise<T>;
         if (operation === "conversations.channel.open") {
-          if ((mode === "initial" || (payload as { channelId: string }).channelId === "second") && failures-- > 0) return Promise.reject(new Error("open failed"));
+          if ((mode === "initial" || (payload as { channelId: string }).channelId === SECOND_CHANNEL) && failures-- > 0) return Promise.reject(new Error("open failed"));
           return Promise.resolve(emptyPage()) as unknown as Promise<T>;
         }
         if (operation === "conversations.channel.changes") return Promise.resolve({ events: [], continuation: "0", highWater: "0" }) as unknown as Promise<T>;
@@ -1040,8 +1051,8 @@ describe("automatic older history in the Message container", () => {
     const root = host.attachShadow({ mode: "open" });
     const unmount = await mount(createTestMountContext({ root, client }));
     if (mode === "switch") {
-      root.querySelector<HTMLButtonElement>('[data-channel-id="second"]')!.click();
-      await vi.waitFor(() => expect(root.querySelector('[data-channel-id="second"]')?.getAttribute("aria-current")).toBe("page"));
+      root.querySelector<HTMLButtonElement>(`[data-channel-id="${SECOND_CHANNEL}"]`)!.click();
+      await vi.waitFor(() => expect(root.querySelector(`[data-channel-id="${SECOND_CHANNEL}"]`)?.getAttribute("aria-current")).toBe("page"));
       await vi.waitFor(() => expect(root.querySelector(".warning")).not.toBeNull());
     }
     expect(root.querySelector(".history-status")?.textContent).not.toContain("Beginning");
@@ -1166,6 +1177,7 @@ describe("history feed recovery", () => {
   it("keeps a non-ready row visible as a retryable history state", async () => {
     const channel = snapshot().channels[0]!;
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => snapshot(),
         "conversations.channel.open": () => ({ messages: [], epoch: "a".repeat(32), revision: "0",
@@ -1414,8 +1426,9 @@ describe("short initial history", () => {
 
 describe("Channel scroll reset", () => {
   it("opens a different Channel at its newest Message", async () => {
-    const channels = [snapshot().channels[0]!, { id: "second", slug: "second", canHide: false, unreadCount: 0 }];
+    const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "second", canHide: false, unreadCount: 0 }];
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => ({ ...snapshot(), channels }),
         "conversations.channel.open": (payload) => ({ ...emptyPage(), messages: [message((payload as { channelId: string }).channelId)] }),
@@ -1429,8 +1442,8 @@ describe("Channel scroll reset", () => {
     Object.defineProperty(history, "scrollHeight", { get: () => 800 });
     Object.defineProperty(history, "clientHeight", { get: () => 100 });
     history.scrollTop = 15;
-    root.querySelector<HTMLButtonElement>('[data-channel-id="second"]')?.click();
-    await vi.waitFor(() => expect(history.querySelector(".message-markdown")?.textContent?.trim()).toBe("second"));
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${SECOND_CHANNEL}"]`)?.click();
+    await vi.waitFor(() => expect(history.querySelector(".message-markdown")?.textContent?.trim()).toBe(SECOND_CHANNEL));
     expect(history.scrollTop).toBe(800);
     await unmount();
   });
@@ -1448,6 +1461,7 @@ describe("remembered Channel drafts", () => {
   function draftBackend(options: { failPost?: boolean; failDraftGet?: boolean } = {}) {
     const drafts = new Map<string, string>();
     const source = createFakePackageClient({
+      contract: uiContract,
       requests: {
         "conversations.snapshot": () => ({ availability: "current", channels }),
         "conversations.channel.open": () => page("fixture"),
@@ -1595,6 +1609,141 @@ describe("remembered Channel drafts", () => {
     expect(textareaOf(root).value).toBe("");
     type(root, "still works");
     await vi.waitFor(() => expect(source.saves()).toEqual([{ channelId: CHANNEL, text: "still works" }]), deadline);
+    await unmount();
+  });
+});
+
+
+describe("Channel message internal link sources", () => {
+  it("follows only on activation and removes listeners on unmount", async () => {
+    const href = "teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%c3%a9";
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
+      "conversations.snapshot": () => snapshot(),
+      "conversations.channel.open": () => page(`[Document](${href})`),
+    }, subscriptions: { "conversations.changes": () => undefined } });
+    const root = shadowRoot();
+    const follow = vi.fn();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: null, onNavigate: () => () => undefined, setCurrentResource: () => undefined,
+      follow, copyLink: async () => ({ ok: true }),
+    } }));
+    const before = fake.calls.length;
+    const anchor = root.querySelector<HTMLAnchorElement>(".message-markdown a")!;
+    expect(anchor.getAttribute("href")).toBe(href);
+    expect(anchor.hasAttribute("target")).toBe(false);
+    expect(follow).not.toHaveBeenCalled();
+    const click = new MouseEvent("click", { cancelable: true, bubbles: true });
+    anchor.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(follow).toHaveBeenCalledExactlyOnceWith(href);
+    expect(fake.calls.length).toBe(before);
+    await unmount();
+    anchor.dispatchEvent(new MouseEvent("click"));
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Conversations linking mount", () => {
+  it("registers initial and live targets, reports Channel renames and copies Message labels through the bridge", async () => {
+    const channelId = "0".repeat(32);
+    const messageId = "a".repeat(32);
+    const target = { segments: ["channels", channelId, "messages", messageId] };
+    let handler!: Parameters<NonNullable<PackageMountContext["links"]>["onNavigate"]>[0];
+    const reported: unknown[] = [];
+    const copied: unknown[] = [];
+    const cleanup = vi.fn();
+    let headReads = 0;
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
+      "conversations.snapshot": () => snapshot(),
+      "conversations.channel.open": () => { headReads++; return emptyPage(); },
+      "conversations.channel.jump": () => ({ messages: [{ ...message("Private body"), id: messageId }], pending: [], epoch: testEpoch, revision: "0", target: "ready" }),
+      "conversations.channel.changes": () => ({ events: [], continuation: "0", highWater: "0" }),
+      "conversations.draft.get": () => ({ text: "" }),
+    }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: target, onNavigate: next => { handler = next; return cleanup; },
+      setCurrentResource: next => { reported.push(next); }, follow: () => undefined,
+      copyLink: async resource => { copied.push(resource); return { ok: true }; },
+    } }));
+    expect(headReads).toBe(0);
+    expect(reported.at(-1)).toBeNull();
+    await handler(target, new AbortController().signal);
+    await vi.waitFor(() => expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#general" }));
+    root.querySelector<HTMLButtonElement>(".message-copy-link")!.click();
+    expect(copied).toEqual([{ target, label: "Message by bob in #general" }]);
+    await fake.emit("conversations.changes", { ...snapshot(), channels: [{ ...snapshot().channels[0]!, slug: "renamed" }] });
+    expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#renamed" });
+    await handler({ segments: ["channels", "f".repeat(32)] }, new AbortController().signal);
+    await fake.emit("conversations.changes", snapshot());
+    expect(reported.at(-1)).toBeNull();
+    expect(root.textContent).toContain("Channel not found");
+    await unmount();
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Message copy link presentation (B3)", () => {
+  const iconOf = (button: Element | null | undefined) =>
+    button?.querySelector<HTMLElement>("[data-teamarness-copy-icon]")?.dataset.teamarnessCopyIcon;
+  const copyButtons = (root: ShadowRoot) => [...root.querySelectorAll<HTMLButtonElement>(".message-copy-link")];
+  async function mounted(results: Array<{ ok: true } | { ok: false; error: string }>) {
+    const pending: Array<(result: { ok: true } | { ok: false; error: string }) => void> = [];
+    const copied: unknown[] = [];
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
+      "conversations.snapshot": () => snapshot(),
+      "conversations.channel.open": () => ({ ...emptyPage(), messages: [message("newer"), message("older")] }),
+      "conversations.channel.changes": () => ({ events: [], continuation: "0", highWater: "0" }),
+      "conversations.draft.get": () => ({ text: "" }),
+    }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: null, onNavigate: () => () => undefined, setCurrentResource: () => undefined, follow: () => undefined,
+      copyLink: resource => { copied.push(resource); return new Promise(resolve => { pending.push(resolve); }); },
+    } }));
+    await vi.waitFor(() => expect(copyButtons(root)).toHaveLength(2));
+    const settle = async (index: number) => { pending[index]!(results[index]!); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    return { root, fake, unmount, copied, settle };
+  }
+
+  it("is an icon-only button named for the Message, with a Copy link tooltip", async () => {
+    const { root, unmount } = await mounted([]);
+    for (const button of copyButtons(root)) {
+      expect(button.textContent).toBe("");
+      expect(button.getAttribute("aria-label")).toBe("Copy message link");
+      expect(button.title).toBe("Copy link");
+      expect(iconOf(button)).toBe("copy");
+    }
+    await unmount();
+  });
+
+  it("shows success on that Message's button only after the Shell confirms, and restores it", async () => {
+    const { root, unmount, copied, settle, fake } = await mounted([{ ok: true }]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [first, second] = copyButtons(root);
+      second!.click();
+      expect(copied).toHaveLength(1);
+      expect(iconOf(second)).toBe("copy");
+      await settle(0);
+      expect(iconOf(copyButtons(root)[1])).toBe("copied");
+      expect(iconOf(first)).toBe("copy");
+      // A live render replaces the rows; the confirmation stays on the same Message.
+      await fake.emit("conversations.principals", { available: true, cursor: "1", principals: [] });
+      expect(copyButtons(root)[1]).not.toBe(second);
+      expect(iconOf(copyButtons(root)[1])).toBe("copied");
+      expect(iconOf(copyButtons(root)[0])).toBe("copy");
+      vi.advanceTimersByTime(2000);
+      expect(copyButtons(root).map(iconOf)).toEqual(["copy", "copy"]);
+    } finally { vi.useRealTimers(); }
+    await unmount();
+  });
+
+  it("keeps the copy icon when the Shell reports failure", async () => {
+    const { root, unmount, settle } = await mounted([{ ok: false, error: "Could not copy link" }]);
+    copyButtons(root)[0]!.click();
+    await settle(0);
+    expect(copyButtons(root).map(iconOf)).toEqual(["copy", "copy"]);
     await unmount();
   });
 });

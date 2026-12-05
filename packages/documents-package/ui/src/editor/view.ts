@@ -1,3 +1,4 @@
+import { isInternalLinkHref, setCopyButtonContent } from "@teamarness/package-ui-sdk";
 import { baseKeymap, chainCommands, exitCode, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -16,6 +17,8 @@ import { guardPlugin, selectionIsPreserved } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { preservedPlugin } from "./preserved";
 import { schema } from "./schema";
+import { headingLinks } from "./heading-links";
+import type { HeadingLink } from "./heading-links";
 import { UndoHistory, guardedRedo, guardedUndo, historyPlugin } from "./undo";
 
 /** A Comment quote is at most this many UTF-8 bytes (the Backend's `MAX_QUOTE`). */
@@ -47,12 +50,12 @@ export function boundedQuote(text: string): string | null {
   return quote.trim() || null;
 }
 
-/** Whether `href` is a link the editor may write: web, mail, or a relative or fragment link. */
+/** Whether `href` is an internal, web, mail, relative, or fragment link the editor may write. */
 export function acceptableHref(href: string): boolean {
   const value = href.trim();
   if (value.length === 0 || value.length > MAX_HREF || /[\s<>"]/.test(value)) return false;
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(value);
-  return scheme === null ? true : ["http", "https", "mailto"].includes(scheme[1]!.toLowerCase());
+  return scheme === null ? true : ["http", "https", "mailto", "teamarness"].includes(scheme[1]!.toLowerCase());
 }
 
 function isIn(state: EditorState, type: NodeType): boolean {
@@ -374,6 +377,8 @@ export type DocumentEditorOptions = Readonly<{
   guard: Omit<GuardHost, "refused">;
   onCopyMarkdown: () => void;
   onComment: () => void;
+  follow?: (href: string) => void;
+  onSelectionChange?: () => void;
 }>;
 
 /**
@@ -381,8 +386,13 @@ export type DocumentEditorOptions = Readonly<{
  * session's Loro document through `loro-prosemirror`. It never shows Markdown source, except a
  * Preserved Block's, read-only in its frame.
  */
+/** The editor root's class while Meta or Control is held: internal links then show a pointer. */
+const FOLLOW_LINKS_CLASS = "document-editor--follow-links";
+
 export class DocumentEditor {
   readonly element: HTMLElement;
+  /** The toolbar's Copy as Markdown button, where a completed copy is confirmed. */
+  readonly copyMarkdownButton: HTMLButtonElement;
   private readonly toolbar: HTMLElement;
   private readonly surface: HTMLElement;
   private readonly notice: HTMLElement;
@@ -396,6 +406,12 @@ export class DocumentEditor {
   private doc: LoroDoc | null = null;
   private editable = false;
   private linkRange: { from: number; to: number } | null = null;
+  private readonly followModifier = (event: KeyboardEvent): void => {
+    this.element.classList.toggle(FOLLOW_LINKS_CLASS, event.metaKey || event.ctrlKey);
+  };
+  private readonly clearFollowModifier = (): void => {
+    this.element.classList.remove(FOLLOW_LINKS_CLASS);
+  };
 
   constructor(options: DocumentEditorOptions) {
     this.options = options;
@@ -459,8 +475,9 @@ export class DocumentEditor {
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "editor-tool editor-copy-markdown";
-    copy.textContent = "Copy as Markdown";
+    setCopyButtonContent(copy, "Copy as Markdown");
     copy.addEventListener("click", () => options.onCopyMarkdown());
+    this.copyMarkdownButton = copy;
     const comment = document.createElement("button");
     comment.type = "button";
     comment.className = "editor-tool editor-comment";
@@ -503,7 +520,7 @@ export class DocumentEditor {
       event.preventDefault();
       const href = this.linkInput.value.trim();
       if (!acceptableHref(href)) {
-        this.linkError.textContent = "Enter a web, mail, or relative link address.";
+        this.linkError.textContent = "Enter an internal, web, mail, or relative link address.";
         return;
       }
       this.closeLink(href);
@@ -529,6 +546,13 @@ export class DocumentEditor {
     this.surface.className = "editor-surface";
     this.element.append(this.toolbar, this.linkForm, this.notice, this.surface);
     this.refreshToolbar();
+
+    // Meta or Control plus click follows an internal link; show that while the key is held.
+    const owner = this.element.ownerDocument;
+    owner.addEventListener("keydown", this.followModifier, true);
+    owner.addEventListener("keyup", this.followModifier, true);
+    owner.addEventListener("visibilitychange", this.clearFollowModifier);
+    owner.defaultView?.addEventListener("blur", this.clearFollowModifier);
   }
 
   /** The element that scrolls the body. */
@@ -560,6 +584,23 @@ export class DocumentEditor {
     this.refreshToolbar();
   }
 
+  get currentHeading(): HeadingLink | null {
+    const state = this.view?.state;
+    if (!state || !state.selection.empty || state.selection.$from.parent.type !== nodes.heading) return null;
+    const pos = state.selection.$from.before();
+    return headingLinks(state.doc).find((heading) => heading.pos === pos) ?? null;
+  }
+
+  /** Scroll presentation only: no selection, body attributes, or collaborative updates. */
+  scrollToLocation(fragment?: string): void {
+    const view = this.view;
+    const heading = view && fragment ? headingLinks(view.state.doc).find((item) => item.slug === fragment) : null;
+    const element = heading && view ? view.nodeDOM(heading.pos) as HTMLElement | null : null;
+    this.surface.scrollTop = element
+      ? this.surface.scrollTop + element.getBoundingClientRect().top - this.surface.getBoundingClientRect().top
+      : 0;
+  }
+
   /** The selection's plain text as a Comment quote. */
   quote(): string | null {
     return this.view ? selectionQuote(this.view.state) : null;
@@ -577,6 +618,12 @@ export class DocumentEditor {
   }
 
   destroy(): void {
+    const owner = this.element.ownerDocument;
+    owner.removeEventListener("keydown", this.followModifier, true);
+    owner.removeEventListener("keyup", this.followModifier, true);
+    owner.removeEventListener("visibilitychange", this.clearFollowModifier);
+    owner.defaultView?.removeEventListener("blur", this.clearFollowModifier);
+    this.clearFollowModifier();
     this.view?.destroy();
     this.view = null;
     this.doc = null;
@@ -601,12 +648,28 @@ export class DocumentEditor {
       dispatchTransaction: (tr: Transaction) => {
         view.updateState(view.state.apply(tr));
         this.refreshToolbar();
+        this.options.onSelectionChange?.();
       },
       handleDOMEvents: {
         // A link in the body never navigates the frame.
         click: (_view, event) => {
-          if ((event.target as Element | null)?.closest?.("a")) event.preventDefault();
+          const anchor = (event.target as Element | null)?.closest?.("a");
+          if (!anchor) return false;
+          event.preventDefault();
+          const href = anchor.getAttribute("href") ?? "";
+          if ((event.ctrlKey || event.metaKey) && isInternalLinkHref(href)) {
+            this.options.follow?.(href);
+            return true;
+          }
           return false;
+        },
+        keydown: (view, event) => {
+          if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return false;
+          const href = currentHref(view.state);
+          if (!href || !isInternalLinkHref(href)) return false;
+          event.preventDefault();
+          this.options.follow?.(href);
+          return true;
         },
       },
     });

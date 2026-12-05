@@ -15,6 +15,14 @@ pub(super) fn response() -> JsonValue {
     let markdown = format!(
         r#"# Documents Port guide
 
+## Internal Links
+
+Links resolve only in the current Workspace and grant no access. These examples use the bundled Team admission, including a local Team override. For a Personal installation, use its actual admission tier; neither source kind nor Port Contract Identity establishes tier. Use the full IDs returned by the existing Ports, not names or short references. Paste ordinary Markdown in Ticket bodies, Channel messages, Document comments, or Document bodies. No Port schema changes are needed. About and Configuration use `/_/about` and `/_/configuration` on the same Package authority.
+
+Use `/documents/<document-id>` with the full 64-lowercase-hex `id` from `document.list` or `documentId` from `document.create`. A heading adds `#<slug>`; copy it from the editor when possible. Slugs use NFKC and lowercase heading text, letters/numbers/combining marks/hyphens/underscores, whitespace collapsed to hyphens, and at most 128 Unicode scalars before unique numbered suffixes. Empty bases become `section`. Duplicate headings and heading edits can change slugs. A missing slug opens the Document at the top. Renaming or moving the Document preserves its ID. Filesystem sync preserves the href, not whole-document bytes.
+
+Examples for an illustrative full ID: [Document](teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and [Release notes](teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#release-notes).
+
 ## Discover and read
 
 document.list with {{}} returns Collections and Documents in Order Key order, at most {MAX_PAGE} entries per page. A page can be shorter to fit the {payload_kib} KiB Port value bound. While next is present, pass it as after to read the following page; a missing next means the listing is complete. With collectionId, the page holds only that Collection's Documents. Each Collection has id, name and archived. Each Document has id, collectionId, title, folder (empty at Collection root), archived and body: available, pending or unavailable. Only an available body has a version. IDs are 64 lowercase hexadecimal characters. Titles need not be unique, so use an ID returned by document.list, not a guessed title.
@@ -82,4 +90,20 @@ runtime.guide, document.list, document.markdown, comment.changes and comment.thr
         quote_kib = MAX_QUOTE / 1024,
     );
     json!({ "markdown": markdown })
+}
+
+#[cfg(test)]
+mod internal_link_tests {
+    use super::*;
+
+    #[test]
+    fn guide_documents_full_id_links_and_actual_admission() {
+        let markdown = response()["markdown"].as_str().unwrap().to_owned();
+        assert!(markdown.contains("teamarness://dev.teamarness.documents.team/"));
+        assert!(markdown.contains("actual admission tier"));
+        assert!(markdown.contains("current Workspace"));
+        assert!(markdown.contains("/_/about"));
+        assert!(markdown.contains("/_/configuration"));
+        assert!(markdown.len() < 32768);
+    }
 }

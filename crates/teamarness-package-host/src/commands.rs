@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::values::{
     ContentViewToken, HostRevision, LifecycleState, PackageIdentity, PackageInstanceKey,
-    PackageSourceKind, PackageTrustKind, PackageUiView, PackageValue, UiMountId, UiRequestId,
-    UiResourceToken, UiSubscriptionId, WorkspaceId,
+    PackageSourceKind, PackageTier, PackageTrustKind, PackageUiView, PackageValue, UiMountId,
+    UiRequestId, UiResourceToken, UiSubscriptionId, WorkspaceId,
 };
 
 /// Activates every admitted Package for every Workspace Core lists. Never disposes
@@ -55,6 +55,7 @@ pub struct UiPackageContext {
     pub version: String,
     pub display_name: String,
     pub source: PackageSourceKind,
+    pub tier: PackageTier,
     pub trust: PackageTrustKind,
     pub lifecycle: LifecycleState,
     pub process_generation: u64,

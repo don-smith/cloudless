@@ -107,6 +107,9 @@ button, input, select, textarea { font: inherit; }
 .editor-surface .ProseMirror li > p { margin: 0 0 .2em; }
 .editor-surface .ProseMirror hr { border: 0; border-top: 1px solid var(--teamarness-color-border); margin: 1em 0; }
 .editor-surface .ProseMirror a { color: var(--teamarness-color-accent); text-decoration: underline; cursor: text; }
+/* While Meta or Control is held, a click follows an internal link: show it can be followed. */
+.document-editor--follow-links .editor-surface .ProseMirror a[href^="teamarness:" i] { cursor: pointer; }
+.editor-copy-markdown { display: inline-flex; align-items: center; }
 /* ProseMirror's own required rules (prosemirror-view/style/prosemirror.css and prosemirror-gapcursor/style/gapcursor.css). */
 .ProseMirror { position: relative; word-wrap: break-word; white-space: pre-wrap; white-space: break-spaces; -webkit-font-variant-ligatures: none; font-variant-ligatures: none; font-feature-settings: "liga" 0; }
 .ProseMirror pre { white-space: pre-wrap; }

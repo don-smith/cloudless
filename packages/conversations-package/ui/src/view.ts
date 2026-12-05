@@ -1,4 +1,5 @@
-import { authorLabel, renderMarkdown, shortenedIdentity } from "./markdown";
+import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent, type CopyLinkResult, type CurrentResource } from "@teamarness/package-ui-sdk";
+import { authorLabel, renderMarkdownInto, shortenedIdentity } from "./markdown";
 import type { ConversationsController, ControllerState } from "./controller";
 
 const KIT_CLASS = {
@@ -59,6 +60,7 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
  * never replaced; only its disabled state, placeholder, and value are patched.
  */
 export class ConversationsView {
+  private linkCleanups: (() => void)[] = [];
   private readonly root: ShadowRoot | HTMLElement;
   private readonly controller: ConversationsController;
   private readonly shell: HTMLDivElement;
@@ -91,11 +93,22 @@ export class ConversationsView {
   private readingAnchor: { id: string; offset: number; atBottom: boolean } | null = null;
   private disposed = false;
   private tooltipSequence = 0;
+  private renderedJump: ControllerState["jump"] = null;
+  private scrolledJump: number | null = null;
+  private highlightedJump: number | null = null;
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly olderButton: HTMLButtonElement;
+  private readonly newerButton: HTMLButtonElement;
+  private readonly latestButton: HTMLButtonElement;
+  /** Each Message's copy button shows success once the Shell confirms its copy. */
+  private readonly copySuccess = createCopySuccessIndicator();
 
   constructor(
     root: ShadowRoot | HTMLElement,
     controller: ConversationsController,
     title: string,
+    private readonly follow: (href: string) => void = () => undefined,
+    private readonly copyMessage: (resource: CurrentResource) => Promise<CopyLinkResult | undefined> | void = () => undefined,
   ) {
     this.root = root;
     this.controller = controller;
@@ -175,6 +188,20 @@ export class ConversationsView {
     this.pendingRetryButton.textContent = "Retry unavailable history";
     this.pendingRetryButton.addEventListener("click", () => { void controller.retryPending(); });
     this.panel.append(this.historyStatus, this.retryButton, this.feedRetryButton, this.pendingRetryButton);
+
+    const windowControls = document.createElement("div");
+    windowControls.className = "history-window-controls";
+    const button = (label: string, action: () => void): HTMLButtonElement => {
+      const element = document.createElement("button");
+      element.type = "button"; element.className = KIT_CLASS.secondary; element.textContent = label;
+      element.addEventListener("click", action); windowControls.append(element); return element;
+    };
+    this.olderButton = button("Load older messages", () => { void controller.loadOlder(); });
+    this.newerButton = button("Load newer messages", () => {
+      if (controller.state.newerError) void controller.retryNewer(); else void controller.loadNewer();
+    });
+    this.latestButton = button("Jump to latest", () => { void controller.jumpToLatest(); });
+    this.panel.append(windowControls);
 
     // --- composer (built once, never replaced) ---
     this.composer = document.createElement("form");
@@ -286,6 +313,13 @@ export class ConversationsView {
     // --- history ---
     this.renderHistory(state);
     this.scheduleShortHistoryFill();
+    this.olderButton.hidden = !state.jump || !state.jump.older;
+    this.olderButton.disabled = state.loadingOlder || state.loadingNewer || state.olderError;
+    this.newerButton.hidden = !state.jump || (!state.jump.newer && !state.newerError);
+    this.newerButton.disabled = state.loadingNewer || state.loadingOlder;
+    this.newerButton.textContent = state.newerError ? "Retry newer history" : "Load newer messages";
+    this.latestButton.hidden = !state.jump;
+    this.latestButton.disabled = state.loading;
 
     // --- paging feedback ---
     this.retryButton.hidden = !state.olderError;
@@ -322,10 +356,14 @@ export class ConversationsView {
   // ------------------------------------------------------------------
 
   dispose(): void {
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     this.disposed = true;
+    this.copySuccess.dispose();
     this.history.removeEventListener("scroll", this.onHistoryScroll);
     this.resizeObserver?.disconnect();
     if (this.fillTimer !== null) clearTimeout(this.fillTimer);
+    if (this.highlightTimer !== null) clearTimeout(this.highlightTimer);
     this.root.replaceChildren();
   }
 
@@ -334,7 +372,7 @@ export class ConversationsView {
     this.fillTimer = setTimeout(() => {
       this.fillTimer = null;
       const state = this.controller.state;
-      if (!this.disposed && state.hasMore && !state.loading && !state.loadingOlder
+      if (!this.disposed && !state.jump && state.hasMore && !state.loading && !state.loadingOlder
         && !state.olderError && this.history.clientHeight > 0
         && this.history.scrollHeight <= this.history.clientHeight) {
         void this.controller.loadOlder();
@@ -367,7 +405,7 @@ export class ConversationsView {
   private restoreReadingAnchor(): void {
     const anchor = this.readingAnchor;
     if (!anchor) return;
-    if (anchor.atBottom) {
+    if (anchor.atBottom && !this.controller.state.jump) {
       this.history.scrollTop = this.history.scrollHeight;
       return;
     }
@@ -543,7 +581,12 @@ export class ConversationsView {
 
   private renderHistory(state: ControllerState): void {
     if (this.renderedChannelId === state.selectedChannelId && this.renderedMessages === state.messages
-      && this.renderedPrincipals === state.principals) return;
+      && this.renderedPrincipals === state.principals && this.renderedJump === state.jump) return;
+    this.renderedJump = state.jump;
+    if (this.highlightedJump !== null && state.jump?.sequence !== this.highlightedJump) {
+      if (this.highlightTimer !== null) clearTimeout(this.highlightTimer);
+      this.highlightedJump = null;
+    }
     this.renderedMessages = state.messages;
     this.renderedPrincipals = state.principals;
     // Messages read oldest at the top, newest at the bottom, and a Channel opens at the newest
@@ -556,6 +599,9 @@ export class ConversationsView {
     const focusedElement = this.root instanceof ShadowRoot ? this.root.activeElement : document.activeElement;
     const focusedAuthorId = !openedChannel && focusedElement instanceof HTMLElement
       && focusedElement.classList.contains("message-author")
+      ? focusedElement.closest<HTMLElement>(".message")?.dataset.messageId : undefined;
+    const focusedCopyId = !openedChannel && focusedElement instanceof HTMLElement
+      && focusedElement.classList.contains("message-copy-link")
       ? focusedElement.closest<HTMLElement>(".message")?.dataset.messageId : undefined;
     const focusedAgentInfoId = !openedChannel && focusedElement instanceof HTMLElement
       && focusedElement.classList.contains("message-agent-info")
@@ -572,7 +618,13 @@ export class ConversationsView {
       const rect = row.getBoundingClientRect();
       return rect.height > 0 && rect.bottom > viewportTop;
     });
-    const nextIds = new Set(state.messages.map(message => message.id));
+    const displayMessages = [...state.messages];
+    const jump = state.jump;
+    if (jump && jump.position && (jump.status === "pending" || jump.status === "unavailable")) {
+      displayMessages.push({ id: jump.targetId, position: jump.position, author: "", markdown: "", isLocal: false });
+      displayMessages.sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : 0);
+    }
+    const nextIds = new Set(displayMessages.map(message => message.id));
     const survives = (row: HTMLElement): boolean =>
       row.dataset.messageId !== undefined && nextIds.has(row.dataset.messageId);
     const visibleSuccessor = visibleIndex < 0 ? null : previousRows.slice(visibleIndex)
@@ -592,6 +644,8 @@ export class ConversationsView {
       && !previousRows.some(row => row.dataset.messageId === newTailId);
 
     for (const row of previousRows) this.resizeObserver?.unobserve(row);
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     this.history.replaceChildren();
     const principals = new Map(state.principals.principals.map(principal => [principal.identity, principal]));
     const counts = new Map<string, number>();
@@ -599,10 +653,17 @@ export class ConversationsView {
       if (principal.name) counts.set(principal.name, (counts.get(principal.name) ?? 0) + 1);
     }
     let previousLocal = false;
-    for (const message of state.messages) {
+    for (const message of displayMessages) {
       const row = document.createElement("li");
       row.className = "message";
       row.dataset.messageId = message.id;
+      if (jump?.targetId === message.id && this.highlightedJump === jump.sequence) row.classList.add("message--link-target");
+      if (jump?.targetId === message.id && (jump.status === "pending" || jump.status === "unavailable")) {
+        row.textContent = jump.status === "pending" ? "Message awaiting history access" : "Message could not be opened";
+        row.setAttribute("role", "status");
+        this.history.append(row); this.resizeObserver?.observe(row);
+        continue;
+      }
       if (message.isLocal) row.classList.add("message--local");
       if (message.isLocal && previousLocal) row.classList.add("message--local-continuation");
       previousLocal = message.isLocal;
@@ -626,6 +687,26 @@ export class ConversationsView {
       const authorLine = document.createElement("div");
       authorLine.className = "message-author-line";
       authorLine.append(author);
+      const copy = document.createElement("button");
+      copy.type = "button"; copy.className = "message-copy-link";
+      setCopyButtonContent(copy);
+      copy.setAttribute("aria-label", "Copy message link"); copy.title = "Copy link";
+      copy.addEventListener("click", () => {
+        const channel = this.controller.state.channels.find(row => row.id === this.controller.state.selectedChannelId);
+        if (!channel) return;
+        this.copySuccess.cancel();
+        const copying = this.copyMessage({ target: { segments: ["channels", channel.id, "messages", message.id] },
+          label: boundedLinkLabel(`Message by ${author.textContent} in #${channel.slug}`) });
+        void Promise.resolve(copying).then((result) => {
+          if (result?.ok !== true || this.disposed) return;
+          // A render since the click replaced the row; confirm on the button now shown for it.
+          const current = [...this.history.querySelectorAll<HTMLElement>(".message")]
+            .find(row => row.dataset.messageId === message.id)?.querySelector(".message-copy-link");
+          if (current) this.copySuccess.show(current, message.id);
+        }, () => undefined);
+      });
+      this.copySuccess.adopt(copy, message.id);
+      authorLine.append(copy);
       if (!message.isLocal && principal?.kind === "agent") {
         const steward = state.principals.principals.find(candidate =>
           candidate.kind === "person" && candidate.principalId === principal.stewardPrincipalId);
@@ -636,12 +717,13 @@ export class ConversationsView {
 
       const body = document.createElement("div");
       body.className = "message-markdown";
-      body.innerHTML = renderMarkdown(message.markdown);
+      this.linkCleanups.push(renderMarkdownInto(body, message.markdown, this.follow));
 
       row.append(body);
       this.history.append(row);
       this.resizeObserver?.observe(row);
       if (message.id === focusedAuthorId) author.focus({ preventScroll: true });
+      if (message.id === focusedCopyId) copy.focus({ preventScroll: true });
       if (message.id === focusedAgentInfoId) {
         row.querySelector<HTMLButtonElement>(".message-agent-info")?.focus({ preventScroll: true });
       }
@@ -651,7 +733,7 @@ export class ConversationsView {
       }
     }
 
-    if (openedChannel || (wasAtBottom && tailAdvanced)) {
+    if (!state.jump && (openedChannel || (wasAtBottom && tailAdvanced))) {
       this.history.scrollTop = this.history.scrollHeight;
     } else if (anchor && anchorTop !== undefined) {
       const replacement = [...this.history.querySelectorAll<HTMLElement>(".message")]
@@ -662,6 +744,19 @@ export class ConversationsView {
     } else {
       // Geometry is unavailable in some test environments; preserve the old prepend fallback.
       this.history.scrollTop = previousTop + (prepended ? this.history.scrollHeight - previousHeight : 0);
+    }
+    if (jump && this.scrolledJump !== jump.sequence) {
+      const target = [...this.history.querySelectorAll<HTMLElement>(".message")].find(row => row.dataset.messageId === jump.targetId);
+      if (target) {
+        this.scrolledJump = jump.sequence; this.highlightedJump = jump.sequence;
+        target.scrollIntoView({ block: "center" });
+        target.classList.add("message--link-target");
+        this.highlightTimer = setTimeout(() => {
+          this.highlightedJump = null;
+          this.history.querySelector(".message--link-target")?.classList.remove("message--link-target");
+          this.highlightTimer = null;
+        }, 2000);
+      }
     }
     this.captureReadingAnchor();
   }
@@ -678,7 +773,7 @@ export class ConversationsView {
     // Sending is local-first: a Message is committed and synchronized later,
     // so only a Package that cannot read its own history yet may not send.
     const canSend =
-      state.selectedChannelId !== null &&
+      state.channels.some(channel => channel.id === state.selectedChannelId) &&
       !state.loading &&
       !state.posting &&
       state.availability !== "waiting_for_history_access";

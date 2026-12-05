@@ -2539,3 +2539,46 @@ async fn recursive_case_only_relocation_recovery_validates_same_entry() {
         fixture.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn internal_destinations_survive_both_folder_sync_directions() {
+    let f = Fixture::new().await;
+    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let source = format!("[Heading]({href})\n\nOriginal paragraph.\n");
+    f.write("Links.md", &source);
+    f.folder().await;
+    let document = f.titled("Links").id;
+    let destination = |text: String| {
+        text.split("](")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(destination(f.text(&document)), href);
+    f.edit(
+        &document,
+        &source.replace("Original paragraph", "Editor edit"),
+    )
+    .await;
+    f.reconcile(&document).await;
+    assert_eq!(destination(f.read("Links.md")), href);
+    f.write(
+        "Links.md",
+        &f.read("Links.md").replace("Editor edit", "File edit"),
+    );
+    f.folder().await;
+    assert!(f.text(&document).contains("File edit"));
+    assert_eq!(destination(f.text(&document)), href);
+    f.edit(
+        &document,
+        &f.text(&document)
+            .replace("File edit", "Another editor edit"),
+    )
+    .await;
+    f.reconcile(&document).await;
+    assert_eq!(destination(f.read("Links.md")), href);
+    f.shutdown().await;
+}

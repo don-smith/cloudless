@@ -1,5 +1,5 @@
 import { describePackageError, isAbortError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { TypedPackageClient } from "@teamarness/package-ui-sdk";
+import type { LinkTarget, TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document, DocumentsContract, Names, Snapshot } from "./contract.generated";
 import { EditorSession, clientBridge } from "./editor/session";
 import type { LostNotice, SessionState } from "./editor/session";
@@ -16,6 +16,7 @@ export type ControllerState = Readonly<{
   showArchived: boolean;
   busy: boolean;
   error: string | null;
+  linkError: string | null;
 }>;
 
 const EMPTY: Snapshot = { collections: [], documents: [], availability: "catching_up", warnings: [] };
@@ -47,6 +48,7 @@ export class DocumentsController {
     showArchived: false,
     busy: false,
     error: null,
+    linkError: null,
   };
   private disposed = false;
   /** A Collection this Installation just created, selected once its record is listed. */
@@ -54,6 +56,8 @@ export class DocumentsController {
   /** The editor session of the open Document. */
   private session: EditorSession | null = null;
   private openSequence = 0;
+  private selectionSequence = 0;
+  private linkLocation: { documentId: string; fragment?: string; signal: AbortSignal } | null = null;
   private commentsSequence = 0;
   private pendingNames: { cursor: string; parts: number; nextPart: number; persons: Names["persons"] } | null = null;
   /** The open Document's scroll offset, as last reported or restored. */
@@ -117,9 +121,15 @@ export class DocumentsController {
     );
   }
 
-  async initialize(): Promise<void> {
+  async initialize(explicitTarget = false): Promise<void> {
+    const sequence = this.selectionSequence;
     const snapshot = await this.client.request("documents.snapshot", {});
+    if (explicitTarget || sequence !== this.selectionSequence || this.disposed) {
+      if (!this.disposed) this.applySnapshot(snapshot);
+      return;
+    }
     const place = await this.readPlace();
+    if (this.disposed || sequence !== this.selectionSequence) return;
     const restored = this.restorable(snapshot, place);
     if (restored.collectionId !== null) {
       // Chosen before the first listing is shown, so the first selection is the remembered one.
@@ -226,26 +236,62 @@ export class DocumentsController {
     }
   }
 
-  /** Opens a Document: starts its editor session, which loads the body from a snapshot. */
-  async openDocumentById(documentId: string): Promise<void> {
-    if (this.disposed || this._state.openDocumentId === documentId) return;
-    // Cleared before the close, so the notice of changes the closing session lost stays shown.
-    this.update({ error: null });
-    await this.closeDocument();
+  /** Commits a target presentation; body arrival does not hold navigation completion open. */
+  async navigate(target: LinkTarget, signal: AbortSignal): Promise<void> {
+    if (this.disposed || signal.aborted) return;
+    const id = target.segments[1];
+    if (target.segments.length !== 2 || target.segments[0] !== "documents" || !id || !/^[0-9a-f]{64}$/.test(id)) {
+      const closing = this.closeDocument();
+      const sequence = this.selectionSequence;
+      await closing;
+      if (!this.disposed && !signal.aborted && sequence === this.selectionSequence) this.update({ linkError: "Unsupported Document link" });
+      return;
+    }
+    this.restoredScroll = null;
+    const opening = this.openDocumentById(id, signal);
+    const sequence = this.selectionSequence;
+    await opening;
+    if (this.disposed || signal.aborted || sequence !== this.selectionSequence || this._state.openDocumentId !== id) return;
+    this.linkLocation = { documentId: id, ...(target.fragment ? { fragment: target.fragment } : {}), signal };
+    this.announce();
+  }
+
+  /** Consumed only once the view has a body. Aborted or replaced locations never scroll. */
+  takeLinkLocation(documentId: string): { fragment?: string } | null {
+    const location = this.linkLocation;
+    if (!location || location.documentId !== documentId) return null;
+    this.linkLocation = null;
+    return location.signal.aborted ? null : location.fragment ? { fragment: location.fragment } : {};
+  }
+
+  /** Opens a Document, retaining the existing session's close/flush behavior. */
+  async openDocumentById(documentId: string, signal?: AbortSignal): Promise<void> {
+    if (this.disposed || signal?.aborted) return;
+    this.linkLocation = null;
+    this.selectionSequence += 1;
+    if (this._state.openDocumentId === documentId && this.session !== null) return;
+    const closing = this.closeDocument();
+    const selection = this.selectionSequence;
+    await closing;
+    if (this.disposed || signal?.aborted || selection !== this.selectionSequence) return;
     const sequence = ++this.openSequence;
-    this.update({ openDocumentId: documentId, comments: [], commentsCursor: null, commentsLoading: false });
+    const known = this._state.snapshot.documents.some((doc) => doc.id === documentId);
+    this.update({ openDocumentId: documentId, comments: [], commentsCursor: null, commentsLoading: false,
+      linkError: known ? null : "Document not found" });
+    if (!known) return;
     void this.refreshComments();
     const session = new EditorSession({
       bridge: clientBridge(this.client),
       documentId,
       onChange: () => { if (!this.disposed && sequence === this.openSequence) this.announce(); },
-      // A session closed with unacknowledged changes reports them too, after its Document closed.
       onLost: (notice) => {
         if (!this.disposed) this.update({ error: sequence === this.openSequence ? lostMessage(notice) : CLOSED_LOST_MESSAGE });
       },
     });
     this.session = session;
-    await session.start();
+    // Presentation is committed. The session owns startup retry and late-stream cleanup;
+    // Client subscription acknowledgment must not hold navigation completion open.
+    void session.start();
   }
 
   private async retryOpen(documentId: string, sequence: number): Promise<void> {
@@ -259,11 +305,13 @@ export class DocumentsController {
   }
 
   async closeDocument(): Promise<void> {
+    this.selectionSequence += 1;
+    this.linkLocation = null;
     this.openSequence += 1;
     this.commentsSequence += 1;
     const session = this.session;
     this.session = null;
-    if (this._state.openDocumentId !== null) this.update({ openDocumentId: null, comments: [], commentsCursor: null, commentsLoading: false });
+    this.update({ openDocumentId: null, comments: [], commentsCursor: null, commentsLoading: false, linkError: null, error: null });
     await session?.dispose();
   }
 

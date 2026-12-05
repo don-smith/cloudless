@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { TEAMARNESS_THEME_TOKENS } from "@teamarness/package-ui-sdk";
 import {
+  parseLinkTarget,
+  parseCurrentResource,
   CONNECT_KIND,
   FRAME_BRIDGE_PROTOCOL,
   MAX_PAYLOAD_BYTES,
@@ -125,6 +127,7 @@ describe("Package UI bridge protocol", () => {
       version: "1.0.0",
       displayName: "Reference Package",
       source: "bundled",
+      tier: "team",
       trust: "application_bundled",
       lifecycle: "active",
       processGeneration: "1",
@@ -136,8 +139,9 @@ describe("Package UI bridge protocol", () => {
         package: presentation,
         workspace: { id: "ff".repeat(16), name: "Workspace" },
         view: "main",
-        uiHostVersion: 3,
+        uiHostVersion: 4,
         openSettings: false,
+    initialTarget: null,
         theme: themeSnapshot(),
       },
       { kind: "theme", theme: themeSnapshot() },
@@ -185,16 +189,25 @@ describe("Package UI bridge protocol", () => {
         version: "1.0.0",
         displayName: "Reference Package",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
       },
       workspace: { id: "ff".repeat(16), name: "Workspace" },
       view: "settings",
-      uiHostVersion: 3,
+      uiHostVersion: 4,
       openSettings: false,
+    initialTarget: null,
       theme: themeSnapshot(),
     };
+    for (const tier of ["team", "personal"]) {
+      const local = { ...mount, package: { ...mount.package, source: "local", tier } };
+      expect(parseShellMessage(local)).toEqual(local);
+    }
+    for (const tier of [undefined, "Team", "unknown", null]) {
+      expect(parseShellMessage({ ...mount, package: { ...mount.package, tier } })).toBeNull();
+    }
     const parsed = parseShellMessage(mount);
     expect(parsed).toEqual(mount);
     expect(parseShellMessage({ ...mount, openSettings: "true" })).toBeNull();
@@ -240,14 +253,14 @@ describe("Package UI bridge protocol", () => {
 
 // Verifies: TEAM.SYS.SHELL-R05, TEAM.SYS.PKG-R19.
 it("accepts only the exact target-free settings intent on the private bridge", () => {
-  expect(FRAME_BRIDGE_PROTOCOL).toBe(5);
+  expect(FRAME_BRIDGE_PROTOCOL).toBe(6);
   expect(parseFrameMessage({ kind: "open_settings" })).toEqual({ kind: "open_settings" });
   for (const key of ["url", "route", "target", "workspaceId", "packageIdentity", "mount", "id"]) {
     expect(parseFrameMessage({ kind: "open_settings", [key]: "foreign" })).toBeNull();
   }
 });
 
-it("accepts only bounded whole-pixel settings sizing messages on private bridge 5", () => {
+it("accepts only bounded whole-pixel settings sizing messages on private bridge 6", () => {
   expect(parseFrameMessage({ kind: "content_height", height: 0 })).toEqual({ kind: "content_height", height: 0 });
   expect(parseFrameMessage({ kind: "content_height", height: MAX_FRAME_EXTENT_PX })).toEqual({ kind: "content_height", height: MAX_FRAME_EXTENT_PX });
   for (const height of [-1, 1.5, MAX_FRAME_EXTENT_PX + 1, Number.NaN, "10", null]) {
@@ -258,4 +271,42 @@ it("accepts only bounded whole-pixel settings sizing messages on private bridge 
   for (const region of [{ top: -1, height: 1 }, { top: 0, height: 0.5 }, { top: 0 }, { top: 0, height: 1, extra: 1 }]) {
     expect(parseShellMessage({ kind: "visible_region", ...region })).toBeNull();
   }
+});
+
+describe("Internal Link messages", () => {
+  const resource = { target: { segments: ["custom", "α"] }, label: "Widget" };
+  it("rebuilds exact-key targets and rejects selectors, extra fields, reserved own resources and oversize labels", () => {
+    const current = { kind: "links_current", revision: 2, resource };
+    expect(parseFrameMessage(current)).toEqual(current);
+    for (const invalid of [
+      { ...current, packageIdentity: "org.attacker.other" },
+      { ...current, revision: -1 },
+      { ...current, resource: { ...resource, target: { segments: [".."] } } },
+      { ...current, resource: { ...resource, target: { segments: ["_", "about"] } } },
+      { ...current, resource: { ...resource, label: "é".repeat(257) } },
+      { ...current, resource: { ...resource, target: { segments: ["custom"], selector: "body" } } },
+    ]) expect(parseFrameMessage(invalid)).toBeNull();
+    expect(parseFrameMessage({ kind: "links_follow", href: "teamarness:malformed" })).not.toBeNull();
+    expect(parseFrameMessage({ kind: "links_follow", href: "x".repeat(8193) })).toBeNull();
+  });
+  it("bounds correlated copy results and requires positive delivery revisions", () => {
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: false, error: "Clipboard refused" } })).not.toBeNull();
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: false, error: "x".repeat(513) } })).toBeNull();
+    expect(parseShellMessage({ kind: "links_copied", id: 1, result: { ok: true, value: "destination data" } })).toBeNull();
+    expect(parseShellMessage({ kind: "links_navigate", revision: 0, target: resource.target })).toBeNull();
+    expect(parseShellMessage({ kind: "links_navigate", revision: 1, target: resource.target })).not.toBeNull();
+  });
+});
+
+it("rejects sparse targets before reconstruction and reparses every accepted target", () => {
+  for (const segments of [new Array(1), Object.assign(new Array<string>(3), { 0: "items", 2: "one" }), [undefined], [], [""], new Array(8193)]) {
+    expect(parseLinkTarget({ segments })).toBeNull();
+    expect(parseCurrentResource({ target: { segments }, label: "Resource" })).toBeNull();
+  }
+  const target = { segments: ["items", "é%!"], fragment: "heading" };
+  const parsed = parseLinkTarget(target);
+  expect(parsed).toEqual(target);
+  expect(parseLinkTarget(parsed)).toEqual(target);
+  const resource = { target, label: "Resource" };
+  expect(parseCurrentResource(parseCurrentResource(resource))).toEqual(resource);
 });

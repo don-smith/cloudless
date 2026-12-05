@@ -476,7 +476,24 @@ async fn reload_runs_rebuilt_bytes_at_a_higher_generation_and_keeps_data() {
     let before = instances(&live.host, "com.example.personal").await;
     let marker = live.data_directory(&before[0].key).join("marker");
     fs::write(&marker, b"kept").unwrap();
-    let personal_mount = mount(&live.host, before[0].key.clone()).await;
+    let PackageHostOutcome::UiMountOpened {
+        mount: personal_mount,
+        loader,
+        ..
+    } = live
+        .host
+        .execute(PackageHostCommand::OpenUiMount(OpenUiMount::main(
+            before[0].key.clone(),
+        )))
+        .await
+        .unwrap()
+    else {
+        panic!("mount expected")
+    };
+    assert_eq!(
+        serde_json::to_value(loader.package).unwrap()["tier"],
+        "personal"
+    );
 
     rebuild(&path, "1.0.1", true);
     let outcome = live.reload("com.example.personal").await.unwrap();
@@ -932,6 +949,25 @@ async fn an_override_is_written_to_the_file_only_and_applies_after_reopen() {
         .unwrap();
     let snapshot = reopened.snapshot().await;
     assert_eq!(source(&snapshot), Some(PackageSourceKind::Local));
+    let key = snapshot
+        .instances
+        .iter()
+        .find(|instance| instance.key.package_identity.as_str() == TEAM)
+        .unwrap()
+        .key
+        .clone();
+    let PackageHostOutcome::UiMountOpened { loader, .. } = reopened
+        .execute(PackageHostCommand::OpenUiMount(OpenUiMount::main(key)))
+        .await
+        .unwrap()
+    else {
+        panic!("mount expected")
+    };
+    assert_eq!(
+        serde_json::to_value(loader.package).unwrap()["tier"],
+        "team"
+    );
+
     let registration = snapshot
         .registrations
         .iter()

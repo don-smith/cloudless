@@ -110,13 +110,14 @@
     "loader": {
       "token": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "entrypoint": "ui/index.js",
-      "uiHostVersion": 3,
+      "uiHostVersion": 4,
       "contractDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "package": {
         "identity": "com.example.fixture",
         "version": "1.0.0",
         "displayName": "Fixture",
         "source": "local",
+        "tier": "personal",
         "trust": "trusted_native_code_v1",
         "lifecycle": "active",
         "processGeneration": 4
@@ -132,13 +133,14 @@
   "loader": {
     "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "entrypoint": "ui/index.js",
-    "uiHostVersion": 3,
+    "uiHostVersion": 4,
     "contractDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "package": {
       "identity": "com.example.fixture",
       "version": "1.0.0",
       "displayName": "Fixture",
       "source": "bundled",
+      "tier": "team",
       "trust": "application_bundled",
       "lifecycle": "active",
       "processGeneration": 3

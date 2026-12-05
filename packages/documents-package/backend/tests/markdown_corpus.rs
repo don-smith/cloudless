@@ -479,3 +479,49 @@ fn the_loss_check_passes_escaping_and_resolved_references() {
     );
     assert_eq!(lost_tokens(&many).unwrap().len(), MAX_LOST_TOKENS);
 }
+
+#[test]
+fn internal_destinations_survive_unrelated_markdown_revisions() {
+    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let original = format!("[A heading]({href})\n\nBefore.\n");
+    let doc = revised_document(&original);
+    for (index, text) in ["Edited on disk.", "Edited in the app."].iter().enumerate() {
+        revise(
+            &doc,
+            &format!("[A heading]({href})\n\n{text}\n"),
+            0x10 + index as u64,
+        );
+        let markdown = export(&doc).unwrap();
+        let destination = markdown
+            .split("](")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        assert_eq!(destination, href);
+    }
+}
+
+#[test]
+fn heading_display_controls_survive_markdown_import_and_body_storage() {
+    use teamarness_documents_package::markdown::{Block, Inline, Marks, read_tree};
+    // NUL is replaced by the Markdown parser; CR/LF delimit lines, not heading text.
+    for code in (1..=0x1f)
+        .chain(0x7f..=0x9f)
+        .filter(|code| ![10, 13].contains(code))
+    {
+        let text = format!("Hello{}world", char::from_u32(code).unwrap());
+        let source = format!("## {text}\n");
+        let expected = vec![Block::Heading {
+            level: 2,
+            content: vec![Inline::Text(text, Marks::default())],
+        }];
+        assert_eq!(parse(&source), expected, "U+{code:04X}");
+        let canonical = canonical(&source).unwrap();
+        assert_eq!(parse(&canonical), expected, "U+{code:04X}");
+        assert!(lost_tokens(&source).unwrap().is_empty());
+        let doc = revised_document(&source);
+        assert_eq!(read_tree(&doc).unwrap(), expected, "U+{code:04X}");
+    }
+}

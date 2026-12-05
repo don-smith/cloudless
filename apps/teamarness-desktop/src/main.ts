@@ -29,6 +29,14 @@ const packageShell = createPackageShell(
       available: (origin) => shell.canOpenPackageSettings(origin),
       open: (origin) => shell.openPackageSettings(origin),
     },
+    {
+      opened: (origin) => { shell.packageLinkOpened(origin); },
+      current: (origin, resource) => { shell.reportCurrentResource(origin, resource); },
+      cancelFollow: (origin) => { shell.cancelPackageFollow(origin); },
+      follow: (origin, href) => shell.followPackageLink(origin, href),
+      copy: (origin, resource) => shell.copyPackageLink(origin, resource),
+      outcome: (origin, outcome) => { shell.packageLinkOutcome(origin, outcome); },
+    },
   ),
   frame.packageMount,
 );
@@ -54,7 +62,7 @@ const shell = new Shell(frame, {
     addAgent: async (workspaceId, name) => { await controller.addAgent(workspaceId, name); },
     removeAgent: async (workspaceId, agentId) => { await controller.removeAgent(workspaceId, agentId); },
     renameAgent: async (workspaceId, agentId, name) => { await controller.renameAgent(workspaceId, agentId, name); },
-    copyInvitation: async (workspaceId) => { await controller.copyInvitation(workspaceId); },
+    copyInvitation: (workspaceId) => controller.copyInvitation(workspaceId),
     refreshMembership: async (workspaceId) => { await controller.refreshMembership(workspaceId); },
     retry: async () => { await controller.load(); },
     dismissError: () => { controller.dismissError(); },

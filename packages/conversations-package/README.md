@@ -17,6 +17,18 @@ The runtime guide is generated from enforced Backend constants. It explains subs
 
 The [Port declaration reference](../../contracts/package-ports/v1/README.md) and [Package author guide](../../docs/package-author-guide.md#consume-a-package-port) describe generic consumption. A declared consumer can retrieve guide metadata without a binding. Bound-Agent access now defaults to `port_not_enabled`, including declared Ports, because the contract has a conforming guide. The Host implements durable enablement, generic Agent discovery and lifecycle revocation, with scripted repository coverage including Conversations. Independent Verify and external harness provenance, UI observations and model quality remain separate qualification.
 
+## Internal links and history windows
+
+Channel addresses use `/channels/<channel-id>`. Message addresses use `/channels/<channel-id>/messages/<message-id>`. Both IDs are full 32-character lowercase hexadecimal identities. Fragments are unsupported. The Shell reports the Channel as the Current Resource. Each rendered Message has a **Copy message link** button after its author and before Agent information. Its label uses the displayed author and Channel, not Message content.
+
+An explicit link suppresses default Channel selection. A missing or hidden Channel stays not-found. A missing Message keeps its known Channel with **Message not found**. Pending history access and unavailable content remain distinct.
+
+The Package-only UI operations `conversations.channel.jump` and `conversations.channel.window.page` do not change public Ports. Jump reads use indexed identity lookup and bounded neighboring Order Key ranges under one store lock and epoch/revision watermark. Requests allow limits from 1 to 64, but responses hold at most 32 raw rows. The existing 216 KiB history budget also bounds encoded rows. Payload shortening retains the target and a contiguous surrounding range.
+
+Older and newer continuations are opaque, bounded tokens scoped to Channel, direction, and projection epoch. Clients pass them unchanged. An epoch reset requests a new jump, not a scan from the latest page. Live changes update the loaded range without bridging unloaded gaps or following the tail. **Load older messages** and **Load newer messages** extend the range. **Jump to latest** returns to ordinary head history. Navigation preserves Channel drafts.
+
+Automated DOM tests cover scroll intent, transient highlighting, and reading-anchor preservation. Native visibility and viewport stability remain manual qualification.
+
 ## Build and validation
 
 From the repository root:

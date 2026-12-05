@@ -37,6 +37,14 @@ pub(super) fn response() -> JsonValue {
     let markdown = format!(
         r#"# Backlog Port guide
 
+## Internal Links
+
+Links resolve only in the current Workspace and grant no access. These examples use the bundled Team admission, including a local Team override. For a Personal installation, use its actual admission tier; neither source kind nor Port Contract Identity establishes tier. Use the full IDs returned by the existing Ports, not names or short references. Paste ordinary Markdown in Ticket bodies, Channel messages, Document comments, or Document bodies. No Port schema changes are needed. About and Configuration use `/_/about` and `/_/configuration` on the same Package authority.
+
+Use `/tickets/<ticket-id>` with the full 64-lowercase-hex `ticketId` from `ticket.list`, `ticket.get`, or `ticket.create`. A short `ref` is not a link identity. Renaming, moving, and archiving preserve this address. Fragments are not supported.
+
+Example for an illustrative full ID: [Ticket](teamarness://dev.teamarness.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002).
+
 ## What this is
 
 The Backlog holds Epics, each a titled group of Tickets. A Ticket is a unit of work with a title, a Markdown body, a status, a priority and an optional assignee. Every Ticket belongs to exactly one Epic. Epic and Ticket IDs are 64 lowercase hexadecimal characters: use an ID that ticket.list returned, never a guessed title.
@@ -78,4 +86,20 @@ A title has 1 to {MAX_TITLE} characters, with no control characters and no leadi
         MIN_REF = crate::refs::MIN_REF,
     );
     json!({ "markdown": markdown })
+}
+
+#[cfg(test)]
+mod internal_link_tests {
+    use super::*;
+
+    #[test]
+    fn guide_documents_full_id_links_and_actual_admission() {
+        let markdown = response()["markdown"].as_str().unwrap().to_owned();
+        assert!(markdown.contains("teamarness://dev.teamarness.backlog.team/"));
+        assert!(markdown.contains("actual admission tier"));
+        assert!(markdown.contains("current Workspace"));
+        assert!(markdown.contains("/_/about"));
+        assert!(markdown.contains("/_/configuration"));
+        assert!(markdown.len() < 32768);
+    }
 }

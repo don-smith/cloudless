@@ -1,13 +1,16 @@
+import { activateInternalLinkAnchors, isInternalLinkHref } from "@teamarness/package-ui-sdk";
 import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it";
 import Token from "markdown-it/lib/token.mjs";
 
 const SAFE_SCHEMES = /^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i;
-const SAFE_URI = /^(?:(?:https?|mailto|tel):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
+const SAFE_URI = /^(?:(?:https?|mailto|tel|teamarness):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
 const ALLOWED_TAGS = ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"];
 const ALLOWED_ATTR = ["href", "target", "rel"];
 
 function safeLink(url: string): boolean {
+  // Malformed app addresses still reach selection-time Shell feedback.
+  if (isInternalLinkHref(url)) return true;
   try {
     return SAFE_SCHEMES.test(decodeURIComponent(url).trim()) && SAFE_URI.test(url.trim());
   } catch {
@@ -21,6 +24,8 @@ function escapeText(value: string): string {
 
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false, typographer: false });
 markdown.validateLink = safeLink;
+const normalizeLink = markdown.normalizeLink;
+markdown.normalizeLink = (href) => isInternalLinkHref(href) ? href : normalizeLink(href);
 markdown.renderer.rules.image = (tokens: Token[], index: number): string => {
   const token = tokens[index];
   const alt = token?.children?.map((child) => child.content).join("") || token?.content || token?.attrGet("alt") || "";
@@ -32,7 +37,7 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self): string 
   if (!token) return "";
   const href = token.attrGet("href") ?? "#";
   if (!safeLink(href)) token.attrSet("href", "#");
-  token.attrSet("target", "_blank");
+  if (!isInternalLinkHref(href)) token.attrSet("target", "_blank");
   token.attrSet("rel", "noopener noreferrer");
   return linkRule ? linkRule(tokens, index, options, env, self) : self.renderToken(tokens, index, options);
 };
@@ -64,4 +69,10 @@ export function authorLabel(author: string, localIdentity?: string, isLocal?: bo
   name?: string | null, duplicate = false): string {
   if (isLocal || (localIdentity !== undefined && author === localIdentity)) return "You";
   return name ? (duplicate ? `${name} · ${shortenedIdentity(author)}` : name) : shortenedIdentity(author);
+}
+
+/** Render first, then bind only sanitized anchors. Call cleanup before replacement or disposal. */
+export function renderMarkdownInto(root: HTMLElement, source: string, follow: (href: string) => void): () => void {
+  root.innerHTML = renderMarkdown(source);
+  return activateInternalLinkAnchors(root, follow);
 }

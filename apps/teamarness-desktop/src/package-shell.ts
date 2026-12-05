@@ -1,10 +1,11 @@
+import type { PackageTier } from "@teamarness/package-ui-sdk";
 import type {
   PackageHostSnapshot,
   PackageHostStateNotification,
   PackageInstanceKey,
   PackageUiView,
 } from "./package-contracts";
-import type { PackageMountController } from "./package-mount";
+import type { PackageMountController, PackageLinkDestination } from "./package-mount";
 
 export type PackageShellActions = Readonly<{
   reloadUi(): Promise<void>;
@@ -38,7 +39,10 @@ export type PackageLifecycleResult = Readonly<{
 
 interface MountController {
   setBlocked(blocked: boolean): void;
-  mount(instance: PackageInstanceKey, target: unknown, onFailure: () => void, view: PackageUiView): Promise<unknown>;
+  mount(instance: PackageInstanceKey, target: unknown, onFailure: () => void, view: PackageUiView, destination?: PackageLinkDestination, expectedTier?: PackageTier): Promise<unknown>;
+  cancelResource?(): void;
+  resumeResourceReports?(): void;
+  navigateResource?(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): boolean;
   unmount(): Promise<void>;
   suspendBackend(instance: PackageInstanceKey): Promise<void>;
   recoverBackend(instance: PackageInstanceKey): Promise<void>;
@@ -50,6 +54,8 @@ export class PackageShell {
   private blocked = false;
   private presentationGeneration = 0;
   private selectedView: PackageUiView = "main";
+  private selectedDestination: PackageLinkDestination | undefined;
+  private selectedTier: PackageTier | undefined;
   private acceptedSnapshot: PackageHostSnapshot | null = null;
   private snapshotObserver: PackageSnapshotObserver | null = null;
   private snapshotStartup: Promise<void> | null = null;
@@ -77,7 +83,7 @@ export class PackageShell {
     return startup;
   }
 
-  public async refresh(): Promise<PackageHostSnapshot> {
+  public async refresh(strict = false): Promise<PackageHostSnapshot> {
     const request = ++this.latestSnapshotRequest;
     const acceptedRevisionAtStart = this.acceptedSnapshot?.revision ?? -1;
     let snapshot: PackageHostSnapshot;
@@ -86,7 +92,7 @@ export class PackageShell {
     } catch (error) {
       const accepted = this.acceptedSnapshot;
       if (
-        accepted
+        !strict && accepted
         && (
           request !== this.latestSnapshotRequest
           || accepted.revision > acceptedRevisionAtStart
@@ -112,10 +118,26 @@ export class PackageShell {
     this.mounts.setBlocked(blocked);
   }
 
-  public async select(instance: PackageInstanceKey, view: PackageUiView = "main"): Promise<void> {
+  public async select(instance: PackageInstanceKey, view: PackageUiView = "main", expectedTier?: PackageTier): Promise<void> {
     if (this.blocked) return;
     this.selected = instance;
     this.selectedView = view;
+    this.selectedDestination = undefined;
+    this.selectedTier = expectedTier;
+    await this.loadSelected();
+  }
+
+  public cancelResource(): void { this.mounts.cancelResource?.(); }
+
+  public resumeResourceReports(): void { if (!this.blocked) this.mounts.resumeResourceReports?.(); }
+
+  public async openResource(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): Promise<void> {
+    if (this.blocked) return;
+    this.selected = instance;
+    this.selectedView = "main";
+    this.selectedDestination = destination;
+    this.selectedTier = destination.tier;
+    if (this.mounts.navigateResource?.(instance, generation, destination)) return;
     await this.loadSelected();
   }
 
@@ -239,7 +261,7 @@ export class PackageShell {
       this.view.showFailure(this.recoveryActions());
     };
     try {
-      await this.mounts.mount(this.selected, this.view.mountTarget, showFailure, this.selectedView);
+      await this.mounts.mount(this.selected, this.view.mountTarget, showFailure, this.selectedView, this.selectedDestination, this.selectedTier);
     } catch {
       showFailure();
     }

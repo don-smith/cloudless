@@ -1,3 +1,4 @@
+import { copyButtonMarkup } from "@teamarness/package-ui-sdk";
 import type { TeamarnessBridge } from "./bridge";
 import { isBridgeError } from "./contracts";
 import type { Installation, Membership, PrincipalsSnapshot, ShellErrorCode, Workspace } from "./contracts";
@@ -127,7 +128,9 @@ export class ShellController {
     }, "create");
   }
 
-  public async copyInvitation(workspaceId: string): Promise<void> {
+  /** Resolves `true` once the Invitation is on the clipboard, so the control can confirm it. */
+  public async copyInvitation(workspaceId: string): Promise<boolean> {
+    let copiedInvitation = false;
     await this.perform(async () => {
       const invitation = this.bridge.createWorkspaceInvitation(workspaceId);
       const [created, copied] = await Promise.allSettled([
@@ -140,8 +143,10 @@ export class ShellController {
         this.set({ error: "clipboard_write" });
         return;
       }
+      copiedInvitation = true;
       this.set({ notice: "Workspace Invitation copied. Keep it private." });
     }, "invitations");
+    return copiedInvitation;
   }
 
   public async refreshMembership(workspaceId: string): Promise<void> {
@@ -468,7 +473,7 @@ export function renderShell(
     ${settingsGroup("workspace-name", "Workspace name", "The name this Workspace has on this Installation. Other Members keep their own name for it.", `${feedbackFor("workspace-name")}<form id="rename-workspace"><label for="rename-workspace-name">Workspace name</label><div class="inline-field"><input id="rename-workspace-name" required maxlength="64" autocomplete="off" value="${escape(workspace.name)}"><button${disabled}>Rename</button></div></form>`)}
     ${settingsGroup("your-name", "Your name", "The name other Members see for you in this Workspace.", `${feedbackFor("your-name")}<form id="rename-person"><label for="rename-person-name">Name in this Workspace</label><div class="inline-field"><input id="rename-person-name" required maxlength="256" autocomplete="name" value="${escape(workspace.ownPersonName)}"><button${disabled}>Save name</button></div></form>`)}
     ${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form><div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`)}
-    ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation"${disabled}>Copy Workspace Invitation</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}
+    ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}
     ${settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from navigation, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>')}
     ${workspace.canDelete ? renderDeleteWorkspace(workspace.name, presentation.loading, feedbackFor("delete")) : ""}</section>`;
 }

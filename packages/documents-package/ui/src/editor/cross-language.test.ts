@@ -90,3 +90,11 @@ describe("the shared body schema across languages", () => {
     expect(schema.nodes.list_item!.spec.content).toBe("paragraph block*");
   });
 });
+
+it("reads the exact encoded internal destination through the Rust-to-editor binding", () => {
+  const doc = LoroDoc.fromSnapshot(new Uint8Array(readFileSync(join(TREES, "internal-link.loro"))));
+  const node = createNodeFromLoroObj(schema, doc.getMap("doc") as never, new Map());
+  const hrefs: unknown[] = [];
+  node.descendants((child) => { for (const mark of child.marks) if (mark.type.name === "link") hrefs.push(mark.attrs.href); });
+  expect(hrefs).toEqual(["teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9%25%28one%29"]);
+});

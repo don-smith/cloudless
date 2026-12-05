@@ -128,6 +128,7 @@ export type PackageLoader = Readonly<{
     trust: "application_bundled" | "trusted_native_code_v1";
     lifecycle: "active";
     processGeneration: number;
+    tier: "team" | "personal";
   }>;
   workspace: Readonly<{ id: string; name: string }>;
   view: PackageUiView;

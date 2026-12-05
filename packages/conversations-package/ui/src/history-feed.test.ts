@@ -1,3 +1,5 @@
+import { withContractValidation } from "@teamarness/package-ui-sdk/testing";
+import contract from "../../ui-contract.json";
 import { typedPackageClient, type PackageClient, type PackageValue } from "@teamarness/package-ui-sdk";
 import { expect, it } from "vitest";
 import type { ConversationsContract } from "./contract.generated";
@@ -100,7 +102,7 @@ function historyBackend(size = 64) {
     },
     subscribe: async () => ({ close: async () => undefined }),
   };
-  return { client: typedPackageClient<ConversationsContract>(raw), calls,
+  return { client: typedPackageClient<ConversationsContract>(withContractValidation(raw, contract)), calls,
     insert(n: number, ready = true) {
       records.push(n);
       if (!ready) unreadable.add(n);
@@ -381,7 +383,7 @@ it("replays a snapshot delivered during a Channel switch after the switch-open w
     },
     subscribe: async () => ({ close: async () => undefined }),
   };
-  const controller = new ConversationsController(typedPackageClient<ConversationsContract>(raw), () => undefined);
+  const controller = new ConversationsController(typedPackageClient<ConversationsContract>(withContractValidation(raw, contract)), () => undefined);
   await controller.initialize();
   const switching = controller.selectChannel(other);
   const notification = controller.applySnapshot({ ...snapshot, channels });

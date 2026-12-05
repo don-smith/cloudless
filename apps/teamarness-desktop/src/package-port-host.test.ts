@@ -576,14 +576,16 @@ describe("Shell-side Package UI port host", () => {
         version: "1.0.0",
         displayName: "Reference Package",
         source: "bundled",
+        tier: "team",
         trust: "application_bundled",
         lifecycle: "active",
         processGeneration: "1",
       },
       workspace: { id: instance.workspaceId, name: "Workspace" },
       view: "main",
-      uiHostVersion: 3,
+      uiHostVersion: 4,
       openSettings: false,
+    initialTarget: null,
       theme: { colorScheme: "light", values: {} } as never,
     });
     test.fromFrame({ kind: "request", id: 1, operation: "reference.read", payload: {} });
@@ -617,9 +619,10 @@ describe("Shell-side Package UI port host", () => {
 function offerSettings(test: Harness): void {
   test.host.sendMount({
     entrypoint: "ui/index.js",
-    package: { identity: instance.packageIdentity, version: "1.0.0", displayName: "Reference Package", source: "bundled", trust: "application_bundled", lifecycle: "active", processGeneration: "1" },
+    package: { identity: instance.packageIdentity, version: "1.0.0", displayName: "Reference Package", source: "bundled", tier: "team", trust: "application_bundled", lifecycle: "active", processGeneration: "1" },
     workspace: { id: instance.workspaceId, name: "Workspace" },
-    view: "main", uiHostVersion: 3, openSettings: true,
+    view: "main", uiHostVersion: 4, openSettings: true,
+    initialTarget: null,
     theme: { colorScheme: "light", values: {} } as never,
   });
 }

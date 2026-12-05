@@ -37,12 +37,15 @@ export async function mount(
   let principalSubscription: Awaited<ReturnType<typeof client.subscribe>> | null = null;
   let principalRetryDelay = 1000;
   let view: ConversationsView | undefined;
+  let unregisterLinks: (() => void) | undefined;
   const controller = new ConversationsController(client, () => {
-    if (!disposed) view?.render();
+    if (!disposed) { view?.render(); context.links?.setCurrentResource(controller.currentResource); }
   });
   try {
-    view = new ConversationsView(context.root, controller, context.package.displayName);
-    await controller.initialize();
+    view = new ConversationsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href),
+      (resource) => context.links?.copyLink(resource));
+    unregisterLinks = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
+    await controller.initialize(context.links?.initialTarget != null);
     view.render();
 
     // Subscribe to live snapshot updates.
@@ -92,6 +95,7 @@ export async function mount(
       if (disposed) return;
       disposed = true;
       if (principalRetry) clearTimeout(principalRetry);
+      unregisterLinks?.();
       controller.dispose();
       view?.dispose();
       try {
@@ -108,6 +112,7 @@ export async function mount(
   } catch (error) {
     disposed = true;
     if (principalRetry) clearTimeout(principalRetry);
+    unregisterLinks?.();
     controller.dispose();
     view?.dispose();
     cleanupStyles();

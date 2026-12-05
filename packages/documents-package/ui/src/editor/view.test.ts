@@ -605,3 +605,115 @@ describe("Preserved Blocks", () => {
     expect(view.state.doc.textContent).toContain("source");
   });
 });
+
+
+describe("internal editor links", () => {
+  it("accepts exact encoded app destinations and rejects hostile schemes", () => {
+    expect(acceptableHref("teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9")).toBe(true);
+    expect(acceptableHref("javascript:alert(1)")).toBe(false);
+  });
+  it("follows only modifier activation, preserves selection on blur and never edits the body", () => {
+    const followed: string[] = [];
+    const changed = vi.fn();
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => undefined },
+      onCopyMarkdown: () => undefined, onComment: () => undefined, follow: (href) => followed.push(href), onSelectionChange: changed });
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(GENESIS)));
+    editor.bind(loro, true);
+    const view = editor.editorView!;
+    const href = "teamarness://broken#%ZZ";
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, [
+      schema.node("heading", { level: 2 }, schema.text("Café")),
+      schema.node("paragraph", null, schema.text("Go", [schema.mark("link", { href })])),
+    ]));
+    select(view, 2);
+    expect(editor.currentHeading).toMatchObject({ slug: "café", text: "Café" });
+    view.dom.dispatchEvent(new FocusEvent("blur"));
+    expect(editor.currentHeading?.slug).toBe("café");
+    select(view, 1, 3);
+    expect(editor.currentHeading).toBeNull();
+    const before = view.state.doc.toJSON();
+    const anchor = view.dom.querySelector("a")!;
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(followed).toEqual([]);
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    select(view, 7);
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(followed).toEqual([href, href, href]);
+    expect(view.state.doc.toJSON()).toEqual(before);
+    expect(changed).toHaveBeenCalled();
+    editor.destroy();
+  });
+});
+
+describe("Cmd/Ctrl pointer over internal links (B5)", () => {
+  const FOLLOW = "document-editor--follow-links";
+  const key = (type: "keydown" | "keyup", init: KeyboardEventInit) =>
+    document.dispatchEvent(new KeyboardEvent(type, { bubbles: true, ...init }));
+
+  async function linked() {
+    const followed: string[] = [];
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {},
+      follow: (href) => { followed.push(href); } });
+    document.body.append(editor.element);
+    editor.bind(genesisPeer(56n), true);
+    await nextTask();
+    const view = editor.editorView!;
+    view.dispatch(view.state.tr.insertText("inside outside"));
+    view.dispatch(view.state.tr
+      .addMark(1, 7, schema.marks.link.create({ href: "teamarness://dev.teamarness.documents.team/documents/x" }))
+      .addMark(8, 15, schema.marks.link.create({ href: "https://example.com/" })));
+    const [internal, external] = [...editor.element.querySelectorAll<HTMLAnchorElement>(".editor-surface a")];
+    return { editor, internal: internal!, external: external!, followed };
+  }
+
+  it("shows the pointer over internal links only while Meta or Control is held", async () => {
+    const { editor, internal, external } = await linked();
+    const pointer = '.document-editor--follow-links .editor-surface .ProseMirror a[href^="teamarness:" i]';
+    const css = readFileSync(join(import.meta.dirname, "../styles.css"), "utf8");
+    expect(css).toContain(`${pointer} { cursor: pointer; }`);
+    // Ordinary editing keeps the text cursor over every link.
+    expect(css).toMatch(/\.editor-surface \.ProseMirror a \{[^}]*cursor: text;/);
+
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+    key("keydown", { key: "Meta", metaKey: true });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(true);
+    expect(internal.matches(pointer)).toBe(true);
+    expect(external.matches(pointer)).toBe(false);
+    key("keyup", { key: "Meta" });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+    expect(internal.matches(pointer)).toBe(false);
+
+    key("keydown", { key: "Control", ctrlKey: true });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(true);
+    // A key event that reports neither modifier clears it, even without the matching keyup.
+    key("keydown", { key: "a" });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+    editor.destroy();
+  });
+
+  it("clears the pointer on blur and on visibility change, and stops listening when destroyed", async () => {
+    const { editor } = await linked();
+    key("keydown", { key: "Meta", metaKey: true });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(true);
+    window.dispatchEvent(new Event("blur"));
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+    key("keydown", { key: "Control", ctrlKey: true });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+    editor.destroy();
+    key("keydown", { key: "Meta", metaKey: true });
+    expect(editor.element.classList.contains(FOLLOW)).toBe(false);
+  });
+
+  it("still follows only an internal link on Meta or Control click", async () => {
+    const { editor, internal, external, followed } = await linked();
+    internal.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    external.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    internal.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(followed).toEqual(["teamarness://dev.teamarness.documents.team/documents/x"]);
+    editor.destroy();
+  });
+});

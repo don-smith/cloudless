@@ -137,9 +137,15 @@ Export `mount(context)` from the ESM entrypoint and return an idempotent unmount
 
 Use `context.root` for rendered content and `context.client` for Package requests. Clean up listeners, subscriptions, timers, and DOM nodes during unmount. Present loading and request failures explicitly.
 
-The UI should own interaction and presentation, not durable product authority. Do not calculate canonical records in the UI. The UI runs in a sandboxed frame, so Tauri is unreachable, browser storage and the network are unavailable, and the Shell-owned DOM is out of reach; `context.client` is the only way out.
+The UI should own interaction and presentation, not durable product authority. Do not calculate canonical records in the UI. The UI runs in a sandboxed frame, so Tauri is unreachable, browser storage and the network are unavailable, and the Shell-owned DOM is out of reach; `context.client` and the optional SDK navigation interfaces are the supported ways out.
 
 Use semantic controls and accessible names. Mark purely decorative content outside the accessibility tree. Test behavior through user-visible state and PackageClient requests rather than internal function calls.
+
+### Internal Links
+
+The vendored UI SDK describes mount contract 4. `context.package.tier` is Host-derived admission, not source kind: a local Team override remains Team. Feature-detect optional `context.links`; its absence does not prevent ordinary mounting.
+
+Keep resource paths stable and Package-owned. Reserve the first `_` segment for Shell About and Configuration. Use full IDs, not names. Read the vendored UI SDK README before adopting its parser, Markdown copy helpers, or linking API. A navigation handler observes cancellation, suppresses remembered selection when `initialTarget` exists, and completes on committed presentation rather than remote-content arrival. Report the current resource or null; never preflight rendered links. The Shell supplies copy identity/tier and owns the clipboard. No manifest target registry or new Port is needed.
 
 ### Treat P2P and capabilities as explicit dependencies
 

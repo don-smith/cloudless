@@ -252,6 +252,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   const view = new ExhibitsView(context.root);
 
   const workflows = new ExhibitsWorkflows(client, view.details, view.sidebar, context.package.displayName, {
+    currentResource: (resource) => context.links?.setCurrentResource(resource),
     pin: () => { followingHead = false; ++openGeneration; pendingOpen = undefined; },
     show: (exhibitId, revision, url) => { viewer = { kind: "open", exhibitId, revision, url }; workflows.draftViewChanged(exhibitId, revision); render(); },
     clear: () => { ++openGeneration; followingHead = false; viewer = { kind: "none" }; selected = undefined; render(); },
@@ -260,6 +261,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     refreshView: (id) => { if (followingHead && selected === id) void open(id); },
     olderDrafts: () => void older(),
   });
+
+  const cleanupNavigation = context.links?.onNavigate((target, signal) => workflows.navigate(target, signal));
+  context.links?.setCurrentResource(null);
 
   const closeSubscription = async () => { await subscription?.close(); };
 
@@ -270,9 +274,10 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     await workflows.start();
     await refresh();
     // The Frame is new on every mount; the Backend keeps the list and selection while the app runs.
-    await workflows.restoreView();
+    if (!context.links?.initialTarget) await workflows.restoreView();
   } catch (error) {
     disposed = true;
+    cleanupNavigation?.();
     if (retryTimer) clearTimeout(retryTimer);
     await Promise.allSettled([workflows.dispose(), closeSubscription()]);
     view.dispose();
@@ -284,6 +289,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   return async () => {
     if (disposed) return;
     disposed = true;
+    cleanupNavigation?.();
     if (retryTimer) clearTimeout(retryTimer);
     try {
       const closed = await Promise.allSettled([workflows.dispose(), closeSubscription()]);

@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 // TEAM.SYS.PKG-R22, TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24: mounted Person workflows.
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import type { PackageUnmount, PackageValue } from "@teamarness/package-ui-sdk";
+import uiContract from "../../ui-contract.json";
+import type { PackageUnmount, PackageValue, PackageLinks, LinkTarget, CurrentResource } from "@teamarness/package-ui-sdk";
 import { afterEach, expect, it } from "vitest";
 import { mount } from "./index";
-import type { HistoryPage, SnapshotSummary } from "./contract.generated";
+import type { HistoryPage, SnapshotManifest, SnapshotSummary } from "./contract.generated";
 
 const cleanups: PackageUnmount[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -12,27 +13,32 @@ async function settle() { for (let n = 0; n < 30; n++) await Promise.resolve(); 
 const history: HistoryPage = {
   incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 3,
   revisions: [4, 3].map((revision) => ({ revision, title: `Revision ${revision}`, operation: revision === 3 ? "migration" : "update",
-    updatedAt: "2026-11-28T00:00:00Z", updatedBy: { kind: "agent", identity: "writer" } })),
+    updatedAt: "2026-11-28T00:00:00Z", updatedBy: { kind: "agent", identity: "f".repeat(64) } })),
 };
 const snapshot: SnapshotSummary = { snapshotId: "1".repeat(64), rootId: "1".repeat(64), exhibitId: "shared-demo", title: "Shared demo",
-  author: "e".repeat(64), orderKey: "01", archived: false, locallyRemoved: false, conflict: false, defaultVisible: true, historicalNewest: true };
+  author: "e".repeat(64), orderKey: "0".repeat(80) + "01", archived: false, locallyRemoved: false, conflict: false, defaultVisible: true, historicalNewest: true };
+/** `snapshot.read` answers with the full manifest: the summary plus its entry and files. */
+const manifest = (summary: SnapshotSummary): SnapshotManifest => ({ ...summary, entry: "index.html", fileCount: 1,
+  files: [{ path: "index.html", size: 20, blobId: "b".repeat(64), sha256: "c".repeat(64) }] });
+/** A projection high-water value is an opaque 64-hex digest; its content does not matter to the UI. */
+const HIGH_WATER = "0".repeat(64);
 type Handler = (payload: PackageValue) => PackageValue | Promise<PackageValue>;
-async function setup(overrides: Record<string, Handler> = {}, snapshots = [snapshot]) {
-  const fake = createFakePackageClient({ requests: {
+async function setup(overrides: Record<string, Handler> = {}, snapshots = [snapshot], links?: PackageLinks) {
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
     "draft.history": () => history,
     "draft.revision.open": (p) => ({ revision: (p as { revision: number }).revision, url: "teamarness-content://localhost/old/index.html" }),
     "snapshot.publication.pending": () => ({ publication: null }),
     "snapshot.preferences": () => ({ showArchived: false }),
-    "snapshot.list": () => ({ snapshots, highWater: "water", showArchived: false }),
-    "snapshot.read": (p) => ({ ...(snapshots.find((s) => s.snapshotId === (p as { snapshotId: string }).snapshotId) ?? snapshot), entry: "index.html", files: [], fileCount: 1 }),
+    "snapshot.list": () => ({ snapshots, highWater: HIGH_WATER, showArchived: false }),
+    "snapshot.read": (p) => manifest(snapshots.find((s) => s.snapshotId === (p as { snapshotId: string }).snapshotId) ?? snapshot),
     "snapshot.status": () => ({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [] }),
     "snapshot.open": () => ({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/shared/index.html" }),
     ...overrides,
   }, subscriptions: { "exhibits.changed": () => undefined, "snapshots.changed": () => undefined } });
   const root = document.createElement("div").attachShadow({ mode: "open" });
-  const cleanup = await mount(createTestMountContext({ client: fake.client, root })); cleanups.push(cleanup);
+  const cleanup = await mount(createTestMountContext({ client: fake.client, root, links })); cleanups.push(cleanup);
   await settle();
   const click = async (label: string, scope?: string) => {
     const button = control(root, label, scope);
@@ -370,8 +376,8 @@ it("removes only the selected Snapshot view and leaves private Draft listing and
 it("updates the selected archived badge even when the viewer filter hides its row, without refetching content", async () => {
   let archived = false;
   const h = await setup({
-    "snapshot.list": () => ({ snapshots: archived ? [] : [snapshot], highWater: "water", showArchived: false }),
-    "snapshot.read": () => ({ ...snapshot, archived, entry: "index.html", files: [], fileCount: 1 }),
+    "snapshot.list": () => ({ snapshots: archived ? [] : [snapshot], highWater: HIGH_WATER, showArchived: false }),
+    "snapshot.read": () => manifest({ ...snapshot, archived }),
     "snapshot.archive": () => { archived = true; return { state: "complete", operationId: "d".repeat(32) }; },
   });
   await h.click("Shared demo"); await h.click("Archive for everyone");
@@ -393,9 +399,9 @@ it("keeps an admitted archive operation retryable with its original identity rat
 });
 
 it("cleans the DOM and both streams even if closing one subscription fails", async () => {
-  const fake = createFakePackageClient({ requests: {
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
     "exhibit.list": () => ({ exhibits: [] }), "snapshot.preferences": () => ({ showArchived: false }),
-    "snapshot.list": () => ({ snapshots: [], highWater: "water", showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: HIGH_WATER, showArchived: false }),
   }, subscriptions: { "exhibits.changed": () => undefined, "snapshots.changed": () => undefined } });
   const subscribe = fake.client.subscribe.bind(fake.client);
   const closed: string[] = [];
@@ -559,7 +565,7 @@ for (const retire of ["selection", "deletion", "disposal"]) {
     await h.click("Private demo");
     await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
     if (retire === "selection") await h.click("Shared demo");
-    if (retire === "deletion") await h.fake.emit("exhibits.changed", { exhibitId: "demo", deleted: true });
+    if (retire === "deletion") await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 0, deleted: true });
     if (retire === "disposal") await h.cleanup();
     stale.resolve(headHistory(5)); await settle();
     expect(heading(h.root)).not.toContain("Revision 5 · ");
@@ -714,7 +720,7 @@ for (const retire of ["selection", "deletion", "recreation", "disposal"] as cons
     const h = await setup({ "draft.history": () => ++reads === 1 ? initial.promise : { ...headHistory(6), incarnation: "c".repeat(32) } });
     await h.click("Private demo");
     if (retire === "selection") await h.click("Shared demo");
-    if (retire === "deletion" || retire === "recreation") { await h.fake.emit("exhibits.changed", { exhibitId: "demo", deleted: true }); await settle(); }
+    if (retire === "deletion" || retire === "recreation") { await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 0, deleted: true }); await settle(); }
     if (retire === "recreation") await h.click("Private demo");
     if (retire === "disposal") await h.cleanup();
     if (failed) initial.reject({ code: "obsolete" }); else initial.resolve(history); await settle();
@@ -972,4 +978,166 @@ it("restores with the latest icon, offers no separate jump, and deletes only an 
   expect(h.calls("draft.revision.delete")).toEqual([{ exhibitId: "demo", incarnation: history.incarnation, revision: 3, expectedRevision: 4, operationId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
   expect(heading(h.root)).toContain("Revision 3 deleted.");
   expect(heading(h.root)).toContain("Revision 4");
+});
+
+function linking(initialTarget: LinkTarget | null = null) {
+  let handler: ((target: LinkTarget, signal: AbortSignal) => void | Promise<void>) | undefined;
+  const reports: Array<CurrentResource | null> = [];
+  const links: PackageLinks = {
+    initialTarget, onNavigate: (value) => { handler = value; return () => { handler = undefined; }; },
+    setCurrentResource: (value) => reports.push(value), follow: () => undefined, copyLink: async () => ({ ok: true }),
+  };
+  return { links, reports, navigate: async (target: LinkTarget, signal = new AbortController().signal) => {
+    expect(handler).toBeDefined(); await handler!(target, signal); await settle();
+  } };
+}
+const snapshotTarget = (id = snapshot.snapshotId): LinkTarget => ({ segments: ["snapshots", id] });
+
+it("opens only the exact archived linked Snapshot outside the list without restoring remembered Drafts or changing filters", async () => {
+  const link = linking(snapshotTarget());
+  const h = await setup({ "view.state": () => ({ expanded: [], selection: { kind: "draft", exhibitId: "demo" } }),
+    "snapshot.read": () => manifest({ ...snapshot, archived: true, defaultVisible: false }),
+  }, [], link.links);
+  expect(h.calls("view.state")).toEqual([]);
+  await link.navigate(snapshotTarget());
+  expect(h.calls("snapshot.read")).toEqual([{ snapshotId: snapshot.snapshotId }]);
+  expect(h.calls("snapshot.open")).toEqual([{ snapshotId: snapshot.snapshotId }]);
+  expect(link.reports.at(-1)).toEqual({ target: snapshotTarget(), label: "Shared demo" });
+  expect(h.calls("exhibit.open")).toEqual([]);
+  expect(heading(h.root)).toContain("Archived");
+  expect(h.calls("snapshot.preferences")).toEqual([{}]);
+  for (const operation of ["snapshot.publish", "snapshot.continue", "snapshot.archive", "snapshot.restore"]) expect(h.calls(operation)).toEqual([]);
+});
+
+it("clears copy on replacement and ignores stale manifest/open replies and an aborted navigation", async () => {
+  const read = deferred(); const opened = deferred(); const link = linking();
+  const second = "2".repeat(64);
+  const h = await setup({ "snapshot.read": (p) => (p as {snapshotId: string}).snapshotId !== snapshot.snapshotId ? read.promise : manifest(snapshot),
+    "snapshot.open": () => opened.promise }, [], link.links);
+  await link.navigate(snapshotTarget());
+  await link.navigate(snapshotTarget(second));
+  expect(link.reports.at(-1)).toBeNull();
+  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/stale/index.html" });
+  const abort = new AbortController();
+  await link.navigate({ segments: ["snapshots", "3".repeat(64)] }, abort.signal);
+  abort.abort();
+  read.resolve(manifest({ ...snapshot, snapshotId: second })); await settle();
+  expect(h.root.querySelector("iframe")).toBeNull();
+  expect(h.calls("snapshot.open")).toHaveLength(1);
+  expect(link.reports.at(-1)).toBeNull();
+});
+
+it.each(["exhibits.not_found", "exhibits.content_pending", "exhibits.storage_failed"])("keeps manifest failure %s explicit without a default", async (code) => {
+  const link = linking();
+  const h = await setup({ "snapshot.read": () => { throw { code }; } }, [], link.links);
+  await link.navigate(snapshotTarget());
+  expect(heading(h.root)).toContain(code === "exhibits.not_found" ? "Snapshot not found" : code);
+  expect(link.reports.at(-1)).toBeNull();
+  expect(h.calls("snapshot.open")).toEqual([]);
+  await h.fake.emit("snapshots.changed", {}); await settle();
+  expect(link.reports.at(-1)).toBeNull();
+  await link.navigate({ ...snapshotTarget(), fragment: "invalid" });
+  expect(heading(h.root)).toContain("Unsupported Exhibits link");
+});
+
+it("reports removed exact Snapshots without restoring or opening their bytes", async () => {
+  const link = linking(); const h = await setup({ "snapshot.read": () => manifest({ ...snapshot, locallyRemoved: true }) }, [], link.links);
+  await link.navigate(snapshotTarget());
+  expect(link.reports.at(-1)?.target).toEqual(snapshotTarget());
+  expect(heading(h.root)).toContain("Removed from this device");
+  expect(h.calls("snapshot.open")).toEqual([]); expect(h.calls("snapshot.restore")).toEqual([]);
+});
+
+it("copies only the confirmed displayed local revision, never an older publication for a new head", async () => {
+  const link = linking();
+  const shared = { ...history, revisions: history.revisions.map(r => ({ ...r, ...(r.revision === 3 ? {shared: "shared", snapshotId: snapshot.snapshotId} : {}) })) };
+  const h = await setup({ "draft.history": () => shared }, [], link.links);
+  await h.click("Private demo"); expect(link.reports.at(-1)).toBeNull();
+  await h.click("View revision 3");
+  expect(link.reports.at(-1)).toEqual({ target: snapshotTarget(), label: "Revision 3" });
+  await h.click("View revision 4"); expect(link.reports.at(-1)).toBeNull();
+});
+
+it("keeps A current after newer shares and independent roots arrive, expanding only its visible row", async () => {
+  const link = linking();
+  const newer = { ...snapshot, snapshotId: "2".repeat(64), historicalNewest: true };
+  const independent = { ...snapshot, snapshotId: "3".repeat(64), rootId: "3".repeat(64), conflict: true };
+  let rows = [snapshot];
+  const h = await setup({ "snapshot.list": () => ({ snapshots: rows, highWater: HIGH_WATER, showArchived: false }) }, [snapshot], link.links);
+  await link.navigate(snapshotTarget());
+  expect(h.root.querySelector('.exhibits-row[aria-expanded="true"]')).not.toBeNull();
+  rows = [newer, independent]; await h.fake.emit("snapshots.changed", {}); await settle();
+  expect(link.reports.at(-1)?.target).toEqual(snapshotTarget());
+  expect(h.calls("snapshot.open")).toEqual([{ snapshotId: snapshot.snapshotId }]);
+  expect(h.root.querySelector('.exhibits-revision[aria-current="true"]')).toBeNull();
+});
+
+it.each(["absent", "unavailable", "failed"] as const)("keeps known Snapshot identity with %s bytes, not a deletion or implicit restore", async (state) => {
+  const link = linking();
+  const reason = ({ absent: "none", unavailable: "no_peer", failed: "integrity" } as const)[state];
+  const h = await setup({ "snapshot.open": () => ({ snapshotId: snapshot.snapshotId, ready: false, locallyRemoved: false,
+    states: [{ state, reason, count: 1 }] }) }, [], link.links);
+  await link.navigate(snapshotTarget());
+  expect(link.reports.at(-1)?.target).toEqual(snapshotTarget());
+  expect(heading(h.root)).toContain(state === "failed" ? "verified" : state === "unavailable" ? "online" : "Not on this device");
+  expect(h.root.querySelector("iframe")).toBeNull(); expect(h.calls("snapshot.restore")).toEqual([]);
+});
+
+it.each(["pending", "uncertain", "no-id"])("does not copy a local revision with %s publication", async (kind) => {
+  const link = linking();
+  const h = await setup({
+    "draft.history": () => ({ ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", ...(kind === "no-id" ? {} : { snapshotId: snapshot.snapshotId }) }] }),
+    "snapshot.publication.pending": () => {
+      if (kind === "uncertain") throw { code: "outcome_unknown" };
+      return { publication: kind === "pending" ? { operationId: "e".repeat(32), state: "admitted" } : null };
+    },
+  }, [], link.links);
+  await h.click("Private demo"); expect(link.reports.at(-1)).toBeNull();
+});
+
+it("does not let delayed remembered Snapshot restoration replace a link, even when the link is missing", async () => {
+  const saved = deferred(); const link = linking();
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
+    "exhibit.list": () => ({ exhibits: [] }), "snapshot.preferences": () => ({ showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: HIGH_WATER, showArchived: false }), "view.state": () => saved.promise,
+    "snapshot.read": () => { throw { code: "exhibits.not_found" }; },
+  }, subscriptions: { "exhibits.changed": () => undefined, "snapshots.changed": () => undefined } });
+  const root = document.createElement("div").attachShadow({ mode: "open" });
+  const mounting = mount(createTestMountContext({ client: fake.client, root, links: link.links }));
+  await settle(); await link.navigate(snapshotTarget());
+  saved.resolve({ expanded: [], selection: { kind: "snapshot", snapshotId: "2".repeat(64) } });
+  cleanups.push(await mounting); await settle();
+  expect(heading(root)).toContain("Snapshot not found");
+  expect(fake.calls.filter(c => c.operation === "snapshot.read").map(c => c.payload)).toEqual([{ snapshotId: snapshot.snapshotId }]);
+});
+
+it("retires a linked content open when the Person selects a Draft", async () => {
+  const opened = deferred(); const link = linking();
+  const h = await setup({ "snapshot.open": () => opened.promise }, [], link.links);
+  await link.navigate(snapshotTarget()); await h.click("Private demo");
+  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/stale/index.html" });
+  await settle(); expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head/");
+  expect(link.reports.at(-1)).toBeNull();
+});
+
+it("accepts the Provider guide's literal full-ID Snapshot example through the adapter", async () => {
+  const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
+  const href = source.match(/teamarness:\/\/dev\.teamarness\.exhibits\.team\/snapshots\/[0-9a-f]{64}/)?.[0];
+  expect(href).toBeDefined();
+  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const parsed = parseInternalLink(href!);
+  const link = linking(); const h = await setup({}, [], link.links);
+  expect(parsed).not.toBeNull();
+  await link.navigate(parsed!);
+  expect(h.calls("snapshot.read")).toEqual([{ snapshotId: "1".repeat(64) }]);
+});
+
+it("expands a visible confirmed local-history row for a linked Snapshot even outside the shared page", async () => {
+  const link = linking();
+  const h = await setup({ "draft.history": () => ({ ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", snapshotId: snapshot.snapshotId }] }),
+    "snapshot.read": () => manifest({ ...snapshot, exhibitId: "demo" }) }, [], link.links);
+  await h.click("Private demo"); await h.click("Private demo");
+  expect(h.root.querySelector('.exhibits-row[aria-expanded="true"]')).toBeNull();
+  await link.navigate(snapshotTarget());
+  expect(h.root.querySelector('.exhibits-revision[aria-current="true"]')?.textContent).toContain("Revision 4");
 });

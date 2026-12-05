@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { createFakePackageClient, createPackageRequestError, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../ui-contract.json";
 import type { PackageValue } from "@teamarness/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { DocumentsContract } from "./contract.generated";
@@ -72,6 +73,7 @@ function backend(handlers: Handlers = {}) {
   let current = handlers.list ?? listing;
   const drafts: PackageValue[] = [];
   const fake = createFakePackageClient({
+    contract: uiContract,
     requests: {
       "documents.mapping.list": () => current(),
       "documents.mapping.enable-recursive": (payload) => (handlers.enable?.(payload) ?? {}) as PackageValue,
@@ -296,7 +298,7 @@ describe("Documents settings view", () => {
         if ((payload as { path: string }).path === "/Users/me/full") {
           throw createPackageRequestError({ packageError: { code: "documents.mapping_refused", details: { reason: "not_empty" } } });
         }
-        return { collectionId: empty, path: "/Users/me/empty", direction: "export", dryRun: true, report: { ...report(), counts: { files: 0, refused: 0, reformatted: 0, subfolders: 0 }, files: [], refused: [], reformatted: [], subfolders: [] } };
+        return { collectionId: empty, path: "/Users/me/empty", direction: "export", dryRun: true, report: { ...report(), counts: { files: 0, refused: 0, reformatted: 0, subfolders: 0, relocations: 0 }, files: [], refused: [], reformatted: [], subfolders: [] } };
       },
     });
     const { root, unmount } = await mounted(fake);

@@ -1,7 +1,21 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "windowCursor": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "windowPage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["messages", "pending", "epoch", "revision"],
+      "properties": {
+        "messages": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/message" } },
+        "pending": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/pendingRow" } },
+        "epoch": { "$ref": "#/$defs/epoch" }, "revision": { "$ref": "#/$defs/revision" },
+        "older": { "$ref": "#/$defs/windowCursor" }, "newer": { "$ref": "#/$defs/windowCursor" },
+        "target": { "type": "string", "enum": ["ready", "pending", "unavailable", "missing"] },
+        "resyncRequired": { "type": "boolean" }
+      }
+    },
     "channelId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "messageId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
     "draftText": { "type": "string", "maxLength": 32768 },
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "minLength": 1, "maxLength": 48 },
     "before": { "type": "string", "minLength": 1 },
@@ -131,6 +145,16 @@
     "conversations.channel.page": {
       "request": { "type": "object", "required": ["channelId", "before"], "properties": { "channelId": { "$ref": "#/$defs/channelId" }, "before": { "$ref": "#/$defs/before" }, "limit": { "type": "integer", "minimum": 1, "maximum": 64 } }, "additionalProperties": false },
       "response": { "$ref": "#/$defs/page" }
+    },
+    "conversations.channel.jump": {
+      "request": { "type": "object", "additionalProperties": false, "required": ["channelId", "messageId"],
+        "properties": { "channelId": { "$ref": "#/$defs/channelId" }, "messageId": { "$ref": "#/$defs/messageId" }, "limit": { "type": "integer", "minimum": 1, "maximum": 64 } } },
+      "response": { "$ref": "#/$defs/windowPage" }
+    },
+    "conversations.channel.window.page": {
+      "request": { "type": "object", "additionalProperties": false, "required": ["channelId", "cursor", "direction"],
+        "properties": { "channelId": { "$ref": "#/$defs/channelId" }, "cursor": { "$ref": "#/$defs/windowCursor" }, "direction": { "type": "string", "enum": ["older", "newer"] }, "limit": { "type": "integer", "minimum": 1, "maximum": 64 } } },
+      "response": { "$ref": "#/$defs/windowPage" }
     },
     "conversations.channel.changes": {
       "request": { "type": "object", "additionalProperties": false, "required": ["channelId", "epoch", "after"],

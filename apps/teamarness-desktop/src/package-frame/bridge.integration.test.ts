@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TEAMARNESS_THEME_TOKENS,
+  formatInternalLinkMarkdown, type LinkTarget, type CurrentResource, type PackageTier,
   describePackageError,
   isPackageRequestError,
   packageErrorCode,
@@ -9,6 +11,11 @@ import {
   type PackageUnmount,
   type PackageValue,
 } from "@teamarness/package-ui-sdk";
+import { renderMarkdownInto as renderTicket } from "../../../../packages/backlog-package/ui/src/markdown";
+import { renderMarkdownInto as renderMessage } from "../../../../packages/conversations-package/ui/src/markdown";
+import { renderMarkdownInto as renderComment } from "../../../../packages/documents-package/ui/src/markdown";
+import { PackageLinksRouter } from "../package-links";
+import type { LinkHostActions } from "./link-host";
 import type { HostUiEvent, PackageHostTransport, PackageInstanceKey } from "../package-contracts";
 import { PackagePortHost, type PackageUiFaultSource } from "../package-port-host";
 import { PACKAGE_HOST_ELEMENT_ID, runPackageFrame, type FrameEnvironment } from "./runtime";
@@ -79,6 +86,8 @@ function mountFrame(
   transport: PackageHostTransport,
   packageMount: (client: PackageClient) => void | Promise<void> = () => undefined,
   settings?: { onOpenSettings(): Promise<void>; context(value: PackageMountContext): PackageUnmount },
+  links?: { actions: LinkHostActions; mount(context: PackageMountContext): Promise<PackageUnmount> | PackageUnmount },
+  mountInstance = instance,
 ): Mount {
   const channel = new MessageChannel();
   const faults: PackageUiFaultSource[] = [];
@@ -106,6 +115,7 @@ function mountFrame(
       mount: async (context: PackageMountContext) => {
         resolveClient(context.client);
         await packageMount(context.client);
+        if (links) return await links.mount(context);
         return settings?.context(context) ?? (() => undefined);
       },
     }),
@@ -114,12 +124,13 @@ function mountFrame(
 
   const host = new PackagePortHost({
     mount,
-    instance,
-    packageIdentity: instance.packageIdentity,
+    instance: mountInstance,
+    packageIdentity: mountInstance.packageIdentity,
     port: channel.port1,
     transport,
     onFault: (source) => faults.push(source),
     onOpenSettings: settings?.onOpenSettings,
+    links: links?.actions,
   });
   host.start();
   runPackageFrame(env);
@@ -145,23 +156,25 @@ const settle = async (): Promise<void> => {
   for (let index = 0; index < 6; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-async function sendMount(mount: Mount, openSettings = false): Promise<void> {
+async function sendMount(mount: Mount, openSettings = false, initialTarget: LinkTarget | null = null, tier: PackageTier = "team", packageIdentity = instance.packageIdentity): Promise<void> {
   await mount.host.ready;
   mount.host.sendMount({
     entrypoint: "ui/index.js",
     package: {
-      identity: instance.packageIdentity,
+      identity: packageIdentity,
       version: "1.0.0",
       displayName: "Reference Package",
       source: "bundled",
+      tier,
       trust: "application_bundled",
       lifecycle: "active",
       processGeneration: "1",
     },
     workspace: { id: instance.workspaceId, name: "Workspace" },
     view: "main",
-    uiHostVersion: 3,
+    uiHostVersion: 4,
     openSettings,
+    initialTarget,
     theme: themeSnapshot(),
   });
   await mount.host.mounted;
@@ -298,3 +311,169 @@ it("delivers the public settings intent and completes its own runtime/request/st
   ]);
   expect(mount.faults).toEqual([]);
 });
+
+describe("third-party resource links through the production bridge", () => {
+  it.each(["team", "personal"] as const)("delivers cold and same-mount custom targets and copies Markdown with %s admission", async (tier) => {
+    const transport = sharedTransport();
+    const seen: LinkTarget[] = [];
+    const current: Array<CurrentResource | null> = [];
+    const clipboard: string[] = [];
+    const followed: string[] = [];
+    let context!: PackageMountContext;
+    let mounts = 0;
+    let unmounts = 0;
+    const frame = mountFrame("custom", transport.transport, undefined, undefined, {
+      actions: {
+        current: (resource) => { current.push(resource); },
+        follow: async (href) => { followed.push(href); },
+        copy: async (resource) => {
+          clipboard.push(formatInternalLinkMarkdown({ packageIdentity: instance.packageIdentity, tier, ...resource.target }, resource.label));
+          return { ok: true };
+        },
+        outcome: () => undefined,
+      },
+      mount: (value) => {
+        context = value; mounts += 1;
+        expect(context.links?.initialTarget).toEqual({ segments: ["widgets", "café"] });
+        context.links!.onNavigate((target) => {
+          seen.push(target);
+          context.links!.setCurrentResource({ target, label: "Widget [α]" });
+        });
+        expect(seen).toEqual([]);
+        return () => { unmounts += 1; };
+      },
+    });
+    await sendMount(frame, false, { segments: ["widgets", "café"] }, tier);
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]).toEqual({ segments: ["widgets", "café"] });
+    frame.host.navigate({ segments: ["unbundled", "second"] });
+    await vi.waitFor(() => expect(current.at(-1)?.target).toEqual({ segments: ["unbundled", "second"] }));
+    expect(seen).toHaveLength(2); expect(mounts).toBe(1); expect(unmounts).toBe(0);
+    expect(await context.links!.copyLink({ target: { segments: ["unbundled", "second"] }, label: "Widget [α]" })).toEqual({ ok: true });
+    expect(clipboard).toEqual([`[Widget \\[α\\]](teamarness://dev.teamarness.reference.${tier}/unbundled/second)`]);
+    expect(context.links!.follow("teamarness://org.example.other.personal/custom/one")).toBeUndefined();
+    await vi.waitFor(() => expect(followed).toEqual(["teamarness://org.example.other.personal/custom/one"]));
+    expect(transport.calls).toEqual([]);
+    expect(frame.faults).toEqual([]);
+    expect(await frame.host.requestUnmount()).toBe(true);
+    expect(unmounts).toBe(1);
+    expect((await context.links!.copyLink({ target: { segments: ["old"] }, label: "Old" })).ok).toBe(false);
+  });
+
+  it("does not await a cross-Package follow that closes its own frame", async () => {
+    const transport = sharedTransport();
+    let context!: PackageMountContext;
+    let closed = false;
+    const frame = mountFrame("follow-away", transport.transport, undefined, undefined, {
+      actions: {
+        current: () => undefined, outcome: () => undefined, copy: async () => ({ ok: false, error: "Clipboard refused" }),
+        follow: async () => { expect(await frame.host.requestUnmount()).toBe(true); await frame.close(); closed = true; },
+      },
+      mount: (value) => { context = value; return () => undefined; },
+    });
+    await sendMount(frame);
+    expect(await context.links!.copyLink({ target: { segments: ["custom"] }, label: "Custom" })).toEqual({ ok: false, error: "Clipboard refused" });
+    context.links!.follow("teamarness://org.example.other.team/custom");
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(frame.faults).toEqual([]);
+  });
+});
+
+it("supersedes a cold target during asynchronous initialization without opening restored state", async () => {
+  const transport = sharedTransport();
+  const seen: LinkTarget[] = [];
+  let context!: PackageMountContext;
+  let finishMount!: () => void;
+  let entered!: () => void;
+  const enteredMount = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { finishMount = resolve; });
+  const frame = mountFrame("initial-race", transport.transport, undefined, undefined, {
+    actions: { current: () => undefined, follow: async () => undefined, copy: async () => ({ ok: true }), outcome: () => undefined },
+    mount: async (value) => {
+      context = value;
+      context.links!.onNavigate((target) => { seen.push(target); });
+      if (context.links!.initialTarget === null) seen.push({ segments: ["remembered"] });
+      entered(); await gate;
+      return () => undefined;
+    },
+  });
+  const mounting = sendMount(frame, false, { segments: ["cold", "A"] });
+  await enteredMount;
+  frame.host.navigate({ segments: ["cold", "B"] });
+  // The real channel must receive the newer target while mount remains unresolved.
+  await settle();
+  expect(seen).toEqual([]);
+  finishMount(); await mounting;
+  await vi.waitFor(() => expect(seen).toEqual([{ segments: ["cold", "B"] }]));
+  expect(context.links!.initialTarget).toEqual({ segments: ["cold", "A"] });
+  expect(frame.faults).toEqual([]);
+});
+
+
+// Production runtime, strict protocol, port host and router; DOM is simulated, not native webview proof.
+it.each([["Ticket body", renderTicket], ["Channel Message", renderMessage], ["Document Comment", renderComment]] as const)(
+  "%s follows to an unrelated custom Package over two production channels without preflight or destination data", async (_name, render) => {
+    const transport = sharedTransport();
+    const destination = { ...instance, packageIdentity: "org.example.widgets" };
+    const seen: LinkTarget[] = []; const reports: Array<CurrentResource | null> = []; const failures: string[] = [];
+    let sourceContext!: PackageMountContext; let destinationContext!: PackageMountContext;
+    let refreshes = 0; let destinationMounts = 0;
+    const targetFrame = mountFrame("target", transport.transport, undefined, undefined, {
+      actions: { current: r => { reports.push(r); }, follow: async () => undefined, copy: async () => ({ ok: true }), outcome: () => undefined },
+      mount: context => { destinationContext = context; destinationMounts++;
+        context.links!.onNavigate(target => { seen.push(target); context.links!.setCurrentResource({ target, label: "Custom widget" }); });
+        return () => undefined;
+      },
+    }, destination);
+    await sendMount(targetFrame, false, null, "team", destination.packageIdentity);
+    const router = new PackageLinksRouter({
+      workspace: () => instance.workspaceId, blocked: () => false, clear: () => undefined, fail: message => { failures.push(message); },
+      refresh: async () => { refreshes++; return {
+        state: "running", revision: 1, registrations: [], diagnostics: [],
+        packages: [{ identity: destination.packageIdentity, version: "1", displayName: "Widgets", source: "bundled", trust: "application_bundled", uiContractDigest: "fixture" }],
+        instances: [{ key: destination, lifecycle: "active", processGeneration: 1, mountState: "mounted" }],
+      }; },
+      open: async route => { expect(route.instance).toEqual(destination); targetFrame.host.navigate(route.target); },
+    });
+    const sourceFrame = mountFrame("source", transport.transport, undefined, undefined, {
+      actions: { current: () => undefined, copy: async () => ({ ok: true }), outcome: () => undefined,
+        follow: async href => { await router.follow(href); } },
+      mount: context => { sourceContext = context; return () => undefined; },
+    });
+    await sendMount(sourceFrame);
+    const root = document.createElement("div");
+    const cleanup = render(root, "[Widget](teamarness://org.example.widgets.team/custom/caf%C3%A9)", href => sourceContext.links!.follow(href));
+    expect(refreshes).toBe(0); expect(transport.calls).toEqual([]); expect(seen).toEqual([]);
+    const anchor = root.querySelector("a")!; expect(anchor.hasAttribute("target")).toBe(false);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true }); anchor.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ target: { segments: ["custom", "café"] }, label: "Custom widget" }));
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    expect(destinationMounts).toBe(1); expect(refreshes).toBe(2); expect(failures).toEqual([]);
+    expect(sourceFrame.faults).toEqual([]); expect(targetFrame.faults).toEqual([]); expect(transport.calls).toEqual([]);
+    expect(sourceContext.links!.initialTarget).toBeNull(); expect(destinationContext.package.identity).toBe(destination.packageIdentity);
+    cleanup();
+  },
+);
+
+// Copied labels are plain text, unlike user-authored Markdown entity syntax.
+for (const [name, render] of Object.entries({ ticket: renderTicket, message: renderMessage, comment: renderComment })) {
+  it(`${name} preserves literal copied labels and exact hrefs through its real renderer`, () => {
+    const link = { packageIdentity: "dev.teamarness.backlog", tier: "team" as const, segments: ["tickets", "a".repeat(64)] };
+    const href = `teamarness://dev.teamarness.backlog.team/tickets/${"a".repeat(64)}`;
+    for (const label of ["&copy;", "&nbsp;", "A &amp; B", "A & B", "Café 中文", "&#169;", "A [B]\\*C*_`D`\nnext (x)! <y>"]) {
+      const root = document.createElement("div");
+      const follow = vi.fn();
+      const release = render(root, formatInternalLinkMarkdown(link, label), follow);
+      expect(root.querySelector("a")?.textContent).toBe(label.replace("\n", " "));
+      expect(root.querySelector("a")?.getAttribute("href")).toBe(href);
+      expect(follow).not.toHaveBeenCalled();
+      release();
+    }
+    const root = document.createElement("div");
+    const release = render(root, `[&copy;](${href})`, () => undefined);
+    expect(root.querySelector("a")?.textContent).toBe("©");
+    release();
+  });
+}

@@ -128,9 +128,46 @@ the Shell explains its unavailability rather than opening About silently. Existi
 unmount/request/subscription cleanup, the page header/tabs and focus. No Backend operation,
 Tauri command, URL selector, Semantic Capability or frame permission is added.
 
-The Package page in the Shell then shows a **Configuration** tab. It mounts the settings view of the Package in the current Workspace, below the Shell's page header and tabs. Selecting **About** or leaving the page unmounts it. Both views use the same Backend, client, and UI contract.
+The Package page always offers **Configuration**. When declared settings are runnable, this tab mounts the settings view in the current Workspace, below the Shell's page header and tabs. Otherwise it shows Shell-owned status and applicable management controls, without starting unavailable settings. Selecting **About** or leaving the page unmounts it. Both views use the same Backend, client, and UI contract.
 
 A manifest with another value, or with `"settings"` twice, fails admission with `manifest_malformed` and a pointer such as `/ui/views/0`. When the Shell asks for a view the manifest does not declare, the Host refuses the mount with `ui_view_not_declared`. A UI that declares no views can ignore `context.view`, because it is always `"main"`. In tests, `createTestMountContext({ root, client, view: "settings" })` from `@teamarness/package-ui-sdk/testing` builds a settings context. The view defaults to `"main"`.
+
+### Internal Link author contract
+
+Mount contract 4 supplies the Host-derived `context.package.tier` and optional `context.links`. The desktop frame runtime implements this interface. Feature-detect the optional interface; a version number alone does not advertise handler support. Existing UIs need no linking handler to mount. `navigation.openSettings()` keeps its target-free semantics.
+
+Addresses use `teamarness://<full-package-identity>.<team|personal>/<path>[#fragment]` in the current Workspace. Use the actual admission tier, never `source` or Port Contract Identity. A local Team override stays Team. Wrong-tier addresses never redirect to the opposite tier. Addresses contain no Workspace ID and grant no access to destination data.
+
+A Package owns all paths except the reserved first segment `_`. The Shell owns `/_/about` and `/_/configuration`. Use stable full IDs and preserve published path meanings across implementation changes. The bundled resource vocabulary is:
+
+| Package | Resource path |
+|---|---|
+| Backlog | `/tickets/<full-ticket-id>` |
+| Documents | `/documents/<full-document-id>[#heading-slug]` |
+| Conversations | `/channels/<channel-id>` or `/channels/<channel-id>/messages/<message-id>` |
+| Exhibits | `/snapshots/<full-snapshot-id>` (exact shared Snapshot, never latest or a local-only Draft) |
+
+Use the [SDK Internal Link reference](../packages/teamarness-package-ui-sdk/README.md#internal-links-mount-contract-4) for types, grammar, formatting, and bounds. Its pure parser decodes once without browser URL normalization. Addresses are bounded to 8 KiB and are never shortened; copy labels are bounded to 512 UTF-8 bytes, collapse line breaks, and escape Markdown delimiters.
+
+Register one `links.onNavigate` handler and return its cleanup during unmount. If `initialTarget` is non-null, suppress remembered selection and let only the handler open it. Complete when a target presentation is committed, including loading or domain failure, not when remote content arrives. Observe cancellation or controller generations before committing asynchronous results. The runtime bounds work to one active handler and one latest pending target with a 10-second deadline; a timeout is recoverable navigation failure, not not-found.
+
+Report committed selection through `setCurrentResource({ target, label })`, or null when none is linkable. Clear the old value during replacement. Known metadata with pending content can remain linkable. Use `copyLink` for an own-resource action; the Shell supplies identity and tier from the mount and returns clipboard success or failure. `follow` is a void intent because navigation can destroy its own frame.
+
+The Shell header offers **Copy link** for the reported Current Resource, or disables it with “No resource selected”. About and Configuration supply their own addresses. Clipboard success or failure appears as an accessible Shell notification.
+
+The Shell owns routing, fresh availability, mount lifetime, and clipboard authority. The Package validates path vocabulary and presents loading, unknown, unavailable, or operational failures without redirecting to a default resource. Preserve existing edits and drafts. Rendering performs no availability lookups. Admit the app scheme at both Markdown parser and sanitizer boundaries, then attach the SDK's sanitized-anchor activation helper. Keep ordinary editor clicks as editing and use the editor's modifier policy for activation. Do not fall back to browser navigation, Tauri, or parent DOM access.
+
+Preserve an internal Markdown destination exactly, including its escape spelling. Recognize `teamarness:` without validating the whole address during rendering: malformed app addresses must reach Shell feedback when selected, not an external opener. Internal anchors have no `_blank` target. Call the activation helper's cleanup before replacing rendered content and during disposal. The bundled `markdown.ts` modules expose `renderMarkdownInto` examples for Ticket bodies, Channel messages, and Document comments; their view adapters pass `context.links.follow` without querying any destination.
+
+Documents also preserves internal hrefs in its editor link marks. Ctrl/Cmd-click and Ctrl/Cmd-Enter follow the link; plain clicks edit. Document targets open at the top, while heading fragments scroll after the body is ready. A missing fragment also opens at the top. These actions change no collaborative body content.
+
+Documents derives heading slugs in presentation order: NFKC, locale-independent lowercase, Unicode letters, numbers, and combining marks plus hyphens and underscores, whitespace collapsed to hyphens, and edge hyphens trimmed. Bases are limited to 128 Unicode scalars, trimmed again, and fall back to `section`. Duplicate slugs receive the first unused `-1`, `-2`, and subsequent suffix, including collisions with literal numbered bases. Heading edits and reordering can change these locations. A collapsed cursor in a heading reports `Document title — heading text`; a range or cursor elsewhere reports the Document. Blur preserves that selection for Shell copying. No slug attributes are stored or exported.
+
+Ticket, Document, and Snapshot IDs are full 64-character lowercase hexadecimal Record IDs. Channel and Message IDs are 32-character lowercase hexadecimal IDs. Non-Document bundled paths reject fragments. Provider guides contain literal Team-tier examples using existing Port result fields, with an actual-admission caveat for Personal installations. Port schemas and Agent/gateway Packages are unchanged.
+
+Exhibits reports an exact shared Snapshot even when its bytes are pending or locally removed. A local Draft reports only the confirmed `snapshotId` on the exact displayed history entry, never an older publication cursor. Replacement, local-only revisions, uncertain publication, missing targets, and unsupported paths clear copying. Links issue no publish, continue, archive, or restore command.
+
+The private frame protocol is 6 and the author mount contract is 4. URI meaning is independent of both versions. The production bridge tests cover cross-Package rendered-link activation and non-bundled custom paths; Documents browser scenarios use an editor test runtime, not that production bridge. Native clipboard, modifier activation, iframe/popup non-navigation, Message viewport, two-Installation Snapshot behavior, and guide-and-ID Agent construction require separate native observations.
 
 ### Package UI frame restrictions
 
@@ -393,7 +430,7 @@ Three things cross the Package boundary, and each carries its own version.
 |---|---|---|
 | Package Process Protocol | 1.0–1.1 | the frame set, the lifecycle operations, the `initialize` handshake |
 | Semantic Capability family | one per family, for example the record log's | that family's request and event shapes, bounds, vocabularies, and error codes |
-| Package UI bridge | `uiHostVersion` 3 | the mount contract your `mount(context)` is given. Version 3 adds optional `context.navigation.openSettings()`; version 2 added `context.view`. Earlier UIs keep working |
+| Package UI bridge | `uiHostVersion` 4 | the mount contract your `mount(context)` is given. Version 4 adds actual `package.tier` and optional `links`; version 3 added optional `context.navigation.openSettings()`; version 2 added `context.view`. Earlier UIs keep working |
 
 A capability is negotiated at activation: you declare a family and the versions of it you accept, the Host offers a major and a range of minors, and the highest minor both accept is granted. Within a major, a minor only adds — new optional request fields, new event kinds you may ignore, wider bounds. Nothing is removed or narrowed, and a value added to a closed vocabulary such as the record log's `availability` states is a new major, not a minor, so your Package never has to interpret a state it does not know.
 
@@ -417,7 +454,7 @@ A Package UI runs in a sandboxed frame with an opaque origin, so it reaches neit
 2. Build the final Backend executable, ESM entrypoint, declared assets, and UI contract in the Package repository.
 3. Assemble the Package Directory and write final sizes and SHA-256 digests into `teamarness.package.json`. `npm run build` does both and validates the result.
 4. Install the Package Directory from the Shell: on the Workspace page, select **+** (**Add Personal Package**), choose the folder, check the preview, and select **Trust and install**. It starts without a restart. [Local Package registration](local-package-registration.md) describes the flow, the Package page, and the hand-written registration file.
-5. Confirm the Package UI's display-safe readiness labels and exercise requests, subscriptions, restart, and data continuity. The Package page offers **Restart**, **Pause**, and **Resume**, and a **Configuration** tab when you declare a settings view. The Workspace page offers Recover Backend and Dispose only for a Package Instance that needs recovery. Use development logs for protocol diagnostics rather than adding identifiers, trust enums, lifecycle enums, or process generations to normal Package UI.
+5. Confirm the Package UI's display-safe readiness labels and exercise requests, subscriptions, restart, and data continuity. The Package page offers **Restart**, **Pause**, and **Resume**, and a **Configuration** tab with runnable settings or management/status. The Workspace page offers Recover Backend and Dispose only for a Package Instance that needs recovery. Use development logs for protocol diagnostics rather than adding identifiers, trust enums, lifecycle enums, or process generations to normal Package UI.
 6. Rebuild in place when needed, then select **Reload** on the Package page. Reload admits the new bytes in every Workspace and keeps the Package Data Directory. There is no source watch: Teamarness admits new bytes only when you reload or restart it.
 
 ## Promotion to application distribution

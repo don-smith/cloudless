@@ -4,6 +4,7 @@
  * publishes a full `backlog.changes` snapshot after every change.
  */
 import { createFakePackageClient, createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import uiContract from "../../../ui-contract.json";
 import type { PackageValue } from "@teamarness/package-ui-sdk";
 import type { Epic, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary } from "../contract.generated";
 
@@ -117,6 +118,7 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
   };
 
   const fake = createFakePackageClient({
+    contract: uiContract,
     requests: {
       "backlog.epic.create": mutate((payload) => {
         const n = next();

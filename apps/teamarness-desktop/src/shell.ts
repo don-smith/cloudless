@@ -1,7 +1,11 @@
+import { copyButtonMarkup, createCopySuccessIndicator, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
+import { PackageLinksRouter, packageAdmissionTier, type PackageLinkRoute } from "./package-links";
+import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
+import { parseCurrentResource, type NavigationOutcome } from "./package-frame/protocol";
 import type { PackageHostSnapshot, PackageInstanceKey, PackageManagementBridge, PackageUiView } from "./package-contracts";
 import { PackageManagementController, type RegistrationFeedback } from "./package-install";
 import { buildPackagePagePresentation, PackagePageController, type PackagePageTab } from "./package-page";
-import type { PackageSettingsOrigin } from "./package-mount";
+import type { PackageSettingsOrigin, PackageLinkOrigin, PackageLinkDestination } from "./package-mount";
 import type { PackageLifecycleFailure, PackageLifecycleResult } from "./package-shell";
 import type { InstallationPackageVisibility } from "./package-visibility";
 import {
@@ -11,7 +15,7 @@ import {
   type PackageNavigationPresentation,
   type ShellPresentation,
 } from "./presentation";
-import { renderStatusMessage, type StatusMessageTimers } from "./status-message";
+import { renderStatusMessage, renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
 import { captureDrafts, restoreDrafts } from "./form-drafts";
 import type { InstallationThemeController, ThemePreference } from "./theme";
 import { THEME_OPTIONS } from "./theme-icons";
@@ -33,12 +37,17 @@ export type ShellFrame = Readonly<{
   contextualNavigation: HTMLElement;
   shellScreen: HTMLElement;
   packageMount: HTMLElement;
+  packageLinks?: HTMLElement;
 }>;
 
 type PackageRouter = Readonly<{
   setBlocked(blocked: boolean): void;
-  refresh(): Promise<PackageHostSnapshot>;
-  select(instance: PackageInstanceKey, view?: PackageUiView): Promise<void>;
+  refresh(strict?: boolean): Promise<PackageHostSnapshot>;
+  select(instance: PackageInstanceKey, view?: PackageUiView, expectedTier?: PackageTier): Promise<void>;
+  cancelResource(): void;
+  resumeResourceReports(): void;
+  openResource(instance: PackageInstanceKey, generation: number | null, destination: PackageLinkDestination): Promise<void>;
+  reloadUi(): Promise<void>;
   hide(): Promise<void>;
   suspendBackend(instance: PackageInstanceKey): Promise<PackageLifecycleResult>;
   recoverBackend(instance: PackageInstanceKey): Promise<PackageLifecycleResult>;
@@ -65,7 +74,8 @@ type WorkspaceActions = Readonly<{
   addAgent(workspaceId: string, name: string): Promise<void>;
   removeAgent(workspaceId: string, agentId: string): Promise<void>;
   renameAgent(workspaceId: string, agentId: string, name: string): Promise<void>;
-  copyInvitation(workspaceId: string): Promise<void>;
+  /** Resolves `true` when the Invitation was copied. */
+  copyInvitation(workspaceId: string): Promise<boolean | void>;
   refreshMembership(workspaceId: string): Promise<void>;
   retry(): Promise<void>;
   dismissError(): void;
@@ -88,6 +98,19 @@ type ShellOptions = Readonly<{
 }>;
 
 export class Shell {
+  private readonly links: PackageLinksRouter;
+  private readonly linkFeedback: StatusMessageSlot<{ message: string; failed: boolean }>;
+  private liveLinkOrigin: PackageLinkOrigin | null = null;
+  private currentResource: { origin: PackageLinkOrigin; resource: CurrentResource } | null = null;
+  private linkRecovery: PackageInstanceKey | null = null;
+  private lastLink: string | null = null;
+  private copySequence = 0;
+  private copying = false;
+  /** The global Copy link's success icon; Package-originated copies confirm in their own controls. */
+  private readonly copySuccess = createCopySuccessIndicator({ onRestore: () => { this.announceLink(""); } });
+  /** Copy actions on Shell screens (Workspace Invitation, Package homepage) confirm on their button. */
+  private readonly screenCopySuccess = createCopySuccessIndicator();
+  private linkPending = false;
   private selectedRoute: ShellRoute = { kind: "workspace-chooser" };
   private workspaceModel: ShellModel | null = null;
   private workspacePresentation: ShellPresentation | null = null;
@@ -123,6 +146,24 @@ export class Shell {
     private readonly shellFrame: ShellFrame,
     private readonly options: ShellOptions,
   ) {
+    this.links = new PackageLinksRouter({
+      workspace: () => this.workspaceModel?.activeWorkspaceId ?? null,
+      blocked: () => this.applicationUpdating,
+      refresh: async () => {
+        const snapshot = await this.options.packageShell.refresh(true);
+        this.updatePackages(snapshot);
+        return snapshot;
+      },
+      clear: () => { this.linkPending = true; this.options.packageShell.cancelResource(); this.clearCurrentResource(); },
+      open: (destination) => this.openLinkDestination(destination),
+      fail: (message, recovery) => {
+        this.linkPending = false;
+        this.options.packageShell.resumeResourceReports();
+        this.linkRecovery = recovery ?? null;
+        this.showLinkFeedback(message, true);
+      },
+    });
+    this.linkFeedback = new StatusMessageSlot(() => { this.renderLinkHeader(); }, options.timers);
     this.shellFrame.packageMount.hidden = true;
     this.packageManagement = new PackageManagementController(options.packageManagement, {
       changed: () => { this.renderPackageConsumers(); },
@@ -154,9 +195,178 @@ export class Shell {
     }, options.timers);
   }
 
+  private clearCurrentResource(): void {
+    this.currentResource = null;
+    this.liveLinkOrigin = null;
+    this.copySequence += 1;
+    this.renderLinkHeader();
+  }
+
+  private currentLinkOrigin(origin: PackageLinkOrigin): boolean {
+    if (this.applicationUpdating || !origin.isCurrent() || this.workspaceModel?.activeWorkspaceId !== origin.instance.workspaceId) return false;
+    const route = this.selectedRoute;
+    const selected = route.kind === "package-instance" ? route.instance
+      : isPackageConfiguration(route) ? { packageIdentity: route.packageIdentity, workspaceId: route.workspaceId } : null;
+    if (!selected || !sameInstance(selected, origin.instance)) return false;
+    const instance = this.packageSnapshot?.instances.find(({ key }) => sameInstance(key, origin.instance));
+    return instance !== undefined && ["active", "admitted", "activating"].includes(instance.lifecycle)
+      && (instance.processGeneration === null || instance.processGeneration === origin.processGeneration);
+  }
+
+  public packageLinkOpened(origin: PackageLinkOrigin): void {
+    if (this.currentLinkOrigin(origin)) { this.liveLinkOrigin = origin; this.renderLinkHeader(); }
+  }
+
+  public reportCurrentResource(origin: PackageLinkOrigin, resource: CurrentResource | null): void {
+    if (!this.currentLinkOrigin(origin) || origin.view !== "main" || this.linkPending) return;
+    this.copySequence += 1;
+    this.currentResource = resource && parseCurrentResource(resource) ? { origin, resource } : null;
+    this.renderLinkHeader();
+  }
+
+  public cancelPackageFollow(origin: PackageLinkOrigin): void {
+    if (this.currentLinkOrigin(origin)) this.links.invalidate();
+  }
+
+  public async followPackageLink(origin: PackageLinkOrigin, href: string): Promise<void> {
+    if (!this.currentLinkOrigin(origin)) return;
+    this.lastLink = href;
+    this.linkRecovery = null;
+    this.linkFeedback.clear();
+    await this.links.follow(href, () => this.currentLinkOrigin(origin));
+  }
+
+  public packageLinkOutcome(origin: PackageLinkOrigin, outcome: NavigationOutcome): void {
+    if (!this.currentLinkOrigin(origin)) return;
+    if (outcome === "complete") { this.linkFeedback.clear(); this.renderLinkHeader(); return; }
+    this.clearCurrentResource();
+    this.showLinkFeedback(outcome === "unsupported" ? "This Package does not support resource links."
+      : outcome === "timeout" ? "Resource navigation timed out. Retry the link or reload the Package interface."
+      : "Resource navigation failed. Retry the link or reload the Package interface.", true);
+  }
+
+  private async openLinkDestination(destination: PackageLinkRoute): Promise<void> {
+    if (destination.page) {
+      await this.navigate({ kind: "package-page", ...destination.instance, tab: destination.page }, false, destination);
+      return;
+    }
+    await this.navigate({ kind: "package-instance", instance: destination.instance }, false, destination);
+  }
+
+  private showLinkFeedback(message: string, failed: boolean): void {
+    this.linkFeedback.set({ message, failed });
+    this.renderLinkHeader();
+  }
+
+  public async copyPackageLink(origin: PackageLinkOrigin, resource: CurrentResource): Promise<CopyLinkResult> {
+    return this.copyOwnResource(origin, resource, false);
+  }
+
+  private async copyOwnResource(origin: PackageLinkOrigin, resource: CurrentResource, confirm: boolean): Promise<CopyLinkResult> {
+    if (!this.currentLinkOrigin(origin) || !parseCurrentResource(resource)) return { ok: false, error: "No resource selected" };
+    return this.copyResource({ ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier }, resource.label,
+      () => this.currentLinkOrigin(origin), confirm);
+  }
+
+  public async copyCurrentLink(): Promise<CopyLinkResult> {
+    const route = this.selectedRoute;
+    if (this.linkPending || this.applicationUpdating) return { ok: false, error: "No resource selected" };
+    if (route.kind === "package-page" && this.packageSnapshot) {
+      const tier = this.liveLinkOrigin && this.currentLinkOrigin(this.liveLinkOrigin)
+        ? this.liveLinkOrigin.tier : packageAdmissionTier(this.packageSnapshot, route.packageIdentity);
+      const page = buildPackagePagePresentation(this.packageSnapshot, route);
+      if (tier && page) return this.copyResource({ packageIdentity: route.packageIdentity, tier, segments: ["_", route.tab ?? "about"] },
+        `${page.name} — ${route.tab === "configuration" ? "Configuration" : "About"}`, () => this.selectedRoute === route, true);
+    }
+    const current = this.currentResource;
+    return current ? this.copyOwnResource(current.origin, current.resource, true) : { ok: false, error: "No resource selected" };
+  }
+
+  /**
+   * Writes one link to the clipboard. Success clears an earlier failure; when `confirm` is set (the
+   * global Copy link) it also swaps that button's icon and announces the copy. A Package's own copy
+   * control confirms in the Package. Failure keeps its visible message and recovery actions.
+   */
+  private async copyResource(link: InternalLink, label: string, current: () => boolean, confirm: boolean): Promise<CopyLinkResult> {
+    if (this.copying) return { ok: false, error: "Copy link is already pending" };
+    const sequence = ++this.copySequence;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const markdown = formatInternalLinkMarkdown(link, label);
+      this.copying = true;
+      const writing = Promise.resolve().then(() => (this.options.copy ?? ((text) => navigator.clipboard.writeText(text)))(markdown));
+      void writing.then(() => { this.copying = false; }, () => { this.copying = false; });
+      await Promise.race([writing, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { reject(new Error("Clipboard timed out")); }, FRAME_CONNECT_TIMEOUT_MS);
+      })]);
+      if (sequence !== this.copySequence || !current() || this.applicationUpdating) return { ok: false, error: "Selection changed" };
+      if (this.linkFeedback.current()) { this.linkFeedback.clear(); this.renderLinkHeader(); }
+      if (confirm) this.confirmLinkCopied();
+      return { ok: true };
+    } catch {
+      if (sequence === this.copySequence && current() && !this.applicationUpdating) this.showLinkFeedback("Could not copy link.", true);
+      return { ok: false, error: "Could not copy link" };
+    } finally { clearTimeout(timer); }
+  }
+
+  private confirmLinkCopied(): void {
+    const header = this.shellFrame.packageLinks;
+    if (!header || !hasQueries(header)) return;
+    const button = header.querySelector("[data-copy-link]");
+    if (!button || button.getAttribute("aria-disabled") === "true") return;
+    this.copySuccess.show(button, "global");
+    this.announceLink("Link copied");
+  }
+
+  /** Shows success on the copy button now rendered for `selector`; the screen may have re-rendered. */
+  private confirmScreenCopy(selector: string, key: string): void {
+    const screen = this.shellFrame.shellScreen;
+    if (!hasQueries(screen)) return;
+    const button = screen.querySelector(selector);
+    if (button) this.screenCopySuccess.show(button, key);
+  }
+
+  /** A visually hidden polite announcement, so the icon swap is not the only confirmation. */
+  private announceLink(text: string): void {
+    const header = this.shellFrame.packageLinks;
+    if (!header || !hasQueries(header)) return;
+    const live = header.querySelector("[data-link-announcement]");
+    if (live) live.textContent = text;
+  }
+
+  private renderLinkHeader(): void {
+    const header = this.shellFrame.packageLinks;
+    if (!header) return;
+    const route = this.selectedRoute;
+    const isPackage = route.kind === "package-instance" || route.kind === "package-page";
+    header.hidden = this.applicationUpdating || (!isPackage && !this.linkFeedback?.current());
+    if (header.hidden) return;
+    const page = route.kind === "package-page" ? buildPackagePagePresentation(this.packageSnapshot, route) : null;
+    const enabled = !this.linkPending && (page !== null || (this.currentResource !== null && this.currentLinkOrigin(this.currentResource.origin)));
+    // Icon only, so it can later sit beside an address bar. `aria-disabled` rather than `disabled`
+    // keeps the tooltip explaining why nothing can be copied: WKWebView may not show it otherwise.
+    const copyName = enabled ? "Copy link" : "No shared resource selected";
+    header.innerHTML = `<div class="package-link-actions"><button type="button" class="package-copy-link" data-copy-link aria-label="${copyName}" title="${copyName}"${enabled ? "" : ' aria-disabled="true"'}>${copyButtonMarkup()}</button><span class="visually-hidden" role="status" aria-live="polite" data-link-announcement></span></div>${renderStatusMessageSlot(this.linkFeedback?.current() ?? null, "data-link-dismiss", this.linkFeedback?.current()?.failed ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}` : "")}`;
+    if (!hasQueries(header)) { if (!enabled) this.copySuccess.cancel(); return; }
+    const copy = header.querySelector("[data-copy-link]");
+    if (copy && enabled) this.copySuccess.adopt(copy, "global"); else this.copySuccess.cancel();
+    copy?.addEventListener("click", () => {
+      if (copy.getAttribute("aria-disabled") === "true") return;
+      this.copySuccess.cancel();
+      void this.copyCurrentLink();
+    });
+    header.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderLinkHeader(); });
+    header.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.links.follow(this.lastLink); });
+    header.querySelector("[data-link-manage]")?.addEventListener("click", () => {
+      if (this.linkRecovery) void this.navigate({ kind: "package-page", ...this.linkRecovery, tab: "configuration" });
+    });
+    header.querySelector("[data-link-reload]")?.addEventListener("click", () => { this.links.invalidate(); this.linkPending = false; void this.options.packageShell.reloadUi(); });
+  }
+
   public setApplicationUpdating(blocked: boolean): void {
     if (blocked === this.applicationUpdating) return;
     this.applicationUpdating = blocked;
+    this.links.invalidate();
     this.recoveryNavigation = blocked ? null : this.navigation;
     this.presentationRevision += 1;
     this.options.packageShell.setBlocked(blocked);
@@ -198,6 +408,7 @@ export class Shell {
 
   public updatePackages(snapshot: PackageHostSnapshot): void {
     this.packageSnapshot = snapshot;
+    if (this.currentResource && !this.currentLinkOrigin(this.currentResource.origin)) this.clearCurrentResource();
     this.packageSnapshotFailed = false;
     this.packagePage.snapshotChanged(snapshot);
     const lifecycle = this.packageLifecycleFeedback;
@@ -260,8 +471,10 @@ export class Shell {
       && buildPackagePagePresentation(this.packageSnapshot, route)?.settings === true;
   }
 
-  public async navigate(requested: ShellRoute, unavailable = false): Promise<void> {
+  public async navigate(requested: ShellRoute, unavailable = false, destination?: PackageLinkRoute): Promise<void> {
     if (this.applicationUpdating) return;
+    this.links.invalidate();
+    this.linkPending = false;
     this.recoveryNavigation = null;
     const navigation = ++this.navigation;
     const route = this.availableRoute(requested);
@@ -272,7 +485,10 @@ export class Shell {
       this.shellFrame.shellScreen.hidden = true;
       this.shellFrame.packageMount.hidden = false;
       this.renderContextualNavigation();
-      await this.options.packageShell.select(route.instance, "main");
+      this.renderLinkHeader();
+      if (destination) {
+        await this.options.packageShell.openResource(route.instance, destination.generation, { target: destination.target, tier: destination.tier });
+      } else await this.options.packageShell.select(route.instance, "main");
       return;
     }
 
@@ -285,6 +501,7 @@ export class Shell {
       const selected = this.options.packageShell.select(
         { packageIdentity: route.packageIdentity, workspaceId: route.workspaceId },
         "settings",
+        destination?.tier,
       );
       if (await this.preparePresentation()) this.renderAll();
       await selected;
@@ -334,7 +551,9 @@ export class Shell {
     } else {
       this.packagePage.close();
     }
+    this.linkPending = false;
     this.selectedRoute = route;
+    this.renderLinkHeader();
     this.options.onRouteChange?.(route);
   }
 
@@ -448,6 +667,9 @@ export class Shell {
   }
 
   private deactivatePackage(): void {
+    this.links.invalidate();
+    this.linkFeedback.clear();
+    this.lastLink = null;
     if (this.selectedRoute.kind === "package-instance" || isPackageConfiguration(this.selectedRoute)) {
       void this.options.packageShell.hide().catch(warnUnmountFailure);
     }
@@ -461,7 +683,7 @@ export class Shell {
     if (!this.workspacePresentation || this.selectedRoute.kind === "package-instance") return;
     if (this.selectedRoute.kind === "package-page") {
       this.shellFrame.shellScreen.innerHTML = renderShell(this.workspacePresentation, this.selectedRoute, {
-        packagePage: `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packagePage.render(this.packageSnapshot, this.selectedRoute.tab ?? "about")}${this.configurationUnavailable ? '<p role="alert">Configuration is unavailable. The Package must be active and declare a settings view. Try reopening it after refreshing.</p>' : ""}`,
+        packagePage: `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packagePage.render(this.packageSnapshot, this.selectedRoute.tab ?? "about", this.configurationUnavailable)}${this.configurationUnavailable ? '<p role="alert">Configuration is unavailable. The Package must be active and declare a settings view. Try reopening it after refreshing.</p>' : ""}`,
       });
       this.bindSelectedScreen();
       const pageOpened = this.packagePage.takeFocusRequest();
@@ -578,9 +800,15 @@ export class Shell {
         if (identity && workspaceId) void this.navigate({ kind: "package-page", workspaceId, packageIdentity: identity });
       });
     });
+    const homepageKey = `homepage:${this.packagePage.current()?.packageIdentity ?? ""}`;
     screen.querySelectorAll<HTMLButtonElement>("[data-package-page-action]").forEach((button) => {
+      const action = button.dataset.packagePageAction;
+      if (action === "copy-homepage") this.screenCopySuccess.adopt(button, homepageKey);
       button.addEventListener("click", () => {
-        void this.packagePage.action(button.dataset.packagePageAction, this.packageSnapshot);
+        if (action === "copy-homepage") this.screenCopySuccess.cancel();
+        void this.packagePage.action(action, this.packageSnapshot).then((copied) => {
+          if (copied === true && action === "copy-homepage") this.confirmScreenCopy('[data-package-page-action="copy-homepage"]', homepageKey);
+        });
       });
     });
     screen.querySelectorAll<HTMLButtonElement>("[data-package-page-tab]").forEach((button) => {
@@ -711,8 +939,13 @@ export class Shell {
         });
         name.addEventListener("blur", () => { if (!this.replacingScreen) finish(true); });
       });
-      this.shellFrame.shellScreen.querySelector<HTMLButtonElement>("#copy-invitation")?.addEventListener("click", () => {
-        void this.options.workspaceActions.copyInvitation(workspaceId);
+      const invitation = this.shellFrame.shellScreen.querySelector<HTMLButtonElement>("#copy-invitation");
+      if (invitation) this.screenCopySuccess.adopt(invitation, `invitation:${workspaceId}`);
+      invitation?.addEventListener("click", () => {
+        this.screenCopySuccess.cancel();
+        void this.options.workspaceActions.copyInvitation(workspaceId).then((copied) => {
+          if (copied === true) this.confirmScreenCopy("#copy-invitation", `invitation:${workspaceId}`);
+        });
       });
       for (const selector of ["#refresh-membership", "#retry-membership-refresh"]) {
         this.shellFrame.shellScreen.querySelector<HTMLButtonElement>(selector)?.addEventListener("click", () => {
@@ -772,6 +1005,7 @@ export class Shell {
       void this.navigate(route);
       return;
     }
+    this.renderLinkHeader();
     this.renderContextualNavigation();
     if (this.selectedRoute.kind === "workspace-settings" || this.selectedRoute.kind === "package-page") {
       this.renderSelectedScreen();
@@ -851,7 +1085,8 @@ export function shellFrameFromDocument(root: ParentNode = document): ShellFrame 
   if (!workspaceRail || !contextualNavigation || !shellScreen || !packageMount) {
     throw new Error("Shell frame is unavailable");
   }
-  return Object.freeze({ workspaceRail, contextualNavigation, shellScreen, packageMount });
+  const packageLinks = root.querySelector<HTMLElement>("#package-links") ?? undefined;
+  return Object.freeze({ workspaceRail, contextualNavigation, shellScreen, packageMount, ...(packageLinks ? { packageLinks } : {}) });
 }
 
 function isPackageConfiguration(route: ShellRoute): route is Extract<ShellRoute, { kind: "package-page" }> {

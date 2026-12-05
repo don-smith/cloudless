@@ -538,6 +538,11 @@ button.member-remove:hover { color: var(--teamarness-color-danger); }
 .package-page ul { display: grid; gap: 0.4rem; margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
 .package-page-copyable { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .package-page-copyable input { flex: 1 1 12rem; min-width: 0; }
+/* Copy controls show the shared SDK copy icon; a labelled one keeps its text after the icon. */
+.teamarness-copy-icon { display: inline-flex; }
+.teamarness-copy-icon svg { width: 1.05rem; height: 1.05rem; }
+button.copy-action { display: inline-flex; align-items: center; gap: 0.45rem; }
+button.package-page-copy { display: grid; flex: none; width: 2.5rem; height: 2.5rem; place-items: center; padding: 0; }
 .package-page-hint { margin: 0; color: var(--teamarness-color-text-muted); font-size: 0.9rem; }
 
 /* Workspace settings: the Package page structure, with a rule under the header in place of tabs. */
@@ -598,3 +603,39 @@ button.danger:disabled { cursor: not-allowed; opacity: 0.5; }
 /* The Package information failure also appears in the narrow navigation column. */
 .contextual-navigation .status-message { min-height: 0; }
 .contextual-navigation .status-message p { flex-basis: 100%; font-size: 0.85rem; }
+
+.package-link-header { padding: .5rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); }
+.package-link-header[hidden] { display: none; }
+.package-link-actions { display: flex; align-items: center; gap: .75rem; }
+/* The global Copy link: icon only, accent while a resource is selected, muted when nothing is. */
+.package-copy-link {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  padding: 0;
+  color: var(--teamarness-color-accent);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--teamarness-radius-control);
+  cursor: pointer;
+}
+.package-copy-link svg { width: 1.1rem; height: 1.1rem; }
+.package-copy-link .teamarness-copy-icon { display: inline-flex; }
+.package-copy-link:hover:not([aria-disabled="true"]) { background: var(--teamarness-color-background); border-color: var(--teamarness-color-border); }
+.package-copy-link[aria-disabled="true"] { color: var(--teamarness-color-text-muted); cursor: default; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.selected-content:has(> .package-link-header:not([hidden])) { display: flex; flex-direction: column; }
+.selected-content > .package-link-header { flex: none; }
+.selected-content:has(> .package-link-header:not([hidden])) > #package-mount:not([data-placement]) { flex: 1; min-height: 0; height: auto; }

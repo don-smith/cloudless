@@ -588,8 +588,8 @@ mod tests {
         );
     }
 
-    // Verifies: TEAM.SYS.BACKLOG-R09 — the guide conforms to `runtime.guide`, has its six
-    // sections and states the enforced statuses, priorities, defaults and limits.
+    // Verifies: TEAM.SYS.BACKLOG-R09, TEAM.SYS.BACKLOG-R13 — the guide conforms to
+    // `runtime.guide`, documents Internal Links and states the enforced limits.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn runtime_guide_conforms_and_states_the_enforced_constants() {
         let directory = tempfile::tempdir().unwrap();
@@ -611,6 +611,7 @@ mod tests {
         assert_eq!(
             sections,
             [
+                "Internal Links",
                 "What this is",
                 "Statuses",
                 "Priorities",
@@ -620,6 +621,8 @@ mod tests {
             ]
         );
         let mut advice = vec![
+            "teamarness://dev.teamarness.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002".into(),
+            "actual admission tier".into(),
             format!("1 to {MAX_TITLE} characters"),
             format!("at most {MAX_BODY} bytes"),
             format!("at most {MAX_PAGE} of each per page"),

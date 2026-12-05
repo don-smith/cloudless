@@ -1,7 +1,9 @@
+import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent } from "@teamarness/package-ui-sdk";
+import type { CurrentResource } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
 import { DocumentEditor, hasBody } from "./editor/view";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdownInto } from "./markdown";
 import { documentFolders, folderAncestors } from "./folders";
 import type { DocumentFolder } from "./folders";
 
@@ -27,6 +29,13 @@ function button(label: string, className: string, onClick: () => void): HTMLButt
   element.className = className;
   element.textContent = label;
   element.addEventListener("click", onClick);
+  return element;
+}
+
+/** A button with the shared copy icon in front of its text. */
+function copyButton(label: string, className: string, onClick: () => void): HTMLButtonElement {
+  const element = button(label, className, onClick);
+  setCopyButtonContent(element, label);
   return element;
 }
 
@@ -211,6 +220,7 @@ function folderChooser(label: string, changed: () => void) {
  * renders so a remote change never discards what a Member is typing.
  */
 export class DocumentsView {
+  private linkCleanups: (() => void)[] = [];
   private readonly page: HTMLElement;
   private readonly status: HTMLElement;
   private readonly warnings: HTMLElement;
@@ -236,6 +246,8 @@ export class DocumentsView {
   private readonly copyPanel: HTMLElement;
   private readonly copyText: HTMLTextAreaElement;
   private copySequence = 0;
+  /** A completed Markdown copy is confirmed on the toolbar's Copy as Markdown button. */
+  private readonly copySuccess = createCopySuccessIndicator();
   /** The selection quote of the Comment being written. */
   private draftQuote: string | null = null;
   private readonly rail: HTMLElement;
@@ -281,7 +293,7 @@ export class DocumentsView {
     }
   };
 
-  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string) {
+  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string, private readonly follow: (href: string) => void = () => undefined, private readonly reportResource: (resource: CurrentResource | null) => void = () => undefined) {
     this.controller = controller;
     this.page = document.createElement("div");
     this.page.className = "teamarness-page documents-page";
@@ -430,6 +442,8 @@ export class DocumentsView {
         unsentBytes: () => controller.editorSession?.unexportedBytes ?? 0,
         flush: () => controller.editorSession?.flush(),
       },
+      follow: this.follow,
+      onSelectionChange: () => this.reportCurrentResource(),
       onCopyMarkdown: () => this.copyMarkdown(),
       onComment: () => {
         this.draftQuote = this.editor.quote();
@@ -453,11 +467,14 @@ export class DocumentsView {
     const copyActions = document.createElement("div");
     copyActions.className = "markdown-copy-actions";
     copyActions.append(
-      button("Copy", KIT.primary, () => {
+      copyButton("Copy", KIT.primary, () => {
         const copied = copyWithCommand(this.copyText.value);
         this.copyStatus.textContent = copied ? "Copied as Markdown" : "Select the text and copy it.";
-        if (copied) this.closeCopyPanel();
-        else this.copyText.select();
+        if (copied) {
+          // The panel closes, so the toolbar button that opened it confirms the copy.
+          this.closeCopyPanel();
+          this.copySuccess.show(this.editor.copyMarkdownButton);
+        } else this.copyText.select();
       }),
       button("Close", KIT.secondary, () => this.closeCopyPanel()),
     );
@@ -614,7 +631,7 @@ export class DocumentsView {
     }
     const body = document.createElement("div");
     body.className = "comment-body";
-    if (comment.markdown !== undefined) body.innerHTML = renderMarkdown(comment.markdown);
+    if (comment.markdown !== undefined) this.linkCleanups.push(renderMarkdownInto(body, comment.markdown, this.follow));
     else {
       body.classList.add("comment-body--pending");
       body.textContent = "Waiting for history access";
@@ -636,6 +653,8 @@ export class DocumentsView {
   }
 
   private renderComments(): void {
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
     const focused = (this.commentList.getRootNode() as ShadowRoot).activeElement;
     const focusKey = focused instanceof HTMLElement && this.commentList.contains(focused)
       ? focused.dataset.commentFocus : undefined;
@@ -691,11 +710,15 @@ export class DocumentsView {
     this.editor.element.hidden = !shown;
     this.editorPlaceholder.hidden = open === null || shown;
     if (shown) {
-      const restored = this.controller.takeRestoredScroll(open.id);
-      if (restored !== undefined) this.editor.scroller.scrollTop = restored;
+      const location = this.controller.takeLinkLocation(open.id);
+      if (location) this.editor.scrollToLocation(location.fragment);
+      else {
+        const restored = this.controller.takeRestoredScroll(open.id);
+        if (restored !== undefined) this.editor.scroller.scrollTop = restored;
+      }
     }
     if (open === null) {
-      this.editorTitle.textContent = "Choose a Document";
+      this.editorTitle.textContent = this.controller.state.linkError ?? "Choose a Document";
       this.editorStatus.textContent = "";
       this.closeCopyPanel();
       return;
@@ -725,6 +748,7 @@ export class DocumentsView {
       this.replyTo = null;
       this.draftQuote = null;
       this.copySequence += 1;
+      this.copySuccess.cancel();
       this.copyStatus.textContent = "";
     }
     this.status.textContent = AVAILABILITY_LABEL[snapshot.availability];
@@ -762,18 +786,32 @@ export class DocumentsView {
     }
     this.documentForm.submit.disabled = busy || this.controller.selectedCollection === null;
     const open = this.controller.openDocument;
-    const location = open ? JSON.stringify([open.id, open.collectionId, open.folder]) : null;
-    if (open && location !== this.revealedDocumentLocation) {
+    const visible = open && (showArchived || !open.archived) && this.controller.visibleCollections.some((c) => c.id === open.collectionId);
+    const location = visible ? JSON.stringify([open.id, open.collectionId, open.folder]) : null;
+    if (open && visible && location !== this.revealedDocumentLocation) {
       this.expanded.add(open.collectionId);
       for (const path of folderAncestors(open.folder)) this.collapsedFolders.delete(`${open.collectionId}:${path}`);
     }
     this.revealedDocumentLocation = location;
     this.renderCollections();
     this.renderEditor();
+    this.reportCurrentResource();
     this.renderRails();
   }
 
+  private reportCurrentResource(): void {
+    const open = this.controller.openDocument;
+    if (!open || this.controller.state.linkError) { this.reportResource(null); return; }
+    const heading = this.editor.currentHeading;
+    this.reportResource({ target: { segments: ["documents", open.id], ...(heading ? { fragment: heading.slug } : {}) },
+      label: boundedLinkLabel(heading ? `${open.title} — ${heading.text.replace(/[\s\p{Cc}]+/gu, " ")}` : open.title) });
+  }
+
   dispose(): void {
+    this.reportResource(null);
+    for (const cleanup of this.linkCleanups) cleanup();
+    this.linkCleanups = [];
+    this.copySuccess.dispose();
     this.editor.destroy();
     this.resizeObserver?.disconnect();
     this.page.getRootNode().removeEventListener("click", this.onOutsideClick);
@@ -789,6 +827,7 @@ export class DocumentsView {
    */
   private copyMarkdown(): void {
     const sequence = ++this.copySequence;
+    this.copySuccess.cancel();
     this.copyStatus.textContent = "Copying…";
     const text = this.controller.documentMarkdown();
     const clipboard = clipboardAllowed() ? navigator.clipboard : undefined;
@@ -803,7 +842,9 @@ export class DocumentsView {
       written = Promise.reject(error);
     }
     written.then(() => {
-      if (sequence === this.copySequence) this.copyStatus.textContent = "Copied as Markdown";
+      if (sequence !== this.copySequence) return;
+      this.copyStatus.textContent = "Copied as Markdown";
+      this.copySuccess.show(this.editor.copyMarkdownButton);
     }, async () => {
       let value: string;
       try {
