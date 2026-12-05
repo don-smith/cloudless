@@ -452,6 +452,13 @@ describe("Shell Workspace screens", () => {
     expect(renderShell(presentation, route)).not.toContain('data-package-install-action="open"');
   });
 
+  it("says hiding a Package keeps it out of the address bar list, which replaced the Package column", async () => {
+    const presentation = await buildShellPresentation(model(), workspace.id);
+    const html = renderShell(presentation, { kind: "workspace-settings", workspaceId: workspace.id }, { packageSettings: "<p>packages</p>" });
+    expect(html).toContain("Hide one from the address bar list");
+    expect(html).not.toContain("from navigation");
+  });
+
   it("shows each action's result in its own group, and a load failure at the top", async () => {
     const controller = new ShellController(fakeBridge({
       renameWorkspace: async () => { throw { code: "invalid_input", retryable: false }; },

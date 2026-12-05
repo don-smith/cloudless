@@ -175,7 +175,7 @@ export class BrowserApplicationUpdateView {
     this.document?.addEventListener("keydown", this.keyboard);
   }
 
-  /** The Shell calls this again when rebuilding its rail, without losing update state. */
+  /** The Shell calls this again when rebuilding its toolbar, without losing update state. */
   public mountFooter(root: HTMLElement): void {
     if (this.footer === root) return;
     const restore = this.menuOpen && this.document?.activeElement === this.document?.body;

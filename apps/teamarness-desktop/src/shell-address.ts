@@ -1,4 +1,4 @@
-import { formatInternalLink, MAX_INTERNAL_LINK_BYTES, type PackageTier } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, formatInternalLink, MAX_INTERNAL_LINK_BYTES, type PackageTier } from "@teamarness/package-ui-sdk";
 
 /**
  * Shell-owned addresses (ADR 0055). Shell pages use the reserved `shell` authority, which has no
@@ -50,6 +50,12 @@ export function parseShellAddress(href: string): ShellAddressResult | null {
 export function formatShellAddress(address: ShellAddress): string {
   if (address.page === "home") return `teamarness://${SHELL_AUTHORITY}/home`;
   return `teamarness://${SHELL_AUTHORITY}/settings${address.tab === "general" ? "" : `/${address.tab}`}`;
+}
+
+/** A Shell address as a Markdown link, with the label bounded and escaped like a Package link's (ADR 0054). */
+export function formatShellLinkMarkdown(address: ShellAddress, label: string): string {
+  const escaped = boundedLinkLabel(label).replace(/[\\`*_{}[\]()<>#+.!|~=&-]/g, "\\$&");
+  return `[${escaped}](${formatShellAddress(address)})`;
 }
 
 export function shellAddressLabel(address: ShellAddress): string {

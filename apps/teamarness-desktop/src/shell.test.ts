@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fixture from "../contracts/fixtures/bridge-contract.json";
 import { ApplicationUpdateController, BrowserApplicationUpdateView } from "./application-update";
 import type { ApplicationUpdateBridge, ApplicationUpdateSnapshot } from "./application-update-contracts";
@@ -9,6 +10,7 @@ import type { PackageLifecycleResult } from "./package-shell";
 import { createInstallationPackageVisibility, type InstallationPackageVisibility } from "./package-visibility";
 import { Shell, type ShellFrame, type ShellRoute } from "./shell";
 import { STATUS_MESSAGE_HIDE_MS, type StatusMessageTimers } from "./status-message";
+import type { ThemePreference } from "./theme";
 import { ShellController, type ShellModel } from "./view";
 
 const installation = fixture.installation as Installation;
@@ -181,38 +183,6 @@ class SettingsRegion extends Region {
   }
 }
 
-class NavRegion extends Region {
-  public readonly settings = new TestControl();
-
-  public querySelector(): TestControl | null {
-    return null;
-  }
-
-  public querySelectorAll(selector: string): readonly TestControl[] {
-    if (selector !== "[data-screen]") return [];
-    this.settings.dataset.screen = "workspace-settings";
-    return [this.settings];
-  }
-}
-
-class ThemeRailRegion extends Region {
-  public readonly updateFooter = new Region();
-  public readonly dark = new TestControl();
-  public focusedSelector: string | null = null;
-
-  public querySelector(selector: string): (TestControl & { focus(): void }) | null {
-    if (selector === "[data-application-update-footer]") return this.updateFooter as unknown as TestControl & { focus(): void };
-    if (!selector.startsWith("[data-theme-preference=")) return null;
-    return Object.assign(new TestControl(), { focus: () => { this.focusedSelector = selector; } });
-  }
-
-  public querySelectorAll(selector: string): readonly TestControl[] {
-    if (selector !== "[data-theme-preference]") return [];
-    this.dark.dataset.themePreference = "dark";
-    return [this.dark];
-  }
-}
-
 /** A Workspace settings screen whose delete form records its confirm state and submissions. */
 class DeleteRegion extends Region {
   public readonly confirmation = new (class extends TestControl { public value = ""; type(value: string): void { this.value = value; this.click(); } })();
@@ -293,12 +263,12 @@ function harness(
     copy?: (text: string) => Promise<void>;
     lifecycle?: (action: "suspend" | "recover" | "dispose", instance: PackageInstanceKey) => Promise<PackageLifecycleResult>;
   }> = {},
-  workspaceRail: HTMLElement = new Region() as unknown as HTMLElement,
-  contextualNavigation: HTMLElement = new Region() as unknown as HTMLElement,
+  toolbar: HTMLElement = document.createElement("header"),
   agentActions: Readonly<{ addAgent?: (id: string, name: string) => Promise<void>; removeAgent?: (id: string, agentId: string) => Promise<void>; renameAgent?: (id: string, agentId: string, name: string) => Promise<void> }> = {},
   packageVisibility: InstallationPackageVisibility = createInstallationPackageVisibility({ storage: null }),
   packageManagement: PackageManagementBridge = unusedPackageManagement(),
   mountApplicationUpdates?: (root: HTMLElement) => void,
+  packageMount: HTMLElement = new Region() as unknown as HTMLElement,
 ): {
   shell: Shell;
   frame: ShellFrame;
@@ -309,12 +279,14 @@ function harness(
   const calls: string[] = [];
   const routes: ShellRoute[] = [];
   const timers = manualTimers();
+  let theme: ThemePreference = "system";
+  // The toolbar is real DOM in the document, so focus and keyboard events reach it.
+  if (!toolbar.isConnected) document.body.append(toolbar);
   const frame: ShellFrame = {
-    workspaceRail,
-    contextualNavigation,
+    toolbar,
     shellScreen,
-    packageMount: new Region() as unknown as HTMLElement,
-    packageLinks: new Region() as unknown as HTMLElement,
+    packageMount,
+    notifications: new Region() as unknown as HTMLElement,
   };
   const shell = new Shell(frame, {
     copy: packageBehavior.copy ?? (async (text) => { calls.push(`copy:${text}`); }),
@@ -347,8 +319,8 @@ function harness(
       },
     },
     theme: {
-      getPreference: () => "system",
-      selectPreference: (preference) => { calls.push(`theme:${preference}`); },
+      getPreference: () => theme,
+      selectPreference: (preference) => { theme = preference; calls.push(`theme:${preference}`); },
       subscribe: () => () => undefined,
     },
     packageVisibility,
@@ -373,7 +345,45 @@ function harness(
     mountApplicationUpdates,
     timers,
   });
+  shells.push(shell);
   return { shell, frame, calls, routes, timers };
+}
+
+/** Shells share one document's keyboard listener; each test's Shell stops listening when it ends. */
+const shells: Shell[] = [];
+afterEach(() => {
+  for (const shell of shells.splice(0)) shell.dispose();
+  document.body.innerHTML = "";
+});
+
+function control(frame: ShellFrame, selector: string): HTMLElement {
+  const element = frame.toolbar.querySelector<HTMLElement>(selector);
+  if (!element) throw new Error(`No toolbar control ${selector}`);
+  return element;
+}
+
+/** Opens the Workspace menu and returns its item for `selector`. */
+function workspaceMenuItem(frame: ShellFrame, selector: string): HTMLElement {
+  if (control(frame, "[data-toolbar-menu]").hidden) control(frame, "[data-workspace-menu-button]").click();
+  return control(frame, `[data-toolbar-menu] ${selector}`);
+}
+
+/** The address bar's text at rest: icon, title, detail, tier and URL. */
+function addressText(frame: ShellFrame): string {
+  return control(frame, "[data-address-display]").textContent ?? "";
+}
+
+function addressUrl(frame: ShellFrame): string | null {
+  return frame.toolbar.querySelector("[data-address-display] .address-bar__url")?.textContent ?? null;
+}
+
+/** The launcher's row labels, read by focusing the address bar and leaving it again. */
+function launcherLabels(frame: ShellFrame): string[] {
+  const input = control(frame, '[role="combobox"]') as HTMLInputElement;
+  input.focus();
+  const labels = [...frame.toolbar.querySelectorAll(".address-bar__option-text > span")].map((label) => label.textContent ?? "");
+  input.blur();
+  return labels;
 }
 
 describe("persistent Shell frame", () => {
@@ -432,27 +442,22 @@ describe("persistent Shell frame", () => {
     expect(test.frame.shellScreen.hidden).toBe(false);
   });
 
-  it("renders fixed landmarks, active-Workspace Package groups as name and status, and source markers only in settings", async () => {
+  it("has one toolbar row and no Workspace rail or Package list; the launcher lists the active Workspace's Packages, and settings keep source markers", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
 
-    expect(test.frame.workspaceRail.innerHTML).not.toContain("Installation");
-    expect(test.frame.workspaceRail.innerHTML).not.toContain(installation.displayName);
-    expect(test.frame.workspaceRail.innerHTML).not.toContain("<select");
-    expect(test.frame.contextualNavigation.innerHTML).toContain('aria-label="Workspace settings"');
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("Overview");
-    expect(test.frame.contextualNavigation.innerHTML).toContain("Team Packages");
-    expect(test.frame.contextualNavigation.innerHTML).toContain("Personal Packages");
-    // Each sidebar row is two lines: the name, then the status.
-    expect(test.frame.contextualNavigation.innerHTML).toContain('<li><button type="button" data-package-index="0"><span>One</span><small>Available</small></button></li>');
-    expect(test.frame.contextualNavigation.innerHTML).toContain('<li><button type="button" data-package-index="1"><span>Private One</span><small>Needs recovery</small></button></li>');
-    for (const removed of ["Package source", "Runs only on this Installation", "package-about", "About ", "data-package-page-index", "package-nav-row"]) {
-      expect(test.frame.contextualNavigation.innerHTML).not.toContain(removed);
+    expect(Object.keys(test.frame)).toEqual(["toolbar", "shellScreen", "packageMount", "notifications"]);
+    expect(test.frame.toolbar.querySelectorAll("[data-toolbar-row]")).toHaveLength(1);
+    for (const removed of ["workspace-rail", "contextual-navigation", "data-package-index", "Team Packages", "Personal Packages", installation.displayName, "<select"]) {
+      expect(test.frame.toolbar.innerHTML).not.toContain(removed);
     }
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("Other");
-    expect(test.frame.contextualNavigation.innerHTML).toContain('aria-current="page"');
+    expect(control(test.frame, "[data-workspace-settings]").getAttribute("aria-current")).toBe("page");
+    // One alphabetical list of Packages; Personal ones are tagged. Other Workspaces' Packages stay out.
+    expect(launcherLabels(test.frame).slice(0, 2)).toEqual(["One", "Private One"]);
+    control(test.frame, '[role="combobox"]').focus();
+    expect([...test.frame.toolbar.querySelectorAll(".address-bar__group--open .tier-tag")].map((tag) => tag.textContent)).toEqual(["Personal"]);
     // Workspace settings rows keep their source and Installation markers.
     expect(test.frame.shellScreen.innerHTML).toContain("Package source: Team");
     expect(test.frame.shellScreen.innerHTML).toContain("Package source: Personal");
@@ -465,7 +470,8 @@ describe("persistent Shell frame", () => {
     test.shell.updatePackages({ ...packages, packages: [], instances: [] });
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
 
-    expect(test.frame.contextualNavigation.innerHTML.match(/None available/g)).toHaveLength(2);
+    // No Packages: only the Workspace pages, then Recent (newest first).
+    expect(launcherLabels(test.frame)).toEqual(["Home", "Workspace settings", "Members", "Workspace settings", "Home"]);
     expect(test.frame.shellScreen.innerHTML).toContain("No Packages are available for this Workspace.");
   });
 
@@ -509,20 +515,22 @@ describe("persistent Shell frame", () => {
     });
     await test.shell.updateWorkspace(model());
     test.shell.updatePackageSnapshotFailure();
-    expect(test.frame.contextualNavigation.innerHTML).toContain("Package information is unavailable");
+    // Home has no place of its own for it, so the notification row under the toolbar shows it.
+    expect(test.frame.notifications?.innerHTML).toContain("Package information is unavailable");
+    expect(test.frame.notifications?.hidden).toBe(false);
 
     test.shell.updatePackages(packages);
     test.shell.updatePackageSnapshotFailure();
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
 
-    expect(test.frame.contextualNavigation.innerHTML).toContain("Package information may be out of date");
+    expect(test.frame.notifications?.innerHTML).not.toContain("out of date");
     expect(screen.innerHTML).toContain("Showing the latest available Package information");
     expect(screen.innerHTML).toContain("Retry Package information");
 
     screen.retrySnapshot.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(refreshes).toBe(1);
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("out of date");
+    expect(test.frame.notifications?.innerHTML).not.toContain("out of date");
     expect(screen.innerHTML).not.toContain("latest available Package information");
   });
 
@@ -639,32 +647,33 @@ describe("persistent Shell frame", () => {
     expect(screen.innerHTML).toContain("Private One");
   });
 
-  it("renders theme icon buttons that reflect and change the Installation theme preference", async () => {
-    const rail = new ThemeRailRegion();
-    const test = harness(undefined, {}, rail as unknown as HTMLElement);
+  it("offers Light, Dark and Auto in the Workspace menu, reflecting and changing the Installation theme", async () => {
+    const test = harness();
     await test.shell.updateWorkspace(model());
 
-    expect(rail.innerHTML).toContain('role="group" aria-label="Theme"');
-    expect(rail.innerHTML.match(/data-theme-preference=/g)).toHaveLength(3);
-    for (const label of ["System theme", "Light theme", "Dark theme"]) expect(rail.innerHTML).toContain(`aria-label="${label}"`);
-    expect(rail.innerHTML).toContain('data-theme-preference="system" aria-pressed="true"');
-    expect(rail.innerHTML).toContain('data-theme-preference="dark" aria-pressed="false"');
+    const group = workspaceMenuItem(test.frame, '[role="group"][aria-labelledby]');
+    expect(group.querySelectorAll("[data-theme-preference]")).toHaveLength(3);
+    expect([...group.querySelectorAll("[data-theme-preference]")].map((item) => [item.textContent, item.getAttribute("aria-checked")]))
+      .toEqual([["Light", "false"], ["Dark", "false"], ["Auto", "true"]]);
 
-    rail.dark.click();
+    const dark = workspaceMenuItem(test.frame, '[data-theme-preference="dark"]');
+    dark.focus();
+    dark.click();
     expect(test.calls).toContain("theme:dark");
-    expect(rail.focusedSelector).toBe('[data-theme-preference="dark"]');
+    expect(workspaceMenuItem(test.frame, '[data-theme-preference="dark"]').getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(workspaceMenuItem(test.frame, '[data-theme-preference="dark"]'));
   });
 
-  it("opens the single Workspace settings screen from the contextual gear control", async () => {
-    const nav = new NavRegion();
-    const test = harness(undefined, {}, undefined, nav as unknown as HTMLElement);
+  it("opens the single Workspace settings screen from the toolbar gear", async () => {
+    const test = harness();
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
-    expect(nav.innerHTML).not.toMatch(/class="workspace-settings-link"[^>]*aria-current/);
+    expect(control(test.frame, "[data-workspace-settings]").hasAttribute("aria-current")).toBe(false);
 
-    nav.settings.click();
-    await vi.waitFor(() => expect(nav.innerHTML).toMatch(/class="workspace-settings-link"[^>]*aria-current="page"/), { timeout: 5_000 });
+    control(test.frame, "[data-workspace-settings]").click();
+    await vi.waitFor(() => expect(control(test.frame, "[data-workspace-settings]").getAttribute("aria-current")).toBe("page"), { timeout: 5_000 });
+    await vi.waitFor(() => expect(test.frame.shellScreen.innerHTML).toContain('id="workspace-page-heading"'));
     expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
     expect(test.frame.shellScreen.innerHTML).toContain('id="workspace-page-heading"');
     expect(test.frame.shellScreen.innerHTML).toContain("Members");
@@ -672,20 +681,25 @@ describe("persistent Shell frame", () => {
     expect(test.frame.shellScreen.innerHTML).toContain("Package Instances");
   });
 
-  it("marks the add Workspace control current only on the Add Workspace screen", async () => {
+  it("marks Add or join current only on the Add Workspace screen, where the address bar has no URL", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
-    expect(test.frame.workspaceRail.innerHTML).not.toMatch(/id="choose-workspace"[^>]*aria-current/);
+    expect(workspaceMenuItem(test.frame, "[data-workspace-add]").hasAttribute("aria-current")).toBe(false);
 
-    await test.shell.navigate({ kind: "workspace-chooser" });
-    expect(test.frame.workspaceRail.innerHTML).toMatch(/id="choose-workspace"[^>]*aria-current="page"/);
+    workspaceMenuItem(test.frame, "[data-workspace-add]").click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-chooser" }));
+    expect(workspaceMenuItem(test.frame, "[data-workspace-add]").getAttribute("aria-current")).toBe("page");
+    expect(addressText(test.frame)).toContain("Add or join a Workspace");
+    expect(addressUrl(test.frame)).toBeNull();
   });
 
-  it("labels contextual navigation as Add a Workspace when no Workspace exists", async () => {
+  it("shows the chooser's title and no Workspace name or settings when no Workspace exists", async () => {
     const test = harness();
     await test.shell.updateWorkspace({ ...model(null), workspaces: [], memberships: {} });
-    expect(test.frame.contextualNavigation.innerHTML).toContain("Add a Workspace");
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("Choose a Workspace");
+    expect(addressText(test.frame)).toContain("Add or join a Workspace");
+    expect(control(test.frame, "[data-workspace-menu-button]").textContent).toContain("Workspaces");
+    expect(control(test.frame, "[data-workspace-settings]").getAttribute("aria-disabled")).toBe("true");
+    expect(control(test.frame, "[data-copy-link]").getAttribute("aria-disabled")).toBe("true");
   });
 
   it.each([
@@ -696,13 +710,13 @@ describe("persistent Shell frame", () => {
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: key });
-    expect(test.frame.contextualNavigation.innerHTML).toContain(name);
+    expect(addressText(test.frame)).toContain(name);
     expect(test.calls).toEqual([`mount:${key.packageIdentity}`]);
   });
 
   it("binds the post-mutation warning to membership refresh, not the add action", async () => {
     const screen = new RetryRegion();
-    const test = harness(screen as unknown as HTMLElement, {}, undefined, undefined, {
+    const test = harness(screen as unknown as HTMLElement, {}, undefined, {
       addAgent: async () => { test.calls.push("add"); },
     });
     await test.shell.updateWorkspace({ ...model(), membershipRefreshUnavailable: workspace.id, notice: "Agent added" });
@@ -764,7 +778,7 @@ describe("persistent Shell frame", () => {
     ];
     for (const route of routes) {
       await test.shell.navigate(route);
-      const html = `${test.frame.workspaceRail.innerHTML}${test.frame.contextualNavigation.innerHTML}${test.frame.shellScreen.innerHTML}`;
+      const html = `${test.frame.toolbar.innerHTML}${test.frame.notifications?.innerHTML ?? ""}${test.frame.shellScreen.innerHTML}`;
       for (const forbidden of [
         workspace.id,
         membership.workspaceId,
@@ -807,7 +821,7 @@ describe("Workspace Agent Shell controls", () => {
   it("routes name-only add, ID-only removal and steward rename through settings", async () => {
     const screen = new SettingsRegion();
     const calls: string[] = [];
-    const test = harness(screen as unknown as HTMLElement, {}, undefined, undefined, {
+    const test = harness(screen as unknown as HTMLElement, {}, undefined, {
       addAgent: async (id, name) => { calls.push(`add:${id}:${name}`); },
       removeAgent: async (id, agentId) => { calls.push(`remove:${id}:${agentId}`); },
       renameAgent: async (id, agentId, name) => { calls.push(`rename:${id}:${agentId}:${name}`); },
@@ -866,13 +880,13 @@ describe("Installation Package visibility", () => {
   it("omits hidden Package Instances from navigation but keeps them in settings", async () => {
     const visibility = createInstallationPackageVisibility({ storage: null });
     visibility.setHidden(packageKey, true);
-    const test = harness(undefined, {}, undefined, undefined, {}, visibility);
+    const test = harness(undefined, {}, undefined, {}, visibility);
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
 
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("<span>One</span>");
-    expect(test.frame.contextualNavigation.innerHTML).toContain("<span>Private One</span>");
+    expect(launcherLabels(test.frame)).not.toContain("One");
+    expect(launcherLabels(test.frame)).toContain("Private One");
     expect(test.frame.shellScreen.innerHTML).toContain('aria-label="Show One in navigation"');
     expect(test.frame.shellScreen.innerHTML).toContain('aria-label="Hide Private One in navigation"');
   });
@@ -883,32 +897,39 @@ describe("Installation Package visibility", () => {
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
-    expect(test.frame.contextualNavigation.innerHTML).toContain("<span>One</span>");
+    expect(launcherLabels(test.frame)).toContain("One");
 
     screen.toggle.click();
-    expect(test.frame.contextualNavigation.innerHTML).not.toContain("<span>One</span>");
+    expect(launcherLabels(test.frame)).not.toContain("One");
     expect(screen.innerHTML).toContain('aria-label="Show One in navigation"');
     expect(screen.focusedSelector).toBe('[data-package-visibility-index="0"]');
 
     screen.toggle.click();
-    expect(test.frame.contextualNavigation.innerHTML).toContain("<span>One</span>");
+    expect(launcherLabels(test.frame)).toContain("One");
   });
 });
 
-it("mounts application controls below themes and reattaches them after a rail redraw", async () => {
-  const rail = new ThemeRailRegion();
+// Verifies: TEAM.SYS.SHELL-R07
+it("mounts the application update control right of the gear, keeps it across renders, and remounts it after Updating", async () => {
   const mount = vi.fn();
-  const test = harness(undefined, {}, rail as unknown as HTMLElement, undefined, {}, undefined, undefined, mount);
+  const test = harness(undefined, {}, undefined, {}, undefined, undefined, mount);
   await test.shell.updateWorkspace(model());
-  expect(rail.innerHTML.indexOf("data-application-update-footer")).toBeGreaterThan(rail.innerHTML.indexOf('class="theme-switcher"'));
-  expect(mount).toHaveBeenLastCalledWith(rail.updateFooter);
-  const count = mount.mock.calls.length;
-  rail.dark.click();
-  expect(mount).toHaveBeenCalledTimes(count + 1);
+  const slot = control(test.frame, "[data-application-update-footer]");
+  expect(mount).toHaveBeenLastCalledWith(slot);
+  const gear = control(test.frame, "[data-workspace-settings]");
+  expect(gear.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect([...test.frame.toolbar.querySelectorAll("[data-workspace-settings], [data-application-update-footer]")].at(-1)).toBe(slot);
+  workspaceMenuItem(test.frame, '[data-theme-preference="dark"]').click();
+  expect(mount.mock.calls.every(([root]) => root === slot)).toBe(true);
   test.shell.setApplicationUpdating(true);
+  const count = mount.mock.calls.length;
   await test.shell.updateWorkspace(model());
-  expect(mount).toHaveBeenCalledTimes(count + 1);
-  expect(rail.hidden).toBe(true);
+  expect(mount).toHaveBeenCalledTimes(count);
+  expect(test.frame.toolbar.hidden).toBe(true);
+  test.shell.setApplicationUpdating(false);
+  await vi.waitFor(() => expect(mount.mock.calls.length).toBeGreaterThan(count));
+  expect(mount).toHaveBeenLastCalledWith(control(test.frame, "[data-application-update-footer]"));
+  expect(control(test.frame, "[data-application-update-footer]")).not.toBe(slot);
 });
 
 // Verifies: TEAM.SYS.SHELL-R07
@@ -918,8 +939,6 @@ it("restores Workspace controls and the selected Package after rejected Restart"
   shell.updatePackages(packages);
   const route: ShellRoute = { kind: "package-instance", instance: packageKey };
   await shell.navigate(route);
-  const rail = frame.workspaceRail.innerHTML;
-  const navigation = frame.contextualNavigation.innerHTML;
   frame.packageMount.innerHTML = "<iframe></iframe>";
 
   const ready: ApplicationUpdateSnapshot = {
@@ -957,7 +976,7 @@ it("restores Workspace controls and the selected Package after rejected Restart"
   expect(terminal.hidden).toBe(false);
   shell.updatePackages({ ...packages, revision: packages.revision + 1 });
   await shell.navigate({ kind: "package-instance", instance: privatePackageKey });
-  expect(frame.contextualNavigation.innerHTML).toBe("");
+  expect(frame.toolbar.innerHTML).toBe("");
   expect(frame.packageMount.hidden).toBe(true);
   expect(calls).not.toContain(`mount:${privatePackageKey.packageIdentity}`);
 
@@ -965,19 +984,15 @@ it("restores Workspace controls and the selected Package after rejected Restart"
   await vi.waitFor(() => { expect(calls.filter((call) => call === `mount:${packageKey.packageIdentity}`)).toHaveLength(2); });
   expect(bridge.restart).toHaveBeenCalledExactlyOnceWith("opaque-1");
   expect(bridge.status).toHaveBeenCalledTimes(2);
-  // No Workspace-model update follows the initial setup: recovery must restore the cleared rail itself.
-  expect(frame.workspaceRail.innerHTML).toContain(`aria-label="Switch to ${workspace.name}"`);
-  expect(frame.workspaceRail.innerHTML).toContain('aria-label="Switch to Other"');
-  expect(frame.workspaceRail.innerHTML).toContain('aria-label="Add or join a Workspace"');
-  for (const label of ["System theme", "Light theme", "Dark theme"]) {
-    expect(frame.workspaceRail.innerHTML).toContain(`aria-label="${label}"`);
-  }
-  expect(frame.workspaceRail.innerHTML).toBe(rail);
-  expect(frame.contextualNavigation.innerHTML).toBe(navigation);
-  expect(frame.contextualNavigation.innerHTML).toContain('data-package-index="0" aria-current="page"');
+  // No Workspace-model update follows the initial setup: recovery must restore the cleared toolbar itself.
+  expect(control(frame, "[data-workspace-menu-button]").textContent).toContain(workspace.name);
+  expect(workspaceMenuItem(frame, '[data-workspace-index="1"]').textContent).toContain("Other");
+  expect(workspaceMenuItem(frame, "[data-workspace-add]").textContent).toContain("Add or join a Workspace");
+  expect(workspaceMenuItem(frame, "[data-theme-preference]")).not.toBeNull();
+  expect(addressText(frame)).toContain("One");
+  expect(addressUrl(frame)).toBe("teamarness://com.example.one.team/");
   expect(shell.route()).toEqual(route);
-  expect(frame.workspaceRail.hidden).toBe(false);
-  expect(frame.contextualNavigation.hidden).toBe(false);
+  expect(frame.toolbar.hidden).toBe(false);
   expect(frame.packageMount.hidden).toBe(false);
   expect(frame.shellScreen.hidden).toBe(true);
   expect(terminal.hidden).toBe(true);
@@ -1006,7 +1021,7 @@ it.each(["publication", "navigation", "active-workspace", "terminal"] as const)(
       await vi.waitFor(() => { expect(calls.filter((call) => call === `mount:${packageKey.packageIdentity}`)).toHaveLength(2); });
       expect(shell.route()).toEqual({ kind: "package-instance", instance: packageKey });
       expect(frame.packageMount.hidden).toBe(false);
-      expect(frame.workspaceRail.innerHTML).toContain('aria-label="Switch to Other"');
+      expect(control(frame, "[data-workspace-menu-button]").textContent).toContain(workspace.name);
     } else {
       expect(calls.filter((call) => call === `mount:${packageKey.packageIdentity}`)).toHaveLength(1);
       if (next === "navigation") {
@@ -1015,7 +1030,7 @@ it.each(["publication", "navigation", "active-workspace", "terminal"] as const)(
         expect(frame.packageMount.hidden).toBe(false);
       } else if (next === "active-workspace") {
         expect(shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
-        expect(frame.contextualNavigation.innerHTML).toContain("<h1>Other</h1>");
+        expect(control(frame, "[data-workspace-menu-button]").textContent).toContain("Other");
         expect(frame.packageMount.hidden).toBe(true);
       } else {
         for (const region of Object.values(frame)) {
@@ -1026,24 +1041,6 @@ it.each(["publication", "navigation", "active-workspace", "terminal"] as const)(
     }
   },
 );
-
-class RecoveryRailRegion extends ThemeRailRegion {
-  public readonly choices = [new TestControl(), new TestControl()];
-  public readonly add = new TestControl();
-
-  public override querySelector(selector: string): (TestControl & { focus(): void }) | null {
-    if (selector === "#choose-workspace") return Object.assign(this.add, { focus: () => undefined });
-    return super.querySelector(selector);
-  }
-
-  public override querySelectorAll(selector: string): readonly TestControl[] {
-    if (selector !== "[data-workspace-index]") return super.querySelectorAll(selector);
-    return this.choices.filter((control, index) => {
-      control.dataset.workspaceIndex = String(index);
-      return this.innerHTML.includes(`data-workspace-index="${index}"`);
-    });
-  }
-}
 
 // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R07
 it.each(["create", "join"] as const)("reconciles a completed %s while rejected Restart awaits Running status", async (operation) => {
@@ -1064,15 +1061,12 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
   };
-  const rail = new RecoveryRailRegion();
-  const nav = new NavRegion();
   const screen = new SettingsRegion();
   const frame: ShellFrame = {
-    workspaceRail: rail as unknown as HTMLElement,
-    contextualNavigation: nav as unknown as HTMLElement,
+    toolbar: document.body.appendChild(document.createElement("header")),
     shellScreen: screen as unknown as HTMLElement,
     packageMount: new Region() as unknown as HTMLElement,
-    packageLinks: new Region() as unknown as HTMLElement,
+    notifications: new Region() as unknown as HTMLElement,
   };
   const calls: string[] = [];
   const publications: Promise<void>[] = [];
@@ -1111,6 +1105,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
       dismissMembershipRefreshWarning: () => { controller.dismissMembershipRefreshWarning(); },
     },
   });
+  shells.push(shell);
   const ready: ApplicationUpdateSnapshot = {
     revision: 1,
     update: { revision: 1, state: "ready", installedVersion: "0.1.0", candidateVersion: "1.2.3", downloadedBytes: 20, archiveLimit: 100, error: null, pendingGeneration: "opaque-1", notes: null },
@@ -1146,7 +1141,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     await shell.navigate({ kind: "package-instance", instance: packageKey });
     await updates.attach();
     const restarting = updates.restart();
-    expect(rail.innerHTML).toBe("");
+    expect(frame.toolbar.innerHTML).toBe("");
     expect(frame.packageMount.hidden).toBe(true);
     rejectRestart(new Error("admission rejected"));
     await readingStatus;
@@ -1155,15 +1150,15 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     await Promise.all(publications);
     expect(controller.snapshot().activeWorkspaceId).toBe(otherWorkspace.id);
     expect(controller.snapshot().loading).toBe(false);
-    expect(rail.innerHTML).toBe("");
+    expect(frame.toolbar.innerHTML).toBe("");
     const completedPublications = publications.length;
     // Ready can remain Ready: only rejected admission plus authoritative Running restores use.
     returnStatus({ ...ready, revision: 2 });
     await restarting;
-    await vi.waitFor(() => { expect(rail.innerHTML).toContain('aria-label="Switch to Other"'); });
+    await vi.waitFor(() => { expect(frame.toolbar.querySelector("[data-workspace-menu-button]")?.textContent).toContain("Other"); });
+    await vi.waitFor(() => { expect(screen.innerHTML).toContain(operation === "create" ? "Created Other" : "Joined Other"); });
     expect(publications).toHaveLength(completedPublications);
-    expect(rail.innerHTML).toContain('data-workspace-index="1" aria-current="page"');
-    expect(nav.innerHTML).toContain("<h1>Other</h1>");
+    expect(workspaceMenuItem(frame, '[data-workspace-index="1"]').getAttribute("aria-checked")).toBe("true");
     expect(shell.route()).toEqual({ kind: "home", workspaceId: otherWorkspace.id });
     expect(screen.innerHTML).toContain(operation === "create" ? "Created Other" : "Joined Other");
     expect(frame.packageMount.hidden).toBe(true);
@@ -1171,19 +1166,19 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     expect(calls.filter((call) => call === "mount")).toHaveLength(1);
 
     // Restored controls address the current model, not the pre-block presentation.
-    rail.dark.click();
+    workspaceMenuItem(frame, '[data-theme-preference="dark"]').click();
     expect(calls).toContain("theme:dark");
-    rail.choices[0]!.click();
+    workspaceMenuItem(frame, '[data-workspace-index="0"]').click();
     await Promise.all(publications);
     expect(controller.snapshot().activeWorkspaceId).toBe(workspace.id);
     // That Workspace's current history entry is the Package it showed before Restart.
     await vi.waitFor(() => { expect(shell.route()).toEqual({ kind: "package-instance", instance: packageKey }); });
-    rail.choices[1]!.click();
+    workspaceMenuItem(frame, '[data-workspace-index="1"]').click();
     await Promise.all(publications);
-    nav.settings.click();
-    await vi.waitFor(() => { expect(nav.innerHTML).toContain("<h1>Other</h1>"); });
-    expect(shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id });
-    rail.add.click();
+    await vi.waitFor(() => { expect(control(frame, "[data-workspace-menu-button]").textContent).toContain("Other"); });
+    control(frame, "[data-workspace-settings]").click();
+    await vi.waitFor(() => { expect(shell.route()).toEqual({ kind: "workspace-settings", workspaceId: otherWorkspace.id }); });
+    workspaceMenuItem(frame, "[data-workspace-add]").click();
     await vi.waitFor(() => { expect(screen.innerHTML).toContain('id="create-workspace"'); });
     expect(shell.route()).toEqual({ kind: "workspace-chooser" });
   } finally {
@@ -1205,8 +1200,8 @@ it("application Updating synchronously removes frames and fences late ordinary s
   shell.updatePackages(packages);
   await shell.updateWorkspace(model());
   await shell.navigate({ kind: "package-instance", instance: privatePackageKey });
-  expect(frame.workspaceRail.innerHTML).toBe("");
-  expect(frame.contextualNavigation.hidden).toBe(true);
+  expect(frame.toolbar.innerHTML).toBe("");
+  expect(frame.toolbar.hidden).toBe(true);
   expect(frame.packageMount.hidden).toBe(true);
   expect(calls).toContain("blocked:true");
   expect(calls).not.toContain(`mount:${privatePackageKey.packageIdentity}`);
@@ -1276,7 +1271,7 @@ describe("Add and manage Personal Packages from the Workspace page", () => {
   it("opens the add flow from +, previews, and installs only after Trust and install", async () => {
     const screen = new ManagementRegion();
     const calls: string[] = [];
-    const test = harness(screen as unknown as HTMLElement, {}, undefined, undefined, {}, undefined, unusedPackageManagement(calls));
+    const test = harness(screen as unknown as HTMLElement, {}, undefined, {}, undefined, unusedPackageManagement(calls));
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
@@ -1299,7 +1294,7 @@ describe("Add and manage Personal Packages from the Workspace page", () => {
     const screen = new ManagementRegion();
     const calls: string[] = [];
     const withRefused = { ...packages, registrations: [refusedRegistration] };
-    const test = harness(screen as unknown as HTMLElement, { refresh: async () => withRefused }, undefined, undefined, {}, undefined, unusedPackageManagement(calls));
+    const test = harness(screen as unknown as HTMLElement, { refresh: async () => withRefused }, undefined, {}, undefined, unusedPackageManagement(calls));
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(withRefused);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
@@ -1373,7 +1368,7 @@ describe("Package page route", () => {
   it("opens from a Package row on the Workspace page, with no back control", async () => {
     const screen = new AttributeRegion();
     const calls: string[] = [];
-    const test = harness(screen as unknown as HTMLElement, { refresh: async () => personal }, undefined, undefined, {}, undefined, unusedPackageManagement(calls));
+    const test = harness(screen as unknown as HTMLElement, { refresh: async () => personal }, undefined, {}, undefined, unusedPackageManagement(calls));
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(personal);
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
@@ -1398,14 +1393,15 @@ describe("Package page route", () => {
     expect(screen.innerHTML).not.toContain("Back to");
   });
 
-  it("keeps the sidebar opening the Package UI, with no About button", async () => {
-    const nav = new AttributeRegion();
-    const test = harness(new AttributeRegion() as unknown as HTMLElement, {}, undefined, nav as unknown as HTMLElement);
+  it("opens the Package UI from the launcher, which has no About rows", async () => {
+    const test = harness(new AttributeRegion() as unknown as HTMLElement);
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
-    expect(nav.querySelectorAll("[data-package-page-index]")).toEqual([]);
+    expect(launcherLabels(test.frame).some((label) => label.includes("About"))).toBe(false);
 
-    nav.control("data-package-index", "0").click();
+    const input = control(test.frame, '[role="combobox"]') as HTMLInputElement;
+    input.focus();
+    test.frame.toolbar.querySelector<HTMLElement>('[role="option"]')!.click();
     await vi.waitFor(() => expect(test.calls).toContain("mount:com.example.one"));
     expect(test.shell.route()).toEqual({ kind: "package-instance", instance: packageKey });
     expect(test.frame.shellScreen.hidden).toBe(true);
@@ -1417,7 +1413,7 @@ describe("Package page route", () => {
     const calls: string[] = [];
     let current: PackageHostSnapshot = personal;
     const management = unusedPackageManagement(calls);
-    const test = harness(screen as unknown as HTMLElement, { refresh: async () => current }, undefined, undefined, {}, undefined, {
+    const test = harness(screen as unknown as HTMLElement, { refresh: async () => current }, undefined, {}, undefined, {
       ...management,
       remove: async (identity) => {
         calls.push(`remove:${identity}`);
@@ -1486,8 +1482,8 @@ describe("Package page Configuration tab", () => {
     expect(test.shell.route()).toEqual(configuration);
     test.shell.setApplicationUpdating(false);
     await vi.waitFor(() => expect(test.frame.shellScreen.innerHTML).toContain("data-package-page-tab=\"configuration\""));
-    expect(test.frame.workspaceRail.hidden).toBe(false);
-    expect(test.frame.workspaceRail.innerHTML).toContain(`aria-label="Switch to ${workspace.name}"`);
+    expect(test.frame.toolbar.hidden).toBe(false);
+    expect(control(test.frame, "[data-workspace-menu-button]").textContent).toContain(workspace.name);
     expect(test.frame.packageMount.hidden).toBe(false);
     expect(mountAttributes(test).get("data-placement")).toBe("package-page");
     expect(test.calls.at(-1)).toBe("mount:com.example.one:settings");
@@ -1697,7 +1693,7 @@ describe("Packages section messages on the Workspace page", () => {
 
   it("keeps an error until the person dismisses it", async () => {
     const screen = new AttributeRegion();
-    const test = harness(screen as unknown as HTMLElement, { refresh: async () => refused }, undefined, undefined, {}, undefined, {
+    const test = harness(screen as unknown as HTMLElement, { refresh: async () => refused }, undefined, {}, undefined, {
       ...unusedPackageManagement(),
       reload: async () => { throw { code: "artifact_missing" }; },
     });
@@ -1834,22 +1830,25 @@ describe("Package Internal Links", () => {
     const test = harness();
     await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
-    expect(test.frame.packageLinks?.innerHTML).toContain('aria-label="No shared resource selected" title="No shared resource selected" aria-disabled="true"');
-    expect(test.frame.packageLinks?.innerHTML).not.toContain("No resource selected");
     test.shell.reportCurrentResource(origin(), resource);
-    expect(test.frame.packageLinks?.innerHTML).toContain('aria-label="Copy link" title="Copy link">');
+    expect(control(test.frame, "[data-copy-link]").getAttribute("aria-label")).toBe("Copy link");
     expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
     expect(test.calls).toContain("copy:[Widget \\[one\\]](teamarness://com.example.one.team/widgets/one)");
-    expect(test.frame.packageLinks?.innerHTML).not.toContain("Link copied.");
-    expect(test.frame.packageLinks?.innerHTML).not.toContain('role="alert"');
+    expect(test.frame.notifications?.innerHTML).not.toContain("Link copied.");
+    expect(test.frame.notifications?.innerHTML).not.toContain('role="alert"');
     await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/widgets/two");
     expect(test.calls).toContain("resource:com.example.one:414:widgets/two");
-    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    // Until the Package reports the followed resource, nothing names it: Copy link copies the root.
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
+    expect(test.calls.at(-1)).toBe("copy:[One](teamarness://com.example.one.team/)");
     test.shell.reportCurrentResource(origin(false), resource);
-    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
+    expect(test.calls.at(-1)).toBe("copy:[One](teamarness://com.example.one.team/)");
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
     test.shell.reportCurrentResource(origin(), resource);
-    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    // A Package report cannot reach a Shell page, whose own address is what Copy link copies.
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: true });
+    expect(test.calls.at(-1)).toBe("copy:[Workspace settings](teamarness://shell/settings)");
   });
   it("uses loader tier for copying even when an earlier snapshot says Team", async () => {
     const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
@@ -1883,19 +1882,21 @@ describe("Package Internal Links", () => {
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
     test.shell.reportCurrentResource(origin(), resource);
     expect((await test.shell.copyCurrentLink()).ok).toBe(false);
-    expect(test.frame.packageLinks?.innerHTML).toContain('role="alert"');
+    expect(test.frame.notifications?.innerHTML).toContain('role="alert"');
     rejectCopy = false;
     const copying = test.shell.copyCurrentLink();
     await test.shell.updateWorkspace(model(otherWorkspace.id));
     finish(); expect((await copying).ok).toBe(false);
-    expect(test.frame.packageLinks?.innerHTML).not.toContain("Link copied.");
+    expect(test.frame.notifications?.innerHTML).not.toContain("Link copied.");
   });
   it("rejects old generation and update-gated reports and follows", async () => {
     const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
     test.shell.reportCurrentResource(origin(), resource);
     test.shell.updatePackages({ ...packages, instances: [{ ...packages.instances[0]!, processGeneration: 415 }] });
-    expect((await test.shell.copyCurrentLink()).ok).toBe(false);
+    // The replaced mount's resource is gone; what is left to copy is the Package root.
+    expect((await test.shell.copyCurrentLink()).ok).toBe(true);
+    expect(test.calls.at(-1)).toBe("copy:[One](teamarness://com.example.one.team/)");
     await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/widgets/two");
     expect(test.calls.some((call) => call.startsWith("resource:"))).toBe(false);
     test.shell.setApplicationUpdating(true);
@@ -2002,7 +2003,7 @@ describe("Shell addresses and per-Workspace history (ADR 0055)", () => {
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
     snapshot = { ...packages, instances: packages.instances.filter(({ key }) => key !== packageKey) };
     await test.shell.back();
-    await vi.waitFor(() => expect(test.frame.packageLinks?.innerHTML).toContain("This Package is unavailable."));
+    await vi.waitFor(() => expect(test.frame.notifications?.innerHTML).toContain("This Package is unavailable."));
     expect(test.shell.history().index).toBe(1);
     expect(addresses(test.shell)).toEqual(["teamarness://shell/home", WIDGET, "teamarness://shell/settings"]);
     await test.shell.forward();
@@ -2019,7 +2020,7 @@ describe("Shell addresses and per-Workspace history (ADR 0055)", () => {
     expect(test.calls.some((call) => call.startsWith("resource:"))).toBe(false);
     expect(addresses(test.shell)).toEqual(["teamarness://shell/home", ROOT]);
     await test.shell.openAddress("teamarness://com.example.one.personal/");
-    expect(test.frame.packageLinks?.innerHTML).toContain("This link addresses a different Package admission tier.");
+    expect(test.frame.notifications?.innerHTML).toContain("This link addresses a different Package admission tier.");
     expect(addresses(test.shell)).toEqual(["teamarness://shell/home", ROOT]);
   });
 
@@ -2030,10 +2031,10 @@ describe("Shell addresses and per-Workspace history (ADR 0055)", () => {
     expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(addresses(test.shell).at(-1)).toBe("teamarness://shell/settings/members");
     await test.shell.openAddress("teamarness://shell/settings/unknown");
-    expect(test.frame.packageLinks?.innerHTML).toContain("Unsupported Shell page link.");
+    expect(test.frame.notifications?.innerHTML).toContain("Unsupported Shell page link.");
     expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     await test.shell.openAddress("not a link");
-    expect(test.frame.packageLinks?.innerHTML).toContain("Invalid Internal Link.");
+    expect(test.frame.notifications?.innerHTML).toContain("Invalid Internal Link.");
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
     await test.shell.followPackageLink(origin(), "teamarness://shell/home");
     expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
@@ -2056,5 +2057,136 @@ describe("Shell addresses and per-Workspace history (ADR 0055)", () => {
     test.shell.updatePackages(packages);
     await vi.waitFor(() => expect(test.frame.shellScreen.innerHTML).toContain("Configuration is unavailable"));
     expect(test.shell.history()).toEqual(before);
+  });
+});
+
+describe("Toolbar chrome (ADR 0055)", () => {
+  const origin = { instance: packageKey, processGeneration: 414, tier: "team" as const, view: "main" as const, isCurrent: () => true };
+  const resource = { target: { segments: ["widgets", "one"] }, label: "Widget one" };
+
+  /** Copies through the toolbar button and returns what reached the clipboard, or null when it is disabled. */
+  async function copyFromToolbar(test: ReturnType<typeof harness>): Promise<string | null> {
+    const button = control(test.frame, "[data-copy-link]");
+    if (button.getAttribute("aria-disabled") === "true") return null;
+    const before = test.calls.length;
+    button.click();
+    await vi.waitFor(() => expect(test.calls.length).toBeGreaterThan(before));
+    return test.calls.at(-1)!.replace(/^copy:/u, "");
+  }
+
+  it("copies what the address bar shows: resource, Package root, Shell page and Package page; disabled on the chooser and an unknown Package", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    const cases: readonly [() => Promise<void>, string | null, string | null][] = [
+      [async () => undefined, "[Home](teamarness://shell/home)", "teamarness://shell/home"],
+      [() => test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" }), "[Workspace settings — Members](teamarness://shell/settings/members)", "teamarness://shell/settings/members"],
+      [() => test.shell.navigate({ kind: "package-instance", instance: packageKey }), "[One](teamarness://com.example.one.team/)", "teamarness://com.example.one.team/"],
+      [async () => { test.shell.reportCurrentResource(origin, resource); }, "[Widget one](teamarness://com.example.one.team/widgets/one)", "teamarness://com.example.one.team/widgets/one"],
+      [() => test.shell.navigate({ kind: "package-page", ...packageKey }), "[One — About](teamarness://com.example.one.team/_/about)", "teamarness://com.example.one.team/_/about"],
+      [() => test.shell.navigate({ kind: "workspace-chooser" }), null, null],
+      [() => test.shell.navigate({ kind: "package-page", workspaceId: workspace.id, packageIdentity: "com.example.missing" }), null, null],
+    ];
+    for (const [go, copied, url] of cases) {
+      await go();
+      expect(addressUrl(test.frame)).toBe(url);
+      expect(await copyFromToolbar(test)).toBe(copied);
+      if (copied && url) expect(copied.endsWith(`(${url})`)).toBe(true);
+      if (!copied) expect(control(test.frame, "[data-copy-link]").getAttribute("aria-label")).toBe("No link to copy");
+    }
+  });
+
+  it("confirms a toolbar copy on the button and announces it politely", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model());
+    await copyFromToolbar(test);
+    await vi.waitFor(() => expect(control(test.frame, "[data-link-announcement]").textContent).toBe("Link copied"));
+    expect(control(test.frame, "[data-copy-link] [data-teamarness-copy-icon]").getAttribute("data-teamarness-copy-icon")).toBe("copied");
+  });
+
+  it("shows a link failure in the notification row under the toolbar, with Retry link", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.openAddress("teamarness://shell/nowhere");
+    expect(test.frame.notifications?.hidden).toBe(false);
+    expect(test.frame.notifications?.innerHTML).toContain("Unsupported Shell page link.");
+    expect(test.frame.notifications?.innerHTML).toContain("data-link-retry");
+    expect(test.frame.toolbar.innerHTML).not.toContain("Unsupported Shell page link.");
+  });
+
+  it("opens a link typed into the address bar on Enter, and a launcher row by click", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    const input = control(test.frame, '[role="combobox"]') as HTMLInputElement;
+    input.focus();
+    input.value = "[Members](teamarness://shell/settings/members)";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" }));
+    expect(addressUrl(test.frame)).toBe("teamarness://shell/settings/members");
+    input.focus();
+    [...test.frame.toolbar.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.startsWith("Home"))!.click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
+  });
+
+  it("goes Back from the toolbar and lists this Workspace's history on right-click", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    await test.shell.navigate({ kind: "package-instance", instance: packageKey });
+    expect(control(test.frame, "[data-history-forward]").getAttribute("aria-disabled")).toBe("true");
+    control(test.frame, "[data-history-back]").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const items = [...test.frame.toolbar.querySelectorAll<HTMLElement>("[data-history-index]")];
+    expect(items.map((item) => item.querySelector(".toolbar-menu__label")!.textContent)).toEqual(["One", "Workspace settings", "Home"]);
+    expect(items[0]!.getAttribute("aria-current")).toBe("true");
+    items[2]!.click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
+    expect(control(test.frame, "[data-history-back]").getAttribute("aria-disabled")).toBe("true");
+    control(test.frame, "[data-history-forward]").click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id }));
+  });
+
+  it("switches Workspaces from the menu, and the chooser returns to the active Workspace", async () => {
+    const test = harness();
+    await test.shell.updateWorkspace(model());
+    workspaceMenuItem(test.frame, '[data-workspace-index="1"]').click();
+    expect(test.calls).toContain(`workspace:${otherWorkspace.id}`);
+    await test.shell.navigate({ kind: "workspace-chooser" });
+    expect(test.frame.shellScreen.innerHTML).toContain('id="create-workspace"');
+    workspaceMenuItem(test.frame, '[data-workspace-index="0"]').click();
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    await vi.waitFor(() => expect(test.frame.shellScreen.innerHTML).toContain('id="home-heading"'));
+    expect(addressUrl(test.frame)).toBe("teamarness://shell/home");
+  });
+
+  it("handles Shell shortcuts from the Shell document and ignores them while focus is inside a Package frame", async () => {
+    const mount = document.body.appendChild(document.createElement("div"));
+    const frame = mount.appendChild(document.createElement("iframe"));
+    const test = harness(undefined, {}, undefined, {}, undefined, undefined, undefined, mount);
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    const press = (init: KeyboardEventInit): void => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    };
+
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    press({ key: "ArrowLeft", altKey: true });
+    press({ key: "2", code: "Digit2", ctrlKey: true });
+    press({ key: "l", metaKey: true });
+    expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id });
+    expect(test.calls).not.toContain(`workspace:${otherWorkspace.id}`);
+    expect(document.activeElement).toBe(frame);
+
+    frame.blur();
+    control(test.frame, "[data-workspace-settings]").focus();
+    press({ key: "ArrowLeft", altKey: true });
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
+    press({ key: "2", code: "Digit2", ctrlKey: true });
+    expect(test.calls).toContain(`workspace:${otherWorkspace.id}`);
+    press({ key: "l", metaKey: true });
+    expect(document.activeElement).toBe(control(test.frame, '[role="combobox"]'));
+    expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("true");
+    press({ key: "Escape" });
+    expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("false");
   });
 });

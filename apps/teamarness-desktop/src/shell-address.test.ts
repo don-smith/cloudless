@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatShellAddress, isPackageRootAddress, packageAuthority, packageRootAddress, parseShellAddress,
+  formatShellAddress, formatShellLinkMarkdown, isPackageRootAddress, packageAuthority, packageRootAddress, parseShellAddress,
   shellAddressLabel, unwrapLinkInput, withoutFragment, type ShellAddress,
 } from "./shell-address";
 
@@ -94,5 +94,11 @@ describe("pasted link input", () => {
     for (const input of ["[a](b) and more", "text [a](teamarness://a.b.team/x)", "<a> <b>", "[unclosed(teamarness://a.b.team/x)", "plain words"]) {
       expect(unwrapLinkInput(input)).toBe(input.trim());
     }
+  });
+
+  it("formats a Shell address as a Markdown link that the address bar unwraps back to the address", () => {
+    const markdown = formatShellLinkMarkdown({ page: "settings", tab: "members" }, "Workspace settings — Members [x]");
+    expect(markdown).toBe("[Workspace settings — Members \\[x\\]](teamarness://shell/settings/members)");
+    expect(unwrapLinkInput(markdown)).toBe("teamarness://shell/settings/members");
   });
 });

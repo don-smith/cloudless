@@ -48,6 +48,7 @@ const updateView = new BrowserApplicationUpdateView(
 );
 const shell = new Shell(frame, {
   packageShell,
+  // The update control sits right of the gear in the toolbar; only its mount host moved (R07).
   mountApplicationUpdates: (root) => { updateView.mountFooter(root); },
   packageManagement: createTauriPackageManagementBridge(),
   theme,
@@ -79,7 +80,7 @@ void packageShell.startSnapshotUpdates({
   fail: () => { shell.updatePackageSnapshotFailure(); },
 }).catch(() => undefined);
 void controller.load();
-window.addEventListener("beforeunload", () => controller.dispose(), { once: true });
+window.addEventListener("beforeunload", () => { controller.dispose(); shell.dispose(); }, { once: true });
 
 const updates = new ApplicationUpdateController(applicationUpdateBridge, (view) => { updateView.render(view, updates); });
 void updates.attach();
