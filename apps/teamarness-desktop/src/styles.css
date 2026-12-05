@@ -85,6 +85,10 @@ button:disabled { cursor: wait; opacity: 0.6; }
 }
 .shell-toolbar,
 .selected-content { min-width: 0; min-height: 0; }
+/* Pin each row: a hidden notification row leaves the grid, and the content must still take the 1fr row. */
+.shell-toolbar { grid-row: 1; }
+.shell-notifications { grid-row: 2; }
+.selected-content { grid-row: 3; }
 
 .shell-toolbar {
   position: relative;
