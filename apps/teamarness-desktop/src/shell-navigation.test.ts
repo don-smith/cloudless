@@ -12,6 +12,9 @@ const DOC = entry("teamarness://org.example.documents.team/documents/a", "Doc A"
 const DOC_H1 = entry("teamarness://org.example.documents.team/documents/a#intro", "Doc A");
 const DOC_H2 = entry("teamarness://org.example.documents.team/documents/a#usage", "Doc A");
 const DOC_B = entry("teamarness://org.example.documents.team/documents/b", "Doc B");
+const CHANNEL = entry("teamarness://org.example.conversations.team/channels/c", "# general");
+const MESSAGE = entry("teamarness://org.example.conversations.team/channels/c/messages/m", "Message in # general");
+const CHANNEL_D = entry("teamarness://org.example.conversations.team/channels/d", "# random");
 
 function addresses(navigation: ShellNavigation): readonly string[] {
   return navigation.entries().entries.map(({ address }) => address);
@@ -170,6 +173,68 @@ describe("traversal", () => {
     expect(navigation.forward()).toEqual(DOC);
     expect(navigation.back()).toEqual(TICKET_1);
     expect(navigation.back()).toEqual(HOME);
+  });
+});
+
+describe("pending Package entries", () => {
+  it("lets a followed link's Package confirm it with a coarser report, so Back still leaves it", () => {
+    // Following a Message link; Conversations reports only the Channel.
+    const navigation = started(HOME, DOC);
+    navigation.record(MESSAGE, "push");
+    expect(navigation.observeCurrentResource(CHANNEL)).toBe(true);
+    expect(addresses(navigation)).toEqual([HOME.address, DOC.address, CHANNEL.address]);
+    expect(navigation.current()?.label).toBe(CHANNEL.label);
+    // Back replays Doc A, which confirms itself.
+    expect(navigation.back()).toEqual(DOC);
+    expect(navigation.observeCurrentResource(DOC)).toBe(false);
+    expect(navigation.back()).toEqual(HOME);
+    expect(navigation.entries().index).toBe(0);
+    expect(navigation.forward()).toEqual(DOC);
+    navigation.observeCurrentResource(DOC);
+    expect(navigation.forward()).toEqual(CHANNEL);
+    navigation.observeCurrentResource(CHANNEL);
+    expect(addresses(navigation)).toEqual([HOME.address, DOC.address, CHANNEL.address]);
+  });
+
+  it("replaces a traversed Message entry with the Channel its Package reports, keeping forward history", () => {
+    const navigation = started(HOME, MESSAGE, DOC);
+    expect(navigation.back()).toEqual(MESSAGE);
+    expect(navigation.observeCurrentResource(CHANNEL)).toBe(true);
+    expect(addresses(navigation)).toEqual([HOME.address, CHANNEL.address, DOC.address]);
+    expect(navigation.entries().index).toBe(1);
+    expect(navigation.canGoForward()).toBe(true);
+    expect(navigation.back()).toEqual(HOME);
+  });
+
+  it("does not push when a Workspace-switch replay of a Message entry reports its Channel", () => {
+    const navigation = started(HOME, MESSAGE);
+    navigation.switchWorkspace("w2");
+    navigation.record(HOME, "push");
+    expect(navigation.switchWorkspace("w1")).toEqual(MESSAGE);
+    expect(navigation.pendingTraversal()).toBe(MESSAGE.address);
+    navigation.observeCurrentResource(CHANNEL);
+    expect(addresses(navigation)).toEqual([HOME.address, CHANNEL.address]);
+    expect(navigation.entries().index).toBe(1);
+  });
+
+  it("does not leave a Shell page replayed by a Workspace switch pending", () => {
+    const navigation = started(HOME, SETTINGS);
+    navigation.switchWorkspace("w2");
+    expect(navigation.switchWorkspace("w1")).toEqual(SETTINGS);
+    expect(navigation.pendingTraversal()).toBeNull();
+  });
+
+  it("still pushes a different selection in the same Package after the entry is confirmed", () => {
+    const navigation = started(HOME, MESSAGE);
+    navigation.observeCurrentResource(CHANNEL);
+    expect(navigation.observeCurrentResource(CHANNEL_D)).toBe(true);
+    expect(addresses(navigation)).toEqual([HOME.address, CHANNEL.address, CHANNEL_D.address]);
+  });
+
+  it("pushes a different Package's report over a pending entry", () => {
+    const navigation = started(HOME, MESSAGE);
+    expect(navigation.observeCurrentResource(TICKET_1)).toBe(true);
+    expect(addresses(navigation)).toEqual([HOME.address, MESSAGE.address, TICKET_1.address]);
   });
 });
 

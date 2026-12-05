@@ -47,28 +47,35 @@ export class ShellNavigation {
       this.histories.set(workspaceId, history);
     }
     this.active = history;
-    return history.entries[history.index] ?? null;
+    const entry = history.entries[history.index] ?? null;
+    // The replay of a Package entry is pending until that Package confirms it; a Shell page replays directly.
+    history.pending = pendingAddress(entry);
+    return entry;
   }
 
   /** Records a Shell navigation. Returns whether history changed. */
   public record(entry: NavigationEntry, intent: NavigationIntent): boolean {
     const history = this.active;
     if (!history || intent === "traverse") return false;
-    history.pending = null;
-    return this.apply(history, entry, intent === "replace");
+    const changed = this.apply(history, entry, intent === "replace");
+    history.pending = pendingAddress(entry);
+    return changed;
   }
 
   /**
-   * Records an accepted Current Resource report. `null` records nothing, and a report that confirms
-   * a pending traversal is dropped.
+   * Records an accepted Current Resource report. `null` records nothing. While a pushed or replayed
+   * Package entry is pending, the first report from that same Package confirms it: the report
+   * replaces the entry (and its label) instead of adding a step, even when the Package names the
+   * resource more coarsely than the link did. Later reports are ordinary steps.
    */
   public observeCurrentResource(entry: NavigationEntry | null): boolean {
     const history = this.active;
     if (!history || entry === null) return false;
     const pending = history.pending;
     history.pending = null;
-    if (pending === entry.address) return false;
-    return this.apply(history, entry, false);
+    const confirms = pending !== null && history.entries[history.index]?.address === pending
+      && packageAuthority(pending) === packageAuthority(entry.address);
+    return this.apply(history, entry, confirms);
   }
 
   public back(): NavigationEntry | null { return this.move(this.active ? this.active.index - 1 : -1); }
@@ -94,7 +101,7 @@ export class ShellNavigation {
     return Object.freeze(this.active?.recent.slice(0, Math.max(0, limit)) ?? []);
   }
 
-  /** The address a traversal is replaying until a report confirms it or the replay settles. */
+  /** The Package address a push or traversal is opening until a report confirms it or the replay settles. */
   public pendingTraversal(): string | null { return this.active?.pending ?? null; }
 
   /** Ends a pending traversal (for example a failed replay); the index stays where it moved. */
@@ -140,6 +147,10 @@ export class ShellNavigation {
     history.recent = [entry, ...history.recent.filter(({ address }) =>
       address !== entry.address && address !== replaced?.address)].slice(0, RECENT_KEPT);
   }
+}
+
+function pendingAddress(entry: NavigationEntry | null): string | null {
+  return entry !== null && packageAuthority(entry.address) !== null ? entry.address : null;
 }
 
 /**

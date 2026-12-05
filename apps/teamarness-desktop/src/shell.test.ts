@@ -1862,7 +1862,7 @@ describe("Package Internal Links", () => {
     await test.shell.copyCurrentLink();
     expect(test.calls).toContain("copy:[Widget \\[one\\]](teamarness://com.example.one.personal/widgets/one)");
   });
-  it("opens Configuration management without settings, copies its Shell-owned address, and keeps About available", async () => {
+  it("opens Configuration management without settings, has no link to copy while it is unavailable, and keeps About available", async () => {
     const test = harness(); await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
     await test.shell.navigate({ kind: "package-instance", instance: packageKey });
     await test.shell.followPackageLink(origin(), "teamarness://com.example.one.team/_/configuration");
@@ -1870,8 +1870,9 @@ describe("Package Internal Links", () => {
     expect(test.frame.shellScreen.innerHTML).toContain('id="package-page-panel-configuration"');
     expect(test.frame.shellScreen.innerHTML).toContain("This Workspace");
     expect(test.calls).not.toContain("mount:com.example.one:settings");
-    await test.shell.copyCurrentLink();
-    expect(test.calls).toContain("copy:[One — Configuration](teamarness://com.example.one.team/_/configuration)");
+    expect(test.frame.shellScreen.innerHTML).toContain("Configuration is unavailable");
+    expect(await test.shell.copyCurrentLink()).toEqual({ ok: false, error: "No resource selected" });
+    expect(test.calls.some((call) => call.startsWith("copy:"))).toBe(false);
     await test.shell.navigate({ kind: "package-page", ...packageKey });
     await test.shell.copyCurrentLink();
     expect(test.calls).toContain("copy:[One — About](teamarness://com.example.one.team/_/about)");
@@ -2079,7 +2080,7 @@ describe("Toolbar chrome (ADR 0055)", () => {
     return test.calls.at(-1)!.replace(/^copy:/u, "");
   }
 
-  it("copies what the address bar shows: resource, Package root, Shell page and Package page; disabled on the chooser and an unknown Package", async () => {
+  it("copies what the address bar shows: resource, Package root, Shell page and Package page; disabled on the chooser, unavailable Configuration and an unknown Package", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
     const cases: readonly [() => Promise<void>, string | null, string | null][] = [
@@ -2088,6 +2089,8 @@ describe("Toolbar chrome (ADR 0055)", () => {
       [() => test.shell.navigate({ kind: "package-instance", instance: packageKey }), "[One](teamarness://com.example.one.team/)", "teamarness://com.example.one.team/"],
       [async () => { test.shell.reportCurrentResource(origin, resource); }, "[Widget one](teamarness://com.example.one.team/widgets/one)", "teamarness://com.example.one.team/widgets/one"],
       [() => test.shell.navigate({ kind: "package-page", ...packageKey }), "[One — About](teamarness://com.example.one.team/_/about)", "teamarness://com.example.one.team/_/about"],
+      // One declares no settings view, so its Configuration page says it is unavailable and has nothing to copy.
+      [() => test.shell.navigate({ kind: "package-page", ...packageKey, tab: "configuration" }), null, null],
       [() => test.shell.navigate({ kind: "workspace-chooser" }), null, null],
       [() => test.shell.navigate({ kind: "package-page", workspaceId: workspace.id, packageIdentity: "com.example.missing" }), null, null],
     ];
@@ -2248,6 +2251,36 @@ describe("Shell pages (ADR 0055)", () => {
     // Back leaves settings in one step, because tabs replace rather than push.
     await test.shell.back();
     expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+  });
+
+  it("keeps half-typed form drafts across settings tab switches within a Workspace", async () => {
+    const test = pageHarness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    control(test.frame, "[data-workspace-settings]").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#rename-person-name")).not.toBeNull());
+    const type = (selector: string, value: string): void => {
+      const field = test.screen.querySelector<HTMLInputElement>(selector)!;
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const value = (selector: string): string | undefined => test.screen.querySelector<HTMLInputElement>(selector)?.value;
+    type("#rename-person-name", "Half a na");
+
+    tab(test.screen, "members").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#agent-name")).not.toBeNull());
+    type("#agent-name", "Rese");
+    tab(test.screen, "general").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#rename-person-name")).not.toBeNull());
+    expect(value("#rename-person-name")).toBe("Half a na");
+
+    tab(test.screen, "members").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#agent-name")).not.toBeNull());
+    expect(value("#agent-name")).toBe("Rese");
+
+    // Leaving settings for another screen still drops them.
+    await test.shell.navigate({ kind: "home", workspaceId: workspace.id });
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
+    expect(value("#agent-name")).toBe("");
   });
 
   it("shows Home's launcher of visible Packages, Personal tagged, and opens a tile and a Recent entry", async () => {

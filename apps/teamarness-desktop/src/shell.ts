@@ -16,7 +16,7 @@ import {
   type ShellPresentation,
 } from "./presentation";
 import { renderStatusMessage, renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
-import { captureDrafts, restoreDrafts } from "./form-drafts";
+import { captureDrafts, restoreDrafts, type Draft } from "./form-drafts";
 import type { InstallationThemeController } from "./theme";
 import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./view";
 import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
@@ -131,7 +131,9 @@ export class Shell {
   /** Set while the selected screen's markup is replaced, so a field losing focus to removal is not a save. */
   private replacingScreen = false;
   /** The route the selected screen was last rendered for, so drafts are kept only within one screen. */
-  private renderedRouteKey: string | null = null;
+  private renderedRoute: ShellRoute | null = null;
+  /** Drafts on Workspace settings tabs the Person left, kept while they stay in that Workspace's settings. */
+  private settingsDrafts: { workspaceId: string; tabs: Map<string, readonly Draft[]> } | null = null;
   /** The last failed Recover or Dispose, for Retry and for a later successful refresh. */
   private packageLifecycleFeedback: PackageLifecycleFeedback | null = null;
   /** The message that result put in the Workspace page's message area. */
@@ -434,7 +436,10 @@ export class Shell {
       const tab = route.tab ?? "about";
       const detail = tab === "configuration" ? "Configuration" : "About";
       const page = buildPackagePagePresentation(this.packageSnapshot, route);
-      if (!tier || !page) return { location: { address: null, title: name, detail, tier: null, icon: "package" }, copy: null };
+      // Nothing to name or copy where the Shell cannot find the Package or its Configuration is unavailable.
+      if (!tier || !page || (tab === "configuration" && this.configurationUnavailable)) {
+        return { location: { address: null, title: page?.name ?? name, detail, tier: null, icon: "package" }, copy: null };
+      }
       const link: InternalLink = { packageIdentity, tier, segments: ["_", tab] };
       return {
         location: { address: formatInternalLink(link), title: page.name, detail, tier, icon: "package" },
@@ -528,7 +533,7 @@ export class Shell {
       return !instance || !this.options.packageVisibility.isHidden(instance);
     };
     return {
-      // The Shell has no unread signal yet; the menu shows one when it is given.
+      // Inert until a Core or host Workspace activity signal exists (AC1 amended, Verify SF-001): Backlog Ticket #1894.
       workspaces: (model?.workspaces ?? []).map(({ id, name }) => ({ name, current: id === activeId, unread: false })),
       chooserCurrent: route.kind === "workspace-chooser",
       theme: this.options.theme.getPreference(),
@@ -910,12 +915,7 @@ export class Shell {
         this.options.packageVisibility,
       )}${this.packageManagement.renderRegistrations(this.packageSnapshot)}`
       : undefined;
-    // What the Person is typing survives a render caused by something else, such as a notice
-    // hiding itself or a roster update, but never carries over to a different screen.
-    const routeKey = JSON.stringify(this.selectedRoute);
-    const drafts = this.renderedRouteKey === routeKey && hasQueries(this.shellFrame.shellScreen)
-      ? captureDrafts(this.shellFrame.shellScreen)
-      : [];
+    const drafts = this.selectedScreenDrafts();
     const editingAgentId = this.editingAgentId !== null
       && this.workspacePresentation.workspace?.members.some(({ agentId, canRenameAgent }) => canRenameAgent && agentId === this.editingAgentId)
       ? this.editingAgentId
@@ -936,11 +936,38 @@ export class Shell {
     } finally {
       this.replacingScreen = false;
     }
-    this.renderedRouteKey = routeKey;
+    this.renderedRoute = this.selectedRoute;
     this.bindSelectedScreen();
     if (hasQueries(this.shellFrame.shellScreen)) restoreDrafts(this.shellFrame.shellScreen, drafts);
     this.focusPackageInstallStep();
     this.focusSettingsTab();
+  }
+
+  /**
+   * What the Person is typing survives a render caused by something else, such as a notice hiding
+   * itself or a roster update, but never carries over to a different screen. Workspace settings
+   * tabs are one screen for this: a tab the Person leaves keeps its drafts until they return to
+   * it, while they stay in that Workspace's settings.
+   */
+  private selectedScreenDrafts(): readonly Draft[] {
+    const route = this.selectedRoute;
+    const previous = this.renderedRoute;
+    const screen = this.shellFrame.shellScreen;
+    const sameScreen = previous !== null && JSON.stringify(previous) === JSON.stringify(route);
+    if (route.kind !== "workspace-settings") {
+      this.settingsDrafts = null;
+      return sameScreen && hasQueries(screen) ? captureDrafts(screen) : [];
+    }
+    const fromSettings = previous?.kind === "workspace-settings" && previous.workspaceId === route.workspaceId;
+    if (!fromSettings || this.settingsDrafts?.workspaceId !== route.workspaceId) {
+      this.settingsDrafts = { workspaceId: route.workspaceId, tabs: new Map() };
+    }
+    if (!fromSettings || !hasQueries(screen)) return [];
+    const captured = captureDrafts(screen);
+    if (sameScreen) return captured;
+    // The tab that is no longer shown keeps its fields, without focus, for when the Person returns.
+    this.settingsDrafts.tabs.set(previous.tab ?? "general", captured.map((draft) => ({ ...draft, focused: false })));
+    return this.settingsDrafts.tabs.get(route.tab ?? "general") ?? [];
   }
 
   /**
