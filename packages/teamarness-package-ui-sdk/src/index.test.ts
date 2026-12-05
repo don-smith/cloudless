@@ -92,6 +92,27 @@ describe("Package presentation contract", () => {
       expect(kitSheet.cssText).toMatch(new RegExp(`\\.${className}\\s*\\{`));
     }
     for (const token of TEAMARNESS_THEME_TOKENS) expect(kitSheet.cssText).toContain(`var(${token})`);
+    for (const className of [
+      "teamarness-panels",
+      "teamarness-panels__main",
+      "teamarness-panel-side",
+      "teamarness-panel-side__header",
+      "teamarness-panel-side__title",
+      "teamarness-panel-side__actions",
+      "teamarness-panel-side__body",
+      "teamarness-panel-chevron",
+      "teamarness-panel-strip",
+      "teamarness-panel-strip__title",
+      "teamarness-panel-handle",
+      "teamarness-inline-copy-link",
+    ]) {
+      expect(kitSheet.cssText).toMatch(new RegExp(`\\.${className}\\s*\\{`));
+    }
+    // The collapsed strip is 2rem wide, and expanded side panels overlay the main view when narrow.
+    expect(kitSheet.cssText).toMatch(/\[data-collapsed="true"\] \{ width: 2rem; \}/);
+    expect(kitSheet.cssText).toMatch(/\[data-layout="overlay"\] > \.teamarness-panel-side\[data-collapsed="false"\] \{[^}]*position: absolute/);
+    // Theme tokens only: no literal colors.
+    expect(kitSheet.cssText).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/);
 
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, packageSheetAfter];
     cleanupFirst();
@@ -265,17 +286,26 @@ describe("author surface", () => {
       "COPIED_ICON_SVG",
       "COPY_ICON_SVG",
       "COPY_SUCCESS_DURATION_MS",
+      "INLINE_COPY_HOST_CLASS",
+      "INLINE_COPY_LINK_CLASS",
       "MAX_INTERNAL_LINK_BYTES",
       "MAX_LINK_LABEL_BYTES",
       "PACKAGE_REQUEST_ERROR_KIND",
       "PACKAGE_UI_HOST_VERSION",
       "PACKAGE_UI_VIEWS",
+      "PANEL_ID_PATTERN",
+      "PANEL_KEY_STEP_PX",
+      "PANEL_OVERLAY_BELOW_PX",
+      "REMEMBERED_STATE_DEBOUNCE_MS",
       "TEAMARNESS_THEME_TOKENS",
       "activateInternalLinkAnchors",
       "adoptPackageStyles",
       "boundedLinkLabel",
       "copyButtonMarkup",
       "createCopySuccessIndicator",
+      "createInlineCopyLink",
+      "createPanelLayout",
+      "createRememberedState",
       "describePackageError",
       "formatInternalLink",
       "formatInternalLinkMarkdown",
@@ -285,6 +315,7 @@ describe("author surface", () => {
       "isPackageRequestError",
       "packageErrorCode",
       "parseInternalLink",
+      "rememberedStateBytes",
       "setCopyButtonContent",
       "typedPackageClient",
     ]);

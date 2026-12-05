@@ -1,158 +1,136 @@
+// @vitest-environment happy-dom
 import {
   createFakePackageClient,
   createPackageRequestError,
   createTestMountContext,
 } from "@teamarness/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
+import type { PackageValue } from "@teamarness/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 
+import type { PackageContract, UiState } from "./contract.generated";
 import { mount } from "./index";
 
-class FakeCSSStyleSheet {
-  cssText = "";
+const READ = "__REQUEST_NAMESPACE__.read";
+const UI_STATE_GET = "__REQUEST_NAMESPACE__.ui_state.get";
+const UI_STATE_PUT = "__REQUEST_NAMESPACE__.ui_state.put";
 
-  replaceSync(css: string): void {
-    this.cssText = css;
-  }
-}
+type Requests = PackageContract["requests"];
+type ReadHandler = (payload: PackageValue, signal?: AbortSignal) =>
+  Requests[typeof READ]["response"] | Promise<Requests[typeof READ]["response"]>;
 
-class FakeElement {
-  readonly children: FakeElement[] = [];
-  readonly attributes = new Map<string, string>();
-  parent: FakeElement | undefined;
-  className = "";
-  textContent = "";
-  adoptedStyleSheets: CSSStyleSheet[] = [];
-
-  constructor(readonly tagName: string) {}
-
-  append(...children: FakeElement[]): void {
-    for (const child of children) {
-      child.parent = this;
-      this.children.push(child);
-    }
-  }
-
-  remove(): void {
-    if (!this.parent) return;
-    const index = this.parent.children.indexOf(this);
-    if (index >= 0) this.parent.children.splice(index, 1);
-    this.parent = undefined;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attributes.set(name, value);
-  }
-}
-
-class FakeDocument {
-  createElement(tagName: string): FakeElement {
-    return new FakeElement(tagName);
-  }
-}
-
-globalThis.document = new FakeDocument() as unknown as Document;
-globalThis.CSSStyleSheet = FakeCSSStyleSheet as unknown as typeof CSSStyleSheet;
-
-function texts(root: FakeElement): string[] {
-  return root.children[0]?.children.map(({ textContent }) => textContent) ?? [];
-}
-
-function context(root: FakeElement, client: ReturnType<typeof createFakePackageClient>) {
-  return createTestMountContext({
-    root,
-    client: client.client,
-    displayName: __PACKAGE_DISPLAY_NAME_JSON__,
+function fakeClient(overrides: {
+  read?: ReadHandler;
+  remembered?: UiState | null;
+  saved?: UiState[];
+} = {}) {
+  return createFakePackageClient({
+    contract: uiContract,
+    requests: {
+      [READ]: overrides.read ?? (() => ({
+        message: "Hello from __REQUEST_NAMESPACE__",
+        displayName: __PACKAGE_DISPLAY_NAME_JSON__,
+        readCount: 4,
+      })),
+      [UI_STATE_GET]: () => ({ state: overrides.remembered ?? null }),
+      [UI_STATE_PUT]: (payload: PackageValue) => {
+        overrides.saved?.push((payload as Requests[typeof UI_STATE_PUT]["request"]).state);
+        return {};
+      },
+    },
   });
+}
+
+function setup(client: ReturnType<typeof fakeClient>) {
+  const root = document.createElement("div").attachShadow({ mode: "open" });
+  const sheetsBefore = root.adoptedStyleSheets.length;
+  const unmount = mount(createTestMountContext({ root, client: client.client, displayName: __PACKAGE_DISPLAY_NAME_JSON__ }));
+  const panel = () => root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="items"]')!;
+  return { root, unmount, panel, sheetsBefore };
+}
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) await Promise.resolve();
 }
 
 describe("generated Package UI", () => {
-  it("mounts synchronously and shows the greeting and read count", async () => {
-    const root = new FakeElement("shadow-root");
-    const client = createFakePackageClient({
-      contract: uiContract,
-      requests: {
-        "__REQUEST_NAMESPACE__.read": () => ({
-          message: "Hello from __REQUEST_NAMESPACE__",
-          displayName: __PACKAGE_DISPLAY_NAME_JSON__,
-          readCount: 4,
-        }),
-      },
-    });
+  it("mounts synchronously with an Items panel beside the main view and shows the read count", async () => {
+    const client = fakeClient();
+    const { root, unmount, panel, sheetsBefore } = setup(client);
 
-    const unmount = mount(context(root, client));
-    expect(texts(root)).toEqual([__PACKAGE_DISPLAY_NAME_JSON__, "Loading…", ""]);
-    expect(root.adoptedStyleSheets).toHaveLength(1);
-    await Promise.resolve();
-    await Promise.resolve();
+    const article = root.querySelector("article")!;
+    expect(article.querySelector("h1")?.textContent).toBe(__PACKAGE_DISPLAY_NAME_JSON__);
+    expect(article.textContent).toContain("Loading…");
+    expect(article.classList.contains("teamarness-panels__main")).toBe(true);
+    expect(panel().querySelector("h2")?.textContent).toBe("Items");
+    expect(root.querySelector('[role="separator"]')?.getAttribute("aria-label")).toBe("Resize Items");
+    // The SDK kit and this Package's own sheet.
+    expect(root.adoptedStyleSheets).toHaveLength(sheetsBefore + 2);
+    await settle();
 
-    expect(client.calls).toEqual([{ operation: "__REQUEST_NAMESPACE__.read", payload: {} }]);
-    expect(texts(root)).toEqual([
-      __PACKAGE_DISPLAY_NAME_JSON__,
-      "Hello from __REQUEST_NAMESPACE__",
-      "Read 4 times",
-    ]);
+    expect(client.calls.map(({ operation }) => operation).sort()).toEqual([READ, UI_STATE_GET].sort());
+    expect(article.textContent).toContain("Hello from __REQUEST_NAMESPACE__");
+    expect(article.querySelector(".reads")?.textContent).toBe("Read 4 times");
 
-    unmount();
+    await unmount();
+  });
+
+  it("restores the remembered panel layout", async () => {
+    const client = fakeClient({ remembered: { layout: { items: { width: 300, collapsed: true } } } });
+    const { unmount, panel } = setup(client);
+    expect(panel().dataset.collapsed).toBe("false");
+    await settle();
+
+    expect(panel().dataset.collapsed).toBe("true");
+    expect(panel().style.getPropertyValue("--teamarness-panel-width")).toBe("300px");
+
+    await unmount();
+  });
+
+  it("remembers a changed layout through the Backend before the mount goes away", async () => {
+    const saved: UiState[] = [];
+    const client = fakeClient({ saved });
+    const { unmount, panel } = setup(client);
+    await settle();
+
+    panel().querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+    await unmount();
+
+    expect(saved).toEqual([{ layout: { items: { width: 240, collapsed: true } } }]);
   });
 
   it("shows the Package error code when read fails", async () => {
-    const root = new FakeElement("shadow-root");
-    const client = createFakePackageClient({
-      contract: uiContract,
-      requests: {
-        "__REQUEST_NAMESPACE__.read": () => {
-          throw createPackageRequestError({
-            packageError: { code: "__REQUEST_NAMESPACE__.storage_failed", retryable: true },
-          });
-        },
+    const client = fakeClient({
+      read: () => {
+        throw createPackageRequestError({
+          packageError: { code: "__REQUEST_NAMESPACE__.storage_failed", retryable: true },
+        });
       },
     });
+    const { root, unmount } = setup(client);
+    await settle();
 
-    const unmount = mount(context(root, client));
-    await Promise.resolve();
-    await Promise.resolve();
+    const alert = root.querySelector('article [role="alert"]');
+    expect(alert?.textContent).toBe("__REQUEST_NAMESPACE__.storage_failed");
 
-    expect(texts(root)).toContain("__REQUEST_NAMESPACE__.storage_failed");
-    const alert = root.children[0]?.children.at(-1);
-    expect(alert?.attributes.get("role")).toBe("alert");
-
-    unmount();
+    await unmount();
   });
 
-  it("aborts the pending read and removes content on unmount", async () => {
-    const root = new FakeElement("shadow-root");
+  it("aborts the pending read and removes content and styles on unmount, idempotently", async () => {
     let observed: AbortSignal | undefined;
-    const client = createFakePackageClient({
-      contract: uiContract,
-      requests: {
-        "__REQUEST_NAMESPACE__.read": (_payload, signal) => {
-          observed = signal;
-          return new Promise<never>(() => undefined);
-        },
+    const client = fakeClient({
+      read: (_payload, signal) => {
+        observed = signal;
+        return new Promise<never>(() => undefined);
       },
     });
-
-    const unmount = mount(context(root, client));
-    await Promise.resolve();
-    unmount();
+    const { root, unmount, sheetsBefore } = setup(client);
+    await settle();
+    await unmount();
+    await unmount();
 
     expect(observed?.aborted).toBe(true);
-    expect(root.children).toHaveLength(0);
-    expect(root.adoptedStyleSheets).toHaveLength(0);
-  });
-
-  it("unmount is idempotent", () => {
-    const root = new FakeElement("shadow-root");
-    const client = createFakePackageClient({
-      contract: uiContract,
-      requests: { "__REQUEST_NAMESPACE__.read": () => ({ message: "", displayName: "", readCount: 1 }) },
-    });
-
-    const unmount = mount(context(root, client));
-    unmount();
-    unmount();
-
-    expect(root.children).toHaveLength(0);
+    expect(root.childElementCount).toBe(0);
+    expect(root.adoptedStyleSheets).toHaveLength(sheetsBefore);
   });
 });
