@@ -66,7 +66,7 @@ export const ADDRESS_ICONS: Readonly<Record<AddressIcon, string>> = {
 
 const WORKSPACE_PAGES: readonly Readonly<{ label: string; detail: string; address: string; icon: AddressIcon }>[] = [
   { label: "Home", detail: "This Workspace's home", address: "teamarness://shell/home", icon: "home" },
-  { label: "Workspace settings", detail: "Name and Packages", address: "teamarness://shell/settings", icon: "settings" },
+  { label: "Workspace settings", detail: "Workspace name and your name", address: "teamarness://shell/settings", icon: "settings" },
   { label: "Members", detail: "Workspace settings", address: "teamarness://shell/settings/members", icon: "members" },
 ];
 

@@ -18,7 +18,7 @@ import {
 import { renderStatusMessage, renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
 import { captureDrafts, restoreDrafts } from "./form-drafts";
 import type { InstallationThemeController } from "./theme";
-import { renderShell, type ShellModel } from "./view";
+import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./view";
 import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
 import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
 import type { AddressLocation } from "./address-bar";
@@ -142,6 +142,10 @@ export class Shell {
   private presentationRevision = 0;
   private applicationUpdating = false;
   private packagePageTabFocus = false;
+  /** Set when a settings tab was chosen from the keyboard or a click, so focus returns to it after rendering. */
+  private settingsTabFocus = false;
+  /** The Recent entries Home last rendered, so a click opens the entry it showed. */
+  private homeRecent: readonly NavigationEntry[] = [];
   private configurationUnavailable = false;
   /** Counts navigations, so one that finishes unmounting after a newer one started leaves the newer one's mount alone. */
   private navigation = 0;
@@ -223,7 +227,8 @@ export class Shell {
           throw error;
         }
       },
-      removed: (target) => { void this.navigate({ kind: "workspace-settings", workspaceId: target.workspaceId }); },
+      // Removing a Package from its page returns to the Packages tab it is managed from.
+      removed: (target) => { void this.navigate({ kind: "workspace-settings", workspaceId: target.workspaceId, tab: "packages" }); },
       copy: (value) => (this.options.copy ?? ((text) => navigator.clipboard.writeText(text)))(value),
     }, options.timers);
   }
@@ -564,7 +569,7 @@ export class Shell {
     if (!row || this.applicationUpdating) return;
     const route = this.selectedRoute;
     const feedback = this.linkFeedback?.current() ?? null;
-    const ownsSnapshotFailure = route.kind === "workspace-settings" || route.kind === "package-page";
+    const ownsSnapshotFailure = (route.kind === "workspace-settings" && route.tab === "packages") || route.kind === "package-page";
     const snapshotFailure = ownsSnapshotFailure ? "" : renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null);
     row.hidden = feedback === null && !snapshotFailure;
     if (row.hidden) { row.innerHTML = ""; return; }
@@ -881,12 +886,6 @@ export class Shell {
   private renderSelectedScreen(): void {
     if (this.applicationUpdating) return;
     if (!this.workspacePresentation || this.selectedRoute.kind === "package-instance") return;
-    if (this.selectedRoute.kind === "home") {
-      this.shellFrame.shellScreen.innerHTML = renderHome(this.workspacePresentation);
-      this.renderedRouteKey = JSON.stringify(this.selectedRoute);
-      this.bindSelectedScreen();
-      return;
-    }
     if (this.selectedRoute.kind === "package-page") {
       this.shellFrame.shellScreen.innerHTML = renderShell(this.workspacePresentation, this.selectedRoute, {
         packagePage: `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packagePage.render(this.packageSnapshot, this.selectedRoute.tab ?? "about", this.configurationUnavailable)}${this.configurationUnavailable ? '<p role="alert">Configuration is unavailable. The Package must be active and declare a settings view. Try reopening it after refreshing.</p>' : ""}`,
@@ -904,7 +903,7 @@ export class Shell {
       }
       return;
     }
-    const packageSettings = this.selectedRoute.kind === "workspace-settings"
+    const packageSettings = this.selectedRoute.kind === "workspace-settings" && this.selectedRoute.tab === "packages"
       ? `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packageManagement.renderMessage(this.packageSnapshot)}${this.packageManagement.renderPanel(this.packageSnapshot)}${renderPackageInstanceSettings(
         this.packagePresentation,
         this.packageActionTargets,
@@ -927,7 +926,12 @@ export class Shell {
       this.shellFrame.shellScreen.innerHTML = renderShell(
         this.workspacePresentation,
         this.selectedRoute,
-        { packageSettings, editingAgentId, packageInstallOpen: this.packageManagement.state().kind !== "closed" },
+        {
+          packageSettings,
+          editingAgentId,
+          packageInstallOpen: this.packageManagement.state().kind !== "closed",
+          ...(this.selectedRoute.kind === "home" ? { home: this.homeInput() } : {}),
+        },
       );
     } finally {
       this.replacingScreen = false;
@@ -936,6 +940,79 @@ export class Shell {
     this.bindSelectedScreen();
     if (hasQueries(this.shellFrame.shellScreen)) restoreDrafts(this.shellFrame.shellScreen, drafts);
     this.focusPackageInstallStep();
+    this.focusSettingsTab();
+  }
+
+  /**
+   * Home's launcher and Recent, from what the Shell already holds: the Package snapshot and
+   * visibility setting, and this Workspace's history. Home itself is left out of Recent.
+   */
+  private homeInput(): HomeInput {
+    const home = formatShellAddress({ page: "home" });
+    this.homeRecent = this.navigationHistory.recent().filter(({ address }) => address !== home);
+    const packages = this.packageSnapshot === null ? null : packageRows(this.packagePresentation)
+      .filter(({ actionIndex }) => {
+        const instance = this.packageActionTargets[actionIndex];
+        return instance !== undefined && !this.options.packageVisibility.isHidden(instance);
+      })
+      .map(({ actionIndex, name, tier, availability }) => ({ id: String(actionIndex), name, tier, availability }));
+    return { packages, recent: this.homeRecent };
+  }
+
+  /** Selects a Workspace settings tab. Each tab replaces the current history entry with its own address. */
+  private async selectSettingsTab(tab: string | undefined, focus: boolean): Promise<void> {
+    const route = this.selectedRoute;
+    const selected = SETTINGS_TABS.find(({ id }) => id === tab)?.id;
+    if (route.kind !== "workspace-settings" || !selected || (route.tab ?? "general") === selected) return;
+    this.settingsTabFocus = focus;
+    await this.navigate(shellRoute({ page: "settings", tab: selected }, route.workspaceId), false, undefined, "replace");
+  }
+
+  /** Rendering replaced the tabs, so return keyboard focus to the selected one. */
+  private focusSettingsTab(): void {
+    if (!this.settingsTabFocus || this.selectedRoute.kind !== "workspace-settings") return;
+    this.settingsTabFocus = false;
+    if (!hasQueries(this.shellFrame.shellScreen)) return;
+    this.shellFrame.shellScreen.querySelector<HTMLElement>(`[data-settings-tab="${this.selectedRoute.tab ?? "general"}"]`)?.focus();
+  }
+
+  /** Home's Package tiles, Recent entries and its link to the Packages tab. */
+  private bindHome(screen: HTMLElement): void {
+    screen.querySelectorAll<HTMLButtonElement>("[data-home-package]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const instance = this.packageActionTargets[Number(button.dataset.homePackage)];
+        if (instance) void this.navigate({ kind: "package-instance", instance });
+      });
+    });
+    const recent = this.homeRecent;
+    screen.querySelectorAll<HTMLButtonElement>("[data-home-recent]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const entry = recent[Number(button.dataset.homeRecent)];
+        if (entry) void this.openAddress(entry.address);
+      });
+    });
+    screen.querySelector<HTMLButtonElement>("[data-home-settings]")?.addEventListener("click", () => {
+      const workspaceId = routeWorkspaceId(this.selectedRoute);
+      if (workspaceId) void this.navigate({ kind: "workspace-settings", workspaceId, tab: "packages" });
+    });
+  }
+
+  private bindSettingsTabs(screen: HTMLElement): void {
+    screen.querySelectorAll<HTMLButtonElement>("[data-settings-tab]").forEach((button) => {
+      button.addEventListener("click", () => { void this.selectSettingsTab(button.dataset.settingsTab, true); });
+    });
+    screen.querySelector<HTMLElement>("[data-settings-tabs]")?.addEventListener("keydown", (event) => {
+      const route = this.selectedRoute;
+      if (route.kind !== "workspace-settings") return;
+      const key = (event as KeyboardEvent).key;
+      const index = SETTINGS_TABS.findIndex(({ id }) => id === (route.tab ?? "general"));
+      const step = key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0;
+      const next = key === "Home" ? SETTINGS_TABS[0] : key === "End" ? SETTINGS_TABS.at(-1)
+        : step ? SETTINGS_TABS[(index + step + SETTINGS_TABS.length) % SETTINGS_TABS.length] : undefined;
+      if (!next) return;
+      event.preventDefault();
+      void this.selectSettingsTab(next.id, true);
+    });
   }
 
   /** Starts or ends editing an Agent's name in place, and moves focus to the field or the name. */
@@ -1170,6 +1247,8 @@ export class Shell {
     });
     this.bindPackageSnapshotRetry(this.shellFrame.shellScreen);
     this.bindPackageManagement();
+    this.bindHome(this.shellFrame.shellScreen);
+    this.bindSettingsTabs(this.shellFrame.shellScreen);
     this.shellFrame.shellScreen.querySelectorAll<HTMLButtonElement>("[data-package-action]").forEach((button) => {
       button.addEventListener("click", () => {
         const index = Number(button.dataset.packageActionIndex);
@@ -1212,7 +1291,7 @@ export class Shell {
       return;
     }
     this.renderChrome();
-    if (this.selectedRoute.kind === "workspace-settings" || this.selectedRoute.kind === "package-page") {
+    if (this.selectedRoute.kind === "home" || this.selectedRoute.kind === "workspace-settings" || this.selectedRoute.kind === "package-page") {
       this.renderSelectedScreen();
     }
   }
@@ -1300,23 +1379,6 @@ function shellRoute(address: ShellAddress, workspaceId: string): ShellRoute {
 
 function shellEntry(address: ShellAddress): NavigationEntry {
   return { address: formatShellAddress(address), label: shellAddressLabel(address), packageName: null, tier: null };
-}
-
-/** A temporary minimal Home; the launcher and Recent arrive with the Shell pages. */
-function renderHome(presentation: ShellPresentation): string {
-  const error = presentation.error
-    ? renderStatusMessage(
-      { message: presentation.error.message, failed: true },
-      "data-workspace-error-dismiss",
-      presentation.error.canRetry ? '<button id="retry" type="button">Retry</button>' : "",
-    )
-    : "";
-  // Home has no settings groups, so any result shows at its top.
-  const notice = !presentation.loading && presentation.notice !== null
-    ? renderStatusMessage({ message: presentation.notice, failed: false }, "")
-    : "";
-  const name = presentation.workspace?.name;
-  return `${error || notice ? `<div class="status-message-slot">${error}${notice}</div>` : ""}<section class="shell-screen" aria-labelledby="home-heading"><header class="screen-heading">${name ? `<p class="eyebrow">${escape(name)}</p>` : ""}<h1 id="home-heading">Home</h1><p>Open a Package from the address bar.</p></header></section>`;
 }
 
 function isPackageConfiguration(route: ShellRoute): route is Extract<ShellRoute, { kind: "package-page" }> {

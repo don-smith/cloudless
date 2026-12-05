@@ -10,6 +10,9 @@ import {
   type StatusMessageTimers,
 } from "./status-message";
 import type { ShellRoute } from "./shell";
+import { ADDRESS_ICONS, entryLabel, tierTag } from "./address-bar";
+import type { SettingsTab } from "./shell-address";
+import type { NavigationEntry } from "./shell-navigation";
 
 export type ShellModel = Readonly<{
   installation: Installation | null;
@@ -384,7 +387,26 @@ export type ShellRendererInput = Readonly<{
   editingAgentId?: string | null;
   /** The Add Personal Package flow is open, so its + button is hidden until the flow closes. */
   packageInstallOpen?: boolean;
+  /** Home's launcher and Recent, for the `home` route. */
+  home?: HomeInput;
 }>;
+
+/** A visible Package on Home's launcher. `id` is the Shell's own key for it. */
+export type HomePackage = Readonly<{ id: string; name: string; tier: "team" | "personal"; availability: string }>;
+
+export type HomeInput = Readonly<{
+  /** Visible Packages, already filtered by the Installation's visibility setting; `null` while loading. */
+  packages: readonly HomePackage[] | null;
+  /** Recently visited addresses in this Workspace, newest first, Home itself excluded. */
+  recent: readonly NavigationEntry[];
+}>;
+
+/** Workspace settings tabs, in order. Each has its own Shell address (ADR 0055). */
+export const SETTINGS_TABS: readonly Readonly<{ id: SettingsTab; label: string }>[] = [
+  { id: "general", label: "General" },
+  { id: "members", label: "Members" },
+  { id: "packages", label: "Packages" },
+];
 
 const ICON_ATTRIBUTES = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true" focusable="false"';
 const REMOVE_ICON = `<svg ${ICON_ATTRIBUTES}><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`;
@@ -447,35 +469,76 @@ export function renderShell(
     return `${error || refreshWarning || status ? `<div class="status-message-slot">${error}${refreshWarning}${status ?? ""}</div>` : ""}${input.packagePage ?? '<section class="shell-screen"><p class="empty-state">Package information is loading.</p></section>'}`;
   }
 
+  if (route.kind === "home") {
+    // Home has no settings groups, so any Workspace result shows at its top.
+    const top = error || status ? `<div class="status-message-slot">${error}${status ?? ""}</div>` : "";
+    return `${top}${renderHome(presentation.workspace?.name ?? null, input.home ?? { packages: null, recent: [] })}`;
+  }
+
   const workspace = presentation.workspace;
   if (!workspace) return `${result || refreshWarning ? `<div class="status-message-slot">${result}${refreshWarning}</div>` : ""}<section class="shell-screen"><h1>Workspace unavailable</h1><p>Choose another Workspace or retry.</p></section>`;
 
+  const tab: SettingsTab = route.kind === "workspace-settings" ? route.tab ?? "general" : "general";
   const disabled = presentation.loading ? " disabled" : "";
-  const memberRows = workspace.members.map((member, index) => {
-    const editing = member.canRenameAgent && member.agentId !== null && member.agentId === input.editingAgentId;
-    const name = editing
-      ? `<form class="member-name-form" data-rename-agent="${index}"><input class="member-name-input" required maxlength="256" autocomplete="off" spellcheck="false" aria-label="Agent name" value="${escape(member.name)}"${disabled}></form>`
-      : member.canRenameAgent
-        ? `<button type="button" class="member-name-edit" data-edit-agent="${index}" aria-label="Rename agent ${escape(member.name)}" title="Rename"${disabled}><strong>${escape(member.name)}</strong>${EDIT_ICON}</button>`
-        : `<strong>${escape(member.name)}</strong>`;
-    const details = [member.indicator, member.duplicateName ? "Duplicate name" : null].filter((value) => value !== null);
-    const remove = member.canRemoveAgent
-      ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
-      : "";
-    return `<li class="member-row"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span></li>`;
-  }).join("");
-  const members = memberRows || (workspace.membershipLoaded
-    ? '<li class="empty-state">No Members are listed.</li>'
-    : '<li class="empty-state">Membership is loading.</li>');
   const memberCount = workspace.memberCount === 1 ? "1 Member." : `${workspace.memberCount} Members.`;
+  // Every group that shows its own result. A result whose group is on another tab waits there;
+  // only a load failure, or a result whose group is gone, shows at the top of the tab.
   const sections: readonly FeedbackSection[] = ["workspace-name", "your-name", "members", "invitations", ...(workspace.canDelete ? ["delete" as const] : [])];
-  return `<section class="shell-screen workspace-page" aria-labelledby="workspace-page-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspace</p><h1 id="workspace-page-heading" class="package-page-title">${escape(workspace.name)}</h1><p class="package-page-subtitle">${memberCount}</p></header>${topFeedback(sections)}
-    ${settingsGroup("workspace-name", "Workspace name", "The name this Workspace has on this Installation. Other Members keep their own name for it.", `${feedbackFor("workspace-name")}<form id="rename-workspace"><label for="rename-workspace-name">Workspace name</label><div class="inline-field"><input id="rename-workspace-name" required maxlength="64" autocomplete="off" value="${escape(workspace.name)}"><button${disabled}>Rename</button></div></form>`)}
+  let groups: string;
+  if (tab === "general") {
+    groups = `${settingsGroup("workspace-name", "Workspace name", "The name this Workspace has on this Installation. Other Members keep their own name for it.", `${feedbackFor("workspace-name")}<form id="rename-workspace"><label for="rename-workspace-name">Workspace name</label><div class="inline-field"><input id="rename-workspace-name" required maxlength="64" autocomplete="off" value="${escape(workspace.name)}"><button${disabled}>Rename</button></div></form>`)}
     ${settingsGroup("your-name", "Your name", "The name other Members see for you in this Workspace.", `${feedbackFor("your-name")}<form id="rename-person"><label for="rename-person-name">Name in this Workspace</label><div class="inline-field"><input id="rename-person-name" required maxlength="256" autocomplete="name" value="${escape(workspace.ownPersonName)}"><button${disabled}>Save name</button></div></form>`)}
-    ${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form><div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`)}
-    ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}
-    ${settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from the address bar list, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>')}
-    ${workspace.canDelete ? renderDeleteWorkspace(workspace.name, presentation.loading, feedbackFor("delete")) : ""}</section>`;
+    ${workspace.canDelete ? renderDeleteWorkspace(workspace.name, presentation.loading, feedbackFor("delete")) : ""}`;
+  } else if (tab === "members") {
+    const memberRows = workspace.members.map((member, index) => {
+      const editing = member.canRenameAgent && member.agentId !== null && member.agentId === input.editingAgentId;
+      const name = editing
+        ? `<form class="member-name-form" data-rename-agent="${index}"><input class="member-name-input" required maxlength="256" autocomplete="off" spellcheck="false" aria-label="Agent name" value="${escape(member.name)}"${disabled}></form>`
+        : member.canRenameAgent
+          ? `<button type="button" class="member-name-edit" data-edit-agent="${index}" aria-label="Rename agent ${escape(member.name)}" title="Rename"${disabled}><strong>${escape(member.name)}</strong>${EDIT_ICON}</button>`
+          : `<strong>${escape(member.name)}</strong>`;
+      const details = [member.indicator, member.duplicateName ? "Duplicate name" : null].filter((value) => value !== null);
+      const remove = member.canRemoveAgent
+        ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
+        : "";
+      return `<li class="member-row"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span></li>`;
+    }).join("");
+    const members = memberRows || (workspace.membershipLoaded
+      ? '<li class="empty-state">No Members are listed.</li>'
+      : '<li class="empty-state">Membership is loading.</li>');
+    groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form><div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`)}
+    ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}`;
+  } else {
+    groups = settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from Home and the address bar list, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>');
+  }
+  return `<section class="shell-screen workspace-page" aria-labelledby="workspace-page-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspace</p><h1 id="workspace-page-heading" class="package-page-title">${escape(workspace.name)}</h1><p class="package-page-subtitle">${memberCount}</p></header>${renderSettingsTabs(tab)}<div id="workspace-settings-panel" class="workspace-settings-panel" role="tabpanel" aria-labelledby="workspace-settings-tab-${tab}">${topFeedback(sections)}
+    ${groups}</div></section>`;
+}
+
+/** The settings tabs. Each selects with a `replace` navigation to its own address. */
+function renderSettingsTabs(selected: SettingsTab): string {
+  const tabs = SETTINGS_TABS.map(({ id, label }) => {
+    const current = id === selected;
+    return `<button type="button" class="package-page-tab" role="tab" id="workspace-settings-tab-${id}" aria-controls="workspace-settings-panel" aria-selected="${current}" tabindex="${current ? "0" : "-1"}" data-settings-tab="${id}">${label}</button>`;
+  }).join("");
+  return `<div class="package-page-tabs workspace-settings-tabs" role="tablist" aria-label="Workspace settings sections" data-settings-tabs>${tabs}</div>`;
+}
+
+/** Home: the Package launcher grid, then Recent. It shows only what the Shell already knows. */
+function renderHome(workspaceName: string | null, home: HomeInput): string {
+  const packages = home.packages === null
+    ? '<p class="empty-state">Package information is loading.</p>'
+    : home.packages.length === 0
+      ? '<p class="empty-state">No Packages are shown in this Workspace. <button type="button" class="home-inline-link" data-home-settings="packages">Manage Packages</button></p>'
+      : `<ul class="home-launcher">${[...home.packages].sort((left, right) => left.name.localeCompare(right.name)).map(({ id, name, tier, availability }) =>
+        `<li><button type="button" class="home-tile home-tile--${tier}" data-home-package="${escape(id)}" aria-label="${escape(`Open ${name}${tier === "personal" ? ", Personal Package" : ""}`)}"><span class="home-tile__icon">${ADDRESS_ICONS.package}</span><span class="home-tile__text"><span class="home-tile__name">${escape(name)}</span><small>${escape(availability)}</small></span>${tier === "personal" ? tierTag("personal") : ""}</button></li>`).join("")}</ul>`;
+  const recent = home.recent.length === 0
+    ? '<p class="empty-state">Pages and resources you open in this Workspace appear here.</p>'
+    : `<ol class="home-recent">${home.recent.map((entry, index) =>
+      `<li><button type="button" class="home-recent__item" data-home-recent="${index}"><span class="home-recent__icon${entry.tier ? ` home-recent__icon--${entry.tier}` : ""}">${ADDRESS_ICONS[entry.tier ? "package" : "recent"]}</span><span class="home-recent__label">${escape(entryLabel(entry))}</span><span class="home-recent__url">${escape(entry.address)}</span></button></li>`).join("")}</ol>`;
+  return `<section class="shell-screen home-page" aria-labelledby="home-heading"><header class="package-page-header home-header"><p class="package-page-kind">${workspaceName === null ? "Workspace" : escape(workspaceName)}</p><h1 id="home-heading" class="package-page-title">Home</h1></header>
+    <section class="home-section" aria-labelledby="home-packages-heading"><h2 id="home-packages-heading">Packages</h2>${packages}</section>
+    <section class="home-section" aria-labelledby="home-recent-heading"><h2 id="home-recent-heading">Recent</h2>${recent}</section></section>`;
 }
 
 /**

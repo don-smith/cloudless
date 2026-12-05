@@ -745,7 +745,7 @@ it('B4 Package homepage Copy is an icon-only "Copy homepage" control that confir
 it('B4 Copy Workspace Invitation keeps its text after the copy icon and confirms only a completed copy', async () => {
   const results = [false, true];
   const h = await harness(undefined, false, { copyInvitation: async () => results.shift() });
-  await h.shell.navigate({ kind: 'workspace-settings', workspaceId: fixture.workspace.id });
+  await h.shell.navigate({ kind: 'workspace-settings', workspaceId: fixture.workspace.id, tab: 'members' });
   const invitation = () => h.frame.shellScreen.querySelector<HTMLButtonElement>('#copy-invitation')!;
   await vi.waitFor(() => expect(invitation()).toBeTruthy());
   expect(invitation().textContent).toBe('Copy Workspace Invitation');

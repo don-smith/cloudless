@@ -107,7 +107,7 @@ describe("Shell Workspace screens", () => {
     listener?.({ workspaceId: workspace.id, cursor: "1", principals: [
       { principalId: "c".repeat(64), kind: "person", stewardPrincipalId: null, keys: [membership.members[0]!.identity], fingerprint: "deadbeef", name: "👩‍💻<script>" },
     ] });
-    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id });
+    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(html).toContain("👩‍💻&lt;script&gt;");
     expect(html).not.toContain("<script>");
     const self = { principalId: "d".repeat(64), kind: "person" as const, stewardPrincipalId: null, keys: [installation.identity], fingerprint: "abcdef12", name: 'Alice "<script>' };
@@ -280,7 +280,7 @@ describe("Shell Workspace screens", () => {
   it("loads the Installation and renders ordered display-safe Member names", async () => {
     const controller = new ShellController(fakeBridge(), () => undefined);
     await controller.load();
-    const route: ShellRoute = { kind: "workspace-settings", workspaceId: workspace.id };
+    const route: ShellRoute = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" };
     const html = await rendered(controller.snapshot(), route);
     expect(controller.snapshot().installation).toEqual(installation);
     expect(controller.snapshot().activeWorkspaceId).toBe(workspace.id);
@@ -312,7 +312,7 @@ describe("Shell Workspace screens", () => {
   });
 
   it("renders supported Workspace Invitation and read-only settings screens only", async () => {
-    const invitations = await rendered(model(), { kind: "workspace-settings", workspaceId: workspace.id });
+    const invitations = await rendered(model(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(invitations).toContain('id="copy-invitation"');
     expect(invitations).toContain("Workspace Invitations are sensitive bearer admission material");
     expect(invitations.replaceAll("Workspace Invitation", "")).not.toMatch(/\bInvitations?\b/);
@@ -321,8 +321,8 @@ describe("Shell Workspace screens", () => {
     expect(settings).toMatch(/<h1 id="workspace-page-heading" class="package-page-title">[^<]+<\/h1><p class="package-page-subtitle">\d+ Members?\.<\/p>/);
     expect(settings).not.toContain("Workspace details");
     expect(settings).not.toContain("screen-section");
-    expect(settings).toContain("Package Instances");
     expect(settings).toContain("Your name");
+    expect(await rendered(model(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" })).toContain("Package Instances");
     expect(settings).not.toMatch(/leave Workspace|revoke|manager administration/i);
   });
 
@@ -428,7 +428,7 @@ describe("Shell Workspace screens", () => {
     currentMembership = membership;
     await controller.refreshMembership(workspace.id);
 
-    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id });
+    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(html).toContain('id="refresh-membership"');
     expect(html).toContain("Membership refreshed");
     expect(controller.snapshot().memberships[workspace.id]?.members).toEqual(membership.members);
@@ -444,7 +444,7 @@ describe("Shell Workspace screens", () => {
 
   it("puts the + beside the Package Instances title, and hides it while the add flow is open", async () => {
     const presentation = await buildShellPresentation(model(), workspace.id);
-    const route = { kind: "workspace-settings", workspaceId: workspace.id } as const;
+    const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" } as const;
     const closed = renderShell(presentation, route, { packageSettings: "<p>packages</p>" });
     expect(closed).toContain('<div class="section-heading"><h2 id="package-instances-heading">Package Instances</h2><button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button></div>');
     const open = renderShell(presentation, route, { packageSettings: '<section class="package-install"></section><p>packages</p>', packageInstallOpen: true });
@@ -454,8 +454,8 @@ describe("Shell Workspace screens", () => {
 
   it("says hiding a Package keeps it out of the address bar list, which replaced the Package column", async () => {
     const presentation = await buildShellPresentation(model(), workspace.id);
-    const html = renderShell(presentation, { kind: "workspace-settings", workspaceId: workspace.id }, { packageSettings: "<p>packages</p>" });
-    expect(html).toContain("Hide one from the address bar list");
+    const html = renderShell(presentation, { kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" }, { packageSettings: "<p>packages</p>" });
+    expect(html).toContain("Hide one from Home and the address bar list");
     expect(html).not.toContain("from navigation");
   });
 
@@ -492,7 +492,7 @@ describe("Shell Workspace screens", () => {
     const presentation = await buildShellPresentation(model(), workspace.id);
     const html = renderShell(
       presentation,
-      { kind: "workspace-settings", workspaceId: workspace.id },
+      { kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" },
       { packageSettings: '<p class="package-test-state">Package state</p>' },
     );
     expect(html).toContain('<p class="package-test-state">Package state</p>');
@@ -552,7 +552,7 @@ describe("Shell Workspace screens", () => {
     await controller.load();
     fail = true;
     await controller.addAgent(workspace.id, "Helper");
-    expect(await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id })).toContain("data-membership-refresh-dismiss");
+    expect(await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" })).toContain("data-membership-refresh-dismiss");
     controller.dismissMembershipRefreshWarning();
     expect(controller.snapshot().membershipRefreshUnavailable).toBeNull();
   });
@@ -653,7 +653,7 @@ describe("Workspace Agent settings", () => {
     if (action === "add") await controller.addAgent(workspace.id, "Helper");
     else await controller.removeAgent(workspace.id, agentId);
     expect(controller.snapshot()).toMatchObject({ error: null, notice: action === "add" ? "Agent added" : "Agent removed", membershipRefreshUnavailable: workspace.id });
-    expect(await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id })).toContain('id="retry-membership-refresh"');
+    expect(await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" })).toContain('id="retry-membership-refresh"');
     fail = false;
     await controller.refreshMembership(workspace.id);
     expect(controller.snapshot().membershipRefreshUnavailable).toBeNull();
@@ -684,7 +684,7 @@ describe("Workspace Agent settings", () => {
       memberships: { [workspace.id]: { ...membership, members: [...membership.members, agentMember] } },
       principals: { [workspace.id]: { ...fixture.principals, principals: [...fixture.principals.principals, agentProfile] } as PrincipalsSnapshot },
     });
-    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id });
+    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(html).toContain('id="add-agent"');
     expect(html).toContain('Agent · stewarded by Remote');
     expect(html).toContain('class="icon-button member-remove" data-remove-agent="2" aria-label="Remove agent Helper &lt;script&gt;"');
@@ -704,7 +704,7 @@ describe("Workspace Agent settings", () => {
       memberships: { [workspace.id]: { ...membership, members: [...membership.members, { ...membership.members[0]!, identity: "9".repeat(64), principalId: "8".repeat(64) }, agentMember] } },
       principals: { [workspace.id]: { ...fixture.principals, principals: [...fixture.principals.principals, agentProfile] } as PrincipalsSnapshot },
     });
-    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id });
+    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(html).not.toContain('data-remove-agent="2"');
     expect(html).not.toContain('data-rename-agent="2"');
   });
@@ -741,14 +741,14 @@ describe("Agent rename authorization feedback", () => {
       memberships: { [workspace.id]: { ...membership, members: [...membership.members, agent] } },
       principals: { [workspace.id]: { ...fixture.principals, principals: [...fixture.principals.principals, agentProfile] } as PrincipalsSnapshot },
     });
-    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id });
+    const html = await rendered(source, { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     // The name itself is the rename control; there is no separate field or Save button until it is selected.
     expect(html).toContain('class="member-name-edit" data-edit-agent="2" aria-label="Rename agent Helper"');
     expect(html).not.toContain('data-rename-agent="2"');
     expect(html).not.toContain("Save agent name");
     expect(html).toContain('data-remove-agent="2"');
     const presentation = await buildShellPresentation(source, workspace.id);
-    const editing = renderShell(presentation, { kind: "workspace-settings", workspaceId: workspace.id }, { editingAgentId: agentId });
+    const editing = renderShell(presentation, { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" }, { editingAgentId: agentId });
     expect(editing).toContain('<form class="member-name-form" data-rename-agent="2"><input class="member-name-input" required maxlength="256" autocomplete="off" spellcheck="false" aria-label="Agent name" value="Helper"></form>');
     expect(editing).not.toContain('data-edit-agent="2"');
 
@@ -757,8 +757,119 @@ describe("Agent rename authorization feedback", () => {
     }), () => undefined);
     await controller.load();
     await controller.renameAgent(workspace.id, agentId, "New helper");
-    const failure = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id });
+    const failure = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(failure).toContain("Only the steward can rename this Agent");
     expect(failure).not.toContain(agentId);
+  });
+});
+
+describe("Shell pages (ADR 0055)", () => {
+  const settings = (tab?: "members" | "packages"): ShellRoute => tab
+    ? { kind: "workspace-settings", workspaceId: workspace.id, tab }
+    : { kind: "workspace-settings", workspaceId: workspace.id };
+  const sole: Membership = { ...membership, members: membership.members.filter(({ identity }) => identity === installation.identity) };
+  const groupIds = (html: string): string[] => [...html.matchAll(/<section class="package-page-group[^"]*" aria-labelledby="([^"]+)-heading"/g)].map((match) => match[1]!);
+
+  it("renders Home with the Package launcher grid, Personal tagged, and Recent", async () => {
+    const presentation = await buildShellPresentation(model(), workspace.id);
+    const html = renderShell(presentation, { kind: "home", workspaceId: workspace.id }, {
+      home: {
+        packages: [
+          { id: "1", name: "Zeta <Notes>", tier: "personal", availability: "Available" },
+          { id: "0", name: "Backlog", tier: "team", availability: "Needs recovery" },
+        ],
+        recent: [
+          { address: "teamarness://com.example.one.team/widgets/one", label: "Widget one", packageName: "One", tier: "team" },
+          { address: "teamarness://shell/settings/members", label: "Members", packageName: null, tier: null },
+        ],
+      },
+    });
+    expect(html).toContain('<h1 id="home-heading" class="package-page-title">Home</h1>');
+    expect(html).toContain(`<p class="package-page-kind">${workspace.name}</p>`);
+    // One alphabetical grid; only Personal Packages carry a tag.
+    const tiles = [...html.matchAll(/data-home-package="(\d+)"/g)].map((match) => match[1]);
+    expect(tiles).toEqual(["0", "1"]);
+    expect(html.match(/tier-tag--personal/g)).toHaveLength(1);
+    expect(html).not.toContain("tier-tag--team");
+    expect(html).toContain('aria-label="Open Zeta &lt;Notes&gt;, Personal Package"');
+    expect(html).toContain("Needs recovery");
+    expect(html).not.toContain("<Notes>");
+    // Recent, newest first, labelled like the launcher and showing each address.
+    expect(html).toContain('data-home-recent="0"');
+    expect(html).toContain("One › Widget one");
+    expect(html).toContain("teamarness://shell/settings/members");
+    expect(html.indexOf('id="home-packages-heading"')).toBeLessThan(html.indexOf('id="home-recent-heading"'));
+  });
+
+  it("explains an empty or loading launcher and an empty Recent", async () => {
+    const presentation = await buildShellPresentation(model(), workspace.id);
+    const route = { kind: "home", workspaceId: workspace.id } as const;
+    expect(renderShell(presentation, route)).toContain("Package information is loading.");
+    const empty = renderShell(presentation, route, { home: { packages: [], recent: [] } });
+    expect(empty).toContain('data-home-settings="packages"');
+    expect(empty).toContain("Pages and resources you open in this Workspace appear here.");
+    expect(empty).not.toContain("home-launcher");
+  });
+
+  it("keeps Home's Workspace error with Retry, and its notice, at the top", async () => {
+    const failed = await rendered(model({ error: "timeout" }), { kind: "home", workspaceId: workspace.id });
+    expect(failed.indexOf("Workspace onboarding timed out.")).toBeLessThan(failed.indexOf('id="home-heading"'));
+    expect(failed).toContain('id="retry"');
+    const notice = await rendered(model({ notice: "Joined Design team" }), { kind: "home", workspaceId: workspace.id });
+    expect(notice.indexOf("Joined Design team")).toBeLessThan(notice.indexOf('id="home-heading"'));
+  });
+
+  it("splits Workspace settings into General, Members and Packages tabs, each group in its tab", async () => {
+    const source = model({ memberships: { [workspace.id]: sole } });
+    const presentation = await buildShellPresentation(source, workspace.id);
+    const general = renderShell(presentation, settings(), { packageSettings: "<p>packages</p>" });
+    const members = renderShell(presentation, settings("members"), { packageSettings: "<p>packages</p>" });
+    const packageTab = renderShell(presentation, settings("packages"), { packageSettings: "<p>packages</p>" });
+    expect(groupIds(general)).toEqual(["workspace-name", "your-name", "delete-workspace"]);
+    expect(groupIds(members)).toEqual(["members", "invitations"]);
+    expect(groupIds(packageTab)).toEqual(["package-instances"]);
+    expect(members).toContain('id="add-agent"');
+    expect(general).not.toContain("<p>packages</p>");
+    expect(packageTab).toContain("<p>packages</p>");
+    for (const [html, selected] of [[general, "general"], [members, "members"], [packageTab, "packages"]] as const) {
+      expect(html).toContain('role="tablist" aria-label="Workspace settings sections"');
+      const tabs = [...html.matchAll(/role="tab" id="workspace-settings-tab-(\w+)" aria-controls="workspace-settings-panel" aria-selected="(true|false)" tabindex="(0|-1)"/g)];
+      expect(tabs.map((tab) => tab[1])).toEqual(["general", "members", "packages"]);
+      expect(tabs.filter((tab) => tab[2] === "true").map((tab) => tab[1])).toEqual([selected]);
+      expect(tabs.filter((tab) => tab[3] === "0").map((tab) => tab[1])).toEqual([selected]);
+      expect(html).toContain(`role="tabpanel" aria-labelledby="workspace-settings-tab-${selected}"`);
+    }
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R08
+  it("keeps each result in its group: on another tab it waits there, and a load failure shows on every tab", async () => {
+    const controller = new ShellController(fakeBridge({
+      renameWorkspace: async () => { throw { code: "invalid_input", retryable: false }; },
+    }), () => undefined);
+    await controller.load();
+    await controller.renameWorkspace(workspace.id, "Bad");
+    const general = await rendered(controller.snapshot(), settings());
+    expect(general.split('id="workspace-name-heading"')[1]!.split('id="your-name-heading"')[0]).toContain("The supplied value is invalid.");
+    for (const tab of ["members", "packages"] as const) {
+      expect(await rendered(controller.snapshot(), settings(tab))).not.toContain("The supplied value is invalid.");
+    }
+
+    await controller.refreshMembership(workspace.id);
+    const members = await rendered(controller.snapshot(), settings("members"));
+    expect(members.split('id="members-heading"')[1]!.split('id="invitations-heading"')[0]).toContain("Membership refreshed");
+    expect(await rendered(controller.snapshot(), settings())).not.toContain("Membership refreshed");
+
+    for (const tab of [undefined, "members", "packages"] as const) {
+      const html = await rendered(model({ error: "timeout" }), settings(tab));
+      const panel = html.split('role="tabpanel"')[1]!;
+      expect(panel.split('<section class="package-page-group"')[0]).toContain("Workspace onboarding timed out.");
+    }
+  });
+
+  it("shows the roster refresh warning in the Members group only", async () => {
+    const source = model({ membershipRefreshUnavailable: workspace.id });
+    expect(await rendered(source, settings("members"))).toContain('id="retry-membership-refresh"');
+    expect(await rendered(source, settings())).not.toContain('id="retry-membership-refresh"');
+    expect(await rendered(source, settings("packages"))).not.toContain('id="retry-membership-refresh"');
   });
 });
