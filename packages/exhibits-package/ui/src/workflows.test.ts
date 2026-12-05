@@ -939,7 +939,58 @@ it("restores the expanded Exhibits and the pinned selection after a remount, and
   expect(h.root.querySelector('.exhibits-revision[aria-current="true"] .exhibits-revision-label')?.textContent).toBe("Revision 3");
   await h.click("Shared demo");
   const saved = h.calls("view.state").filter((c) => (c as { set?: unknown }).set).at(-1) as { set: { expanded: string[]; selection: unknown } };
-  expect(saved.set).toEqual({ expanded: ["demo", "shared-demo"], selection: { kind: "snapshot", snapshotId: snapshot.snapshotId } });
+  expect(saved.set).toEqual({ expanded: ["demo", "shared-demo"], layout: { exhibits: { width: 296, collapsed: false } },
+    selection: { kind: "snapshot", snapshotId: snapshot.snapshotId } });
+});
+
+const panel = (root: ShadowRoot) => root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="exhibits"]')!;
+const savedStates = (h: { calls: (name: string) => unknown[] }) =>
+  h.calls("view.state").filter((c) => (c as { set?: unknown }).set).map((c) => (c as { set: Record<string, unknown> }).set);
+
+it("keeps the Exhibits panel layout across a remount and saves it with the list and selection", async () => {
+  let stored: PackageValue = { expanded: [] };
+  const remembered = { "view.state": (p: PackageValue) => { const set = (p as { set?: PackageValue }).set; if (set) stored = set; return stored; } };
+  const first = await setup(remembered);
+  expect(panel(first.root).dataset.collapsed).toBe("false");
+  const handle = first.root.querySelector<HTMLElement>('.teamarness-panel-handle[data-panel-id="exhibits"]')!;
+  handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); await settle();
+  first.root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  await first.click("Expand Exhibits"); await first.click("Private demo");
+  first.root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  expect(savedStates(first).at(-1)).toEqual({ expanded: ["demo"], layout: { exhibits: { width: 312, collapsed: true } },
+    selection: { kind: "draft", exhibitId: "demo" } });
+  await first.cleanup(); cleanups.splice(cleanups.indexOf(first.cleanup), 1);
+
+  const second = await setup(remembered);
+  expect(panel(second.root).dataset.collapsed).toBe("true");
+  expect(panel(second.root).style.getPropertyValue("--teamarness-panel-width")).toBe("312px");
+  expect(second.calls("exhibit.open")).toEqual([{ exhibitId: "demo" }]);
+});
+
+it("restores the remembered layout but not the selection when the mount opens a link", async () => {
+  const link = linking(snapshotTarget());
+  const h = await setup({ "view.state": (p) => (p as { set?: PackageValue }).set
+    ?? { expanded: ["demo"], layout: { exhibits: { width: 240, collapsed: true } }, selection: { kind: "draft", exhibitId: "demo" } } }, [snapshot], link.links);
+  expect(panel(h.root).dataset.collapsed).toBe("true");
+  expect(panel(h.root).style.getPropertyValue("--teamarness-panel-width")).toBe("240px");
+  expect(h.calls("exhibit.open")).toEqual([]);
+  expect(h.calls("draft.history")).toEqual([]);
+});
+
+it("keeps a layout change made before the remembered layout arrives", async () => {
+  const saved = deferred();
+  const fake = createFakePackageClient({ contract: uiContract, requests: {
+    "exhibit.list": () => ({ exhibits: [] }), "snapshot.preferences": () => ({ showArchived: false }),
+    "snapshot.list": () => ({ snapshots: [], highWater: HIGH_WATER, showArchived: false }),
+    "view.state": (p) => (p as { set?: PackageValue }).set ?? saved.promise,
+  }, subscriptions: { "exhibits.changed": () => undefined, "snapshots.changed": () => undefined } });
+  const root = document.createElement("div").attachShadow({ mode: "open" });
+  const mounting = mount(createTestMountContext({ client: fake.client, root }));
+  await settle();
+  root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  saved.resolve({ expanded: [], layout: { exhibits: { width: 400, collapsed: false } } });
+  cleanups.push(await mounting); await settle();
+  expect(panel(root).dataset.collapsed).toBe("true");
 });
 
 it("skips a saved selection that no longer exists", async () => {
@@ -998,7 +1049,9 @@ it("opens only the exact archived linked Snapshot outside the list without resto
   const h = await setup({ "view.state": () => ({ expanded: [], selection: { kind: "draft", exhibitId: "demo" } }),
     "snapshot.read": () => manifest({ ...snapshot, archived: true, defaultVisible: false }),
   }, [], link.links);
-  expect(h.calls("view.state")).toEqual([]);
+  // Only the layout is read back: the remembered Draft is neither opened nor written over.
+  expect(h.calls("view.state")).toEqual([{}]);
+  expect(h.calls("draft.history")).toEqual([]);
   await link.navigate(snapshotTarget());
   expect(h.calls("snapshot.read")).toEqual([{ snapshotId: snapshot.snapshotId }]);
   expect(h.calls("snapshot.open")).toEqual([{ snapshotId: snapshot.snapshotId }]);

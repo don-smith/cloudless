@@ -1,6 +1,6 @@
 /**
  * Remembered UI state: what the Backlog keeps in the Backend's memory so a Package switch does not
- * lose selection, filters, expansion or an unsaved draft. The whole state is one blob
+ * lose selection, filters, the panel layout or an unsaved draft. The whole state is one blob
  * (`backlog.draft.put`); a saved or cancelled draft is also removed at once with `backlog.draft.clear`.
  */
 import type { TypedPackageClient } from "@teamarness/package-ui-sdk";
@@ -11,8 +11,6 @@ import type { EditState, TicketFields } from "./controller";
 export const REMEMBER_DELAY_MS = 300;
 /** Drafts the Backend accepts in one state (`drafts.maxProperties`). */
 export const MAX_DRAFTS = 64;
-/** Expanded Epics the Backend accepts (`expandedEpicIds.maxItems`). */
-export const MAX_EXPANDED = 1024;
 /** The Backend's bound on the serialized state, less room for the request envelope. */
 export const REMEMBERED_BUDGET = 262_144 - 1024;
 /** Draft titles are bounded like Ticket titles (`draft.title.maxLength`). */
@@ -66,7 +64,6 @@ export function boundState(state: RememberedState, keep: string | null): Remembe
       ? { ...draft, title: [...draft.title].slice(0, MAX_DRAFT_TITLE).join("") } : draft]);
   const build = (): RememberedState => ({
     ...state,
-    expandedEpicIds: state.expandedEpicIds.slice(0, MAX_EXPANDED),
     drafts: Object.fromEntries(entries),
   });
   let bounded = build();

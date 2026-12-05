@@ -21,25 +21,23 @@ function setup() {
   });
   const controller = new BacklogController(typedPackageClient<BacklogContract>(backend.client), () => undefined);
   controller.applySnapshot(backend.snapshot());
-  controller.toggleAllEpics();
   return { backend, controller };
 }
 
 describe("Backlog Ticket links", () => {
-  it("opens full IDs, expands only visible ancestors, preserves filters and copies current titles", async () => {
+  it("opens full IDs, lists the Ticket's Epic, preserves filters and copies current titles", async () => {
     const { backend, controller } = setup();
     expect(controller.currentResource).toBeNull();
     controller.navigate(target, new AbortController().signal);
     expect(controller.currentResource).toBeNull();
     await tick();
     expect(controller.currentResource).toEqual({ target, label: "Ticket" });
-    expect(controller.state.expandedEpicIds.has(epicId)).toBe(true);
-    controller.toggleAllEpics();
+    expect(controller.state.selectedEpicId).toBe(epicId);
     controller.navigate({ segments: ["tickets", otherId] }, new AbortController().signal);
     await tick();
     expect(controller.state.detail?.ticket?.title).toBe("Archived");
     expect(controller.state.showArchived).toBe(false);
-    expect(controller.state.expandedEpicIds.size).toBe(0);
+    expect(controller.currentEpic?.epicId).toBe(epicId);
     controller.navigate(target, new AbortController().signal);
     await tick();
     backend.remoteChange(ticketId, { title: "Renamed", epicId: otherId });
@@ -47,7 +45,7 @@ describe("Backlog Ticket links", () => {
     controller.applySnapshot(backend.snapshot());
     await tick();
     expect(controller.currentResource).toEqual({ target, label: "Renamed" });
-    expect(controller.state.expandedEpicIds.has(otherId)).toBe(true);
+    expect(controller.state.selectedEpicId).toBe(otherId);
     controller.selectTicket(null);
     expect(controller.currentResource).toBeNull();
   });
@@ -62,7 +60,7 @@ describe("Backlog Ticket links", () => {
     expect(controller.currentResource).toEqual({ target, label: "Ticket" });
     expect(controller.state.filters).toEqual(filters);
     expect(controller.visibleTickets(epicId)).toEqual([]);
-    expect(controller.state.expandedEpicIds.size).toBe(0);
+    expect(controller.state.selectedTicketId).toBe(ticketId);
   });
 
   it("stashes edits, keeps missing selection through refresh, and retries an unchanged target", async () => {

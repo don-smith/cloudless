@@ -1,8 +1,8 @@
-import { adoptPackageStyles, installPackageUiKit, typedPackageClient } from "@teamarness/package-ui-sdk";
+import { adoptPackageStyles, createPanelLayout, installPackageUiKit, typedPackageClient } from "@teamarness/package-ui-sdk";
 import exhibitsCss from "./styles.css?raw";
 // Retain the CSS asset declared by the Package manifest; the Frame adopts the raw CSS below.
 import "./styles.css";
-import type { PackageMountContext, PackageSubscription, PackageUnmount } from "@teamarness/package-ui-sdk";
+import type { PackageMountContext, PackageSubscription, PackageUnmount, PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
 import type { Change, ExhibitsContract } from "./contract.generated";
 import { ExhibitsWorkflows, type DraftList } from "./workflows";
 
@@ -38,10 +38,13 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   return created;
 }
 
+/** The Exhibits panel's id in the remembered layout, and its widths in CSS pixels. */
+export const EXHIBITS_PANEL = { id: "exhibits", defaultWidth: 296, minWidth: 200, maxWidth: 560 } as const;
+
 /**
- * Lays out the one Exhibits list, the selection header and the viewer. It owns the one viewer
- * frame, which it creates with the sandbox attribute set before any `src`, and reuses across
- * revisions of the open Draft.
+ * Lays out the Exhibits panel (the list and its revisions) beside the selection header and the
+ * viewer, through the SDK panel layout. It owns the one viewer frame, which it creates with the
+ * sandbox attribute set before any `src`, and reuses across revisions of the open Draft.
  *
  * The view installs no `message` listener: nothing an Exhibit posts can change Exhibits state.
  */
@@ -50,22 +53,31 @@ class ExhibitsView {
   private readonly viewer: HTMLElement;
   private frame: HTMLIFrameElement | null = null;
   readonly sidebar = element("nav", "exhibits-sidebar");
+  /** The panel header's controls (show archived, refresh), rendered by the workflows. */
+  readonly sidebarActions = element("div", "exhibits-sidebar-actions");
   readonly details = element("section", "exhibits-details");
+  readonly layout: PanelLayout;
 
-  constructor(root: ShadowRoot) {
+  constructor(root: ShadowRoot, onLayoutChange: (state: PanelLayoutState) => void) {
     const page = element("div", "teamarness-page exhibits-page");
     this.sidebar.setAttribute("aria-label", "Exhibits");
     this.viewer = element("section", "exhibits-viewer");
     this.viewer.setAttribute("aria-label", "Exhibit viewer");
     const main = element("div", "exhibits-main");
     main.append(this.details, this.viewer);
-    page.append(this.sidebar, main);
+    this.layout = createPanelLayout({
+      root: page,
+      left: [{ ...EXHIBITS_PANEL, title: "Exhibits", content: this.sidebar, actions: [this.sidebarActions] }],
+      main,
+      onChange: onLayoutChange,
+    });
     root.append(page);
     this.page = page;
   }
 
   dispose(): void {
     this.frame = null;
+    this.layout.dispose();
     this.page.remove();
   }
 
@@ -249,9 +261,14 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     retryDelay = Math.min(Math.max(retryDelay * 2, 1_000), RETRY_LIMIT_MS);
   };
 
-  const view = new ExhibitsView(context.root);
+  // A layout the person changed before the remembered one arrived wins over it.
+  let layoutChanged = false;
+  const view = new ExhibitsView(context.root, () => {
+    layoutChanged = true;
+    workflows.layoutChanged();
+  });
 
-  const workflows = new ExhibitsWorkflows(client, view.details, view.sidebar, context.package.displayName, {
+  const workflows = new ExhibitsWorkflows(client, view.details, view.sidebar, view.sidebarActions, {
     currentResource: (resource) => context.links?.setCurrentResource(resource),
     pin: () => { followingHead = false; ++openGeneration; pendingOpen = undefined; },
     show: (exhibitId, revision, url) => { viewer = { kind: "open", exhibitId, revision, url }; workflows.draftViewChanged(exhibitId, revision); render(); },
@@ -260,6 +277,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     refreshDrafts: refresh,
     refreshView: (id) => { if (followingHead && selected === id) void open(id); },
     olderDrafts: () => void older(),
+    layout: () => view.layout.state(),
+    restoreLayout: (layout) => { if (!layoutChanged) view.layout.restore(layout); },
   });
 
   const cleanupNavigation = context.links?.onNavigate((target, signal) => workflows.navigate(target, signal));
@@ -273,8 +292,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     await follow();
     await workflows.start();
     await refresh();
-    // The Frame is new on every mount; the Backend keeps the list and selection while the app runs.
-    if (!context.links?.initialTarget) await workflows.restoreView();
+    // The Frame is new on every mount; the Backend keeps the layout, list and selection while the
+    // app runs. A link the mount opens wins over the remembered list and selection.
+    await workflows.restoreView(!context.links?.initialTarget);
   } catch (error) {
     disposed = true;
     cleanupNavigation?.();

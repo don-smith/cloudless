@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
 import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import backlogCss from "./styles.css?raw";
+import viewSource from "./view.ts?raw";
 import { mount } from "./index";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
@@ -54,10 +56,17 @@ async function mounted(backlog: FakeBacklog = createFakeBacklog(seed())) {
   const labelled = (label: string) => q<HTMLButtonElement>(`[aria-label="${label}"]`);
   const texts = (selector: string) => [...root.querySelectorAll(selector)].map((element) => element.textContent ?? "");
   const epicTitles = () => texts(".epic-title");
+  const epicButton = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".epic-button")]
+    .find((button) => button.querySelector(".epic-title")?.textContent?.replace(" (archived)", "") === title) ?? null;
+  /** Lists `title`'s Tickets in the Tickets panel and returns their titles, or `null` without that Epic. */
   const ticketsIn = (title: string) => {
+    const epic = epicButton(title);
+    if (epic === null) return null;
+    epic.click();
     const list = q(`[aria-label="Tickets in ${title}"]`);
     return list === null ? null : [...list.querySelectorAll(".ticket-title-text")].map((element) => element.textContent);
   };
+  const panel = (id: string) => q(`.teamarness-panel-side[data-panel-id="${id}"]`);
   /** Chooses `label` in the listbox whose button is `name`. */
   const choose = (name: string, label: string) => {
     labelled(name).click();
@@ -66,7 +75,7 @@ async function mounted(backlog: FakeBacklog = createFakeBacklog(seed())) {
     if (!option) throw new Error(`no option ${label} in ${name}`);
     option.click();
   };
-  return { root, backlog, q, labelled, texts, epicTitles, ticketsIn, choose, unmount };
+  return { root, backlog, q, labelled, texts, epicTitles, epicButton, ticketsIn, panel, choose, unmount };
 }
 
 describe("Backlog tree", () => {
@@ -76,10 +85,10 @@ describe("Backlog tree", () => {
     expect(q("[role=status]").textContent).toBe("Up to date");
     expect(epicTitles()).toEqual(["Alpha", "ALPHA", "beta"]);
     expect(ticketsIn("Alpha")).toEqual(["High ready", "Medium in progress", "Low ready"]);
+    expect(q(".ticket-meta").textContent).toBe("High · Ready");
     choose("Status filter", "All statuses");
     expect(ticketsIn("Alpha")).toEqual(["High ready", "High done", "Medium in progress", "Low ready"]);
     expect(ticketsIn("beta")).toEqual(["Beta medium"]);
-    expect(q(".ticket-meta").textContent).toBe("High · Ready");
   });
 
   it("shows archived Epics and Tickets behind the eye toggle", async () => {
@@ -100,17 +109,24 @@ describe("Backlog tree", () => {
     expect(epicTitles()).toEqual(["Alpha", "ALPHA", "beta"]);
   });
 
-  it("collapses and expands an Epic", async () => {
-    const { root, ticketsIn } = await mounted();
-    const toggle = [...root.querySelectorAll<HTMLButtonElement>(".epic-button")].find((b) => b.textContent === "beta")!;
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    toggle.click();
-    expect(ticketsIn("beta")).toBeNull();
-    const again = [...root.querySelectorAll<HTMLButtonElement>(".epic-button")].find((b) => b.textContent === "beta")!;
-    expect(again.getAttribute("aria-expanded")).toBe("false");
-    expect(root.activeElement === again || root.activeElement === null).toBe(true);
-    again.click();
-    expect(ticketsIn("beta")).toEqual(["Beta medium"]);
+  it("lists the chosen Epic's Tickets in the Tickets panel, keeping the Ticket shown", async () => {
+    const { root, q, epicButton } = await mounted();
+    expect(epicButton("Alpha")!.getAttribute("aria-current")).toBe("true");
+    expect(q(".tickets-epic").textContent).toBe("Alpha");
+    expect(epicButton("Alpha")!.querySelector(".epic-count")!.textContent).toBe("3");
+    const choose = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".ticket-title")]
+      .find((button) => button.querySelector(".ticket-title-text")?.textContent === title)!;
+    choose("Low ready").click();
+    await tick();
+    const beta = epicButton("beta")!;
+    beta.focus();
+    beta.click();
+    expect(q(".tickets-epic").textContent).toBe("beta");
+    expect(epicButton("beta")!.getAttribute("aria-current")).toBe("true");
+    expect(epicButton("Alpha")!.hasAttribute("aria-current")).toBe(false);
+    expect([...root.querySelectorAll(".ticket-list .ticket-title-text")].map((e) => e.textContent)).toEqual(["Beta medium"]);
+    expect(root.activeElement).toBe(epicButton("beta"));
+    expect(q(".ticket-detail-title").textContent).toBe("Low ready");
   });
 
   it("never renders a native select", async () => {
@@ -350,13 +366,14 @@ describe("Typing in inline forms", () => {
   }
 
   it("keep focus, text and caret in New Epic, Add Ticket and Rename", async () => {
-    const { root, q, labelled, backlog } = await mounted();
+    const { root, q, labelled, backlog, epicButton } = await mounted();
     labelled("New Epic").click();
     const epicInput = q<HTMLInputElement>(".epic-create input");
     expect(root.activeElement).toBe(epicInput);
     epicInput.value = "ab";
     await typeThroughRemoteChange(root, backlog, epicInput, "axyzb");
 
+    epicButton("beta")!.click();
     labelled("Add Ticket to beta").click();
     const ticketInput = q<HTMLInputElement>(".ticket-create input");
     expect(root.activeElement).toBe(ticketInput);
@@ -383,9 +400,9 @@ describe("Backlog navigation polish", () => {
     expect(q(".ticket-detail-ref").textContent).toBe(`#${summary.ref}`);
   });
 
-  it("selecting a Ticket keeps the tree, its scroll position and its rows in place", async () => {
+  it("selecting a Ticket keeps the lists, their scroll positions and their rows in place", async () => {
     const { root, q } = await mounted();
-    const list = q(".epic-list");
+    const list = q(".ticket-list");
     list.scrollTop = 120;
     const rows = [...root.querySelectorAll(".ticket-row")];
     const choose = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".ticket-title")]
@@ -400,45 +417,94 @@ describe("Backlog navigation polish", () => {
     expect(q('.ticket-title[aria-current="true"] .ticket-title-text').textContent).toBe("High ready");
   });
 
-  it("keeps the scroll position when the tree is rebuilt", async () => {
+  it("keeps the scroll positions when the lists are rebuilt", async () => {
     const { q, backlog } = await mounted();
-    const list = q(".epic-list");
-    list.scrollTop = 80;
+    const epics = q(".epic-list");
+    const tickets = q(".ticket-list");
+    epics.scrollTop = 40;
+    tickets.scrollTop = 80;
     const ticket = [...backlog.tickets.values()].find((t) => t.title === "Low ready")!;
     backlog.remoteChange(ticket.ticketId, { title: "Low ready, renamed" });
     await tick();
-    expect(list.scrollTop).toBe(80);
+    expect(epics.scrollTop).toBe(40);
+    expect(tickets.scrollTop).toBe(80);
   });
 
-  it("expands every Epic, then collapses them all, from one toggle", async () => {
-    const { labelled, ticketsIn } = await mounted();
-    expect(labelled("Expand all Epics")).toBeNull();
-    labelled("Collapse all Epics").click();
-    expect(ticketsIn("Alpha")).toBeNull();
-    expect(ticketsIn("beta")).toBeNull();
-    labelled("Expand all Epics").click();
-    expect(ticketsIn("Alpha")).not.toBeNull();
-    expect(ticketsIn("beta")).not.toBeNull();
-    expect(labelled("Collapse all Epics")).not.toBeNull();
+});
+
+describe("Backlog panels", () => {
+  it("lays out Epics and Tickets as SDK panels beside the Ticket", async () => {
+    const { root, q, panel } = await mounted();
+    const sides = [...root.querySelectorAll<HTMLElement>(".teamarness-panels > .teamarness-panel-side")];
+    expect(sides.map((side) => [side.dataset.panelId, side.dataset.side])).toEqual([["epics", "left"], ["tickets", "left"]]);
+    expect(panel("epics").querySelector(".teamarness-panel-side__title")!.textContent).toBe("Epics");
+    expect(panel("tickets").querySelector(".teamarness-panel-side__title")!.textContent).toBe("Tickets");
+    expect(panel("epics").querySelector(".archived-toggle")).not.toBeNull();
+    expect(panel("tickets").querySelector(".backlog-filters")).not.toBeNull();
+    expect(q(".teamarness-panels__main").classList.contains("ticket-detail")).toBe(true);
+    expect(root.querySelectorAll('[role="separator"]')).toHaveLength(2);
+    expect(root.querySelectorAll('[role="separator"]:not(.teamarness-panel-handle)')).toHaveLength(0);
   });
 
-  it("widens the Epic rail from its edge, never below the default, and remembers it", async () => {
-    const { q, backlog, unmount } = await mounted();
-    const rail = q(".epic-rail");
-    const edge = q('[role="separator"][aria-label="Resize Epics panel"]');
-    expect(rail.style.getPropertyValue("--epic-rail-width")).toBe("");
-    edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    expect(rail.style.getPropertyValue("--epic-rail-width")).toBe("320px");
-    edge.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-    expect(rail.style.getPropertyValue("--epic-rail-width")).toBe("");
-    // The width is stored in the controller, so it survives a Package switch.
-    edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    const widened = rail.style.getPropertyValue("--epic-rail-width");
-    expect(Number.parseInt(widened, 10)).toBeGreaterThanOrEqual(320);
-    await unmount();
+  it("keeps no resize code of its own", () => {
+    for (const pattern of [/pointerdown/, /setPointerCapture/, /navWidth/, /resizer/i, /"separator"/]) {
+      expect(viewSource).not.toMatch(pattern);
+    }
+    expect(backlogCss).not.toMatch(/col-resize|epic-rail/);
+  });
+
+  it("restores collapsed panels and widths after a remount", async () => {
+    const backlog = createFakeBacklog(seed());
+    const first = await mounted(backlog);
+    first.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+    const handle = first.q('.teamarness-panel-handle[data-panel-id="tickets"]');
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    await first.unmount();
     teardown = [];
-    expect(backlog.remembered?.navWidth).toBe(Number.parseInt(widened, 10));
+    expect(backlog.remembered?.layout).toEqual({ epics: { width: 220, collapsed: true }, tickets: { width: 288, collapsed: false } });
+
     const again = await mounted(backlog);
-    expect(again.q(".epic-rail").style.getPropertyValue("--epic-rail-width")).toBe(widened);
+    await tick();
+    expect(again.panel("epics").dataset.collapsed).toBe("true");
+    expect(again.panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("288px");
+    // A click anywhere on the collapsed strip expands the panel.
+    again.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+    expect(again.panel("epics").dataset.collapsed).toBe("false");
+  });
+
+  it("opens a remembered rail width as the Tickets panel's width", async () => {
+    const backlog = createFakeBacklog(seed());
+    await backlog.client.request("backlog.draft.put", { state: {
+      filters: { priority: null, status: null }, showArchived: false, expandedEpicIds: [ALPHA], navWidth: 400, drafts: {},
+    } });
+    const { panel } = await mounted(backlog);
+    await tick();
+    expect(panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("400px");
+    expect(backlog.remembered).not.toHaveProperty("layout");
+  });
+
+  it("opens one panel at a time over the Ticket in a narrow frame", async () => {
+    const observers: ((width: number) => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe() { observers.push((width) => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver)); }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const { panel } = await mounted();
+      for (const report of observers) report(600);
+      panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+      panel("tickets").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+      panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+      expect(panel("epics").dataset.collapsed).toBe("false");
+      panel("tickets").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+      expect(panel("tickets").dataset.collapsed).toBe("false");
+      expect(panel("epics").dataset.collapsed).toBe("true");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -92,7 +92,8 @@ async function select(harness: Harness, title: string): Promise<void> {
 describe("Exhibits list", () => {
   it("lists Drafts newest first, as the Backend orders them", async () => {
     const { root, fake } = await mountExhibits();
-    expect(root.querySelector("h1")?.textContent).toBe("Exhibits");
+    expect(root.querySelector('.teamarness-panel-side[data-panel-id="exhibits"] .teamarness-panel-side__title')?.textContent).toBe("Exhibits");
+    expect(root.querySelector(".teamarness-panel-side .exhibits-sidebar .exhibits-list")).not.toBeNull();
     expect(listedTitles(root)).toEqual(["Newer", "Older"]);
     expect(calls(fake, "exhibit.list")).toEqual([{}]);
     expect(frame(root)).toBeNull();
