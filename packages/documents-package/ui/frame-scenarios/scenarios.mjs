@@ -246,6 +246,19 @@ export const SCENARIOS = [
       await press(h, LINE_START);
       await press(h, "Shift+ArrowRight");
       await h.waitFor(() => h.currentResources.get("A1")?.target.fragment === undefined, "range copies Document");
+      // The heading's hover control copies its `#slug` address, without editing or moving the caret.
+      const heading = h.editor("A1").locator("h2");
+      await heading.hover();
+      const headingCopy = heading.getByRole("button", { name: "Copy link to heading Café plan", exact: true });
+      const requested = h.copyRequests.length;
+      await headingCopy.click();
+      await h.waitFor(() => h.copyRequests.length === requested + 1, "heading copy request");
+      assert.deepEqual(h.copyRequests.at(-1), { view: "A1", resource: {
+        target: { segments: ["documents", DOCUMENT], fragment: "café-plan" }, label: "Scenario document — Café plan" } });
+      assert.equal(await heading.textContent(), "Café\t\u001b\u0085plan", "the control adds no heading text");
+      await headingCopy.focus();
+      await press(h, "Enter");
+      await h.waitFor(() => h.copyRequests.length === requested + 2, "keyboard heading copy request");
       await navigate("missing");
       await h.waitFor(async () => (await position()).top === 0, "missing heading falls back to top");
       await navigate("café-plan");

@@ -89,7 +89,10 @@ const links = {
   onNavigate: (handler) => { navigate = handler; return () => { navigate = null; }; },
   setCurrentResource: (resource) => toParent({ kind: "currentResource", resource }),
   follow: (href) => toParent({ kind: "follow", href }),
-  copyLink: async () => ({ ok: false, error: "Not a clipboard qualification harness" }),
+  copyLink: async (resource) => {
+    toParent({ kind: "copyRequest", resource });
+    return { ok: false, error: "Not a clipboard qualification harness" };
+  },
 };
 
 async function mount(message) {

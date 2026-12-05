@@ -29,6 +29,8 @@ function classifiedClient(rejection: unknown, failOperation = "conversations.cha
       if (operation === "conversations.channel.open") return { messages: [], epoch, revision: "0" } as unknown as T;
       if (operation === "conversations.draft.get") return { text: "" } as unknown as T;
       if (operation === "conversations.draft.set") return {} as unknown as T;
+      if (operation === "conversations.view.get") return {} as unknown as T;
+      if (operation === "conversations.view.set") return {} as unknown as T;
       return snapshot() as unknown as T;
     },
     subscribe: async () => ({ close: async () => undefined }),
@@ -62,7 +64,7 @@ describe("Workspace Principals", () => {
     const fake = delayedClient();
     const controller = new ConversationsController(fake.client, () => undefined);
     const initial = controller.initialize();
-    await Promise.resolve();
+    await historyOpened(fake);
     fake.pending[0]!.reply.resolve({ messages: [message(1)], epoch, revision: "0" });
     await initial;
     controller.applyPrincipals({ available: true, cursor: "1", principals: [{ identity: "alice", principalId: "p1", kind: "person" as const, stewardPrincipalId: null, name: "🌿 Alice", fingerprint: "alice" }] });
@@ -119,6 +121,12 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+/** Lets `initialize` read the snapshot and the remembered view, until it asks for the Channel's history. */
+async function historyOpened(fake: { pending: readonly unknown[] }): Promise<void> {
+  for (let tick = 0; tick < 50 && fake.pending.length === 0; tick += 1) await Promise.resolve();
+  expect(fake.pending).toHaveLength(1);
+}
+
 function delayedClient() {
   // Replies are held and resolved by each test, so check them synchronously as they are given;
   // an asynchronous wrapper would add a microtask these ordering tests count.
@@ -131,6 +139,10 @@ function delayedClient() {
       // Drafts answer at once, so `pending` holds only the history requests these tests drive.
       if (operation === "conversations.draft.get") return Promise.resolve(checked(operation, { text: "" })) as unknown as Promise<T>;
       if (operation === "conversations.draft.set") return Promise.resolve(checked(operation, {})) as unknown as Promise<T>;
+      // The remembered view answers at once too: nothing is remembered.
+      if (operation === "conversations.view.get" || operation === "conversations.view.set") {
+        return Promise.resolve(checked(operation, {})) as unknown as Promise<T>;
+      }
       const reply = deferred<PackageValue>();
       const resolve = reply.resolve;
       reply.resolve = (value) => { validator.reply(operation, value); resolve(value); };
@@ -147,7 +159,7 @@ describe("independent history request ownership", () => {
     const fake = delayedClient();
     const controller = new ConversationsController(fake.client, () => undefined);
     const initial = controller.initialize();
-    await Promise.resolve();
+    await historyOpened(fake);
     fake.pending[0]!.reply.resolve({ messages: [message(64)], nextBefore: "c64", epoch, revision: "0" });
     await initial;
     const older = controller.loadOlder();
@@ -171,7 +183,7 @@ describe("independent history request ownership", () => {
     const fake = delayedClient();
     const controller = new ConversationsController(fake.client, () => undefined);
     const initial = controller.initialize();
-    await Promise.resolve();
+    await historyOpened(fake);
     fake.pending[0]!.reply.resolve({ messages: [message(64)], nextBefore: "older", epoch, revision: "0" });
     await initial;
     const older = controller.loadOlder();
@@ -192,7 +204,7 @@ describe("independent history request ownership", () => {
     const fake = delayedClient();
     const controller = new ConversationsController(fake.client, () => undefined);
     const initial = controller.initialize();
-    await Promise.resolve();
+    await historyOpened(fake);
     fake.pending[0]!.reply.resolve({ messages: [message(1)], epoch, revision: "0" });
     await initial;
     const first = controller.applySnapshot(snapshot());
@@ -211,7 +223,7 @@ describe("independent history request ownership", () => {
     const fake = delayedClient();
     const controller = new ConversationsController(fake.client, () => undefined);
     const initial = controller.initialize();
-    await Promise.resolve();
+    await historyOpened(fake);
     fake.pending[0]!.reply.resolve({ messages: [], epoch, revision: "0" });
     await initial;
     const post = controller.postMessage("draft");

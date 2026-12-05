@@ -17,6 +17,19 @@
     "channelId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
     "messageId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
     "draftText": { "type": "string", "maxLength": 32768 },
+    "panelLayout": {
+      "type": "object", "maxProperties": 16,
+      "propertyNames": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+      "additionalProperties": { "$ref": "#/$defs/panelLayoutEntry" }
+    },
+    "panelLayoutEntry": {
+      "type": "object", "additionalProperties": false, "required": ["width", "collapsed"],
+      "properties": { "width": { "type": "integer", "minimum": 0, "maximum": 4096 }, "collapsed": { "type": "boolean" } }
+    },
+    "viewState": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "selectedChannelId": { "$ref": "#/$defs/channelId" }, "layout": { "$ref": "#/$defs/panelLayout" } }
+    },
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "minLength": 1, "maxLength": 48 },
     "before": { "type": "string", "minLength": 1 },
     "revision": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
@@ -168,6 +181,14 @@
     "conversations.draft.set": {
       "request": { "type": "object", "additionalProperties": false, "required": ["channelId", "text"],
         "properties": { "channelId": { "$ref": "#/$defs/channelId" }, "text": { "$ref": "#/$defs/draftText" } } },
+      "response": { "type": "object", "additionalProperties": false }
+    },
+    "conversations.view.get": {
+      "request": { "type": "object", "additionalProperties": false },
+      "response": { "$ref": "#/$defs/viewState" }
+    },
+    "conversations.view.set": {
+      "request": { "$ref": "#/$defs/viewState" },
       "response": { "type": "object", "additionalProperties": false }
     },
     "conversations.channel.resolve": {

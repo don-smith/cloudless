@@ -1,4 +1,5 @@
-import { isInternalLinkHref, setCopyButtonContent } from "@teamarness/package-ui-sdk";
+import { createCopySuccessIndicator, isInternalLinkHref, setCopyButtonContent } from "@teamarness/package-ui-sdk";
+import type { InlineCopyResult } from "@teamarness/package-ui-sdk";
 import { baseKeymap, chainCommands, exitCode, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -17,7 +18,7 @@ import { guardPlugin, selectionIsPreserved } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { preservedPlugin } from "./preserved";
 import { schema } from "./schema";
-import { headingLinks } from "./heading-links";
+import { headingCopyPlugin, headingLinksOf } from "./heading-copy";
 import type { HeadingLink } from "./heading-links";
 import { UndoHistory, guardedRedo, guardedUndo, historyPlugin } from "./undo";
 
@@ -379,6 +380,8 @@ export type DocumentEditorOptions = Readonly<{
   onComment: () => void;
   follow?: (href: string) => void;
   onSelectionChange?: () => void;
+  /** Copies a heading's link. Without it, headings show no copy control. */
+  copyHeading?: (heading: HeadingLink) => InlineCopyResult | Promise<InlineCopyResult>;
 }>;
 
 /**
@@ -406,6 +409,8 @@ export class DocumentEditor {
   private doc: LoroDoc | null = null;
   private editable = false;
   private linkRange: { from: number; to: number } | null = null;
+  /** A heading copy is confirmed on that heading's control. */
+  private readonly headingCopied = createCopySuccessIndicator();
   private readonly followModifier = (event: KeyboardEvent): void => {
     this.element.classList.toggle(FOLLOW_LINKS_CLASS, event.metaKey || event.ctrlKey);
   };
@@ -588,13 +593,13 @@ export class DocumentEditor {
     const state = this.view?.state;
     if (!state || !state.selection.empty || state.selection.$from.parent.type !== nodes.heading) return null;
     const pos = state.selection.$from.before();
-    return headingLinks(state.doc).find((heading) => heading.pos === pos) ?? null;
+    return headingLinksOf(state).find((heading) => heading.pos === pos) ?? null;
   }
 
   /** Scroll presentation only: no selection, body attributes, or collaborative updates. */
   scrollToLocation(fragment?: string): void {
     const view = this.view;
-    const heading = view && fragment ? headingLinks(view.state.doc).find((item) => item.slug === fragment) : null;
+    const heading = view && fragment ? headingLinksOf(view.state).find((item) => item.slug === fragment) : null;
     const element = heading && view ? view.nodeDOM(heading.pos) as HTMLElement | null : null;
     this.surface.scrollTop = element
       ? this.surface.scrollTop + element.getBoundingClientRect().top - this.surface.getBoundingClientRect().top
@@ -624,6 +629,7 @@ export class DocumentEditor {
     owner.removeEventListener("visibilitychange", this.clearFollowModifier);
     owner.defaultView?.removeEventListener("blur", this.clearFollowModifier);
     this.clearFollowModifier();
+    this.headingCopied.dispose();
     this.view?.destroy();
     this.view = null;
     this.doc = null;
@@ -639,7 +645,10 @@ export class DocumentEditor {
     const state = EditorState.create({
       schema,
       doc: initialDocument(doc),
-      plugins: editorPlugins(doc, guard, () => this.openLink()),
+      plugins: [
+        ...editorPlugins(doc, guard, () => this.openLink()),
+        headingCopyPlugin({ indicator: this.headingCopied, ...(this.options.copyHeading ? { copy: this.options.copyHeading } : {}) }),
+      ],
     });
     const view: EditorView = new EditorView(this.surface, {
       state,

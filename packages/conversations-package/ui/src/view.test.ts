@@ -42,12 +42,16 @@ describe("Message link presentation", () => {
     await controller.navigate({ segments: ["channels", channel, "messages", id] }, new AbortController().signal);
     await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     const line = root.querySelector(".message-author-line")!;
-    expect([...line.children].map(child => child.className)).toEqual(["message-author", "message-copy-link", "message-agent-attribution"]);
+    expect([...line.children].map(child => child.className)).toEqual(["message-author", "teamarness-inline-copy-link message-copy-link", "message-agent-attribution"]);
     const copy = line.querySelector<HTMLButtonElement>(".message-copy-link")!;
     expect(copy.getAttribute("aria-label")).toBe("Copy message link");
     expect(copy.type).toBe("button");
     copy.focus(); copy.click();
-    expect(copied).toEqual([{ target: { segments: ["channels", channel, "messages", id] }, label: "Message by Helper in #general" }]);
+    // The request is unchanged by the SDK inline copy link, which asks one microtask after the click.
+    await vi.waitFor(() => expect(copied).toEqual([{ target: { segments: ["channels", channel, "messages", id] }, label: "Message by Helper in #general" }]));
+    expect(copy.classList.contains("teamarness-inline-copy-link")).toBe(true);
+    expect(copy.title).toBe("Copy link");
+    expect(copy.closest(".message")?.classList.contains("teamarness-inline-copy-host")).toBe(true);
     expect(controller.currentResource?.target.segments).toEqual(["channels", channel]);
     controller.dispose(); view.dispose(); root.remove();
   });

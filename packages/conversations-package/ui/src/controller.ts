@@ -1,4 +1,7 @@
-import { isPackageRequestError, packageErrorCode, boundedLinkLabel, type CurrentResource, type LinkTarget, type TypedPackageClient } from "@teamarness/package-ui-sdk";
+import {
+  boundedLinkLabel, createRememberedState, isPackageRequestError, packageErrorCode,
+  type CurrentResource, type LinkTarget, type PanelLayoutState, type RememberedStateStore, type TypedPackageClient,
+} from "@teamarness/package-ui-sdk";
 import type { Availability, ConversationsContract, Principals, WindowPage } from "./contract.generated";
 import type {
   ConversationChannel,
@@ -9,6 +12,12 @@ import type {
 
 /** The client every Conversations request goes through: one contract, one set of shapes. */
 export type ConversationsClient = TypedPackageClient<ConversationsContract>;
+
+/** What the UI remembers across a Package switch: the selected Channel and the panel layout. */
+export type ViewState = ConversationsContract["requests"]["conversations.view.get"]["response"];
+
+/** The largest remembered view state: a Channel ID and at most 16 panels fit well within it. */
+export const MAX_VIEW_STATE_BYTES = 8 * 1024;
 
 // ---------------------------------------------------------------------------
 // immutable presentable state
@@ -218,10 +227,26 @@ export class ConversationsController {
   private draftTimer: ReturnType<typeof setTimeout> | undefined;
   /** The text last saved or read for each Channel this mount, to skip identical saves. */
   private readonly savedDrafts = new Map<string, string>();
+  /** The selected Channel and the panel layout, kept in the Backend's memory. */
+  private readonly memory: RememberedStateStore<ViewState>;
+  /** The panel layout: the person's latest, or the remembered one. `null` until known. */
+  private layout: PanelLayoutState | null = null;
+  /** The person changed the layout, so a remembered one that arrives later must not replace it. */
+  private layoutChanged = false;
+  /** The last selected Channel that exists, which is what a remount returns to. */
+  private rememberedChannelId: string | null = null;
+  /** Whether the remembered state has been read; saving before then would forget it. */
+  private viewRead = false;
+  private lastSavedView: string | null = null;
 
   constructor(client: ConversationsClient, onChange: () => void) {
     this.client = client;
     this.onChange = onChange;
+    this.memory = createRememberedState<ViewState>({
+      load: () => client.request("conversations.view.get", {}),
+      save: (state) => client.request("conversations.view.set", state),
+      maxBytes: MAX_VIEW_STATE_BYTES,
+    });
     this._state = {
       jump: null, loadingNewer: false, newerError: false,
       channels: [],
@@ -257,6 +282,46 @@ export class ConversationsController {
   /** Changes whenever the controller replaces `draft`; the view then shows the new draft. */
   get draftVersion(): number {
     return this._draftVersion;
+  }
+
+  // ------------------------------------------------------------------
+  // remembered view: selected Channel and panel layout
+  // ------------------------------------------------------------------
+
+  /** The panel layout to show: the person's latest, or the remembered one. `null` until known. */
+  get rememberedLayout(): PanelLayoutState | null {
+    return this.layout;
+  }
+
+  /** Records a layout the person changed; it is saved once changes pause. */
+  setLayout(layout: PanelLayoutState): void {
+    if (this.disposed) return;
+    this.layout = layout;
+    this.layoutChanged = true;
+    this.rememberView();
+  }
+
+  /** Takes the remembered layout, unless the person already changed it, and lets saves start. */
+  private viewArrived(view: ViewState | null): void {
+    if (this.viewRead) return;
+    this.viewRead = true;
+    if (!this.layoutChanged && view?.layout !== undefined) this.layout = view.layout;
+    // Until a Channel is shown, the remembered one stays remembered.
+    if (this.rememberedChannelId === null && view?.selectedChannelId !== undefined) this.rememberedChannelId = view.selectedChannelId;
+    this.lastSavedView = JSON.stringify(view ?? {});
+    this.rememberView();
+  }
+
+  /** Saves the selected Channel and the layout when either changed since the last save. */
+  private rememberView(): void {
+    if (!this.viewRead || this.disposed) return;
+    const view: ViewState = {
+      ...(this.rememberedChannelId !== null ? { selectedChannelId: this.rememberedChannelId } : {}),
+      ...(this.layout !== null ? { layout: this.layout } : {}),
+    };
+    const key = JSON.stringify(view);
+    if (key === this.lastSavedView) return;
+    if (this.memory.update(view)) this.lastSavedView = key;
   }
 
   // ------------------------------------------------------------------
@@ -367,21 +432,28 @@ export class ConversationsController {
     this.explicitSelection = explicitTarget;
     const initialGeneration = this.generation;
     if (this.disposed) return;
+    // The remembered Channel and layout are read beside the snapshot; reading them never fails.
+    const remembered = this.memory.load();
     // Fetch snapshot first, then load messages for the default channel.
     try {
       const snapshot = await this.client.request("conversations.snapshot", {});
       if (this.disposed) return;
       this.metadataAcquired = true;
+      const view = await remembered;
+      if (this.disposed) return;
+      // An explicit target or a Channel chosen meanwhile keeps its selection; the layout still returns.
+      this.viewArrived(view);
       if (this.generation !== initialGeneration || this.explicitSelection) {
         this._state = { ...this._state, channels: snapshot.channels, availability: snapshot.availability,
           warnings: snapshot.warnings ?? [], loading: this.generation === initialGeneration ? false : this._state.loading };
         this.notify();
         return;
       }
-      this.applySnapshotSync(snapshot);
+      this.applySnapshotSync(snapshot, view?.selectedChannelId ?? null);
       this.switchDraft(this._state.selectedChannelId);
     } catch {
       if (this.disposed) return;
+      void remembered.then((view) => { if (!this.disposed) { this.viewArrived(view); this.onChange(); } });
       this._state = {
         ...this._state,
         loading: false,
@@ -426,12 +498,14 @@ export class ConversationsController {
 
   /** Apply snapshot without triggering an async channel load. Used during
    *  live subscription updates; during initialization use initialize(). */
-  private applySnapshotSync(snapshot: ConversationSnapshot): void {
+  private applySnapshotSync(snapshot: ConversationSnapshot, rememberedId: string | null): void {
     const channels = snapshot.channels;
     const availability = snapshot.availability;
     const general = channels.find((c) => c.slug === "general");
+    // The remembered Channel, while it is still listed; otherwise #general, else the first.
+    const remembered = channels.find((c) => c.id === rememberedId);
     const selectedId =
-      general?.id ?? channels[0]?.id ?? null;
+      remembered?.id ?? general?.id ?? channels[0]?.id ?? null;
     this._state = {
       ...this._state,
       channels,
@@ -445,6 +519,7 @@ export class ConversationsController {
   /** Dispose all pending work. Safe to call multiple times. */
   dispose(): void {
     if (this.draftTimer !== undefined) this.flushDraft();
+    void this.memory.close();
     this.linkAbortCleanup?.();
     this.disposed = true;
     this.feed = null;
@@ -1330,6 +1405,11 @@ export class ConversationsController {
   // ------------------------------------------------------------------
 
   private notify(): void {
+    const selected = this._state.selectedChannelId;
+    if (selected !== null && selected !== this.rememberedChannelId && this._state.channels.some((c) => c.id === selected)) {
+      this.rememberedChannelId = selected;
+      this.rememberView();
+    }
     const jump = this._state.jump;
     if (jump && this.feed && !this._state.loading) {
       const status = this._state.messages.some(row => row.id === jump.targetId) ? "ready"

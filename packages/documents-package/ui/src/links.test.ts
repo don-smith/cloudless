@@ -14,7 +14,10 @@ function setup() {
   let placeReads = 0;
   const fake = createFakePackageClient({ contract: uiContract, requests: {
     "documents.snapshot": () => snapshot,
-    "documents.place.get": () => { placeReads++; return { documentId: id, scrollTop: 123 }; },
+    "documents.place.get": () => {
+      placeReads++;
+      return { documentId: id, scrollTop: 123, layout: { comments: { width: 320, collapsed: true } } };
+    },
     "documents.comments": () => ({ comments: [] }),
   }, subscriptions: { "documents.document.session": (payload) => { opened.push(String((payload as { documentId: string }).documentId)); } } });
   const controller = new DocumentsController(fake.client, () => undefined);
@@ -22,11 +25,14 @@ function setup() {
 }
 
 describe("Document link navigation", () => {
-  it("skips remembered-resource reads for explicit initial targets", async () => {
+  it("restores only the remembered layout for explicit initial targets", async () => {
     const { controller, opened, placeReads } = setup();
     await controller.initialize(true);
-    expect(placeReads()).toBe(0);
+    // The place is read for its layout; its Document and scroll position are not restored.
+    expect(placeReads()).toBe(1);
+    expect(controller.rememberedLayout).toEqual({ comments: { width: 320, collapsed: true } });
     expect(opened).toEqual([]);
+    expect(controller.state.openDocumentId).toBeNull();
     await controller.navigate(target(), new AbortController().signal);
     expect(controller.state.openDocumentId).toBe(id);
     expect(controller.takeRestoredScroll(id)).toBeUndefined();

@@ -1,8 +1,8 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use teamarness_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
 use teamarness_package_sdk::capabilities::record_log::{
@@ -83,6 +83,57 @@ pub struct ConversationsActive {
     session: Mutex<Option<Session>>,
     /// The UI's unsent drafts: held in memory only, so they last while the Backend runs.
     drafts: Mutex<Drafts>,
+    /// The UI's selected Channel and panel layout, held in memory like `drafts`.
+    view: Mutex<ViewState>,
+}
+
+/// What the UI remembers across a Package switch: the selected Channel and the panel layout.
+///
+/// It survives a Package switch but never a Backend restart.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_channel_id: Option<String>,
+    /// The UI's panel layout (SDK `PanelLayoutState`), keyed by panel id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<BTreeMap<String, PanelLayoutEntry>>,
+}
+
+/// One panel's remembered width, in CSS pixels, and whether it is collapsed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelLayoutEntry {
+    width: u32,
+    collapsed: bool,
+}
+
+/// At most this many panels are remembered, as the UI contract says.
+const MAX_PANELS: usize = 16;
+/// The widest remembered panel, in CSS pixels.
+const MAX_PANEL_WIDTH: u32 = 4096;
+
+/// A panel id: a lowercase letter, then up to 31 of `a-z`, `0-9` and `-` (SDK `PANEL_ID_PATTERN`).
+fn valid_panel_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+impl ViewState {
+    /// Whether the state stays within the UI contract's bounds.
+    fn is_valid(&self) -> bool {
+        self.selected_channel_id
+            .as_deref()
+            .is_none_or(|id| decode_id(id).is_some())
+            && self.layout.as_ref().is_none_or(|layout| {
+                layout.len() <= MAX_PANELS
+                    && layout
+                        .iter()
+                        .all(|(id, entry)| valid_panel_id(id) && entry.width <= MAX_PANEL_WIDTH)
+            })
+    }
 }
 
 /// Unsent drafts by Channel, oldest saved first, bounded to [`MAX_DRAFTS`] Channels.
@@ -259,6 +310,7 @@ pub(crate) fn router_observing(
                 installation: initialization.installation().identity.clone(),
                 session: Mutex::new(Some(session)),
                 drafts: Mutex::new(Drafts::default()),
+                view: Mutex::new(ViewState::default()),
             })
         }
     })
@@ -400,6 +452,32 @@ pub(crate) fn router_observing(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .set(request.channel_id, request.text);
+            Ok(json!({}))
+        },
+    )
+    .request(
+        "conversations.view.get",
+        |context: Context<ConversationsActive>, _: Empty| async move {
+            let view = context
+                .state()
+                .view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            serde_json::to_value(view).map_err(|_| storage_failed())
+        },
+    )
+    .request(
+        "conversations.view.set",
+        |context: Context<ConversationsActive>, view: ViewState| async move {
+            if !view.is_valid() {
+                return Err(error("conversations.invalid_request", false));
+            }
+            *context
+                .state()
+                .view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = view;
             Ok(json!({}))
         },
     )
@@ -4070,6 +4148,89 @@ mod session_tests {
                 .await
                 .unwrap(),
             json!({ "text": "" })
+        );
+        restarted.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: shell-refresh Phase 6 (573F) — the selected Channel and the panel layout
+    // round-trip through the Backend's memory, out-of-bounds state is refused, and nothing
+    // survives a Backend restart.
+    #[tokio::test]
+    async fn view_state_round_trips_in_memory_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let contract = teamarness_package_contract::ui_contract::compile_ui_contract(
+            include_bytes!("../../ui-contract.json"),
+        )
+        .unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let empty = session
+            .harness
+            .request("conversations.view.get", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(empty, json!({}));
+        let view = json!({
+            "selectedChannelId": hex(32, 7),
+            "layout": {
+                "channels": { "width": 260, "collapsed": false },
+                "details": { "width": 240, "collapsed": true },
+            },
+        });
+        let set = session
+            .harness
+            .request("conversations.view.set", view.clone())
+            .await
+            .unwrap();
+        contract
+            .validate_response("conversations.view.set", &set)
+            .unwrap();
+        let read = session
+            .harness
+            .request("conversations.view.get", json!({}))
+            .await
+            .unwrap();
+        contract
+            .validate_response("conversations.view.get", &read)
+            .unwrap();
+        assert_eq!(read, view);
+        let too_many: serde_json::Map<String, JsonValue> = (0..17)
+            .map(|index| {
+                (
+                    format!("panel-{index}"),
+                    json!({ "width": 200, "collapsed": false }),
+                )
+            })
+            .collect();
+        for refused in [
+            json!({ "selectedChannelId": "general" }),
+            json!({ "layout": { "Bad": { "width": 200, "collapsed": false } } }),
+            json!({ "layout": { "wide": { "width": 4097, "collapsed": false } } }),
+            json!({ "layout": JsonValue::Object(too_many) }),
+        ] {
+            let error = session
+                .harness
+                .request("conversations.view.set", refused)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "conversations.invalid_request");
+        }
+        assert_eq!(
+            session
+                .harness
+                .request("conversations.view.get", json!({}))
+                .await
+                .unwrap(),
+            view
+        );
+        session.harness.shutdown().await.unwrap();
+        let mut restarted = start(directory.path(), scripted_log()).await;
+        assert_eq!(
+            restarted
+                .harness
+                .request("conversations.view.get", json!({}))
+                .await
+                .unwrap(),
+            json!({})
         );
         restarted.harness.shutdown().await.unwrap();
     }
