@@ -247,19 +247,28 @@ export class ExhibitsWorkflows {
     try {
       const subscription = await this.client.subscribe("snapshots.changed", {}, () => {
         void this.refreshShared();
-        // A committed publication projects its Snapshot; re-read the selected Draft's sharing state.
-        // While an earlier state is shown, re-read only the pending publication, never the history.
-        const settling = this.publication && !["committed", "complete", "cancelled"].includes(this.publication.state);
-        if (this.selectedDraftId !== undefined && !settling) {
-          if (this.busy) this.draftRefreshOwed = true;
-          else void this.draftChanged(this.selectedDraftId, false);
-        } else if (this.selectedDraftId !== undefined && !this.busy) void this.refreshPending(this.selectedDraftId);
+        this.draftNoticed();
       }, {
         onTerminated: () => { terminated = true; this.subscription = undefined; reconnect(); },
       });
       if (this.disposed || terminated) await subscription.close();
       else { this.subscription = subscription; this.retryDelay = 0; }
     } catch { reconnect(); }
+  }
+
+  /**
+   * Re-reads the selected Draft after a change notice. A committed publication projects its
+   * Snapshot, so re-read the Draft's sharing state; while an earlier state is shown, re-read only
+   * the pending publication, never the history. While an action is busy the re-read is owed and
+   * `run()` repeats this decision when the action finishes.
+   */
+  private draftNoticed(): void {
+    const id = this.selectedDraftId;
+    if (id === undefined) return;
+    if (this.busy) { this.draftRefreshOwed = true; return; }
+    const settling = this.publication && !["committed", "complete", "cancelled"].includes(this.publication.state);
+    if (settling) void this.refreshPending(id);
+    else void this.draftChanged(id, false);
   }
 
   async refreshShared(before?: string): Promise<void> {
@@ -908,12 +917,12 @@ export class ExhibitsWorkflows {
     } finally {
       if (this.current(generation)) {
         ++this.messageGeneration; this.busy = false; this.render();
-        // A publication can finish in the background before its reply arrives; the change notice
-        // for that finish was skipped while busy, so the reply's pending state would never clear.
-        // Only the current action settles the owed re-read; a stale one must not discard it.
+        // A publication can finish in the background while an action is busy; the change notice
+        // for that finish was skipped, so "Sharing…" would never clear. Only the current action
+        // settles the owed re-read; a stale one must not discard it.
         const owed = this.draftRefreshOwed;
         this.draftRefreshOwed = false;
-        if (owed && this.selectedDraftId !== undefined) void this.draftChanged(this.selectedDraftId, false);
+        if (owed) this.draftNoticed();
       }
     }
   }

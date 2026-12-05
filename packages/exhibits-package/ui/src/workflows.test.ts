@@ -115,6 +115,27 @@ it("clears the sharing notice when sharing finishes after the reply to Share arr
   expect(h.calls("snapshot.publication.status")).toEqual([]);
 });
 
+it("clears the sharing notice when sharing finishes while another action is in flight", async () => {
+  let published = false; let finished = false;
+  const operationId = "f".repeat(32);
+  const opening = deferred();
+  const h = await setup({
+    "snapshot.publish": () => { published = true; return { operationId, state: "captured" }; },
+    "snapshot.publication.pending": () => ({ publication: published && !finished ? { operationId, state: "captured" } : null }),
+    "draft.revision.open": () => opening.promise,
+    "draft.history": () => finished ? { ...history, revisions: [{ ...history.revisions[0]!, shared: "shared", snapshotId: snapshot.snapshotId }, history.revisions[1]!] } : history,
+  });
+  await h.click("Private demo");
+  await h.click("Share this revision");
+  expect(h.root.textContent).toContain("Sharing… This continues in the background");
+  await h.click("View revision 3"); // Its open stays in flight.
+  // The background work finishes while that action is busy and sends its change notice.
+  finished = true; await h.fake.emit("snapshots.changed", {}); await settle();
+  opening.resolve({ revision: 3, url: "teamarness-content://localhost/old/index.html" }); await settle();
+  expect(h.root.textContent).not.toContain("Sharing… This continues in the background");
+  expect(h.calls("snapshot.publication.status")).toEqual([]);
+});
+
 it("keeps the owed re-read when an older action finishes during Share", async () => {
   const operationId = "f".repeat(32);
   const older = deferred();
