@@ -647,7 +647,7 @@ const copyButton = (h: Awaited<ReturnType<typeof harness>>) => h.frame.packageLi
 const iconState = (element: Element) => element.querySelector<HTMLElement>('[data-teamarness-copy-icon]')?.dataset.teamarnessCopyIcon;
 async function flush() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 it('B2 global Copy link is an accent icon with a tooltip, and an explanatory no-op without a shared resource', async () => {
-  const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+  const css = readFileSync(join(import.meta.dirname, '../styles.css'), 'utf8');
   expect(css).toMatch(/\.package-copy-link \{[^}]*color: var\(--teamarness-color-accent\)/);
   expect(css).toMatch(/\.package-copy-link\[aria-disabled="true"\] \{[^}]*color: var\(--teamarness-color-text-muted\)/);
   const h = await harness();

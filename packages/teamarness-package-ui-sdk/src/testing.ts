@@ -244,6 +244,84 @@ export function createFakePackageClient(handlers: {
   });
 }
 
+/**
+ * Synchronous checks against the Package's `ui-contract.json`, for a test that resolves its own
+ * held replies and cannot afford the extra microtask `withContractValidation` adds. Each method
+ * throws a `PackageContractViolation` naming the operation when the value fails its schema.
+ */
+export function createContractValidator(contract: PackageUiContractSchemas): Readonly<{
+  reply(operation: string, value: unknown): void;
+  event(operation: string, value: unknown): void;
+}> {
+  if (typeof contract?.requests !== "object" || contract.requests === null) {
+    throw new TypeError("createContractValidator needs the Package's ui-contract.json as `contract`");
+  }
+  const checks = contractChecks(contract);
+  return Object.freeze({
+    reply(operation: string, value: unknown) {
+      const problem = checks.response(operation, value);
+      if (problem !== null) throw contractViolation(`Scripted reply to ${operation} does not satisfy its ui-contract.json response: ${problem}`);
+    },
+    event(operation: string, value: unknown) {
+      const problem = checks.event(operation, value);
+      if (problem !== null) throw contractViolation(`Scripted ${operation} event does not satisfy its ui-contract.json event: ${problem}`);
+    },
+  });
+}
+
+/**
+ * Checks a hand-built test client's replies and events against the Package's `ui-contract.json`.
+ *
+ * Use this when a test needs its own `PackageClient` (for example, to hold replies open) rather
+ * than `createFakePackageClient`. A reply that fails its response schema rejects the UI's request
+ * with `ui_contract_violation` and throws a `PackageContractViolation` naming the operation outside
+ * the UI's error handling, so the test fails. An event that fails its schema throws the same way
+ * and is not delivered. Rejections from the wrapped client pass through unchanged.
+ */
+export function withContractValidation(client: PackageClient, contract: PackageUiContractSchemas): PackageClient {
+  if (typeof contract?.requests !== "object" || contract.requests === null) {
+    throw new TypeError("withContractValidation needs the Package's ui-contract.json as `contract`");
+  }
+  const checks = contractChecks(contract);
+  const fail = (message: string): never => {
+    const violation = contractViolation(message);
+    queueMicrotask(() => {
+      throw violation;
+    });
+    throw createPackageRequestError({ code: "ui_contract_violation", stage: "ui" });
+  };
+  return {
+    async request<TResponse extends PackageValue = PackageValue>(
+      operation: string,
+      payload: PackageValue,
+      options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<TResponse> {
+      const reply = await client.request<TResponse>(operation, payload, options);
+      const problem = checks.response(operation, reply);
+      if (problem !== null) fail(`Scripted reply to ${operation} does not satisfy its ui-contract.json response: ${problem}`);
+      return reply;
+    },
+    subscribe<TEvent extends PackageValue = PackageValue>(
+      operation: string,
+      payload: PackageValue,
+      listener: (event: TEvent) => void | Promise<void>,
+      options?: PackageSubscribeOptions,
+    ) {
+      return client.subscribe<TEvent>(operation, payload, (event) => {
+        const problem = checks.event(operation, event);
+        if (problem !== null) {
+          const violation = contractViolation(`Scripted ${operation} event does not satisfy its ui-contract.json event: ${problem}`);
+          queueMicrotask(() => {
+            throw violation;
+          });
+          return;
+        }
+        return listener(event);
+      }, options);
+    },
+  };
+}
+
 /** Builds the mount context a Package UI's `mount` is given. `view` defaults to `"main"`. */
 export function createTestMountContext(input: {
   root: unknown;

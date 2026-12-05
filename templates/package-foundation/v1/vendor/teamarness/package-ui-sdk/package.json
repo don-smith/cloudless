@@ -10,5 +10,8 @@
   },
   "bin": {
     "teamarness-contract-types": "./bin/contract-types.mjs"
+  },
+  "dependencies": {
+    "ajv": "6.15.0"
   }
 }

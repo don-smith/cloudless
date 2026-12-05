@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PACKAGE_REQUEST_ERROR_KIND, describePackageError, isPackageRequestError, packageErrorCode } from "./index";
-import type { PackageRequestError, PackageValue } from "./index";
+import type { PackageClient, PackageRequestError, PackageValue } from "./index";
 import {
+  createContractValidator,
   createFakePackageClient,
   createPackageRequestError,
   createTestMountContext,
   deliberatelyMalformedReply,
+  withContractValidation,
 } from "./testing";
 
 /** A small contract in the shape of a Package's `ui-contract.json`. */
@@ -223,6 +225,64 @@ describe("createFakePackageClient contract validation", () => {
 
   it("requires the Package contract", () => {
     expect(() => createFakePackageClient({} as never)).toThrow(/ui-contract\.json/);
+  });
+});
+
+describe("withContractValidation", () => {
+  /** A hand-built client that answers with whatever the test gives it. */
+  function handBuilt(reply: PackageValue, events: PackageValue[] = []): PackageClient {
+    return {
+      request: async <T extends PackageValue>() => reply as T,
+      subscribe: async (_operation, _payload, listener) => {
+        for (const event of events) await listener(event as never);
+        return { close: async () => undefined };
+      },
+    };
+  }
+
+  it("refuses an invalid reply from a hand-built client and names the operation", async () => {
+    const escalations = captureEscalations();
+    const client = withContractValidation(handBuilt({ ok: true }), contract);
+    const failure = await client.request("demo.save", {}).then(() => null, (error: unknown) => error);
+    expect((failure as PackageRequestError).code).toBe("ui_contract_violation");
+    expect(escalations).toHaveLength(1);
+    expect(() => escalations[0]?.()).toThrow(/demo\.save.*response.*ok/s);
+  });
+
+  it("returns valid replies unchanged and passes rejections through", async () => {
+    const escalations = captureEscalations();
+    expect(await withContractValidation(handBuilt({ echoed: {}, id: "00af" }), contract).request("demo.read", {}))
+      .toEqual({ echoed: {}, id: "00af" });
+    const rejection = createPackageRequestError({ code: "storage_unavailable", stage: "backend" });
+    const rejecting: PackageClient = { ...handBuilt({}), request: async () => { throw rejection; } };
+    await expect(withContractValidation(rejecting, contract).request("demo.read", {})).rejects.toBe(rejection);
+    expect(escalations).toHaveLength(0);
+  });
+
+  it("delivers valid events and withholds invalid ones with an escalation", async () => {
+    const escalations = captureEscalations();
+    const seen: PackageValue[] = [];
+    const client = withContractValidation(handBuilt({}, [{ step: 1 }, { step: 0 }]), contract);
+    await client.subscribe("demo.changes", {}, (event) => { seen.push(event); });
+    expect(seen).toEqual([{ step: 1 }]);
+    expect(escalations).toHaveLength(1);
+    expect(() => escalations[0]?.()).toThrow(/demo\.changes.*event/s);
+  });
+
+  it("requires the Package contract", () => {
+    expect(() => withContractValidation(handBuilt({}), undefined as never)).toThrow(TypeError);
+  });
+});
+
+describe("createContractValidator", () => {
+  it("checks replies and events synchronously and names the operation", () => {
+    const validator = createContractValidator(contract);
+    expect(() => validator.reply("demo.read", { echoed: {} })).not.toThrow();
+    expect(() => validator.reply("demo.read", { echoed: {}, id: "nothex" })).toThrow(/demo\.read.*response/s);
+    expect(() => validator.reply("demo.unknown", {})).toThrow(/demo\.unknown/);
+    expect(() => validator.event("demo.changes", { step: 2 })).not.toThrow();
+    expect(() => validator.event("demo.changes", { step: 0 })).toThrow(/demo\.changes.*event/s);
+    expect(() => createContractValidator(undefined as never)).toThrow(TypeError);
   });
 });
 
