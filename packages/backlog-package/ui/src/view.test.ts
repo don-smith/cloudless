@@ -79,6 +79,18 @@ async function mounted(backlog: FakeBacklog = createFakeBacklog(seed())) {
 }
 
 describe("Backlog tree", () => {
+  it("matches the Conversations page header: the title, then the status on the right", async () => {
+    const { q } = await mounted();
+    const header = q(".backlog-page > .teamarness-page-header");
+    expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
+      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+    expect(header.lastElementChild?.getAttribute("role")).toBe("status");
+    expect(header.lastElementChild?.textContent).toBe("Up to date");
+    const rule = /\.backlog-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(backlogCss)?.[1] ?? "";
+    expect(rule).toMatch(/justify-content:\s*space-between/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+  });
+
   it("orders Epics alphabetically and Tickets by priority, status and creation", async () => {
     const { q, epicTitles, ticketsIn, choose } = await mounted();
     expect(q("h1").textContent).toBe("Backlog");

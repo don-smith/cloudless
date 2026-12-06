@@ -333,6 +333,21 @@ describe("Documents mount", () => {
     host.remove();
   });
 
+  it("matches the Conversations page header: the title, then the status on the right", async () => {
+    const { fake } = backend(snapshot);
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const unmount = await mount(createTestMountContext({ client: fake.client, root, displayName: "Documents" }));
+    const header = root.querySelector(".documents-page > .teamarness-page-header")!;
+    expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
+      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+    expect(header.lastElementChild?.getAttribute("role")).toBe("status");
+    expect(header.lastElementChild?.textContent).toBe("Up to date");
+    const rule = /\.documents-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(documentsCss)?.[1] ?? "";
+    expect(rule).toMatch(/justify-content:\s*space-between/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+    await unmount();
+  });
+
   it("lists Collections and Documents, hides archived until asked, and unmounts cleanly", async () => {
     const { fake } = backend(snapshot);
     const root = document.createElement("div").attachShadow({ mode: "open" });

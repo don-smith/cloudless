@@ -4,7 +4,7 @@
 button, input, textarea { font: inherit; }
 .backlog-page.teamarness-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; container-type: inline-size; }
 .backlog-page.teamarness-page > * + * { margin-top: 0; }
-.backlog-page .teamarness-page-header { display: flex; flex: none; align-items: center; gap: .6rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
+.backlog-page .teamarness-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
 .backlog-page .teamarness-page-title { margin: 0; font-size: 1.4rem; }
 .availability { margin: 0; color: var(--teamarness-color-text-muted); font-size: .8rem; }
 .backlog-warnings:empty, .backlog-page [hidden] { display: none; }

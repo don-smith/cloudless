@@ -17,6 +17,20 @@ export const VIEWER_SANDBOX = "allow-scripts";
 
 const RETRY_LIMIT_MS = 30_000;
 
+/**
+ * The page header's status, from state the view already has: the first page of the list and
+ * whether the `exhibits.changed` stream is open. It is local known state, like the other
+ * Packages' "Up to date"; Exhibits has no peer sync of its own to report.
+ */
+export type ExhibitsStatus = "loading" | "current" | "reconnecting" | "unavailable";
+
+const STATUS_LABEL: Readonly<Record<ExhibitsStatus, string>> = {
+  loading: "Loading",
+  current: "Up to date",
+  reconnecting: "Reconnecting",
+  unavailable: "Unavailable",
+};
+
 type ViewerState =
   | { readonly kind: "none" }
   | { readonly kind: "opening"; readonly exhibitId: string }
@@ -42,8 +56,8 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 export const EXHIBITS_PANEL = { id: "exhibits", defaultWidth: 296, minWidth: 200, maxWidth: 560 } as const;
 
 /**
- * Lays out the Exhibits panel (the list and its revisions) beside the selection header and the
- * viewer, through the SDK panel layout. It owns the one viewer frame, which it creates with the
+ * Lays out the page header (the Package title and its status) above the Exhibits panel (the list
+ * and its revisions), which sits beside the selection header and the viewer in the SDK panel layout. It owns the one viewer frame, which it creates with the
  * sandbox attribute set before any `src`, and reuses across revisions of the open Draft.
  *
  * The view installs no `message` listener: nothing an Exhibit posts can change Exhibits state.
@@ -51,6 +65,7 @@ export const EXHIBITS_PANEL = { id: "exhibits", defaultWidth: 296, minWidth: 200
 class ExhibitsView {
   private readonly page: HTMLElement;
   private readonly viewer: HTMLElement;
+  private readonly status = element("p", "availability");
   private frame: HTMLIFrameElement | null = null;
   readonly sidebar = element("nav", "exhibits-sidebar");
   /** The panel header's controls (show archived, refresh), rendered by the workflows. */
@@ -58,15 +73,20 @@ class ExhibitsView {
   readonly details = element("section", "exhibits-details");
   readonly layout: PanelLayout;
 
-  constructor(root: ShadowRoot, onLayoutChange: (state: PanelLayoutState) => void) {
+  constructor(root: ShadowRoot, title: string, onLayoutChange: (state: PanelLayoutState) => void) {
     const page = element("div", "teamarness-page exhibits-page");
+    const header = element("header", "teamarness-page-header");
+    this.status.setAttribute("role", "status");
+    header.append(element("h1", "teamarness-page-title", title), this.status);
+    const shell = element("div", "exhibits-shell");
+    page.append(header, shell);
     this.sidebar.setAttribute("aria-label", "Exhibits");
     this.viewer = element("section", "exhibits-viewer");
     this.viewer.setAttribute("aria-label", "Exhibit viewer");
     const main = element("div", "exhibits-main");
     main.append(this.details, this.viewer);
     this.layout = createPanelLayout({
-      root: page,
+      root: shell,
       left: [{ ...EXHIBITS_PANEL, title: "Exhibits", content: this.sidebar, actions: [this.sidebarActions] }],
       main,
       onChange: onLayoutChange,
@@ -79,6 +99,11 @@ class ExhibitsView {
     this.frame = null;
     this.layout.dispose();
     this.page.remove();
+  }
+
+  renderStatus(status: ExhibitsStatus): void {
+    const label = STATUS_LABEL[status];
+    if (this.status.textContent !== label) this.status.textContent = label;
   }
 
   renderViewer(state: ViewerState, title: string | undefined): void {
@@ -141,8 +166,19 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   const titleOf = (exhibitId: string): string | undefined =>
     list.kind === "ready" ? list.exhibits.find((exhibit) => exhibit.id === exhibitId)?.title : undefined;
 
+  const status = (): ExhibitsStatus => {
+    if (list.kind === "loading") return "loading";
+    if (list.kind === "failed") return "unavailable";
+    return subscription === null ? "reconnecting" : "current";
+  };
+
+  const renderStatus = () => {
+    if (!disposed) view.renderStatus(status());
+  };
+
   const render = () => {
     if (disposed) return;
+    view.renderStatus(status());
     workflows.setDrafts(list);
     view.renderViewer(viewer, selected === undefined ? undefined : titleOf(selected));
   };
@@ -238,6 +274,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
         onTerminated: () => {
           terminated = true;
           subscription = null;
+          renderStatus();
           scheduleFollow();
         },
       });
@@ -247,7 +284,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
       }
       subscription = opened;
       retryDelay = 0;
+      renderStatus();
     } catch {
+      renderStatus();
       scheduleFollow();
     }
   };
@@ -263,7 +302,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   // A layout the person changed before the remembered one arrived wins over it.
   let layoutChanged = false;
-  const view = new ExhibitsView(context.root, () => {
+  const view = new ExhibitsView(context.root, context.package.displayName, () => {
     layoutChanged = true;
     workflows.layoutChanged();
   });
