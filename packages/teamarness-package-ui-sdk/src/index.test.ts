@@ -62,6 +62,8 @@ describe("Package presentation contract", () => {
     expect(root.adoptedStyleSheets[0]).toBe(packageSheetBefore);
     const kitSheet = root.adoptedStyleSheets[1] as unknown as FakeCSSStyleSheet;
     expect(kitSheet.cssText).toMatch(/\.teamarness-control\s*\{[^}]*font:\s*inherit/);
+    // A Package rule such as `.x .teamarness-panel-side__body { display: flex }` must not show a hidden panel part.
+    expect(kitSheet.cssText).toMatch(/\.teamarness-panel-side__body\[hidden\],[^{]*\{\s*display:\s*none\s*!important;\s*\}/);
     for (const className of [
       "teamarness-control",
       "teamarness-control--primary",
