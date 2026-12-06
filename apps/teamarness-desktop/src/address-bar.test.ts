@@ -54,7 +54,7 @@ describe("Address bar", () => {
   });
 
   it("shows a page without an address as its title only", () => {
-    const { root, input } = setup({ location: { address: null, title: "Add or join a Workspace", detail: null, tier: null, icon: "workspaces" } });
+    const { root, input } = setup({ location: { address: null, title: "Join or create a Workspace", detail: null, tier: null, icon: "workspaces" } });
     expect(root.querySelector(".address-bar__url")).toBeNull();
     expect(root.querySelector(".tier-tag")).toBeNull();
     expect(input.value).toBe("");

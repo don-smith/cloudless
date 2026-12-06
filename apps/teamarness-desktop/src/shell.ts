@@ -25,7 +25,7 @@ import type { AddressLocation } from "./address-bar";
 import { installShellShortcuts, menuShortcutApplies, Toolbar, type ToolbarModel } from "./toolbar";
 
 export type ShellRoute =
-  /** Add or join a Workspace. It is not Workspace-relative, so it has no address. */
+  /** Join or create a Workspace. It is not Workspace-relative, so it has no address. */
   | Readonly<{ kind: "workspace-chooser" }>
   /** The Workspace's Home, `teamarness://shell/home`. */
   | Readonly<{ kind: "home"; workspaceId: string }>
@@ -419,7 +419,7 @@ export class Shell {
     const route = this.selectedRoute;
     const current = (): boolean => this.selectedRoute === route;
     if (route.kind === "workspace-chooser") {
-      return { location: { address: null, title: "Add or join a Workspace", detail: null, tier: null, icon: "workspaces" }, copy: null };
+      return { location: { address: null, title: "Join or create a Workspace", detail: null, tier: null, icon: "workspaces" }, copy: null };
     }
     if (route.kind === "home" || route.kind === "workspace-settings") {
       const address: ShellAddress = route.kind === "home" ? { page: "home" } : { page: "settings", tab: route.tab ?? "general" };

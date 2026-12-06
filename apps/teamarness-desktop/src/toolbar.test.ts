@@ -87,7 +87,7 @@ describe("Shell toolbar", () => {
     expect(chip.getAttribute("aria-haspopup")).toBe("menu");
   });
 
-  it("lists Workspaces with the current one checked, unread markers and Ctrl+n hints, then Add or join and the theme", () => {
+  it("lists Workspaces with the current one checked, unread markers and Ctrl+n hints, then Join or create and the theme", () => {
     const { $, menu, items, calls } = setup();
     $("[data-workspace-menu-button]").click();
     expect(menu().hidden).toBe(false);
@@ -102,7 +102,7 @@ describe("Shell toolbar", () => {
     expect(design!.textContent).toContain("Ctrl+1");
     expect(other!.textContent).toContain("Ctrl+2");
     expect(other!.getAttribute("aria-keyshortcuts")).toBe("Control+2");
-    expect(add!.textContent).toContain("Add or join a Workspace");
+    expect(add!.textContent).toContain("Join or create a Workspace");
     expect([light, dark, auto].map((item) => [item!.textContent, item!.getAttribute("aria-checked")])).toEqual([["Light", "false"], ["Dark", "false"], ["Auto", "true"]]);
     // Opening focuses the first Workspace that is not current.
     expect(document.activeElement).toBe(other);

@@ -303,13 +303,13 @@ describe("Shell Workspace screens", () => {
     expect(loading).not.toContain("Loading Workspaces…");
     expect(loading.match(/<button disabled>(Join|Create)<\/button>/g)).toEqual(["<button disabled>Join</button>", "<button disabled>Create</button>"]);
 
-    expect(normal).toContain("Create or join a Workspace");
+    expect(normal).toContain("Join or create a Workspace");
     expect(normal).not.toContain("Your Workspaces");
     expect(normal).not.toContain("data-choose-workspace");
     expect(normal).not.toMatch(/Choose a Workspace/);
 
     const empty = await rendered(model({ workspaces: [], memberships: {}, activeWorkspaceId: null }), chooser);
-    expect(empty).toContain("Create or join a Workspace");
+    expect(empty).toContain("Join or create a Workspace");
     expect(empty).not.toContain("Your Workspaces");
     expect(empty.match(/<button >(Join|Create)<\/button>/g)).toEqual(["<button >Join</button>", "<button >Create</button>"]);
   });
@@ -889,7 +889,7 @@ describe("Workspace chooser layout (Phase 14)", () => {
 
   it("uses the settings page header and two-column groups, with no boxed regions", async () => {
     const html = await rendered(model(), chooser);
-    expect(html).toMatch(/^<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces<\/p><h1 id="chooser-heading" class="package-page-title">Create or join a Workspace<\/h1><p class="package-page-subtitle">Create a new Workspace, or join one with a Workspace Invitation\.<\/p><\/header>/);
+    expect(html).toMatch(/^<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces<\/p><h1 id="chooser-heading" class="package-page-title">Join or create a Workspace<\/h1><p class="package-page-subtitle">Join a Workspace with a Workspace Invitation, or create a new one\.<\/p><\/header>/);
     expect(html).toContain('<div class="workspace-settings-panel workspace-chooser-panel">');
     for (const old of ["screen-section", "screen-heading", "eyebrow", "workspace-list"]) expect(html).not.toContain(old);
     expect(groupIds(html)).toEqual(["join-workspace", "create-workspace"]);

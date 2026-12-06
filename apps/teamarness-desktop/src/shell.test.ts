@@ -683,7 +683,7 @@ describe("persistent Shell frame", () => {
     expect(test.frame.shellScreen.innerHTML).toContain('id="rename-workspace"');
   });
 
-  it("marks Add or join current only on the Add Workspace screen, where the address bar has no URL", async () => {
+  it("marks Join or create current only on the chooser, where the address bar has no URL", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
     expect(workspaceMenuItem(test.frame, "[data-workspace-add]").hasAttribute("aria-current")).toBe(false);
@@ -691,14 +691,14 @@ describe("persistent Shell frame", () => {
     workspaceMenuItem(test.frame, "[data-workspace-add]").click();
     await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-chooser" }));
     expect(workspaceMenuItem(test.frame, "[data-workspace-add]").getAttribute("aria-current")).toBe("page");
-    expect(addressText(test.frame)).toContain("Add or join a Workspace");
+    expect(addressText(test.frame)).toContain("Join or create a Workspace");
     expect(addressUrl(test.frame)).toBeNull();
   });
 
   it("shows the chooser's title and no Workspace name or settings when no Workspace exists", async () => {
     const test = harness();
     await test.shell.updateWorkspace({ ...model(null), workspaces: [], memberships: {} });
-    expect(addressText(test.frame)).toContain("Add or join a Workspace");
+    expect(addressText(test.frame)).toContain("Join or create a Workspace");
     expect(control(test.frame, "[data-workspace-menu-button]").textContent).toContain("Workspaces");
     expect(control(test.frame, "[data-workspace-settings]").getAttribute("aria-disabled")).toBe("true");
     expect(control(test.frame, "[data-copy-link]").getAttribute("aria-disabled")).toBe("true");
@@ -992,7 +992,7 @@ it("restores Workspace controls and the selected Package after rejected Restart"
   // No Workspace-model update follows the initial setup: recovery must restore the cleared toolbar itself.
   expect(control(frame, "[data-workspace-menu-button]").textContent).toContain(workspace.name);
   expect(workspaceMenuItem(frame, '[data-workspace-index="1"]').textContent).toContain("Other");
-  expect(workspaceMenuItem(frame, "[data-workspace-add]").textContent).toContain("Add or join a Workspace");
+  expect(workspaceMenuItem(frame, "[data-workspace-add]").textContent).toContain("Join or create a Workspace");
   expect(workspaceMenuItem(frame, "[data-theme-preference]")).not.toBeNull();
   expect(addressText(frame)).toContain("One");
   expect(addressUrl(frame)).toBe("teamarness://com.example.one.team/");

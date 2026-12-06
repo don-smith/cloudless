@@ -14,7 +14,7 @@ export type ToolbarWorkspace = Readonly<{ name: string; current: boolean; unread
 
 export type ToolbarModel = Readonly<{
   workspaces: readonly ToolbarWorkspace[];
-  /** The Workspace chooser (Add or join) is showing. */
+  /** The Workspace chooser (Join or create) is showing. */
   chooserCurrent: boolean;
   theme: ThemePreference;
   history: HistoryView;
@@ -306,7 +306,7 @@ function renderWorkspaceMenu(model: ToolbarModel): string {
     const shortcut = index < 9 ? ` aria-keyshortcuts="Control+${index + 1}"` : "";
     return `<button type="button" class="toolbar-menu__item" role="menuitemradio" aria-checked="${workspace.current}" tabindex="-1" data-menu-key="workspace-${index}" data-workspace-index="${index}"${shortcut}><span class="toolbar-workspace__mark" aria-hidden="true">${escape(workspaceMark(workspace.name))}</span><span class="toolbar-menu__label">${escape(workspace.name)}${unread}</span>${hint}</button>`;
   }).join("");
-  const add = `<button type="button" class="toolbar-menu__item" role="menuitem" tabindex="-1" data-menu-key="workspace-add" data-workspace-add${model.chooserCurrent ? ' aria-current="page"' : ""}><span class="toolbar-workspace__mark toolbar-workspace__mark--add" aria-hidden="true">+</span><span class="toolbar-menu__label">Add or join a Workspace</span></button>`;
+  const add = `<button type="button" class="toolbar-menu__item" role="menuitem" tabindex="-1" data-menu-key="workspace-add" data-workspace-add${model.chooserCurrent ? ' aria-current="page"' : ""}><span class="toolbar-workspace__mark toolbar-workspace__mark--add" aria-hidden="true">+</span><span class="toolbar-menu__label">Join or create a Workspace</span></button>`;
   const themes = THEME_ORDER.map((preference) => {
     const icon = THEME_OPTIONS.find((option) => option.preference === preference)?.icon ?? "";
     return `<button type="button" class="toolbar-theme" role="menuitemradio" aria-checked="${model.theme === preference}" tabindex="-1" data-menu-key="theme-${preference}" data-theme-preference="${preference}" title="${THEME_NAMES[preference]} theme">${icon}<span>${THEME_NAMES[preference]}</span></button>`;
