@@ -798,7 +798,7 @@ describe("composer acknowledgement ownership", () => {
     resolvePost({ ok: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(textarea.value).toBe(edited ? "edited while pending" : "");
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false);
     await unmount();
   });
 });
@@ -830,7 +830,7 @@ describe("pending post and live refresh", () => {
     const root = shadowRoot();
     const unmount = await mount(createTestMountContext({ root, client }));
     const textarea = root.querySelector<HTMLTextAreaElement>("textarea")!;
-    const button = root.querySelector<HTMLButtonElement>(".composer button")!;
+    const button = root.querySelector<HTMLButtonElement>(".composer button[type=submit]")!;
     const send = () => textarea.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     textarea.value = "draft"; textarea.dispatchEvent(new Event("input", { bubbles: true }));
     send();
@@ -933,7 +933,7 @@ describe("automatic older history in the Message container", () => {
     expect(root.querySelector(".history-status")?.textContent).toMatch(/loading|retrying/i);
     expect(root.querySelector(".history-status")?.textContent).not.toContain("Beginning");
     expect(root.querySelector(".warning")).toBeNull();
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(true);
     retryReject(new Error("still unavailable"));
     await vi.waitFor(() => expect(retry.hidden).toBe(false));
     expect(retry.disabled).toBe(false);
@@ -945,7 +945,7 @@ describe("automatic older history in the Message container", () => {
     await vi.waitFor(() => expect(root.querySelector(".history-status")?.textContent).toBe(""));
     expect(retry.hidden).toBe(true);
     expect(root.querySelector(".warning")).toBeNull();
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false);
     await unmount();
   });
 
@@ -1595,7 +1595,7 @@ describe("remembered Channel drafts", () => {
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     type(root, "not sent yet");
     send(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false), deadline);
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false), deadline);
     expect(textareaOf(root).value).toBe("not sent yet");
     await unmount();
     expect(source.drafts.get(CHANNEL)).toBe("not sent yet");

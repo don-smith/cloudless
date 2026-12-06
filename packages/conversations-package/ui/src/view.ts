@@ -20,13 +20,20 @@ export const CHANNELS_PANEL = { id: "channels", defaultWidth: 240, minWidth: 160
 /** The Channel details panel's id in the remembered layout, and its widths in CSS pixels. */
 export const DETAILS_PANEL = { id: "details", defaultWidth: 260, minWidth: 200, maxWidth: 480 } as const;
 
-function agentAttribution(description: string, tooltipId: string): HTMLElement {
+/** The class names of one information control: its wrapper, button and tooltip. */
+type InfoHintClasses = { wrapper: string; button: string; tooltip: string };
+
+/**
+ * An information control with a tooltip. Hover, focus and click show the tooltip and Escape
+ * dismisses it. The Agent attribution and the composer's Message hint share it.
+ */
+function infoHint(classes: InfoHintClasses, label: string, text: string, tooltipId: string): HTMLElement {
   const wrapper = document.createElement("span");
-  wrapper.className = "message-agent-attribution";
+  wrapper.className = classes.wrapper;
   const info = document.createElement("button");
   info.type = "button";
-  info.className = "message-agent-info";
-  info.setAttribute("aria-label", "About this Agent");
+  info.className = classes.button;
+  info.setAttribute("aria-label", label);
   info.setAttribute("aria-describedby", tooltipId);
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   icon.setAttribute("viewBox", "0 0 24 24");
@@ -42,9 +49,9 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
   info.append(icon);
   const tooltip = document.createElement("span");
   tooltip.id = tooltipId;
-  tooltip.className = "message-agent-tooltip";
+  tooltip.className = classes.tooltip;
   tooltip.setAttribute("role", "tooltip");
-  tooltip.textContent = description;
+  tooltip.textContent = text;
   tooltip.hidden = true;
   let hovered = false;
   let focused = false;
@@ -61,6 +68,17 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
   wrapper.append(info, tooltip);
   return wrapper;
 }
+
+function agentAttribution(description: string, tooltipId: string): HTMLElement {
+  return infoHint(
+    { wrapper: "message-agent-attribution", button: "message-agent-info", tooltip: "message-agent-tooltip" },
+    "About this Agent", description, tooltipId,
+  );
+}
+
+/** The composer hint's tooltip id; it is also the Message textarea's description. */
+const COMPOSER_HINT_ID = "message-composer-hint";
+const COMPOSER_HINT = "Enter sends; Shift+Enter adds a line. Supports Markdown.";
 
 /**
  * Builds the Conversations DOM once and updates regions in-place.
@@ -218,10 +236,17 @@ export class ConversationsView {
     this.composer = document.createElement("form");
     this.composer.className = `composer ${KIT_CLASS.field}`;
 
+    // The label row holds the information control outside the <label>, which would otherwise label it.
+    const labelRow = document.createElement("div");
+    labelRow.className = "composer-label-row";
     const label = document.createElement("label");
     label.htmlFor = "message-markdown";
-    label.textContent = "Message (Markdown)";
-    this.composer.append(label);
+    label.textContent = "Message";
+    labelRow.append(label, infoHint(
+      { wrapper: "composer-hint", button: "composer-hint-info", tooltip: "composer-hint-tooltip" },
+      "About sending messages", COMPOSER_HINT, COMPOSER_HINT_ID,
+    ));
+    this.composer.append(labelRow);
 
     this.textarea = document.createElement("textarea");
     this.textarea.id = "message-markdown";
@@ -233,6 +258,14 @@ export class ConversationsView {
     this.textarea.addEventListener("input", () => {
       ++this.inputRevision;
       controller.editDraft(this.textarea.value);
+    });
+    this.textarea.setAttribute("aria-describedby", COMPOSER_HINT_ID);
+    // Enter sends and Shift+Enter keeps the textarea's new line. Enter that confirms an IME
+    // composition (keyCode 229 in browsers that report it so) never sends.
+    this.textarea.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!this.sendButton.disabled) this.composer.requestSubmit();
     });
     this.composer.append(this.textarea);
 

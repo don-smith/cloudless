@@ -63,7 +63,15 @@ button, input, textarea { font: inherit; }
 .composer { flex: none; display: grid; gap: .5rem; margin: 0; padding: .85rem clamp(1rem, 4vw, 3rem); border: 0; border-top: 1px solid var(--teamarness-color-border); border-radius: 0; background: var(--teamarness-color-panel); }
 .composer label { color: var(--teamarness-color-text-muted); font-size: .8rem; font-weight: 650; }
 .composer textarea { width: 100%; min-height: 3rem; max-height: 8rem; resize: vertical; }
-.composer button { justify-self: start; }
+.composer button[type="submit"] { justify-self: start; }
+.composer-label-row { display: flex; align-items: center; gap: .25rem; }
+.composer-hint { position: relative; display: inline-flex; flex: none; }
+.composer-hint-info { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: .2rem; border: 0; border-radius: 50%; background: transparent; color: var(--teamarness-color-text-muted); cursor: help; }
+.composer-hint-info:hover, .composer-hint-info:focus-visible { color: var(--teamarness-color-text); }
+.composer-hint-info svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+/* The composer sits at the bottom of the page, so its hint opens upward. */
+.composer-hint-tooltip { position: absolute; z-index: 3; bottom: 100%; left: 0; width: max-content; max-width: 18rem; padding: .45rem .65rem; border: 1px solid var(--teamarness-color-border); border-radius: var(--teamarness-radius-control); background: var(--teamarness-color-panel); color: var(--teamarness-color-text); box-shadow: 0 .2rem .6rem #0002; font-size: .78rem; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
+.composer-hint-tooltip[hidden] { display: none; }
 .hide-confirmation { flex: none; margin: .65rem 1.4rem; }
 .hide-confirmation p { margin: 0 0 .65rem; }
 .warning { flex: none; margin: .5rem 1.4rem; background: color-mix(in srgb, var(--teamarness-color-danger) 20%, transparent); border-left: 3px solid var(--teamarness-color-danger); padding: .6rem; }
