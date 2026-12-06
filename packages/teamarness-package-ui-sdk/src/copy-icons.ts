@@ -18,6 +18,12 @@ export const COPIED_ICON_SVG = `<svg ${ICON_ATTRIBUTES}><polyline points="20 6 9
 export const COPY_SUCCESS_DURATION_MS = 2000;
 
 const ICON_ATTRIBUTE = "data-teamarness-copy-icon";
+const COPIED_ATTRIBUTE = "data-teamarness-copied";
+
+/** The kit class of an inline copy link: faint at rest, fully visible on hover, focus and success. */
+export const INLINE_COPY_LINK_CLASS = "teamarness-inline-copy-link";
+/** Put on a row or heading so hovering or focusing anywhere in it reveals its inline copy link. */
+export const INLINE_COPY_HOST_CLASS = "teamarness-inline-copy-host";
 
 const ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -42,6 +48,8 @@ function setIcon(button: Element, copied: boolean): void {
   if (icon === null) return;
   icon.setAttribute(ICON_ATTRIBUTE, copied ? "copied" : "copy");
   icon.innerHTML = copied ? COPIED_ICON_SVG : COPY_ICON_SVG;
+  // The button carries the state too, so an inline copy link stays fully visible while confirming.
+  if (button.classList.contains(INLINE_COPY_LINK_CLASS)) button.toggleAttribute(COPIED_ATTRIBUTE, copied);
 }
 
 export type CopySuccessIndicator = Readonly<{
@@ -94,4 +102,61 @@ export function createCopySuccessIndicator(options?: { onRestore?: () => void })
       disposed = true;
     },
   });
+}
+
+/** What a copy request answers, such as `context.links.copyLink`. Anything but `{ ok: true }` is a failure. */
+export type InlineCopyResult = Readonly<{ ok: boolean }> | null | undefined | void;
+
+export type InlineCopyLinkOptions = Readonly<{
+  /** The accessible name, such as "Copy message link". */
+  label: string;
+  /** The tooltip. Default "Copy link". */
+  title?: string;
+  /** The surface's shared success indicator. */
+  indicator: CopySuccessIndicator;
+  /** A stable key for the item, so the confirmation follows it when the UI re-creates its buttons. */
+  key?: string;
+  /** Requests the copy, for example `() => context.links?.copyLink(resource)`. */
+  copy: () => InlineCopyResult | Promise<InlineCopyResult>;
+  /**
+   * The button now shown for this item, for a UI that may re-render before the copy answers.
+   * Default: this button.
+   */
+  current?: () => Element | null;
+  /** Called with every answer, so the Package can show failure text. A rejection arrives as `{ ok: false }`. */
+  onResult?: (result: Readonly<{ ok: boolean }>) => void;
+}>;
+
+/**
+ * An inline copy-link button: the shared copy icon, faint at rest and fully visible on hover, on
+ * focus, on its host's hover or focus (`INLINE_COPY_HOST_CLASS`), and while showing success.
+ *
+ * A click cancels any confirmation in progress, asks for the copy, and shows the shared success
+ * indicator only when the answer is `{ ok: true }`. Needs the CSS kit.
+ */
+export function createInlineCopyLink(options: InlineCopyLinkOptions): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = INLINE_COPY_LINK_CLASS;
+  setCopyButtonContent(button);
+  button.setAttribute("aria-label", options.label);
+  button.title = options.title ?? "Copy link";
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    options.indicator.cancel();
+    void Promise.resolve()
+      .then(() => options.copy())
+      .then(
+        (result) => ({ ok: result?.ok === true }),
+        () => ({ ok: false }),
+      )
+      .then((result) => {
+        options.onResult?.(result);
+        if (!result.ok) return;
+        const shown = options.current === undefined ? button : options.current();
+        if (shown !== null) options.indicator.show(shown, options.key);
+      });
+  });
+  options.indicator.adopt(button, options.key);
+  return button;
 }

@@ -959,8 +959,26 @@ async fn revision_delete_ui(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ViewState {
     expanded: Vec<String>,
+    /// The UI's panel layout (SDK `PanelLayoutState`), keyed by panel id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<std::collections::BTreeMap<String, PanelLayoutEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selection: Option<ViewSelection>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelLayoutEntry {
+    width: u32,
+    collapsed: bool,
+}
+const MAX_PANELS: usize = 16;
+const MAX_PANEL_WIDTH: u32 = 4096;
+/// A panel id: a lowercase letter, then up to 31 of `a-z`, `0-9` and `-` (SDK `PANEL_ID_PATTERN`).
+fn valid_panel_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -1002,7 +1020,13 @@ fn view_state(c: &Context<ExhibitsActive>, r: ViewStateRequest) -> Result<JsonVa
                     crate::domain::is_sha256(snapshot_id)
                 }
                 None => true,
-            };
+            }
+            && set.layout.as_ref().is_none_or(|layout| {
+                layout.len() <= MAX_PANELS
+                    && layout
+                        .iter()
+                        .all(|(id, entry)| valid_panel_id(id) && entry.width <= MAX_PANEL_WIDTH)
+            });
         if !valid {
             return Err(ExhibitsError::InvalidRequest.into());
         }

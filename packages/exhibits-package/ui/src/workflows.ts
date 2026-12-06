@@ -1,4 +1,4 @@
-import { boundedLinkLabel, type LinkTarget, type CurrentResource, type PackageSubscription, type TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, type LinkTarget, type CurrentResource, type PackageSubscription, type PanelLayoutState, type TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type {
   Actor, ExhibitsContract, ContentStatus, HistoryPage, OperationStatus, RevisionSummary, SnapshotPage, SnapshotSummary, Summary, ViewState,
 } from "./contract.generated";
@@ -148,7 +148,7 @@ export class ExhibitsWorkflows {
     private readonly client: TypedPackageClient<ExhibitsContract>,
     private readonly details: HTMLElement,
     private readonly sidebar: HTMLElement,
-    private readonly title: string,
+    private readonly sidebarActions: HTMLElement,
     private readonly actions: {
       readonly currentResource?: (resource: CurrentResource | null) => void;
       readonly pin: () => void;
@@ -158,6 +158,10 @@ export class ExhibitsWorkflows {
       readonly refreshDrafts: () => Promise<void>;
       readonly refreshView: (id: string) => void;
       readonly olderDrafts: () => void;
+      /** The panel layout now, saved with the list and selection. */
+      readonly layout?: () => PanelLayoutState;
+      /** Applies a remembered panel layout. */
+      readonly restoreLayout?: (layout: PanelLayoutState) => void;
     },
   ) {}
 
@@ -171,11 +175,17 @@ export class ExhibitsWorkflows {
     await this.readPreference();
   }
 
-  /** Re-applies the list and selection from before the last remount; a vanished item is skipped. */
-  async restoreView(): Promise<void> {
+  /**
+   * Re-applies the panel layout from before the last remount and, with `restoreSelection`, the
+   * list and selection; a vanished item is skipped.
+   */
+  async restoreView(restoreSelection = true): Promise<void> {
     const generation = this.generation;
     let saved: ViewState;
     try { saved = await this.client.request("view.state", {}); } catch { return; }
+    if (this.disposed) return;
+    if (saved.layout !== undefined) this.actions.restoreLayout?.(saved.layout);
+    if (!restoreSelection) return;
     if (!this.current(generation) || this.selectedDraftId !== undefined || this.snapshot) return;
     for (const id of saved.expanded) this.expanded.add(id);
     const selection = saved.selection;
@@ -234,7 +244,12 @@ export class ExhibitsWorkflows {
     this.actions.currentResource?.(resource);
   }
 
-  /** Coalesces this turn's list and selection changes into one save. */
+  /** Saves a panel layout the person changed, with the list and selection. */
+  layoutChanged(): void {
+    this.saveView();
+  }
+
+  /** Coalesces this turn's layout, list and selection changes into one save. */
   private saveView(): void {
     if (this.viewSaveQueued || this.disposed) return;
     this.viewSaveQueued = true;
@@ -248,7 +263,9 @@ export class ExhibitsWorkflows {
           ? { kind: "draft", exhibitId: this.selectedDraftId,
             ...(draft?.id === this.selectedDraftId && draft.pinned ? { revision: draft.revision } : {}) }
           : undefined;
-      void this.client.request("view.state", { set: { expanded: [...this.expanded].slice(0, 256), ...(selection ? { selection } : {}) } }).catch(() => undefined);
+      const layout = this.actions.layout?.();
+      void this.client.request("view.state", { set: { expanded: [...this.expanded].slice(0, 256),
+        ...(layout ? { layout } : {}), ...(selection ? { selection } : {}) } }).catch(() => undefined);
     });
   }
 
@@ -372,12 +389,10 @@ export class ExhibitsWorkflows {
 
   private renderSidebar(): void {
     if (this.disposed) return;
-    const head = node("div", undefined, "exhibits-sidebar-head");
-    head.append(node("h1", this.title));
     const archived = iconButton(this.showArchived ? "eye" : "eyeOff", this.showArchived ? "Hide archived" : "Show archived",
       () => this.setShowArchived(!this.showArchived));
     archived.setAttribute("aria-pressed", String(this.showArchived));
-    head.append(archived, iconButton("refresh", "Refresh", () => {
+    this.sidebarActions.replaceChildren(archived, iconButton("refresh", "Refresh", () => {
       void this.actions.refreshDrafts(); void this.refreshShared();
       if (this.selectedDraftId !== undefined && !this.busy) void this.draftChanged(this.selectedDraftId, false);
     }));
@@ -408,7 +423,7 @@ export class ExhibitsWorkflows {
     for (const [name, text] of [["shared", "Shared"], ["sharing", "Sharing…"], ["local", "Only on this device"], ["warning", "Needs attention"]] as const) {
       const item = node("span"); item.append(icon(name), text); legend.append(item);
     }
-    this.sidebar.replaceChildren(head, body, legend);
+    this.sidebar.replaceChildren(body, legend);
   }
 
   /** One entry per Exhibit: its local Draft (if any) and every visible shared Snapshot. */

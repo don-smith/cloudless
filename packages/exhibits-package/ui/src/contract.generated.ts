@@ -97,6 +97,15 @@ export type Page = {
   readonly "nextBefore"?: string;
 };
 
+export type PanelLayout = {
+  readonly [key: string]: PanelLayoutEntry;
+};
+
+export type PanelLayoutEntry = {
+  readonly "collapsed": boolean;
+  readonly "width": number;
+};
+
 export type Path = string;
 
 export type ProjectionHighWater = string;
@@ -253,6 +262,7 @@ export type Title = string;
 
 export type ViewState = {
   readonly "expanded": readonly ExhibitId[];
+  readonly "layout"?: PanelLayout;
   readonly "selection"?: {
     readonly "exhibitId": ExhibitId;
     readonly "kind": "draft";

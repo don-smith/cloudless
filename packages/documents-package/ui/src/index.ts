@@ -39,7 +39,9 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     if (!disposed) view?.render();
   });
   try {
-    view = new DocumentsView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href), (resource) => context.links?.setCurrentResource(resource));
+    const links = context.links;
+    view = new DocumentsView(context.root, controller, context.package.displayName, (href) => links?.follow(href),
+      (resource) => links?.setCurrentResource(resource), links ? (resource) => links.copyLink(resource) : undefined);
     cleanupNavigate = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
     await controller.initialize(context.links?.initialTarget != null);
     view.render();

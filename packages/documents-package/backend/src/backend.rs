@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -754,6 +754,42 @@ struct Place {
     document_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scroll_top: Option<u64>,
+    /// The UI's panel layout (SDK `PanelLayoutState`), keyed by panel id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<BTreeMap<String, PanelLayoutEntry>>,
+}
+
+/// One panel's remembered width, in CSS pixels, and whether it is collapsed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelLayoutEntry {
+    width: u32,
+    collapsed: bool,
+}
+
+/// At most this many panels are remembered, as the UI contract says.
+const MAX_PANELS: usize = 16;
+/// The widest remembered panel, in CSS pixels.
+const MAX_PANEL_WIDTH: u32 = 4096;
+
+/// A panel id: a lowercase letter, then up to 31 of `a-z`, `0-9` and `-` (SDK `PANEL_ID_PATTERN`).
+fn valid_panel_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+impl Place {
+    /// Whether the place stays within the UI contract's bounds.
+    fn is_valid(&self) -> bool {
+        self.layout.as_ref().is_none_or(|layout| {
+            layout.len() <= MAX_PANELS
+                && layout
+                    .iter()
+                    .all(|(id, entry)| valid_panel_id(id) && entry.width <= MAX_PANEL_WIDTH)
+        })
+    }
 }
 
 /// What one activation built, for a test that must look inside.
@@ -1342,6 +1378,9 @@ pub(crate) fn router_configured(
     .request(
         "documents.place.set",
         |context: Context<DocumentsActive>, place: Place| async move {
+            if !place.is_valid() {
+                return Err(invalid_request());
+            }
             *recover(&context.state().place) = place;
             Ok(json!({}))
         },
@@ -4098,6 +4137,10 @@ mod tests {
         assert_eq!(empty, json!({}));
         let place = json!({
             "collectionId": hex(64, 1), "documentId": hex(64, 2), "scrollTop": 480,
+            "layout": {
+                "collections": { "width": 280, "collapsed": false },
+                "comments": { "width": 320, "collapsed": true },
+            },
         });
         let set = session
             .harness
@@ -4116,6 +4159,35 @@ mod tests {
             .validate_response("documents.place.get", &read)
             .unwrap();
         assert_eq!(read, place);
+        // A layout outside the contract's bounds is refused and the place is kept.
+        let too_many: serde_json::Map<String, JsonValue> = (0..17)
+            .map(|index| {
+                (
+                    format!("panel-{index}"),
+                    json!({ "width": 200, "collapsed": false }),
+                )
+            })
+            .collect();
+        for layout in [
+            json!({ "Bad": { "width": 200, "collapsed": false } }),
+            json!({ "wide": { "width": 4097, "collapsed": false } }),
+            JsonValue::Object(too_many),
+        ] {
+            let refused = session
+                .harness
+                .request("documents.place.set", json!({ "layout": layout }))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), "documents.invalid_request");
+        }
+        assert_eq!(
+            session
+                .harness
+                .request("documents.place.get", json!({}))
+                .await
+                .unwrap(),
+            place
+        );
         // A set replaces the whole place: what it leaves out is forgotten.
         session
             .harness

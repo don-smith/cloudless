@@ -76,14 +76,23 @@ describe("BacklogController", () => {
       .toEqual(["A high ready", "A archived high ready", "A high done", "A low ready"]);
   });
 
-  it("expands every Epic on the first snapshot only", () => {
+  it("lists the chosen Epic, else the selected Ticket's Epic, else the first Epic", () => {
     const { backlog, controller } = setup(seed());
-    expect([...controller.state.expandedEpicIds].sort()).toEqual([A, B, C]);
-    controller.toggleEpic(B);
-    backlog.epics.set(recordId(99), epic(99, "Later"));
-    controller.applySnapshot(backlog.snapshot());
-    expect(controller.state.expandedEpicIds.has(B)).toBe(false);
-    expect(controller.state.expandedEpicIds.has(recordId(99))).toBe(false);
+    expect(controller.currentEpic?.epicId).toBe(A);
+    const inB = backlog.snapshot().tickets.find((t) => t.epicId === B)!;
+    controller.selectTicket(inB.ticketId);
+    expect(controller.state.selectedEpicId).toBe(B);
+    expect(controller.currentEpic?.epicId).toBe(B);
+    controller.selectEpic(A);
+    expect(controller.currentEpic?.epicId).toBe(A);
+    // Choosing an Epic keeps the Ticket in the detail pane.
+    expect(controller.state.selectedTicketId).toBe(inB.ticketId);
+    // An Epic hidden by the archive toggle falls back to the first listed Epic.
+    controller.toggleArchived();
+    controller.selectEpic(C);
+    controller.toggleArchived();
+    expect(controller.currentEpic?.epicId).toBe(B);
+    expect(controller.rememberedState().state.selectedEpicId).toBe(C);
   });
 
   it("shows only open work until a status filter is chosen, and Cancelled counts as done", () => {
@@ -100,28 +109,20 @@ describe("BacklogController", () => {
     expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A high done", "A low ready"]);
   });
 
-  it("expands every Epic, or collapses them all once every one is expanded", () => {
+  it("remembers the panel layout, and reads a remembered rail width as the Tickets panel's width", () => {
     const { controller } = setup(seed());
-    expect(controller.allEpicsExpanded).toBe(true);
-    controller.toggleAllEpics();
-    expect([...controller.state.expandedEpicIds]).toEqual([]);
-    controller.toggleEpic(A);
-    expect(controller.allEpicsExpanded).toBe(false);
-    controller.toggleAllEpics();
-    expect([...controller.state.expandedEpicIds].sort()).toEqual([A, B].sort());
-    expect(controller.allEpicsExpanded).toBe(true);
-  });
-
-  it("remembers the rail width within its bounds, and forgets it on reset", () => {
-    const { controller } = setup(seed());
-    expect(controller.state.navWidth).toBeNull();
-    expect(controller.rememberedState().state.navWidth).toBeUndefined();
-    controller.setNavWidth(480.4);
-    expect(controller.rememberedState().state.navWidth).toBe(480);
-    controller.setNavWidth(100);
-    expect(controller.state.navWidth).toBe(320);
-    controller.setNavWidth(null);
-    expect(controller.rememberedState().state.navWidth).toBeUndefined();
+    expect(controller.state.layout).toBeNull();
+    expect(controller.rememberedState().state.layout).toBeUndefined();
+    const layout = { epics: { width: 200, collapsed: true }, tickets: { width: 400, collapsed: false } };
+    controller.setLayout(layout);
+    expect(controller.rememberedState().state.layout).toEqual(layout);
+    const base = { filters: { priority: null, status: null }, showArchived: false, drafts: {} };
+    controller.restore({ ...base, navWidth: 512 });
+    expect(controller.state.layout).toEqual({ tickets: { width: 512, collapsed: false } });
+    expect(controller.rememberedState().state).not.toHaveProperty("navWidth");
+    expect(controller.rememberedState().state).not.toHaveProperty("expandedEpicIds");
+    controller.restore({ ...base, navWidth: 512, layout });
+    expect(controller.state.layout).toEqual(layout);
   });
 
   it("combines filters, keeps every Epic and clears each filter on its own", () => {
@@ -168,13 +169,13 @@ describe("BacklogController", () => {
     expect(controller.state.error).toMatch(/changed since you saw it/);
   });
 
-  it("sends Epic requests with trimmed titles and expands a new Epic once listed", async () => {
+  it("sends Epic requests with trimmed titles and lists a new Epic once listed", async () => {
     const { backlog, controller } = setup(seed());
     expect(await controller.createEpic("  Roadmap ")).toBe(true);
     expect(backlog.requests().at(-1)).toEqual({ operation: "backlog.epic.create", payload: { title: "Roadmap" } });
     controller.applySnapshot(backlog.snapshot());
     const created = controller.visibleEpics.find((e) => e.title === "Roadmap")!;
-    expect(controller.state.expandedEpicIds.has(created.epicId)).toBe(true);
+    expect(controller.currentEpic?.epicId).toBe(created.epicId);
     await controller.renameEpic(A, " Apex ");
     expect(backlog.requests().at(-1)).toEqual({ operation: "backlog.epic.rename", payload: { epicId: A, title: "Apex" } });
     await controller.archiveEpic(A);

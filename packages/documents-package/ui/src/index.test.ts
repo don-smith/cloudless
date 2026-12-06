@@ -9,6 +9,7 @@ import uiContract from "../../ui-contract.json";
 import type { CurrentResource, LinkTarget, PackageValue } from "@teamarness/package-ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
+import { PLACE_SAVE_DELAY_MS } from "./controller";
 import { mount } from "./index";
 import documentsCss from "./styles.css?raw";
 
@@ -332,6 +333,21 @@ describe("Documents mount", () => {
     host.remove();
   });
 
+  it("matches the Conversations page header: the title, then the status on the right", async () => {
+    const { fake } = backend(snapshot);
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const unmount = await mount(createTestMountContext({ client: fake.client, root, displayName: "Documents" }));
+    const header = root.querySelector(".documents-page > .teamarness-page-header")!;
+    expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
+      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+    expect(header.lastElementChild?.getAttribute("role")).toBe("status");
+    expect(header.lastElementChild?.textContent).toBe("Up to date");
+    const rule = /\.documents-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(documentsCss)?.[1] ?? "";
+    expect(rule).toMatch(/justify-content:\s*space-between/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+    await unmount();
+  });
+
   it("lists Collections and Documents, hides archived until asked, and unmounts cleanly", async () => {
     const { fake } = backend(snapshot);
     const root = document.createElement("div").attachShadow({ mode: "open" });
@@ -356,7 +372,7 @@ describe("Documents mount", () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(toggle.querySelector('path')?.getAttribute('d')).not.toBe(hiddenGraphic);
     expect(toggle.querySelector('[role=tooltip]')?.textContent).toBe('Hide archived');
-    expect(root.querySelector('.collection-rail-header')?.lastElementChild?.getAttribute('aria-label')).toBe('Add Collection');
+    expect(root.querySelector('[data-panel-id="collections"] .teamarness-panel-side__actions')?.lastElementChild?.getAttribute('aria-label')).toBe('Add Collection');
     expect(texts(root, ".collection-button")).toEqual(["Planning", "Old"]);
     await unmount();
     expect(root.childElementCount).toBe(0);
@@ -1039,67 +1055,55 @@ describe("Documents mount", () => {
     await unmount();
   });
 
-  it("toggles and resizes both rails without replacing the editor or composer", async () => {
+  it("collapses, expands and resizes both panels without replacing the editor or composer", async () => {
     const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => snapshot(),
       "documents.document.open": () => ({ documentId: doc, editable: true }),
     }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
     const root = document.createElement("div").attachShadow({ mode: "open" });
     const unmount = await mount(createTestMountContext({ client: fake.client, root }));
+    expect(root.querySelector('.comments-empty')?.textContent).toBe('Open a Document to see its Comments.');
+    expect((root.querySelector('.comments-empty') as HTMLElement).hidden).toBe(false);
     (root.querySelector('.document-title') as HTMLButtonElement).click();
     await tick();
-    await opened(fake);
+    await opened(fake, { snapshot: ALL_NODES });
+    await settle(() => root.querySelector(".ProseMirror") !== null);
+    expect((root.querySelector('.comments-empty') as HTMLElement).hidden).toBe(true);
     const editor = root.querySelector('.editor-placeholder') as HTMLElement;
     const composer = root.querySelector('.comment-input') as HTMLTextAreaElement;
     composer.value = 'Pending comment';
-    expect(root.querySelectorAll('.comments-toggle')).toHaveLength(1);
+    // The old header toggles and resize handles are gone; the SDK panels replace them.
+    for (const gone of ['.comments-toggle', '.documents-resizer', '[aria-label="Hide navigation"]', '[aria-label="Show navigation"]']) {
+      expect(root.querySelector(gone), gone).toBeNull();
+    }
     expect(root.querySelector('.editor-status')?.textContent).toBe('');
-    expect(root.querySelector('.editor-pane .comments-panel')).toBeNull();
-    (root.querySelector('[aria-label="Hide navigation"]') as HTMLButtonElement).click();
-    expect((root.querySelector('.collection-rail') as HTMLElement).hidden).toBe(true);
-    (root.querySelector('[aria-label="Show navigation"]') as HTMLButtonElement).click();
-    (root.querySelector('[aria-label="Hide Comments"]') as HTMLButtonElement).click();
-    expect((root.querySelector('.comments-panel') as HTMLElement).hidden).toBe(true);
-    (root.querySelector('[aria-label="Show Comments"]') as HTMLButtonElement).click();
-    const shell = root.querySelector('.documents-shell') as HTMLElement;
-    Object.defineProperty(shell, 'clientWidth', { configurable: true, value: 1000 });
-    await fake.emit('documents.changes', snapshot());
-    const handle = root.querySelector('.left-resizer') as HTMLElement;
-    expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuemax'), handle.getAttribute('aria-valuenow')]).toEqual(['190', '320', '250']);
-    handle.setPointerCapture = () => { handle.hasPointerCapture = () => true; };
-    handle.releasePointerCapture = () => { handle.hasPointerCapture = () => false; };
-    handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: 200, bubbles: true }));
-    handle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 240, bubbles: true }));
-    handle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, bubbles: true }));
-    expect((root.querySelector('.documents-shell') as HTMLElement).style.getPropertyValue('--left-width')).toBe('290px');
-    expect(handle.getAttribute('aria-valuenow')).toBe('290');
+    expect(root.querySelector('.teamarness-panels__main')).toBe(root.querySelector('.editor-pane'));
+    const section = (id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+    expect(section('collections').dataset.side).toBe('left');
+    expect(section('comments').dataset.side).toBe('right');
+    expect(section('comments').contains(composer)).toBe(true);
+    (root.querySelector('[aria-label="Collapse Collections"]') as HTMLButtonElement).click();
+    expect(section('collections').dataset.collapsed).toBe('true');
+    (root.querySelector('[aria-label="Expand Collections"]') as HTMLButtonElement).click();
+    expect(section('collections').dataset.collapsed).toBe('false');
+    (root.querySelector('[aria-label="Collapse Comments"]') as HTMLButtonElement).click();
+    expect(section('comments').dataset.collapsed).toBe('true');
+    // Commenting on a selection opens the Comments panel again.
+    (root.querySelector('.editor-comment') as HTMLButtonElement).click();
+    expect(section('comments').dataset.collapsed).toBe('false');
+    const handle = root.querySelector('[role=separator][aria-label="Resize Collections"]') as HTMLElement;
+    expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuemax'), handle.getAttribute('aria-valuenow')]).toEqual(['190', '440', '250']);
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect(shell.style.getPropertyValue('--left-width')).toBe('320px');
-    expect(handle.getAttribute('aria-valuenow')).toBe('320');
-    const rightHandle = root.querySelector('.right-resizer') as HTMLElement;
+    expect(handle.getAttribute('aria-valuenow')).toBe('266');
+    const rightHandle = root.querySelector('[role=separator][aria-label="Resize Comments"]') as HTMLElement;
+    expect(rightHandle.getAttribute('aria-valuenow')).toBe('300');
     rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-    expect((root.querySelector('.documents-shell') as HTMLElement).style.getPropertyValue('--right-width')).toBe('320px');
-    expect([rightHandle.getAttribute('aria-valuemin'), rightHandle.getAttribute('aria-valuemax'), rightHandle.getAttribute('aria-valuenow')]).toEqual(['190', '360', '320']);
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-    expect(shell.style.getPropertyValue('--right-width')).toBe('360px');
-    expect(rightHandle.getAttribute('aria-valuenow')).toBe('360');
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    rightHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect((root.querySelector('.documents-shell') as HTMLElement).style.getPropertyValue('--right-width')).toBe('190px');
+    expect(rightHandle.getAttribute('aria-valuenow')).toBe('316');
     await fake.emit('documents.changes', snapshot());
     expect(root.querySelector('.editor-placeholder')).toBe(editor);
     expect(root.querySelector('.comment-input')).toBe(composer);
     expect(composer.value).toBe('Pending comment');
+    expect(handle.getAttribute('aria-valuenow')).toBe('266');
     await unmount();
   });
 
@@ -1244,10 +1248,10 @@ describe("Documents mount", () => {
         (root.activeElement as HTMLButtonElement).click();
         expect(root.activeElement).toBe(root.querySelector('.comment-input'));
       }
-      const hide = root.querySelector('[aria-label="Hide navigation"]') as HTMLButtonElement;
+      const hide = root.querySelector('[aria-label="Collapse Collections"]') as HTMLButtonElement;
       hide.focus();
       hide.click();
-      expect(root.activeElement).toBe(root.querySelector('[aria-label="Show navigation"]'));
+      expect(root.activeElement).toBe(root.querySelector('[aria-label="Expand Collections"]'));
       await unmount();
     } finally { host.remove(); }
   });
@@ -1455,7 +1459,7 @@ describe("Document links through the mounted view", () => {
     let resource: CurrentResource | null = null;
     const fake = createFakePackageClient({ contract: uiContract, requests: {
       "documents.snapshot": () => current,
-      "documents.place.get": () => { throw new Error("explicit target must skip restoration"); },
+      "documents.place.get": () => { throw new Error("explicit target must not restore the selection"); },
       "documents.comments": () => ({ comments: [] }),
     }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
     const host = document.createElement("div");
@@ -1485,5 +1489,156 @@ describe("Document links through the mounted view", () => {
     await unmount();
     expect(cleanup).toHaveBeenCalledOnce();
     host.remove();
+  });
+});
+
+describe("Documents panels and heading copy (shell-refresh)", () => {
+  type Place = { collectionId?: string; documentId?: string; scrollTop?: number; layout?: Record<string, { width: number; collapsed: boolean }> };
+
+  function rememberingBackend(initial: Place | (() => Place | Promise<Place>) = {}) {
+    let remembered: Place | (() => Place | Promise<Place>) = initial;
+    const saved: Place[] = [];
+    const fake = createFakePackageClient({
+      contract: uiContract,
+      requests: {
+        "documents.snapshot": () => snapshot(),
+        "documents.comments": () => ({ comments: [] }),
+        "documents.place.get": () => (typeof remembered === "function" ? remembered() : remembered) as PackageValue,
+        "documents.place.set": (payload) => { saved.push(payload as Place); remembered = payload as Place; return {}; },
+      },
+      subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined },
+    });
+    return { fake, saved };
+  }
+
+  const section = (root: ShadowRoot, id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+  const handle = (root: ShadowRoot, title: string) => root.querySelector(`[role=separator][aria-label="Resize ${title}"]`) as HTMLElement;
+
+  it("remembers the layout with the place, and a remount restores it", async () => {
+    const { fake, saved } = rememberingBackend();
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const unmount = await mount(createTestMountContext({ client: fake.client, root }));
+    (root.querySelector('[aria-label="Collapse Comments"]') as HTMLButtonElement).click();
+    handle(root, "Collections").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await within(() => saved.at(-1)?.layout?.collections?.width === 266, 1000);
+    expect(saved.at(-1)?.layout).toEqual({ collections: { width: 266, collapsed: false }, comments: { width: 300, collapsed: true } });
+    // The selection is still part of the same place.
+    expect(saved.at(-1)?.collectionId).toBe(planning);
+    await unmount();
+
+    const again = document.createElement("div").attachShadow({ mode: "open" });
+    const remount = await mount(createTestMountContext({ client: fake.client, root: again }));
+    await within(() => section(again, "comments").dataset.collapsed === "true");
+    expect(handle(again, "Collections").getAttribute("aria-valuenow")).toBe("266");
+    expect(section(again, "collections").dataset.collapsed).toBe("false");
+    await remount();
+  });
+
+  it("restores the layout but not the selection when a link opened the mount", async () => {
+    const { fake } = rememberingBackend({ documentId: doc, collectionId: planning, scrollTop: 50,
+      layout: { collections: { width: 300, collapsed: true } } });
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: { segments: ["documents", "f".repeat(64)] }, onNavigate: () => () => undefined,
+      setCurrentResource: () => undefined, follow: () => undefined, copyLink: async () => ({ ok: true }),
+    } }));
+    await within(() => section(root, "collections").dataset.collapsed === "true");
+    expect(handle(root, "Collections").getAttribute("aria-valuenow")).toBe("300");
+    expect(fake.calls.filter((call) => call.operation === "documents.document.session")).toEqual([]);
+    expect(root.querySelector('.document-title[aria-current="true"]')).toBeNull();
+    await unmount();
+  });
+
+  it("keeps a layout the person changed before the remembered one arrived", async () => {
+    let release!: (place: Place) => void;
+    const { fake, saved } = rememberingBackend(() => new Promise<Place>((resolve) => { release = resolve; }));
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const mounting = mount(createTestMountContext({ client: fake.client, root }));
+    await within(() => root.querySelector('[aria-label="Collapse Comments"]') !== null && release !== undefined);
+    (root.querySelector('[aria-label="Collapse Comments"]') as HTMLButtonElement).click();
+    // Past the save delay, nothing is saved before the remembered place is read, so it cannot be overwritten blindly.
+    await new Promise((resolve) => setTimeout(resolve, PLACE_SAVE_DELAY_MS + 50));
+    expect(saved).toEqual([]);
+    release({ layout: { comments: { width: 400, collapsed: false }, collections: { width: 200, collapsed: true } } });
+    const unmount = await mounting;
+    await within(() => saved.length > 0, 1000);
+    expect(section(root, "comments").dataset.collapsed).toBe("true");
+    expect(section(root, "collections").dataset.collapsed).toBe("false");
+    expect(saved.at(-1)?.layout).toEqual({ collections: { width: 250, collapsed: false }, comments: { width: 300, collapsed: true } });
+    await unmount();
+  });
+
+  it("overlays one panel at a time over the Document in a narrow frame", async () => {
+    const observers: ((width: number) => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe() { observers.push((width) => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver)); }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const { fake, saved } = rememberingBackend();
+      const root = document.createElement("div").attachShadow({ mode: "open" });
+      const unmount = await mount(createTestMountContext({ client: fake.client, root }));
+      const layout = root.querySelector(".teamarness-panels") as HTMLElement;
+      for (const report of observers) report(1000);
+      expect(layout.dataset.layout).toBe("inline");
+      for (const report of observers) report(600);
+      expect(layout.dataset.layout).toBe("overlay");
+      // Collapsed strips stay; resize handles are hidden while panels overlay.
+      expect(handle(root, "Collections").hidden).toBe(true);
+      (root.querySelector('[aria-label="Collapse Comments"]') as HTMLButtonElement).click();
+      (root.querySelector('[aria-label="Expand Comments"]') as HTMLButtonElement).click();
+      expect(section(root, "comments").dataset.collapsed).toBe("false");
+      expect(section(root, "collections").dataset.collapsed).toBe("true");
+      (root.querySelector('[aria-label="Expand Collections"]') as HTMLButtonElement).click();
+      expect(section(root, "collections").dataset.collapsed).toBe("false");
+      expect(section(root, "comments").dataset.collapsed).toBe("true");
+      // Escape inside an overlaid panel closes it.
+      section(root, "collections").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(section(root, "collections").dataset.collapsed).toBe("true");
+      await within(() => saved.at(-1)?.layout?.collections?.collapsed === true, 1000);
+      expect(saved.at(-1)?.layout?.comments?.collapsed).toBe(true);
+      // The old 760 px rules are gone: the panel primitive owns the narrow layout.
+      expect(documentsCss).not.toMatch(/left-resizer|right-resizer|--left-width|--right-width/);
+      await unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("copies a heading's #slug address through the link bridge", async () => {
+    const copyLink = vi.fn<(resource: CurrentResource) => Promise<{ ok: true }>>(async () => ({ ok: true }));
+    const { fake } = rememberingBackend();
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      initialTarget: null, onNavigate: () => () => undefined, setCurrentResource: () => undefined, follow: () => undefined, copyLink,
+    } }));
+    (root.querySelector(".document-title") as HTMLButtonElement).click();
+    await tick();
+    await opened(fake, { snapshot: ALL_NODES });
+    await settle(() => root.querySelector(".ProseMirror .heading-copy button") !== null);
+    const control = root.querySelector<HTMLElement>(".ProseMirror .heading-copy")!;
+    const heading = control.closest("h1, h2, h3, h4, h5, h6")!;
+    const text = heading.textContent!;
+    control.querySelector("button")!.click();
+    await tick();
+    expect(copyLink).toHaveBeenCalledExactlyOnceWith({
+      target: { segments: ["documents", doc], fragment: control.dataset.headingSlug },
+      label: `Q4 plan — ${text.replace(/[\s\p{Cc}]+/gu, " ")}`,
+    });
+    await unmount();
+
+    // Without the link bridge there is nothing to copy with, so headings show no control.
+    const { fake: plain } = rememberingBackend();
+    const bare = document.createElement("div").attachShadow({ mode: "open" });
+    const unmountBare = await mount(createTestMountContext({ root: bare, client: plain.client }));
+    (bare.querySelector(".document-title") as HTMLButtonElement).click();
+    await tick();
+    await opened(plain, { snapshot: ALL_NODES });
+    await settle(() => bare.querySelector(".ProseMirror") !== null);
+    expect(bare.querySelector(".heading-copy")).toBeNull();
+    await unmountBare();
   });
 });

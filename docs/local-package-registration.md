@@ -10,13 +10,13 @@ A registration trusts future rebuilt bytes at that same canonical directory. Tea
 
 ## Install a Personal Package
 
-1. Open the Workspace page: select **Workspace settings** beside the Workspace name.
+1. Open Workspace settings: select the gear (**Workspace settings**) in the Shell toolbar, then select the **Packages** tab. Its address is `teamarness://shell/settings/packages`.
 2. In the **Package Instances** section, select **+** (**Add Personal Package**).
 3. Select **Choose folder** and pick the Package Directory in the folder picker. To type the location instead, select **Paste a path** and enter the absolute path of the Package Directory.
 4. Check the preview. It shows the name, Package Identity, version, folder, declared capabilities, and provided and consumed Ports. It also shows the description, author, and homepage when the manifest declares them. Select **Continue**.
 5. Read the native-code risks: filesystem, network, and process. Select **Trust and install** only for code you have reviewed.
 
-The Shell shows "Installed on this device. It appears in all your Workspaces." The Package runs at once under **Personal Packages**, in every Workspace on this Installation. Team Packages keep running, and their Backend processes are not restarted. A Package UI closes while you use the Workspace page and opens again when you return to it.
+The Shell shows "Installed on this device. It appears in all your Workspaces." The Package runs at once, in every Workspace on this Installation, and the address bar list and Home show it with a **Personal** tag. Team Packages keep running, and their Backend processes are not restarted. A Package UI closes while you use Workspace settings and opens again when you return to it, for example with **Back**.
 
 If you install a folder that is already registered, the preview says so. Installing it again restarts the Package with the current build. If the Package Identity is already registered from another folder, installing replaces that registration.
 
@@ -26,12 +26,12 @@ If Teamarness refuses the folder, nothing is registered. The Shell names the fai
 
 Every Package has a Package page. To open it, do one of these:
 
-- Select the Package name in the **Package Instances** section of the Workspace page.
+- Select the Package name in the **Package Instances** section of the **Packages** tab of Workspace settings.
 - Select the Package name in **Needs attention on this device**.
 
-The sidebar shows each Package as its name and its status, for example "Available". Selecting a Package in the sidebar opens its Package UI, not its Package page.
+Home shows each visible Package as a tile with its name and its status, for example "Available". Selecting a Package on Home or in the address bar list opens its Package UI, not its Package page. The About page also has its own address, `teamarness://<identity>.<tier>/_/about`, that you can paste into the address bar.
 
-The page starts with a header: the kind of Package ("Team Package" or "Personal Package"), the Package name, and its description. Below the header are the **About** tab and, when the Package declares a settings view, the **Configuration** tab. The page has no back button. Use the sidebar or the Workspace settings button to leave it.
+The page starts with a header: the kind of Package ("Team Package" or "Personal Package"), the Package name, and its description. Below the header are the **About** tab and, when the Package declares a settings view, the **Configuration** tab. To leave it, use **Back** in the Shell toolbar, the address bar, or the Workspace settings gear.
 
 The **About** tab has these groups:
 
@@ -41,7 +41,7 @@ The **About** tab has these groups:
 - **Diagnostics:** shown only when the Package Host reported a diagnostic for the Package.
 - **Manage:** the controls this Package allows.
 
-Results of these controls appear in a message area below the tabs. A success message hides after 5 seconds. An error stays until you select **Dismiss** or take the next action. The **Package Instances** section of the Workspace page shows the results of **Reload**, **Remove**, **Recover Backend**, and **Dispose** in a message area at the top of the section, in the same way.
+Results of these controls appear in a message area below the tabs. A success message hides after 5 seconds. An error stays until you select **Dismiss** or take the next action. The **Package Instances** section of the **Packages** tab shows the results of **Reload**, **Remove**, **Recover Backend**, and **Dispose** in a message area at the top of the section, in the same way.
 
 A Personal Package page has these controls:
 
@@ -59,7 +59,7 @@ If the Package declares a settings view, the page shows the **Configuration** ta
 
 ## Fix a refused registration
 
-A registration that Teamarness could not admit is listed under **Needs attention on this device** on the Workspace page, with a readable reason. Its Package page shows the same reason and the Package diagnostics.
+A registration that Teamarness could not admit is listed under **Needs attention on this device** on the **Packages** tab of Workspace settings, with a readable reason. Its Package page shows the same reason and the Package diagnostics.
 
 1. Correct the Package Directory, for example by rebuilding it.
 2. Select **Reload**.
@@ -96,7 +96,7 @@ A local Package with the Package Identity of a bundled Package replaces it only 
 
 Until the restart, **Needs attention on this device** lists the override with "Applies after restart" and a **Restart Teamarness** button. The Team Package keeps running, and its Package page still labels its source as "Team". To change your mind before the restart, select **Cancel override**, then confirm with **Cancel override** again. No restart is needed.
 
-After the restart, the override runs in the Team tier, so the sidebar lists it under **Team Packages**, because the sidebar groups Packages by tier. In the **Package Instances** section of the Workspace page, its source label follows Package Source, so it reads `Personal`. Its Package page is labelled "Team Package", and the source in **Details** reads "Team, replaced on this device by an override". It has no Personal controls.
+After the restart, the override runs in the Team tier, so the address bar list and Home do not tag it **Personal**, because they mark Packages by tier. In the **Package Instances** section of the **Packages** tab, its source label follows Package Source, so it reads `Personal`. Its Package page is labelled "Team Package", and the source in **Details** reads "Team, replaced on this device by an override". It has no Personal controls.
 
 To return to the bundled Package, select **Remove override** on the Package page or under **Needs attention on this device**. The override then shows "Applies after restart" and keeps running until you select **Restart Teamarness**.
 

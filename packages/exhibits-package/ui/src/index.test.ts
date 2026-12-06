@@ -8,8 +8,9 @@ import {
 } from "@teamarness/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type { PackageUnmount, PackageValue } from "@teamarness/package-ui-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "./index";
+import exhibitsCss from "./styles.css?raw";
 import type { Page, Summary } from "./contract.generated";
 
 const NEWER: Summary = { id: "newer", title: "Newer", updatedAt: "2026-10-25T02:00:00.000Z", kind: "draft", revision: 2 };
@@ -89,10 +90,76 @@ async function select(harness: Harness, title: string): Promise<void> {
   await settle();
 }
 
+function headerStatus(root: ShadowRoot): string | null | undefined {
+  return root.querySelector('.exhibits-page > .teamarness-page-header > [role="status"]')?.textContent;
+}
+
+describe("Exhibits page header", () => {
+  it("matches the Conversations page header: the title, then the status on the right, above the panels", async () => {
+    const { root } = await mountExhibits();
+    const page = root.querySelector(".exhibits-page")!;
+    const header = page.firstElementChild!;
+    expect(header.matches("header.teamarness-page-header")).toBe(true);
+    expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
+      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+    expect(header.querySelector("h1")?.textContent).toBe("Exhibits");
+    expect(headerStatus(root)).toBe("Up to date");
+    // The panels sit below the header, in their own row.
+    expect(header.nextElementSibling?.matches(".exhibits-shell")).toBe(true);
+    expect(header.nextElementSibling?.querySelector(":scope > .teamarness-panels")).not.toBeNull();
+    const rule = /\.exhibits-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(exhibitsCss)?.[1] ?? "";
+    expect(rule).toMatch(/justify-content:\s*space-between/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+    expect(exhibitsCss).toMatch(/\.exhibits-page\.teamarness-page\s*\{[^}]*flex-direction:\s*column/);
+  });
+
+  it("shows Loading until the first list arrives", async () => {
+    let answer: (page: Page) => void = () => undefined;
+    const listed = new Promise<Page>((resolve) => { answer = resolve; });
+    const root = document.createElement("div").attachShadow({ mode: "open" });
+    const fake = createFakePackageClient({
+      contract: uiContract,
+      requests: { "exhibit.list": () => listed },
+      subscriptions: { "exhibits.changed": () => undefined },
+    });
+    const mounting = mount(createTestMountContext({ client: fake.client, root, displayName: "Exhibits" }));
+    await settle();
+    expect(headerStatus(root)).toBe("Loading");
+    answer({ exhibits: [NEWER] });
+    unmounts.push(await mounting);
+    await settle();
+    expect(headerStatus(root)).toBe("Up to date");
+  });
+
+  it("shows Unavailable when the list cannot be read, and Up to date after a retry", async () => {
+    let fail = true;
+    const { root } = await mountExhibits({
+      list: () => {
+        if (fail) throw createPackageRequestError({ code: "backend_unavailable" });
+        return { exhibits: [NEWER] };
+      },
+    });
+    expect(headerStatus(root)).toBe("Unavailable");
+    fail = false;
+    root.querySelector<HTMLButtonElement>(".exhibits-retry")?.click();
+    await settle();
+    expect(headerStatus(root)).toBe("Up to date");
+  });
+
+  it("shows Reconnecting while the change stream is down, and Up to date once it reopens", async () => {
+    const harness = await mountExhibits();
+    harness.fake.terminate("exhibits.changed", createPackageRequestError({ code: "subscription_lagged" }));
+    expect(headerStatus(harness.root)).toBe("Reconnecting");
+    await vi.waitFor(() => expect(calls(harness.fake, "exhibits.changed")).toHaveLength(2));
+    await vi.waitFor(() => expect(headerStatus(harness.root)).toBe("Up to date"));
+  });
+});
+
 describe("Exhibits list", () => {
   it("lists Drafts newest first, as the Backend orders them", async () => {
     const { root, fake } = await mountExhibits();
-    expect(root.querySelector("h1")?.textContent).toBe("Exhibits");
+    expect(root.querySelector('.teamarness-panel-side[data-panel-id="exhibits"] .teamarness-panel-side__title')?.textContent).toBe("Exhibits");
+    expect(root.querySelector(".teamarness-panel-side .exhibits-sidebar .exhibits-list")).not.toBeNull();
     expect(listedTitles(root)).toEqual(["Newer", "Older"]);
     expect(calls(fake, "exhibit.list")).toEqual([{}]);
     expect(frame(root)).toBeNull();

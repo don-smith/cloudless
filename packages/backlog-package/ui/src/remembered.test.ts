@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import { typedPackageClient } from "@teamarness/package-ui-sdk";
+import { typedPackageClient, type LinkTarget } from "@teamarness/package-ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";
 import { BacklogController } from "./controller";
@@ -76,8 +76,9 @@ async function mounted(backlog: FakeBacklog) {
     [...root.querySelectorAll<HTMLButtonElement>(".ticket-title")].find((b) => b.querySelector(".ticket-title-text")?.textContent?.startsWith(title))!.click();
     await settle();
   };
-  const epicToggle = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".epic-button")]
+  const epicButton = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".epic-button")]
     .find((b) => b.querySelector(".epic-title")?.textContent === title)!;
+  const panel = (id: string) => q(`.teamarness-panel-side[data-panel-id="${id}"]`);
   const button = (text: string) => [...q(".ticket-detail").querySelectorAll<HTMLButtonElement>("button")]
     .find((b) => b.textContent === text) ?? null;
   const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -87,20 +88,24 @@ async function mounted(backlog: FakeBacklog) {
   const area = () => q<HTMLTextAreaElement>("textarea.ticket-body-input");
   const current = () => q(".ticket-title[aria-current=true]")?.textContent ?? null;
   const operations = () => backlog.fake.calls.map((call) => call.operation);
-  return { root, q, labelled, choose, select, epicToggle, button, type, area, current, operations, unmount: close };
+  return { root, q, labelled, choose, select, epicButton, panel, button, type, area, current, operations, unmount: close };
 }
 
 describe("remembered state across a Package switch", () => {
-  it("restores selection, edit mode, draft text, filters, show-archived and expansion", async () => {
+  it("restores selection, edit mode, draft text, filters, show-archived, the Epic and the panel layout", async () => {
     const backlog = createFakeBacklog(seed());
     const first = await mounted(backlog);
     first.choose("Priority filter", "High");
     first.choose("Status filter", "Ready");
     first.labelled("Show archived").click();
-    first.epicToggle("Beta").click();
     await first.select("Write the guide");
     first.button("Edit")!.click();
     first.type(first.area(), "Half-written body");
+    // Listing another Epic keeps the Ticket and its draft in the detail pane.
+    first.epicButton("Beta").click();
+    first.q('.teamarness-panel-handle[data-panel-id="tickets"]')
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    first.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
     // Unmounting before the debounce elapses still sends the state.
     await first.unmount();
 
@@ -108,10 +113,11 @@ describe("remembered state across a Package switch", () => {
     const old = backlog.tickets.get(id)!;
     expect(backlog.remembered).toEqual({
       selectedTicketId: id,
+      selectedEpicId: BETA,
       editing: true,
       filters: { priority: "high", status: "ready" },
       showArchived: true,
-      expandedEpicIds: [ALPHA],
+      layout: { epics: { width: 220, collapsed: true }, tickets: { width: 336, collapsed: false } },
       drafts: { [id]: { body: "Half-written body", baseVersion: old.version } },
     });
 
@@ -119,9 +125,12 @@ describe("remembered state across a Package switch", () => {
     expect(second.labelled("Priority filter").textContent).toBe("High");
     expect(second.labelled("Status filter").textContent).toBe("Ready");
     expect(second.labelled("Hide archived").getAttribute("aria-pressed")).toBe("true");
-    expect(second.epicToggle("Alpha").getAttribute("aria-expanded")).toBe("true");
-    expect(second.epicToggle("Beta").getAttribute("aria-expanded")).toBe("false");
-    expect(second.current()).toContain("Write the guide");
+    expect(second.panel("epics").dataset.collapsed).toBe("true");
+    expect(second.panel("tickets").dataset.collapsed).toBe("false");
+    expect(second.panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("336px");
+    expect(second.epicButton("Beta").getAttribute("aria-current")).toBe("true");
+    expect(second.q(".tickets-epic").textContent).toBe("Beta");
+    expect(second.q<HTMLInputElement>(".ticket-title-input").value).toBe("Write the guide");
     expect(second.area().value).toBe("Half-written body");
     expect(second.button("Save")?.hidden).toBe(false);
     expect(second.q(".ticket-stale").hidden).toBe(true);
@@ -291,7 +300,7 @@ describe("remembered helpers", () => {
   it("drops the oldest drafts first to stay within the count and size bounds, keeping the open one", () => {
     const drafts: Record<string, Draft> = {};
     for (let n = 1; n <= MAX_DRAFTS + 2; n += 1) drafts[recordId(n)] = { baseVersion: order(n), body: "x" };
-    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: false, expandedEpicIds: [], drafts };
+    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: false, drafts };
     const counted = boundState(state, recordId(1));
     expect(Object.keys(counted.drafts)).toHaveLength(MAX_DRAFTS);
     expect(counted.drafts[recordId(1)]).toBeDefined();
@@ -308,17 +317,43 @@ describe("remembered helpers", () => {
     expect([...sized.drafts[recordId(8)]!.title!]).toHaveLength(256);
   });
 
-  it("restoring before the first listing keeps the remembered expansion", () => {
+  it("restoring before the first listing keeps the remembered Epic", () => {
     const backlog = createFakeBacklog(seed());
     const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
-    controller.restore({ filters: { priority: null, status: null }, showArchived: false, expandedEpicIds: [BETA], drafts: {} });
+    controller.restore({ filters: { priority: null, status: null }, showArchived: false, selectedEpicId: BETA, drafts: {} });
     controller.applySnapshot(backlog.snapshot());
-    expect([...controller.state.expandedEpicIds]).toEqual([BETA]);
+    expect(controller.currentEpic?.epicId).toBe(BETA);
+  });
+
+  it("a link the mount opens wins over the remembered Epic and Ticket, but not the layout", async () => {
+    const backlog = createFakeBacklog(seed());
+    const linked = ticketId(backlog, "Write the guide");
+    await backlog.client.request("backlog.draft.put", { state: {
+      selectedTicketId: ticketId(backlog, "Beta work"), selectedEpicId: BETA, filters: { priority: null, status: null },
+      showArchived: false, layout: { epics: { width: 300, collapsed: true } }, drafts: {},
+    } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    const target = { segments: ["tickets", linked] };
+    let navigate: ((target: LinkTarget, signal: AbortSignal) => void | Promise<void>) | undefined;
+    const links = { initialTarget: target, onNavigate: (handler: typeof navigate) => { navigate = handler; return () => undefined; },
+      setCurrentResource: () => undefined, follow: () => undefined, copyLink: async () => ({ ok: true as const }) };
+    const unmount = await mount(createTestMountContext({ client: backlog.client, root, links }));
+    teardown.push(async () => { await unmount(); host.remove(); });
+    await backlog.publish();
+    await navigate!(target, new AbortController().signal);
+    await settle();
+    const epics = root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="epics"]')!;
+    expect(epics.dataset.collapsed).toBe("true");
+    expect(epics.style.getPropertyValue("--teamarness-panel-width")).toBe("300px");
+    expect(root.querySelector(".ticket-detail-title")?.textContent).toBe("Write the guide");
+    expect(root.querySelector('.epic-button[aria-current="true"] .epic-title')?.textContent).toBe("Alpha");
   });
 
   it("a closed sync sends nothing more", async () => {
     const backlog = createFakeBacklog(seed());
-    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: true, expandedEpicIds: [], drafts: {} };
+    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: true, drafts: {} };
     const sync = new RememberedStateSync(typedPackageClient<BacklogContract>(backlog.client), () => ({ state, keep: null }));
     await sync.close();
     sync.changed();

@@ -38,6 +38,15 @@ export type Names = {
   readonly "principals": readonly Principal[];
 };
 
+export type PanelLayout = {
+  readonly [key: string]: PanelLayoutEntry;
+};
+
+export type PanelLayoutEntry = {
+  readonly "collapsed": boolean;
+  readonly "width": number;
+};
+
 export type Principal = {
   readonly "fingerprint": string;
   readonly "identity": string;
@@ -59,12 +68,14 @@ export type RememberedState = {
     readonly [key: string]: Draft;
   };
   readonly "editing"?: boolean;
-  readonly "expandedEpicIds": readonly RecordId[];
+  readonly "expandedEpicIds"?: readonly RecordId[];
   readonly "filters": {
     readonly "priority": Priority | null;
     readonly "status": Status | "not_done" | null;
   };
+  readonly "layout"?: PanelLayout;
   readonly "navWidth"?: number;
+  readonly "selectedEpicId"?: RecordId;
   readonly "selectedTicketId"?: RecordId;
   readonly "showArchived": boolean;
 };

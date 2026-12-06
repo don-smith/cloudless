@@ -238,6 +238,7 @@ test("copies canonical SDK production trees and records exact provenance", async
     const canonicalUiSdk = JSON.parse(await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/package.json"), "utf8"));
     const generatedUiSdk = JSON.parse(await readFile(join(output, "vendor/teamarness/package-ui-sdk/package.json"), "utf8"));
     assert.deepEqual(generatedUiSdk.dependencies, canonicalUiSdk.dependencies);
+    assert.equal(generatedUiSdk.version, canonicalUiSdk.version, "the vendored UI SDK manifest names the SDK version");
     const canonicalUiGuide = await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/README.md"), "utf8");
     const generatedUiGuide = await readFile(join(output, "vendor/teamarness/package-ui-sdk/README.md"), "utf8");
     assert.match(generatedUiGuide, /generated from the Teamarness checkout/);
@@ -273,6 +274,45 @@ test("copies canonical SDK production trees and records exact provenance", async
       const text = await readFile(file, "utf8").catch(() => "");
       assert.equal(text.includes(repositoryRoot), false, `absolute checkout path leaked into ${file}`);
     }
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("generated UI starts with SDK panels and remembers its layout through its own UI operation", async () => {
+  const parent = await temporaryDirectory();
+  try {
+    const output = join(parent, "package");
+    await createPackageProject({ output, identity: "dev.teamarness.emojart", displayName: "Emojart" });
+    const ui = await readFile(join(output, "ui/src/index.ts"), "utf8");
+    for (const usage of ["installPackageUiKit(", "createPanelLayout(", "createRememberedState<UiState>(", "layout.restore(",
+      "layout.dispose()", "remembered.close()"]) {
+      assert.ok(ui.includes(usage), `generated UI must use ${usage}`);
+    }
+    assert.match(ui, /left: \[\{ id: "items", title: "Items"/);
+    assert.match(ui, /"emojart\.ui_state\.get"/);
+    assert.match(ui, /"emojart\.ui_state\.put"/);
+    for (const ownCode of ["pointermove", "setPointerCapture", "ResizeObserver", "setTimeout("]) {
+      assert.equal(ui.includes(ownCode), false, `generated UI must leave ${ownCode} to the SDK`);
+    }
+
+    const contract = JSON.parse(await readFile(join(output, "ui-contract.json"), "utf8"));
+    assert.deepEqual(Object.keys(contract.requests).sort(), ["emojart.read", "emojart.ui_state.get", "emojart.ui_state.put"]);
+    assert.equal(contract.$defs.panelLayout.maxProperties, 16);
+    assert.equal(contract.$defs.panelLayout.propertyNames.pattern, "^[a-z][a-z0-9-]{0,31}$");
+    assert.deepEqual(contract.$defs.panelLayoutEntry.required, ["width", "collapsed"]);
+    assert.deepEqual(contract.requests["emojart.ui_state.put"].request.properties.state, { $ref: "#/$defs/uiState" });
+
+    const backend = await readFile(join(output, "backend/src/lib.rs"), "utf8");
+    assert.match(backend, /pub const UI_STATE_GET: &str = "emojart\.ui_state\.get";/);
+    assert.match(backend, /pub const UI_STATE_PUT: &str = "emojart\.ui_state\.put";/);
+    assert.match(backend, /ui_state: Mutex<Option<UiState>>/);
+
+    const uiManifest = JSON.parse(await readFile(join(output, "ui/package.json"), "utf8"));
+    assert.equal(uiManifest.devDependencies["happy-dom"], "20.8.3");
+    const lock = JSON.parse(await readFile(join(output, "package-lock.json"), "utf8"));
+    assert.equal(lock.packages["node_modules/happy-dom"].version, "20.8.3");
+    assert.equal(lock.packages["vendor/teamarness/package-ui-sdk"].version, "0.2.0");
   } finally {
     await rm(parent, { recursive: true, force: true });
   }

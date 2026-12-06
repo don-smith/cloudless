@@ -1,5 +1,7 @@
+import { createPanelLayout } from "@teamarness/package-ui-sdk";
+import type { PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
 import type { Epic, Priority, TicketSummary } from "./contract.generated";
-import { MAX_TITLE, MIN_NAV_WIDTH, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL } from "./controller";
+import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, TICKETS_PANEL_ID } from "./controller";
 import type { BacklogController, ControllerState, StatusFilter } from "./controller";
 import { TicketDetailView } from "./detail";
 import { Listbox } from "./listbox";
@@ -34,15 +36,12 @@ const ICON_PATHS = {
   more: "M5 12h.01 M12 12h.01 M19 12h.01",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   eyeOff: "M3 3l18 18 M10.5 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3.1 4.1 M6.1 6.1C3.4 8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1",
-  chevron: "M9 6l6 6-6 6",
-  expandAll: "M7 6l5 5 5-5 M7 13l5 5 5-5",
-  collapseAll: "M7 11l5-5 5 5 M7 18l5-5 5 5",
 } as const;
 
-/** How far one arrow key press moves the rail's edge, in CSS pixels. */
-const NAV_WIDTH_STEP = 16;
-/** Room the Ticket pane keeps beside the widest rail, in CSS pixels. */
-const DETAIL_MIN_WIDTH = 320;
+/** The Epics panel's id in the remembered layout, and its widths in CSS pixels. */
+export const EPICS_PANEL = { id: "epics", defaultWidth: 220, minWidth: 160, maxWidth: 480 } as const;
+/** The Tickets panel's id in the remembered layout, and its widths in CSS pixels. */
+export const TICKETS_PANEL = { id: TICKETS_PANEL_ID, defaultWidth: 320, minWidth: 220, maxWidth: 720 } as const;
 
 function icon(name: keyof typeof ICON_PATHS, label: string, onClick: () => void, tooltip = false): HTMLButtonElement {
   const control = button("", "backlog-icon", onClick);
@@ -126,9 +125,33 @@ function inlineForm(options: {
 
 type FilterValue<V extends string> = V | "all";
 
+/** Rebuilds a list, keeping where it was scrolled to and the focus (by `data-tree-focus` key). */
+function rebuildKeepingPlace(list: HTMLElement, focusFallback: string | undefined, rebuild: () => void): void {
+  const root = list.getRootNode() as ShadowRoot | Document;
+  const focused = root.activeElement;
+  const inList = focused !== null && list.contains(focused);
+  const focusKey = inList ? (focused as HTMLElement).dataset.treeFocus ?? focusFallback : undefined;
+  const selection = inList && focused instanceof HTMLInputElement
+    ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
+  const { scrollTop } = list;
+  rebuild();
+  if (inList) {
+    const next = focused instanceof HTMLElement && list.contains(focused) ? focused
+      : [...list.querySelectorAll<HTMLElement>("[data-tree-focus]")].find((control) => control.dataset.treeFocus === focusKey);
+    next?.focus({ preventScroll: true });
+    if (next === focused && selection && focused instanceof HTMLInputElement
+      && selection.start !== null && selection.end !== null) {
+      focused.setSelectionRange(selection.start, selection.end);
+    }
+  }
+  list.scrollTop = scrollTop;
+}
+
 /**
- * Builds the Backlog DOM once and updates regions in place. The create forms and filter
- * dropdowns persist across renders so a remote change never discards what a Member is doing.
+ * Builds the Backlog DOM once and updates regions in place: the Epics panel, the Tickets panel
+ * for the current Epic, and the selected Ticket as the main view, laid out by the SDK panels. The
+ * create forms and filter dropdowns persist across renders so a remote change never discards what
+ * a Member is doing.
  */
 export class BacklogView {
   private readonly page: HTMLElement;
@@ -136,21 +159,23 @@ export class BacklogView {
   private readonly warnings: HTMLElement;
   private readonly error: HTMLElement;
   private readonly epicList: HTMLUListElement;
+  private readonly ticketList: HTMLUListElement;
+  private readonly ticketsHeading: HTMLElement;
+  private readonly addTicket: HTMLButtonElement;
   private readonly epicForm: ReturnType<typeof inlineForm>;
   private readonly ticketForm: ReturnType<typeof inlineForm>;
   private readonly archivedToggle: HTMLButtonElement;
   private readonly priorityFilter: Listbox<FilterValue<Priority>>;
   private readonly statusFilter: Listbox<FilterValue<StatusFilter>>;
-  private readonly expandAllToggle: HTMLButtonElement;
-  private readonly rail: HTMLElement;
-  private readonly resizer: HTMLElement;
-  private readonly shell: HTMLElement;
-  /** The rail width a drag in progress has reached; it is remembered when the drag ends. */
-  private dragWidth: number | null = null;
+  private readonly layout: PanelLayout;
+  /** The controller layout the panels last showed; a different one (restored state) is applied. */
+  private shownLayout: PanelLayoutState | null = null;
+  /** Every panel's state as last shown, to tell which panel a change opened. */
+  private panelState: PanelLayoutState;
   private readonly clearPriority: HTMLButtonElement;
   private readonly clearStatus: HTMLButtonElement;
   private readonly detail: TicketDetailView;
-  /** The state the tree was last built from; typing in the detail pane leaves the tree alone. */
+  /** The state the lists were last built from; typing in the detail pane leaves them alone. */
   private treeInputs: readonly unknown[] = [];
   private readonly controller: BacklogController;
   /** `"epic"` while the New Epic form shows, an Epic ID while its Add Ticket form shows. */
@@ -198,16 +223,8 @@ export class BacklogView {
 
     const shell = document.createElement("div");
     shell.className = "backlog-shell";
-    this.shell = shell;
 
-    const rail = document.createElement("aside");
-    this.rail = rail;
-    rail.className = "epic-rail";
-    rail.setAttribute("aria-label", "Epics and Tickets");
-    const railHeader = document.createElement("div");
-    railHeader.className = "epic-rail-header";
-    const railHeading = document.createElement("h2");
-    railHeading.textContent = "Epics";
+    // --- Epics panel ---
     this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived(), true);
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
@@ -218,9 +235,9 @@ export class BacklogView {
       this.epicForm.input.focus();
     });
     addEpic.classList.add("epic-add");
-    this.expandAllToggle = icon("expandAll", "Expand all Epics", () => controller.toggleAllEpics(), true);
-    this.expandAllToggle.classList.add("expand-all-toggle");
-    railHeader.append(railHeading, this.expandAllToggle, this.archivedToggle, addEpic);
+    this.epicList = document.createElement("ul");
+    this.epicList.className = "epic-list";
+    this.epicList.setAttribute("aria-label", "Epics");
 
     // --- filters (built once) ---
     const filters = document.createElement("div");
@@ -258,8 +275,6 @@ export class BacklogView {
     statusGroup.append(this.statusFilter.element, this.clearStatus);
     filters.append(priorityGroup, statusGroup);
 
-    this.epicList = document.createElement("ul");
-    this.epicList.className = "epic-list";
     this.epicForm = inlineForm({
       label: "New Epic title", placeholder: "New Epic", submitLabel: "Add",
       maxLength: MAX_TITLE, className: "epic-create", currentDraft: () => this.createGeneration,
@@ -293,18 +308,24 @@ export class BacklogView {
     const cancelCreate = () => { this.createGeneration++; this.createTarget = null; this.refresh(); };
     this.epicForm.form.append(icon("x", "Cancel", cancelCreate));
     this.ticketForm.form.append(icon("x", "Cancel", cancelCreate));
-    this.resizer = document.createElement("div");
-    this.resizer.className = "epic-rail-resizer";
-    this.resizer.tabIndex = 0;
-    this.resizer.setAttribute("role", "separator");
-    this.resizer.setAttribute("aria-orientation", "vertical");
-    this.resizer.setAttribute("aria-label", "Resize Epics panel");
-    this.resizer.setAttribute("aria-valuemin", String(MIN_NAV_WIDTH));
-    this.resizer.title = "Drag to resize. Double-click to reset.";
-    this.resizer.addEventListener("pointerdown", (event) => this.startResize(event));
-    this.resizer.addEventListener("dblclick", () => controller.setNavWidth(null));
-    this.resizer.addEventListener("keydown", (event) => this.resizeByKey(event));
-    rail.append(railHeader, filters, this.epicList, this.resizer);
+
+    // --- Tickets panel: the current Epic's Tickets ---
+    this.ticketsHeading = document.createElement("p");
+    this.ticketsHeading.className = "tickets-epic";
+    this.addTicket = icon("plus", "Add Ticket", () => {
+      const epic = this.controller.currentEpic;
+      if (epic === null || epic.archived) return;
+      this.createGeneration++;
+      this.createTarget = epic.epicId;
+      this.refresh();
+      this.ticketForm.input.focus();
+    });
+    this.addTicket.classList.add("ticket-add");
+    this.ticketList = document.createElement("ul");
+    this.ticketList.className = "ticket-list";
+    const tickets = document.createElement("div");
+    tickets.className = "tickets-panel";
+    tickets.append(this.ticketsHeading, filters, this.ticketList);
 
     // --- detail pane ---
     const detail = document.createElement("section");
@@ -312,8 +333,17 @@ export class BacklogView {
     detail.setAttribute("aria-label", "Ticket");
     this.detail = new TicketDetailView(detail, controller, follow);
 
-    shell.append(rail, detail);
     this.page.append(header, this.warnings, this.error, shell);
+    this.layout = createPanelLayout({
+      root: shell,
+      left: [
+        { ...EPICS_PANEL, title: "Epics", content: this.epicList, actions: [this.archivedToggle, addEpic] },
+        { ...TICKETS_PANEL, title: "Tickets", content: tickets, actions: [this.addTicket] },
+      ],
+      main: detail,
+      onChange: (state) => this.layoutChanged(state),
+    });
+    this.panelState = this.layout.state();
     root.addEventListener("click", this.onOutsideClick);
     root.addEventListener("keydown", this.onEscape);
     document.addEventListener("click", this.onOutsideClick);
@@ -335,11 +365,16 @@ export class BacklogView {
     this.error.textContent = error ?? "";
     this.priorityFilter.setValue(filters.priority ?? "all");
     this.statusFilter.setValue(filters.status ?? "all");
-    const allExpanded = this.controller.allEpicsExpanded;
-    updateIcon(this.expandAllToggle, allExpanded ? "collapseAll" : "expandAll",
-      allExpanded ? "Collapse all Epics" : "Expand all Epics");
-    this.expandAllToggle.disabled = this.controller.visibleEpics.length === 0;
-    this.applyNavWidth(this.dragWidth ?? this.controller.state.navWidth);
+    if (this.controller.state.layout !== this.shownLayout) {
+      this.shownLayout = this.controller.state.layout;
+      this.layout.restore(this.shownLayout);
+      this.panelState = this.layout.state();
+    }
+    const epic = this.controller.currentEpic;
+    this.ticketsHeading.textContent = epic === null ? "" : epic.title + (epic.archived ? " (archived)" : "");
+    this.ticketsHeading.hidden = epic === null;
+    this.addTicket.hidden = epic === null || epic.archived;
+    this.ticketList.setAttribute("aria-label", epic === null ? "Tickets" : `Tickets in ${epic.title}`);
     this.clearPriority.hidden = filters.priority === null;
     this.clearStatus.hidden = filters.status === null;
     this.epicForm.submit.disabled = busy;
@@ -350,17 +385,17 @@ export class BacklogView {
       this.ticketForm.input.value = "";
     }
     this.ticketForm.submit.disabled = busy;
-    if (this.treeChanged(this.controller.state)) this.renderTree(loaded);
+    if (this.treeChanged(this.controller.state, epic)) this.renderLists(loaded, epic);
     this.markSelected(this.controller.state.selectedTicketId);
     this.detail.render();
   }
 
-  /** Whether the tree's inputs changed since it was last built. View-local changes clear the memo. */
-  private treeChanged(state: ControllerState): boolean {
-    // Selection is patched in place by `markSelected`, so choosing a Ticket keeps the tree,
-    // its scroll position and its focus as they are.
-    const inputs = [state.snapshot, state.loaded, state.showArchived, state.filters, state.expandedEpicIds,
-      state.busy];
+  /** Whether the lists' inputs changed since they were last built. View-local changes clear the memo. */
+  private treeChanged(state: ControllerState, epic: Epic | null): boolean {
+    // Ticket selection is patched in place by `markSelected`, so choosing a Ticket keeps the
+    // lists, their scroll positions and their focus as they are.
+    const inputs = [state.snapshot, state.loaded, state.showArchived, state.filters, epic?.epicId, epic?.title,
+      epic?.archived, state.busy];
     const same = inputs.length === this.treeInputs.length && inputs.every((value, index) => value === this.treeInputs[index]);
     this.treeInputs = inputs;
     return !same;
@@ -368,63 +403,28 @@ export class BacklogView {
 
   /** Marks the selected Ticket's row as current, and no other. */
   private markSelected(ticketId: string | null): void {
-    for (const select of this.epicList.querySelectorAll<HTMLButtonElement>(".ticket-title")) {
+    for (const select of this.ticketList.querySelectorAll<HTMLButtonElement>(".ticket-title")) {
       const row = select.closest<HTMLElement>(".ticket-row");
       if (row?.dataset.ticketId === ticketId) select.setAttribute("aria-current", "true");
       else select.removeAttribute("aria-current");
     }
   }
 
-  /** The widest the rail may be now: the shell less the Ticket pane's room, never below the minimum. */
-  private maxNavWidth(): number {
-    return Math.max(MIN_NAV_WIDTH, this.shell.getBoundingClientRect().width - DETAIL_MIN_WIDTH);
-  }
-
-  /** Sets the rail's width, or returns it to the stylesheet's default for `null`. */
-  private applyNavWidth(width: number | null): void {
-    if (width === null) this.rail.style.removeProperty("--epic-rail-width");
-    else this.rail.style.setProperty("--epic-rail-width", `${width}px`);
-    const shown = Math.round(width ?? this.rail.getBoundingClientRect().width);
-    this.resizer.setAttribute("aria-valuenow", String(shown));
-  }
-
-  /** Follows the pointer while the rail's edge is dragged, then remembers the width. */
-  private startResize(event: PointerEvent): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = this.rail.getBoundingClientRect().width;
-    const handle = this.resizer;
-    handle.setPointerCapture(event.pointerId);
-    handle.classList.add("is-dragging");
-    const move = (moved: PointerEvent): void => {
-      this.dragWidth = Math.min(this.maxNavWidth(), Math.max(MIN_NAV_WIDTH, startWidth + moved.clientX - startX));
-      this.applyNavWidth(this.dragWidth);
-    };
-    const end = (): void => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      handle.classList.remove("is-dragging");
-      const width = this.dragWidth;
-      this.dragWidth = null;
-      if (width !== null) this.controller.setNavWidth(width);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
-  }
-
-  /** Arrow keys move the rail's edge; Home returns it to the default width. */
-  private resizeByKey(event: KeyboardEvent): void {
-    const current = this.controller.state.navWidth ?? this.rail.getBoundingClientRect().width;
-    let width: number | null;
-    if (event.key === "ArrowRight") width = Math.min(this.maxNavWidth(), current + NAV_WIDTH_STEP);
-    else if (event.key === "ArrowLeft") width = Math.max(MIN_NAV_WIDTH, current - NAV_WIDTH_STEP);
-    else if (event.key === "Home") width = null;
-    else return;
-    event.preventDefault();
-    this.controller.setNavWidth(width);
+  /** Remembers a layout the person changed. In a narrow frame only one panel overlays the Ticket. */
+  private layoutChanged(state: PanelLayoutState): void {
+    const previous = this.panelState;
+    this.panelState = state;
+    if (this.layout.isOverlay()) {
+      const opened = Object.keys(state).find((id) => state[id]?.collapsed === false && previous[id]?.collapsed === true);
+      const other = opened === EPICS_PANEL.id ? TICKETS_PANEL.id : opened === TICKETS_PANEL.id ? EPICS_PANEL.id : null;
+      // Collapsing the other panel reports the layout again, with only one panel open.
+      if (other !== null && state[other]?.collapsed === false) {
+        this.layout.setCollapsed(other, true);
+        return;
+      }
+    }
+    this.shownLayout = state;
+    this.controller.setLayout(state);
   }
 
   /** Re-renders after a change only the view knows about (an inline form opened or closed). */
@@ -438,6 +438,7 @@ export class BacklogView {
     this.priorityFilter.dispose();
     this.statusFilter.dispose();
     this.detail.dispose();
+    this.layout.dispose();
     this.page.getRootNode().removeEventListener("click", this.onOutsideClick);
     this.page.getRootNode().removeEventListener("keydown", this.onEscape);
     document.removeEventListener("click", this.onOutsideClick);
@@ -491,60 +492,69 @@ export class BacklogView {
     rename.input.focus();
   }
 
-  private renderTree(loaded: boolean): void {
-    const root = this.epicList.getRootNode() as ShadowRoot | Document;
-    const focused = root.activeElement;
-    const inTree = focused !== null && this.epicList.contains(focused);
-    const focusKey = inTree ? (focused as HTMLElement).dataset.treeFocus
-      ?? this.activeMenuButton?.dataset.treeFocus : undefined;
-    const selection = inTree && focused instanceof HTMLInputElement
-      ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
+  private renderLists(loaded: boolean, current: Epic | null): void {
+    const menuFocus = this.activeMenuButton?.dataset.treeFocus;
     this.dismissMenu();
-    // Rebuilding must not move the tree: keep where it was scrolled to.
-    const { scrollTop } = this.epicList;
-    const epics = this.controller.visibleEpics;
-    const rows = epics.map((epic) => this.epicRow(epic));
-    this.epicList.replaceChildren(...rows);
-    if (epics.length === 0 && this.createTarget !== "epic") {
-      const empty = document.createElement("li");
-      empty.className = "backlog-empty";
-      empty.textContent = loaded ? "No Epics yet." : "Loading…";
-      this.epicList.append(empty);
-    }
-    if (this.createTarget === "epic") {
-      const create = document.createElement("li");
-      create.append(this.epicForm.form);
-      this.epicList.prepend(create);
-    }
-    if (inTree) {
-      const next = focused instanceof HTMLElement && this.epicList.contains(focused) ? focused
-        : [...this.epicList.querySelectorAll<HTMLElement>("[data-tree-focus]")]
-          .find((control) => control.dataset.treeFocus === focusKey);
-      next?.focus({ preventScroll: true });
-      if (next === focused && selection && focused instanceof HTMLInputElement
-        && selection.start !== null && selection.end !== null) {
-        focused.setSelectionRange(selection.start, selection.end);
+    rebuildKeepingPlace(this.epicList, menuFocus, () => {
+      const epics = this.controller.visibleEpics;
+      this.epicList.replaceChildren(...epics.map((epic) => this.epicRow(epic, epic.epicId === current?.epicId)));
+      if (epics.length === 0 && this.createTarget !== "epic") {
+        const empty = document.createElement("li");
+        empty.className = "backlog-empty";
+        empty.textContent = loaded ? "No Epics yet." : "Loading…";
+        this.epicList.append(empty);
       }
-    }
-    this.epicList.scrollTop = scrollTop;
+      if (this.createTarget === "epic") {
+        const create = document.createElement("li");
+        create.append(this.epicForm.form);
+        this.epicList.prepend(create);
+      }
+    });
+    rebuildKeepingPlace(this.ticketList, menuFocus, () => {
+      if (current === null) {
+        const empty = document.createElement("li");
+        empty.className = "backlog-empty";
+        empty.textContent = loaded ? "Create an Epic to add Tickets." : "Loading…";
+        this.ticketList.replaceChildren(empty);
+        return;
+      }
+      const { filters } = this.controller.state;
+      const tickets = this.controller.visibleTickets(current.epicId);
+      this.ticketList.replaceChildren(...tickets.map((ticket) => this.ticketRow(ticket)));
+      if (tickets.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "backlog-empty";
+        empty.textContent = filters.priority !== null || filters.status !== null ? "No matching Tickets." : "No Tickets yet.";
+        this.ticketList.append(empty);
+      }
+      if (this.createTarget === current.epicId) {
+        const create = document.createElement("li");
+        create.append(this.ticketForm.form);
+        this.ticketList.append(create);
+      }
+    });
   }
 
-  private epicRow(epic: Epic): HTMLLIElement {
-    const { busy, expandedEpicIds, filters } = this.controller.state;
+  private epicRow(epic: Epic, current: boolean): HTMLLIElement {
+    const { busy } = this.controller.state;
     const item = document.createElement("li");
     item.className = "epic-group";
+    item.dataset.epicId = epic.epicId;
     const row = document.createElement("div");
     row.className = "tree-row";
     if (epic.archived) row.classList.add("is-archived");
-    const expanded = expandedEpicIds.has(epic.epicId);
-    const toggle = button("", "epic-button", () => this.controller.toggleEpic(epic.epicId));
-    toggle.append(svgIcon("chevron"));
+    const select = button("", "epic-button", () => this.controller.selectEpic(epic.epicId));
     const label = document.createElement("span");
     label.className = "epic-title";
     label.textContent = epic.title + (epic.archived ? " (archived)" : "");
-    toggle.append(label);
-    toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.dataset.treeFocus = `epic:toggle:${epic.epicId}`;
+    const count = document.createElement("span");
+    count.className = "epic-count";
+    const shown = this.controller.visibleTickets(epic.epicId).length;
+    count.textContent = String(shown);
+    count.title = `${shown} ${shown === 1 ? "Ticket" : "Tickets"} shown`;
+    select.append(label, count);
+    if (current) select.setAttribute("aria-current", "true");
+    select.dataset.treeFocus = `epic:select:${epic.epicId}`;
     const trigger = icon("more", `Actions for ${epic.title}`, () => {});
     trigger.dataset.treeFocus = `epic:actions:${epic.epicId}`;
     const actions = document.createElement("div");
@@ -560,39 +570,9 @@ export class BacklogView {
     );
     for (const control of actions.querySelectorAll("button")) control.disabled = busy;
     this.menu(item, trigger, actions, null);
-    row.append(toggle);
-    if (!epic.archived) {
-      const add = icon("plus", `Add Ticket to ${epic.title}`, () => {
-        this.controller.expandEpic(epic.epicId);
-        this.createGeneration++;
-        this.createTarget = epic.epicId;
-        this.refresh();
-        this.ticketForm.input.focus();
-      });
-      add.dataset.treeFocus = `epic:add:${epic.epicId}`;
-      row.append(add);
-    }
-    row.append(trigger);
+    row.append(select, trigger);
     item.append(row);
     if (this.renameTarget === epic.epicId && this.renameForm) item.append(this.renameForm.form);
-    if (!expanded) return item;
-    const list = document.createElement("ul");
-    list.className = "ticket-list";
-    list.setAttribute("aria-label", `Tickets in ${epic.title}`);
-    const tickets = this.controller.visibleTickets(epic.epicId);
-    list.append(...tickets.map((ticket) => this.ticketRow(ticket)));
-    if (tickets.length === 0) {
-      const empty = document.createElement("li");
-      empty.className = "backlog-empty";
-      empty.textContent = filters.priority !== null || filters.status !== null ? "No matching Tickets." : "No Tickets yet.";
-      list.append(empty);
-    }
-    if (this.createTarget === epic.epicId) {
-      const create = document.createElement("li");
-      create.append(this.ticketForm.form);
-      list.append(create);
-    }
-    item.append(list);
     return item;
   }
 

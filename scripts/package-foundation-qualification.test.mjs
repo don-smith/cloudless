@@ -128,6 +128,48 @@ test("Package UI guidance publishes every theme token and opt-in kit class", asy
   }
 });
 
+test("Package UI SDK publishes panels, remembered state and inline copy links, and the template adopts them", async () => {
+  const sdkManifest = JSON.parse(await read("packages/teamarness-package-ui-sdk/package.json"));
+  assert.equal(sdkManifest.version, "0.2.0");
+  const index = await read("packages/teamarness-package-ui-sdk/src/index.ts");
+  for (const module of ["./panels", "./remembered", "./copy-icons"]) {
+    assert.ok(index.includes(`export * from "${module}"`), `the SDK must export ${module}`);
+  }
+  assert.match(index, /PACKAGE_UI_HOST_VERSION = 4;/, "panels must not change the mount contract version");
+  const panels = await read("packages/teamarness-package-ui-sdk/src/panels.ts");
+  assert.match(panels, /export function createPanelLayout\(/);
+  assert.match(panels, /export type PanelLayoutState = /);
+  const remembered = await read("packages/teamarness-package-ui-sdk/src/remembered.ts");
+  assert.match(remembered, /export function createRememberedState</);
+  const copy = await read("packages/teamarness-package-ui-sdk/src/copy-icons.ts");
+  assert.match(copy, /export function createInlineCopyLink\(/);
+
+  const sdk = await read("packages/teamarness-package-ui-sdk/README.md");
+  for (const phrase of [
+    "## Panels",
+    "createPanelLayout",
+    "PanelLayoutState",
+    "## Remembered state",
+    "createRememberedState",
+    "createInlineCopyLink",
+    ".teamarness-panels",
+    ".teamarness-panel-strip",
+    ".teamarness-panel-handle",
+  ]) assert.ok(sdk.includes(phrase), `UI SDK guidance must document ${phrase}`);
+
+  const templateUi = await read("templates/package-foundation/v1/ui/src/index.ts");
+  assert.match(templateUi, /createPanelLayout\(/);
+  assert.match(templateUi, /createRememberedState</);
+  assert.match(templateUi, /__REQUEST_NAMESPACE__\.ui_state\.put/);
+  assert.doesNotMatch(templateUi, /pointermove|setPointerCapture|ResizeObserver/, "the template must not carry its own resize code");
+  const templateContract = JSON.parse(await read("templates/package-foundation/v1/ui-contract.json"));
+  assert.ok(templateContract.requests["__REQUEST_NAMESPACE__.ui_state.get"]);
+  assert.ok(templateContract.requests["__REQUEST_NAMESPACE__.ui_state.put"]);
+  const templateAgents = await read("templates/package-foundation/v1/AGENTS.md");
+  assert.match(templateAgents, /createPanelLayout/);
+  assert.match(templateAgents, /createRememberedState/);
+});
+
 test("Package styles preserve the strict host policy and avoid inline style APIs", async () => {
   const config = JSON.parse(await read("apps/teamarness-desktop/src-tauri/tauri.conf.json"));
   const styleDirective = config.app.security.csp
@@ -308,10 +350,12 @@ test("delivery configuration includes all bundled Package Directories and source
   assert.deepEqual(config.bundle.resources, expected.resources);
   assert.deepEqual(config.bundle.externalBin, expected.externalBin);
   const shell = await read("apps/teamarness-desktop/src/shell.ts");
+  // The toolbar's address bar shows the tier badge since the Package column was removed (ADR 0055).
+  const addressBar = await read("apps/teamarness-desktop/src/address-bar.ts");
   const presentation = await read("apps/teamarness-desktop/src/presentation.ts");
   assert.match(shell, /Package source/);
-  assert.match(shell, /Team/);
-  assert.match(shell, /Personal/);
+  assert.match(addressBar, /"Team"/);
+  assert.match(addressBar, /"Personal"/);
   assert.match(presentation, /catalog\.source/);
   assert.match(presentation, /catalog\.source === "local" \? "Personal" : "Team"/);
 });

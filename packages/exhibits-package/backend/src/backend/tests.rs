@@ -1513,7 +1513,7 @@ async fn ui_revision_delete_closes_only_that_revisions_views_and_keeps_the_draft
 }
 
 #[tokio::test]
-async fn view_state_is_kept_in_memory_and_refuses_invalid_ids() {
+async fn view_state_is_kept_in_memory_and_refuses_invalid_ids_and_layouts() {
     let mut s = start().await;
     assert_eq!(
         s.harness.request("view.state", json!({})).await.unwrap(),
@@ -1542,7 +1542,24 @@ async fn view_state_is_kept_in_memory_and_refuses_invalid_ids() {
         s.harness.request("view.state", json!({})).await.unwrap(),
         snapshot
     );
+    let laid_out = json!({"expanded":[],"layout":{"exhibits":{"width":320,"collapsed":true}},
+        "selection":{"kind":"snapshot","snapshotId":"ab".repeat(32)}});
+    s.harness
+        .request("view.state", json!({"set":laid_out}))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.harness.request("view.state", json!({})).await.unwrap(),
+        laid_out
+    );
+    s.harness
+        .request("view.state", json!({"set":snapshot}))
+        .await
+        .unwrap();
     for invalid in [
+        json!({"expanded":[],"layout":{"Bad":{"width":1,"collapsed":false}}}),
+        json!({"expanded":[],"layout":{"exhibits":{"width":5000,"collapsed":false}}}),
+        json!({"expanded":[],"layout":{"exhibits":{"width":1}}}),
         json!({"expanded":["Not An Id"]}),
         json!({"expanded":[],"selection":{"kind":"snapshot","snapshotId":"x"}}),
         json!({"expanded":[],"selection":{"kind":"other"}}),

@@ -124,6 +124,15 @@ export type Names = {
   readonly "persons": readonly PersonName[];
 };
 
+export type PanelLayout = {
+  readonly [key: string]: PanelLayoutEntry;
+};
+
+export type PanelLayoutEntry = {
+  readonly "collapsed": boolean;
+  readonly "width": number;
+};
+
 export type PersonName = {
   readonly "fingerprint": string;
   readonly "identity": string;
@@ -134,6 +143,7 @@ export type PersonName = {
 export type Place = {
   readonly "collectionId"?: RecordId;
   readonly "documentId"?: RecordId;
+  readonly "layout"?: PanelLayout;
   readonly "scrollTop"?: number;
 };
 

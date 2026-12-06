@@ -55,6 +55,15 @@ export type Page = {
   readonly "revision": Revision;
 };
 
+export type PanelLayout = {
+  readonly [key: string]: PanelLayoutEntry;
+};
+
+export type PanelLayoutEntry = {
+  readonly "collapsed": boolean;
+  readonly "width": number;
+};
+
 export type PendingRow = {
   readonly "id": string;
   readonly "position": Position;
@@ -94,6 +103,11 @@ export type Snapshot = {
   readonly "availability": Availability;
   readonly "channels": readonly Channel[];
   readonly "warnings"?: readonly string[];
+};
+
+export type ViewState = {
+  readonly "layout"?: PanelLayout;
+  readonly "selectedChannelId"?: ChannelId;
 };
 
 export type WindowCursor = string;
@@ -162,6 +176,8 @@ export type ConversationsContract = {
         readonly "markdown": string;
       }; readonly response: Acknowledgement };
     readonly "conversations.snapshot": { readonly request: Record<string, never>; readonly response: Snapshot };
+    readonly "conversations.view.get": { readonly request: Record<string, never>; readonly response: ViewState };
+    readonly "conversations.view.set": { readonly request: ViewState; readonly response: Record<string, never> };
   };
   readonly subscriptions: {
     readonly "conversations.changes": { readonly request: Record<string, never>; readonly event: Snapshot };

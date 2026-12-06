@@ -1,8 +1,9 @@
-import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent } from "@teamarness/package-ui-sdk";
-import type { CurrentResource } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, createCopySuccessIndicator, createPanelLayout, setCopyButtonContent } from "@teamarness/package-ui-sdk";
+import type { CopyLinkResult, CurrentResource, PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
 import { DocumentEditor, hasBody } from "./editor/view";
+import type { HeadingLink } from "./editor/heading-links";
 import { renderMarkdownInto } from "./markdown";
 import { documentFolders, folderAncestors } from "./folders";
 import type { DocumentFolder } from "./folders";
@@ -15,6 +16,19 @@ const KIT = {
   notice: "teamarness-notice",
   noticeDanger: "teamarness-notice teamarness-notice--danger",
 } as const;
+
+/** The Collections panel's id in the remembered layout, and its widths in CSS pixels. */
+export const COLLECTIONS_PANEL = { id: "collections", defaultWidth: 250, minWidth: 190, maxWidth: 440 } as const;
+/** The Comments panel's id in the remembered layout, and its widths in CSS pixels. */
+export const COMMENTS_PANEL = { id: "comments", defaultWidth: 300, minWidth: 190, maxWidth: 440 } as const;
+
+/** The Current Resource of `document_`, or of one of its headings. */
+function documentResource(document_: Document, heading: HeadingLink | null): CurrentResource {
+  return {
+    target: { segments: ["documents", document_.id], ...(heading ? { fragment: heading.slug } : {}) },
+    label: boundedLinkLabel(heading ? `${document_.title} — ${heading.text.replace(/[\s\p{Cc}]+/gu, " ")}` : document_.title),
+  };
+}
 
 const AVAILABILITY_LABEL = {
   current: "Up to date",
@@ -42,7 +56,6 @@ function copyButton(label: string, className: string, onClick: () => void): HTML
 const ICON_PATHS = {
   plus: "M12 5v14 M5 12h14", x: "M5 5l14 14 M19 5L5 19",
   more: "M5 12h.01 M12 12h.01 M19 12h.01",
-  panel: "M4 4h16v16H4z M9 4v16", comments: "M4 4h16v16H4z M15 4v16",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   eyeOff: "M3 3l18 18 M10.5 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3.1 4.1 M6.1 6.1C3.4 8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1",
   reply: "M9 17 4 12l5-5 M4 12h10a6 6 0 0 1 6 6v1",
@@ -251,14 +264,13 @@ export class DocumentsView {
   /** The selection quote of the Comment being written. */
   private draftQuote: string | null = null;
   private readonly rail: HTMLElement;
-  private readonly shell: HTMLElement;
-  private readonly leftHandle: HTMLElement;
-  private readonly rightHandle: HTMLElement;
-  private readonly resizeRanges: Array<() => void> = [];
-  private readonly resizeObserver: ResizeObserver | null;
-  private readonly showNavigation: HTMLButtonElement;
-  private readonly commentsToggle: HTMLButtonElement;
+  private readonly layout: PanelLayout;
+  /** The controller layout the panels last showed; a different one (the remembered one) is applied. */
+  private shownLayout: PanelLayoutState | null = null;
+  /** The layout as last reported, to tell which panel a change opened. */
+  private panelState: PanelLayoutState;
   private readonly commentsPanel: HTMLElement;
+  private readonly commentsEmpty: HTMLElement;
   private readonly commentList: HTMLElement;
   private readonly commentForm: HTMLFormElement;
   private readonly commentInput: HTMLTextAreaElement;
@@ -271,8 +283,6 @@ export class DocumentsView {
   private readonly collapsedFolders = new Set<string>();
   private revealedDocumentLocation: string | null = null;
   private selectedCollectionId: string | null = null;
-  private leftOpen = true;
-  private commentsOpen = true;
   private createTarget: string | null = null;
   private createGeneration = 0;
   private activeMenu: HTMLElement | null = null;
@@ -293,7 +303,14 @@ export class DocumentsView {
     }
   };
 
-  constructor(root: ShadowRoot | HTMLElement, controller: DocumentsController, title: string, private readonly follow: (href: string) => void = () => undefined, private readonly reportResource: (resource: CurrentResource | null) => void = () => undefined) {
+  constructor(
+    root: ShadowRoot | HTMLElement,
+    controller: DocumentsController,
+    title: string,
+    private readonly follow: (href: string) => void = () => undefined,
+    private readonly reportResource: (resource: CurrentResource | null) => void = () => undefined,
+    copyLink?: (resource: CurrentResource) => Promise<CopyLinkResult | undefined> | undefined,
+  ) {
     this.controller = controller;
     this.page = document.createElement("div");
     this.page.className = "teamarness-page documents-page";
@@ -306,20 +323,10 @@ export class DocumentsView {
     this.status = document.createElement("p");
     this.status.className = "availability";
     this.status.setAttribute("role", "status");
-    this.showNavigation = icon("panel", "Show navigation", () => { this.leftOpen = true; this.renderRails(); });
-    this.showNavigation.hidden = true;
-    this.commentsToggle = icon("comments", "Hide Comments", () => {
-      this.commentsOpen = !this.commentsOpen;
-      this.renderRails();
-    });
-    this.commentsToggle.classList.add("comments-toggle");
-    const headerActions = document.createElement("div");
-    headerActions.className = "documents-header-actions";
-    headerActions.append(this.showNavigation, this.commentsToggle);
     this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived(), true);
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
-    header.append(heading, this.status, headerActions);
+    header.append(heading, this.status);
 
     this.warnings = document.createElement("div");
     this.warnings.className = "documents-warnings";
@@ -328,24 +335,17 @@ export class DocumentsView {
     this.error.setAttribute("role", "alert");
     this.error.hidden = true;
 
-    this.shell = document.createElement("div");
-    this.shell.className = "documents-shell";
+    const shell = document.createElement("div");
+    shell.className = "documents-shell";
 
-    this.rail = document.createElement("aside");
+    this.rail = document.createElement("div");
     this.rail.className = "collection-rail";
-    this.rail.setAttribute("aria-label", "Collections and Documents");
-    const railHeader = document.createElement("div");
-    railHeader.className = "collection-rail-header";
-    const railHeading = document.createElement("h2");
-    railHeading.textContent = "Collections";
-    const hideNavigation = icon("panel", "Hide navigation", () => { this.leftOpen = false; this.renderRails(); this.showNavigation.focus(); });
     const addCollection = icon("plus", "Add Collection", () => {
       this.createGeneration++;
       this.createTarget = "collection";
       this.render();
       this.collectionForm.input.focus();
     });
-    railHeader.append(hideNavigation, railHeading, this.archivedToggle, addCollection);
     this.collectionList = document.createElement("ul");
     this.collectionList.className = "collection-list";
     this.collectionForm = inlineForm({
@@ -414,9 +414,7 @@ export class DocumentsView {
         this.placementDocumentId = null;
         this.render();
       }));
-    this.rail.append(railHeader, this.collectionList, this.placementForm);
-    this.leftHandle = this.resizeHandle("left");
-    this.rightHandle = this.resizeHandle("right");
+    this.rail.append(this.collectionList, this.placementForm);
 
     // --- editor pane (built once; shown when a Document is open) ---
     this.editorPane = document.createElement("section");
@@ -444,11 +442,17 @@ export class DocumentsView {
       },
       follow: this.follow,
       onSelectionChange: () => this.reportCurrentResource(),
+      ...(copyLink === undefined ? {} : {
+        copyHeading: (heading: HeadingLink) => {
+          const open = this.controller.openDocument;
+          return open === null ? { ok: false } : copyLink(documentResource(open, heading));
+        },
+      }),
       onCopyMarkdown: () => this.copyMarkdown(),
       onComment: () => {
         this.draftQuote = this.editor.quote();
         this.renderComposer();
-        if (!this.commentsOpen) { this.commentsOpen = true; this.renderRails(); }
+        if (this.layout.state()[COMMENTS_PANEL.id]?.collapsed) this.layout.setCollapsed(COMMENTS_PANEL.id, false);
         this.commentInput.focus();
       },
     });
@@ -483,11 +487,11 @@ export class DocumentsView {
     this.editor.scroller.addEventListener("scroll", () => controller.rememberScroll(this.editor.scroller.scrollTop), { passive: true });
 
     // --- comments (built once; the list is rebuilt per render, the composer persists) ---
-    this.commentsPanel = document.createElement("section");
+    this.commentsPanel = document.createElement("div");
     this.commentsPanel.className = "comments-panel";
-    this.commentsPanel.setAttribute("aria-label", "Comments");
-    const commentsHeading = document.createElement("h3");
-    commentsHeading.textContent = "Comments";
+    this.commentsEmpty = document.createElement("p");
+    this.commentsEmpty.className = "comments-empty";
+    this.commentsEmpty.textContent = "Open a Document to see its Comments.";
     this.commentList = document.createElement("ol");
     this.commentList.className = "comment-list";
     this.commentForm = document.createElement("form");
@@ -535,17 +539,50 @@ export class DocumentsView {
     };
     this.commentSubmit.addEventListener("click", post);
     this.commentForm.addEventListener("submit", post);
-    this.commentsPanel.append(commentsHeading, this.commentList, this.commentForm);
-    this.shell.append(this.rail, this.leftHandle, this.editorPane, this.rightHandle, this.commentsPanel);
-    this.page.append(header, this.warnings, this.error, this.shell);
+    this.commentsPanel.append(this.commentsEmpty, this.commentList, this.commentForm);
+    this.page.append(header, this.warnings, this.error, shell);
+    this.layout = createPanelLayout({
+      root: shell,
+      left: [{ ...COLLECTIONS_PANEL, title: "Collections", content: this.rail, actions: [this.archivedToggle, addCollection] }],
+      main: this.editorPane,
+      right: [{ ...COMMENTS_PANEL, title: "Comments", content: this.commentsPanel }],
+      onChange: (state) => this.layoutChanged(state),
+    });
+    this.panelState = this.layout.state();
     root.addEventListener("click", this.onOutsideClick);
     root.addEventListener("keydown", this.onEscape);
     document.addEventListener("click", this.onOutsideClick);
     root.append(this.page);
-    this.resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      this.resizeRanges.forEach((update) => update());
-    });
-    this.resizeObserver?.observe(this.shell);
+  }
+
+  /**
+   * Remembers a layout the person changed. In a narrow frame the panels overlay the Document from
+   * both sides, so opening one closes the other and the Document stays visible beside it.
+   */
+  private layoutChanged(state: PanelLayoutState): void {
+    const previous = this.panelState;
+    this.panelState = state;
+    if (this.layout.isOverlay()) {
+      const opened = [COLLECTIONS_PANEL.id, COMMENTS_PANEL.id]
+        .find((id) => state[id]?.collapsed === false && previous[id]?.collapsed === true);
+      const other = opened === COLLECTIONS_PANEL.id ? COMMENTS_PANEL.id : opened === COMMENTS_PANEL.id ? COLLECTIONS_PANEL.id : null;
+      // Collapsing the other panel reports the layout again, with only one panel open.
+      if (other !== null && state[other]?.collapsed === false) {
+        this.layout.setCollapsed(other, true);
+        return;
+      }
+    }
+    this.shownLayout = state;
+    this.controller.setLayout(state);
+  }
+
+  /** Shows the remembered layout once it arrives, unless the person changed the layout first. */
+  private renderLayout(): void {
+    const layout = this.controller.rememberedLayout;
+    if (layout === this.shownLayout) return;
+    this.shownLayout = layout;
+    this.layout.restore(layout);
+    this.panelState = this.layout.state();
   }
 
   private renderComposer(): void {
@@ -701,8 +738,9 @@ export class DocumentsView {
     const open = this.controller.openDocument;
     const session = this.controller.openSession;
     this.editorPane.hidden = false;
-    this.commentsPanel.hidden = open === null || !this.commentsOpen;
-    this.rightHandle.hidden = this.commentsPanel.hidden;
+    this.commentsEmpty.hidden = open !== null;
+    this.commentList.hidden = open === null;
+    this.commentForm.hidden = open === null;
     const loro = this.controller.editorSession?.doc ?? null;
     const shown = open !== null && session !== null && session.phase === "ready" && loro !== null && hasBody(loro)
       && session.reason !== "identity_conflict";
@@ -793,18 +831,16 @@ export class DocumentsView {
       for (const path of folderAncestors(open.folder)) this.collapsedFolders.delete(`${open.collectionId}:${path}`);
     }
     this.revealedDocumentLocation = location;
+    this.renderLayout();
     this.renderCollections();
     this.renderEditor();
     this.reportCurrentResource();
-    this.renderRails();
   }
 
   private reportCurrentResource(): void {
     const open = this.controller.openDocument;
     if (!open || this.controller.state.linkError) { this.reportResource(null); return; }
-    const heading = this.editor.currentHeading;
-    this.reportResource({ target: { segments: ["documents", open.id], ...(heading ? { fragment: heading.slug } : {}) },
-      label: boundedLinkLabel(heading ? `${open.title} — ${heading.text.replace(/[\s\p{Cc}]+/gu, " ")}` : open.title) });
+    this.reportResource(documentResource(open, this.editor.currentHeading));
   }
 
   dispose(): void {
@@ -813,7 +849,7 @@ export class DocumentsView {
     this.linkCleanups = [];
     this.copySuccess.dispose();
     this.editor.destroy();
-    this.resizeObserver?.disconnect();
+    this.layout.dispose();
     this.page.getRootNode().removeEventListener("click", this.onOutsideClick);
     this.page.getRootNode().removeEventListener("keydown", this.onEscape);
     document.removeEventListener("click", this.onOutsideClick);
@@ -865,70 +901,6 @@ export class DocumentsView {
   private closeCopyPanel(): void {
     this.copyPanel.hidden = true;
     this.copyText.value = "";
-  }
-
-  private renderRails(): void {
-    this.rail.hidden = !this.leftOpen;
-    this.leftHandle.hidden = !this.leftOpen;
-    this.showNavigation.hidden = this.leftOpen;
-    this.commentsToggle.setAttribute("aria-label", this.commentsOpen ? "Hide Comments" : "Show Comments");
-    this.commentsToggle.title = this.commentsOpen ? "Hide Comments" : "Show Comments";
-    this.commentsToggle.setAttribute("aria-pressed", String(this.commentsOpen));
-    const showComments = this.commentsOpen && this.controller.openDocument !== null;
-    this.commentsPanel.hidden = !showComments;
-    this.rightHandle.hidden = !showComments;
-    this.resizeRanges.forEach((update) => update());
-  }
-
-  private resizeHandle(side: "left" | "right"): HTMLElement {
-    const handle = document.createElement("div");
-    handle.className = `${side}-resizer documents-resizer`;
-    handle.setAttribute("role", "separator");
-    handle.setAttribute("aria-label", side === "left" ? "Resize navigation" : "Resize Comments");
-    handle.setAttribute("aria-orientation", "vertical");
-    handle.tabIndex = 0;
-    let start = 0;
-    let width = 0;
-    const variable = side === "left" ? "--left-width" : "--right-width";
-    const current = () => parseInt(this.shell.style.getPropertyValue(variable), 10) || (side === "left" ? 250 : 300);
-    const range = () => {
-      const shellWidth = this.shell.clientWidth;
-      const cap = shellWidth <= 760 ? (side === "left" ? .7 : .75) : (side === "left" ? .32 : .36);
-      const max = Math.max(0, Math.floor(Math.min(440, shellWidth * cap, shellWidth <= 760 ? 440 : shellWidth - 320)));
-      return { min: Math.min(190, max), max };
-    };
-    const updateRange = () => {
-      const { min, max } = range();
-      handle.setAttribute("aria-valuemin", String(min));
-      handle.setAttribute("aria-valuemax", String(max));
-      handle.setAttribute("aria-valuenow", String(Math.max(min, Math.min(max, current()))));
-    };
-    const set = (value: number) => {
-      const { min, max } = range();
-      this.shell.style.setProperty(variable, `${Math.max(min, Math.min(max, value))}px`);
-      updateRange();
-    };
-    handle.addEventListener("pointerdown", (event) => {
-      updateRange();
-      start = event.clientX;
-      width = current();
-      handle.setPointerCapture?.(event.pointerId);
-    });
-    handle.addEventListener("pointermove", (event) => {
-      if (!handle.hasPointerCapture?.(event.pointerId)) return;
-      set(width + (event.clientX - start) * (side === "left" ? 1 : -1));
-    });
-    handle.addEventListener("pointerup", (event) => {
-      if (handle.hasPointerCapture?.(event.pointerId)) handle.releasePointerCapture(event.pointerId);
-    });
-    handle.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      set(current() + (event.key === "ArrowRight" ? 20 : -20) * (side === "left" ? 1 : -1));
-    });
-    this.resizeRanges.push(updateRange);
-    updateRange();
-    return handle;
   }
 
   private dismissMenu(): void {

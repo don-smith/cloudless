@@ -1,6 +1,45 @@
 {
   "schemaVersion": 1,
-  "$defs": {},
+  "$defs": {
+    "panelLayout": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/panelLayoutEntry"
+      }
+    },
+    "panelLayoutEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "collapsed"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "collapsed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "uiState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/panelLayout"
+        }
+      }
+    }
+  },
   "requests": {
     "__REQUEST_NAMESPACE__.read": {
       "request": {
@@ -27,6 +66,51 @@
             "minimum": 1
           }
         },
+        "additionalProperties": false
+      }
+    },
+    "__REQUEST_NAMESPACE__.ui_state.get": {
+      "request": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/uiState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "__REQUEST_NAMESPACE__.ui_state.put": {
+      "request": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/$defs/uiState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
         "additionalProperties": false
       }
     }

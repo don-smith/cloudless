@@ -1,5 +1,5 @@
 import { boundedLinkLabel, describePackageError, isAbortError, isPackageRequestError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { CurrentResource, LinkTarget, TypedPackageClient } from "@teamarness/package-ui-sdk";
+import type { CurrentResource, LinkTarget, PanelLayoutState, TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";
@@ -21,10 +21,18 @@ export function matchesStatus(filter: StatusFilter | null, status: Status): bool
   return filter === null || (filter === "not_done" ? NOT_DONE.has(status) : filter === status);
 }
 
-/** The narrowest the Epic rail is dragged to, in CSS pixels; also its default width. */
-export const MIN_NAV_WIDTH = 320;
-/** The widest remembered rail width (`navWidth.maximum`). */
-export const MAX_NAV_WIDTH = 4096;
+/** The Tickets panel's id in the remembered layout. A remembered `navWidth` becomes its width. */
+export const TICKETS_PANEL_ID = "tickets";
+
+/**
+ * The panel layout to restore: the remembered `layout`, or else the `navWidth` remembered before
+ * panels (the width of the old Epic and Ticket rail) as the Tickets panel's width.
+ */
+export function layoutOf(state: RememberedState): PanelLayoutState | null {
+  if (state.layout !== undefined) return state.layout;
+  if (state.navWidth !== undefined) return { [TICKETS_PANEL_ID]: { width: state.navWidth, collapsed: false } };
+  return null;
+}
 
 /** The Ticket fields a Person edits in the detail pane. */
 export type TicketFields = Readonly<{
@@ -107,11 +115,11 @@ export type ControllerState = Readonly<{
   loaded: boolean;
   showArchived: boolean;
   filters: Filters;
-  /** Epics whose Tickets are shown in the tree. */
-  expandedEpicIds: ReadonlySet<string>;
-  /** The Epic rail's width in CSS pixels after a drag, or `null` for the default width. */
-  navWidth: number | null;
-  /** The Ticket chosen in the tree; the detail pane shows it. */
+  /** The Epic chosen in the Epics panel, or `null` to follow the selected Ticket (see `currentEpic`). */
+  selectedEpicId: string | null;
+  /** The panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
+  layout: PanelLayoutState | null;
+  /** The Ticket chosen in the Tickets panel; the detail pane shows it. */
   selectedTicketId: string | null;
   /** The selected Ticket in full, with any edit in progress. */
   detail: DetailState | null;
@@ -162,8 +170,8 @@ export class BacklogController {
     loaded: false,
     showArchived: false,
     filters: DEFAULT_FILTERS,
-    expandedEpicIds: new Set(),
-    navWidth: null,
+    selectedEpicId: null,
+    layout: null,
     selectedTicketId: null,
     detail: null,
     names: { available: false, cursor: "0", principals: [] },
@@ -171,7 +179,7 @@ export class BacklogController {
     error: null,
   };
   private disposed = false;
-  /** An Epic this Installation just created, expanded once its record is listed. */
+  /** An Epic this Installation just created, selected once its record is listed. */
   private pendingEpicId: string | null = null;
   /** A Ticket this Installation just created, selected once its record is listed. */
   private pendingTicketId: string | null = null;
@@ -185,8 +193,6 @@ export class BacklogController {
   private requestedVersion: string | null = null;
   /** Drafts of Tickets not open in the pane (or not loaded yet), oldest first, by Ticket ID. */
   private readonly drafts = new Map<string, Draft>();
-  /** Set once remembered expansion is restored, so the first listing does not open every Epic. */
-  private expansionRestored = false;
   private readonly remember: RememberSink | undefined;
 
   constructor(client: TypedPackageClient<BacklogContract>, announce: () => void, remember?: RememberSink) {
@@ -196,8 +202,9 @@ export class BacklogController {
   }
 
   /**
-   * Restores remembered state: filters, show-archived, expansion, the drafts, and the selection.
-   * The selected Ticket's draft reopens in edit mode once the Ticket is read.
+   * Restores remembered state: filters, show-archived, the panel layout, the drafts, and, unless a
+   * link is being opened, the selected Epic and Ticket. The selected Ticket's draft reopens in edit
+   * mode once the Ticket is read.
    */
   restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
@@ -205,12 +212,11 @@ export class BacklogController {
     for (const [key, draft] of Object.entries(state.drafts)) {
       if (!key.startsWith("new:")) this.drafts.set(key, draft);
     }
-    this.expansionRestored = true;
     this.update({
       showArchived: state.showArchived,
       filters: { priority: state.filters.priority, status: state.filters.status },
-      expandedEpicIds: new Set(state.expandedEpicIds),
-      navWidth: state.navWidth ?? null,
+      layout: layoutOf(state),
+      ...(restoreSelection ? { selectedEpicId: state.selectedEpicId ?? null } : {}),
     });
     if (restoreSelection) this.selectTicket(state.selectedTicketId ?? null);
   }
@@ -221,17 +227,17 @@ export class BacklogController {
    * when they hold changes.
    */
   rememberedState(): { state: RememberedState; keep: string | null } {
-    const { detail, filters, showArchived, expandedEpicIds, navWidth, selectedTicketId } = this._state;
+    const { detail, filters, showArchived, selectedEpicId, layout, selectedTicketId } = this._state;
     const drafts: Record<string, Draft> = Object.fromEntries(this.drafts);
     const edit = detail?.edit ?? null;
     if (detail !== null && edit !== null) drafts[detail.ticketId] = draftOf(edit);
     const state: RememberedState = {
       ...(selectedTicketId === null ? {} : { selectedTicketId }),
+      ...(selectedEpicId === null ? {} : { selectedEpicId }),
       editing: edit !== null,
       filters: { priority: filters.priority, status: filters.status },
       showArchived,
-      expandedEpicIds: [...expandedEpicIds],
-      ...(navWidth === null ? {} : { navWidth }),
+      ...(layout === null ? {} : { layout }),
       drafts,
     };
     return { state, keep: selectedTicketId };
@@ -241,18 +247,41 @@ export class BacklogController {
     return this._state;
   }
 
-  /** Epics in tree order, hiding archived ones unless asked for. Filters never hide an Epic. */
+  /** Epics in list order, hiding archived ones unless asked for. Filters never hide an Epic. */
   get visibleEpics(): readonly Epic[] {
     return sortEpics(this._state.snapshot.epics.filter((epic) => this._state.showArchived || !epic.archived));
   }
 
-  /** The Tickets of one Epic in tree order, after the archive toggle and both filters. */
+  /** The Tickets of one Epic in list order, after the archive toggle and both filters. */
   visibleTickets(epicId: string): readonly TicketSummary[] {
     const { showArchived, filters } = this._state;
     return sortTickets(this._state.snapshot.tickets.filter((ticket) => ticket.epicId === epicId
       && (showArchived || !ticket.archived)
       && (filters.priority === null || ticket.priority === filters.priority)
       && matchesStatus(filters.status, ticket.status)));
+  }
+
+  /**
+   * The Epic whose Tickets the Tickets panel lists: the chosen Epic while it is listed, else the
+   * selected Ticket's Epic, else the first Epic listed.
+   */
+  get currentEpic(): Epic | null {
+    const epics = this.visibleEpics;
+    const ticketEpicId = this.selectedTicket?.epicId;
+    return epics.find((epic) => epic.epicId === this._state.selectedEpicId)
+      ?? epics.find((epic) => epic.epicId === ticketEpicId)
+      ?? epics[0] ?? null;
+  }
+
+  /** Lists an Epic's Tickets in the Tickets panel. The Ticket shown in the detail pane stays. */
+  selectEpic(epicId: string): void {
+    if (epicId === this._state.selectedEpicId) return;
+    this.update({ selectedEpicId: epicId });
+  }
+
+  /** Applies a panel layout the person changed. */
+  setLayout(layout: PanelLayoutState): void {
+    this.update({ layout });
   }
 
   get selectedTicket(): TicketSummary | null {
@@ -287,12 +316,12 @@ export class BacklogController {
     void this.loadTicket(id, this.ticket(id)?.version ?? null);
   }
 
+  /** Lists the linked Ticket's Epic, once the Ticket is listed. */
   private revealLinkedTicket(): void {
     const id = this.linkedTicketId;
     if (id === null || this.navigationSignal?.aborted) return;
-    const epic = this.visibleEpics.find((candidate) => this.visibleTickets(candidate.epicId)
-      .some((ticket) => ticket.ticketId === id));
-    if (epic) this.expandEpic(epic.epicId);
+    const epicId = this.ticket(id)?.epicId;
+    if (epicId !== undefined && this.visibleEpics.some((epic) => epic.epicId === epicId)) this.selectEpic(epicId);
   }
 
   /** Epics a Ticket may move to: every Epic not archived, except its own. */
@@ -302,11 +331,9 @@ export class BacklogController {
 
   applySnapshot(snapshot: Snapshot): void {
     if (this.disposed) return;
-    const expanded = new Set(this._state.expandedEpicIds);
-    // The first listing opens every Epic so Ticket titles show at once, unless expansion was remembered.
-    if (!this._state.loaded && !this.expansionRestored) for (const epic of snapshot.epics) expanded.add(epic.epicId);
+    let selectedEpicId = this._state.selectedEpicId;
     if (this.pendingEpicId !== null && snapshot.epics.some((epic) => epic.epicId === this.pendingEpicId)) {
-      expanded.add(this.pendingEpicId);
+      selectedEpicId = this.pendingEpicId;
       this.pendingEpicId = null;
     }
     let selectedTicketId = this._state.selectedTicketId;
@@ -315,9 +342,9 @@ export class BacklogController {
     if (created !== undefined) {
       this.pendingTicketId = null;
       selectedTicketId = created.ticketId;
-      expanded.add(created.epicId);
+      selectedEpicId = created.epicId;
     }
-    this.update({ snapshot, loaded: true, expandedEpicIds: expanded });
+    this.update({ snapshot, loaded: true, selectedEpicId });
     if (selectedTicketId !== this._state.selectedTicketId) this.selectTicket(selectedTicketId);
     else this.refreshDetail();
     this.revealLinkedTicket();
@@ -404,36 +431,6 @@ export class BacklogController {
     this.update({ filters: { ...this._state.filters, status } });
   }
 
-  /** Remembers the Epic rail's width; `null` returns it to the default. */
-  setNavWidth(width: number | null): void {
-    const navWidth = width === null ? null : Math.round(Math.min(MAX_NAV_WIDTH, Math.max(MIN_NAV_WIDTH, width)));
-    if (navWidth === this._state.navWidth) return;
-    this.update({ navWidth });
-  }
-
-  /** Whether every Epic in the tree is expanded, so the next expand/collapse all collapses. */
-  get allEpicsExpanded(): boolean {
-    const epics = this.visibleEpics;
-    return epics.length > 0 && epics.every((epic) => this._state.expandedEpicIds.has(epic.epicId));
-  }
-
-  /** Expands every Epic in the tree, or collapses them all when every one is already expanded. */
-  toggleAllEpics(): void {
-    this.update({ expandedEpicIds: this.allEpicsExpanded ? new Set() : new Set(this.visibleEpics.map((epic) => epic.epicId)) });
-  }
-
-  toggleEpic(epicId: string): void {
-    const expanded = new Set(this._state.expandedEpicIds);
-    if (expanded.has(epicId)) expanded.delete(epicId);
-    else expanded.add(epicId);
-    this.update({ expandedEpicIds: expanded });
-  }
-
-  expandEpic(epicId: string): void {
-    if (this._state.expandedEpicIds.has(epicId)) return;
-    this.update({ expandedEpicIds: new Set([...this._state.expandedEpicIds, epicId]) });
-  }
-
   /**
    * Selects a Ticket and reads it in full. An unsaved edit with changes on the Ticket left behind
    * is kept as its draft and reopens when that Ticket is selected again.
@@ -454,8 +451,10 @@ export class BacklogController {
     this.stashEdit();
     this.loadSequence++;
     this.requestedVersion = null;
+    const epicId = ticketId === null ? undefined : this.ticket(ticketId)?.epicId;
     this.update({
       selectedTicketId: ticketId,
+      ...(epicId === undefined ? {} : { selectedEpicId: epicId }),
       detail: ticketId === null ? null : { ticketId, ticket: null, edit: null },
       error: null,
     });
@@ -560,7 +559,7 @@ export class BacklogController {
   async createEpic(title: string): Promise<boolean> {
     const created = await this.perform(() => this.client.request("backlog.epic.create", { title: title.trim() }));
     if (created === null) return false;
-    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.expandEpic(created.epicId);
+    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.selectEpic(created.epicId);
     else this.pendingEpicId = created.epicId;
     return true;
   }
@@ -704,7 +703,7 @@ export class BacklogController {
     this._state = { ...before, ...changes };
     const after = this._state;
     if (before.showArchived !== after.showArchived || before.filters !== after.filters
-      || before.expandedEpicIds !== after.expandedEpicIds || before.navWidth !== after.navWidth
+      || before.selectedEpicId !== after.selectedEpicId || before.layout !== after.layout
       || before.selectedTicketId !== after.selectedTicketId
       || before.detail?.edit !== after.detail?.edit) this.remember?.changed();
     this.announce();

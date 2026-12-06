@@ -86,7 +86,6 @@ describe("display-safe Shell presentation", () => {
       notice: "Membership refreshed",
     }), workspace.id);
     expect(presented).toMatchObject({
-      workspaceChoices: [{ name: workspace.name }],
       activeWorkspaceIndex: 0,
       workspace: { name: workspace.name, memberCount: membership.members.length },
       notice: "Membership refreshed",
@@ -111,7 +110,6 @@ describe("display-safe Shell presentation", () => {
       activeWorkspaceId: null,
       loading: true,
     }), null)).resolves.toMatchObject({
-      workspaceChoices: [],
       workspace: null,
       loading: true,
     });

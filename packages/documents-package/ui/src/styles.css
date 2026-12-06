@@ -4,23 +4,24 @@
 button, input, select, textarea { font: inherit; }
 .documents-page.teamarness-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; container-type: inline-size; }
 .documents-page.teamarness-page > * + * { margin-top: 0; }
-.documents-page .teamarness-page-header { display: flex; flex: none; align-items: center; gap: .6rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
+.documents-page .teamarness-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
 .documents-page .teamarness-page-title { margin: 0; font-size: 1.4rem; }
 .availability { margin: 0; color: var(--teamarness-color-text-muted); font-size: .8rem; }
-.documents-header-actions { margin-left: auto; display: flex; gap: .3rem; }
 .documents-warnings:empty, .documents-page [hidden] { display: none; }
 .documents-warnings .teamarness-notice, .documents-page .teamarness-notice--danger { margin: .6rem 1.4rem 0; }
-.documents-shell { --left-width: 250px; --right-width: 300px; display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; container-type: inline-size; }
-.collection-rail { flex: none; width: min(var(--left-width), 32%); display: flex; flex-direction: column; min-height: 0; min-width: 0; background: color-mix(in srgb, var(--teamarness-color-panel) 80%, var(--teamarness-color-background)); }
-.collection-rail-header { display: flex; align-items: center; gap: .25rem; flex: none; border-bottom: 1px solid var(--teamarness-color-border); padding: .55rem; }
-.collection-rail h2 { flex: 1; margin: 0; color: var(--teamarness-color-text-muted); font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; }
+/* The SDK panel layout fills the page below its header; each panel body scrolls its own list. */
+.documents-shell { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.documents-shell > .teamarness-panels { flex: 1; min-height: 0; }
+.documents-shell .teamarness-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
+.documents-shell .teamarness-panels__main { overflow: hidden; }
+.collection-rail { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .documents-icon { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border: 1px solid transparent; border-radius: var(--teamarness-radius-control, 6px); background: transparent; color: var(--teamarness-color-text-muted); cursor: pointer; padding: .3rem; }
 .documents-icon:hover, .documents-icon[aria-expanded="true"], .documents-icon[aria-pressed="true"] { color: var(--teamarness-color-text); background: var(--teamarness-color-background); border-color: var(--teamarness-color-border); }
 .documents-icon svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .documents-tooltip-control { position: relative; }
 .control-tooltip { position: absolute; z-index: 8; top: 100%; right: 0; width: max-content; max-width: min(22rem, 80vw); padding: .3rem .5rem; border-radius: var(--teamarness-radius-control, 6px); background: var(--teamarness-color-text); color: var(--teamarness-color-background); font-size: .75rem; font-weight: 400; white-space: normal; overflow-wrap: anywhere; visibility: hidden; pointer-events: none; }
 .documents-tooltip-control:hover .control-tooltip, .documents-tooltip-control:focus-visible .control-tooltip { visibility: visible; }
-.documents-page button:focus-visible, .documents-page input:focus-visible, .documents-page select:focus-visible, .documents-page textarea:focus-visible, .comment-time:focus-visible, .documents-resizer:focus-visible { outline: 2px solid var(--teamarness-color-accent); outline-offset: -2px; }
+.documents-page button:focus-visible, .documents-page input:focus-visible, .documents-page select:focus-visible, .documents-page textarea:focus-visible, .comment-time:focus-visible { outline: 2px solid var(--teamarness-color-accent); outline-offset: -2px; }
 .collection-list, .document-list { list-style: none; margin: 0; }
 .collection-list { flex: 1; min-height: 0; overflow: auto; padding: .5rem; }
 .collection-group { position: relative; }
@@ -59,9 +60,7 @@ button, input, select, textarea { font: inherit; }
 .document-actions { max-height: min(24rem, 60vh); overflow: auto; }
 .document-actions button { white-space: normal; overflow-wrap: anywhere; }
 .document-move { width: 100%; }
-.documents-resizer { flex: none; width: 6px; background: var(--teamarness-color-border); cursor: col-resize; touch-action: none; }
-.documents-resizer:hover, .documents-resizer:focus-visible { background: var(--teamarness-color-accent); }
-.editor-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.editor-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 .editor-header { display: flex; flex: none; align-items: center; gap: .6rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .6rem 1rem; }
 .editor-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
 .editor-status { color: var(--teamarness-color-text-muted); font-size: .8rem; }
@@ -95,6 +94,8 @@ button, input, select, textarea { font: inherit; }
 .editor-surface .ProseMirror p { margin: 0 0 .7em; }
 .editor-surface .ProseMirror h1, .editor-surface .ProseMirror h2, .editor-surface .ProseMirror h3,
 .editor-surface .ProseMirror h4, .editor-surface .ProseMirror h5, .editor-surface .ProseMirror h6 { margin: 1.1em 0 .45em; line-height: 1.25; }
+/* A heading's copy-link control (a widget, never part of the body): beside the text, never selected. */
+.editor-surface .heading-copy { display: inline-block; margin-inline-start: .4rem; vertical-align: middle; line-height: 1; user-select: none; -webkit-user-select: none; }
 .editor-surface .ProseMirror blockquote { margin: 0 0 .7em; padding-left: 1rem; border-left: 3px solid var(--teamarness-color-border); color: var(--teamarness-color-text-muted); }
 .editor-surface .ProseMirror pre { margin: 0 0 .7em; padding: .6rem .8rem; border-radius: var(--teamarness-radius-control, 6px); background: var(--teamarness-color-panel); font-family: var(--teamarness-font-mono, ui-monospace, monospace); font-size: .88em; overflow-x: auto; }
 .editor-surface .ProseMirror code { font-family: var(--teamarness-font-mono, ui-monospace, monospace); font-size: .9em; padding: .05em .25em; border-radius: 4px; background: var(--teamarness-color-panel); }
@@ -125,8 +126,8 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .ProseMirror-gapcursor:after { content: ""; display: block; position: absolute; top: -2px; width: 20px; border-top: 1px solid var(--teamarness-color-text); animation: ProseMirror-cursor-blink 1.1s steps(2, start) infinite; }
 @keyframes ProseMirror-cursor-blink { to { visibility: hidden; } }
 .ProseMirror-focused .ProseMirror-gapcursor { display: block; }
-.comments-panel { flex: none; width: min(var(--right-width), 36%); display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--teamarness-color-panel); }
-.comments-panel h3 { flex: none; margin: 0; padding: .8rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); color: var(--teamarness-color-text-muted); font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; }
+.comments-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.comments-empty { margin: 0; padding: .8rem 1rem; color: var(--teamarness-color-text-muted); font-size: .85rem; }
 .comment-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0 1rem .5rem; container-type: inline-size; }
 .comment-list .control-tooltip { max-width: 75cqw; }
 .comment-actions .control-tooltip { left: 0; right: auto; }
@@ -148,12 +149,6 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .comment-compose-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 @container (max-width: 760px) {
   .documents-page .teamarness-page-header { padding: .5rem; }
-  .collection-rail { position: absolute; z-index: 4; top: 0; bottom: 0; left: 0; width: min(var(--left-width), 70%); box-shadow: 5px 0 15px #0004; }
-  .collection-rail-header { flex-wrap: wrap; }
-  .collection-rail h2 { min-width: 5rem; }
-  .left-resizer { position: absolute; z-index: 5; top: 0; bottom: 0; left: min(var(--left-width), 70%); }
-  .comments-panel { position: absolute; z-index: 4; top: 0; bottom: 0; right: 0; width: min(var(--right-width), 75%); box-shadow: -5px 0 15px #0004; }
-  .right-resizer { position: absolute; z-index: 5; top: 0; bottom: 0; right: min(var(--right-width), 75%); }
 }
 
 /* The settings view (Configuration tab): folder mappings. It sits under the Shell's page header and

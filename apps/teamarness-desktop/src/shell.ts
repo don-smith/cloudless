@@ -1,4 +1,4 @@
-import { copyButtonMarkup, createCopySuccessIndicator, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
+import { createCopySuccessIndicator, formatInternalLink, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@teamarness/package-ui-sdk";
 import { PackageLinksRouter, packageAdmissionTier, type PackageLinkRoute } from "./package-links";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
 import { parseCurrentResource, type NavigationOutcome } from "./package-frame/protocol";
@@ -16,14 +16,21 @@ import {
   type ShellPresentation,
 } from "./presentation";
 import { renderStatusMessage, renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
-import { captureDrafts, restoreDrafts } from "./form-drafts";
-import type { InstallationThemeController, ThemePreference } from "./theme";
-import { THEME_OPTIONS } from "./theme-icons";
-import { renderShell, type ShellModel } from "./view";
+import { captureDrafts, restoreDrafts, type Draft } from "./form-drafts";
+import type { InstallationThemeController } from "./theme";
+import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./view";
+import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
+import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
+import { WORKSPACE_CHOOSER_TITLE, type AddressLocation } from "./address-bar";
+import { installShellShortcuts, Toolbar, type ToolbarModel } from "./toolbar";
 
 export type ShellRoute =
+  /** Join or create a Workspace. It is not Workspace-relative, so it has no address. */
   | Readonly<{ kind: "workspace-chooser" }>
-  | Readonly<{ kind: "workspace-settings"; workspaceId: string }>
+  /** The Workspace's Home, `teamarness://shell/home`. */
+  | Readonly<{ kind: "home"; workspaceId: string }>
+  /** Workspace settings. `tab` is General when absent (`teamarness://shell/settings[/members|/packages]`). */
+  | Readonly<{ kind: "workspace-settings"; workspaceId: string; tab?: Exclude<SettingsTab, "general"> }>
   /** The main view of an open Package UI. */
   | Readonly<{ kind: "package-instance"; instance: PackageInstanceKey }>
   /**
@@ -33,11 +40,12 @@ export type ShellRoute =
   | Readonly<{ kind: "package-page"; workspaceId: string; packageIdentity: string; tab?: PackagePageTab }>;
 
 export type ShellFrame = Readonly<{
-  workspaceRail: HTMLElement;
-  contextualNavigation: HTMLElement;
+  /** The single toolbar row: Workspace menu, history, address bar, Copy link, gear, update control. */
+  toolbar: HTMLElement;
   shellScreen: HTMLElement;
   packageMount: HTMLElement;
-  packageLinks?: HTMLElement;
+  /** The notification row under the toolbar: link failures and their recovery actions. */
+  notifications?: HTMLElement;
 }>;
 
 type PackageRouter = Readonly<{
@@ -89,7 +97,7 @@ type ShellOptions = Readonly<{
   packageVisibility: InstallationPackageVisibility;
   workspaceActions: WorkspaceActions;
   onRouteChange?: (route: ShellRoute) => void;
-  /** Reattaches the application-owned version/update controls after a rail redraw. */
+  /** Mounts the application-owned version/update controls right of the gear, again after the toolbar is rebuilt. */
   mountApplicationUpdates?: (root: HTMLElement) => void;
   /** Copies text for the person; defaults to the clipboard. */
   copy?: (value: string) => Promise<void>;
@@ -107,7 +115,7 @@ export class Shell {
   private copySequence = 0;
   private copying = false;
   /** The global Copy link's success icon; Package-originated copies confirm in their own controls. */
-  private readonly copySuccess = createCopySuccessIndicator({ onRestore: () => { this.announceLink(""); } });
+  private readonly copySuccess = createCopySuccessIndicator({ onRestore: () => { this.toolbar.announce(""); } });
   /** Copy actions on Shell screens (Workspace Invitation, Package homepage) confirm on their button. */
   private readonly screenCopySuccess = createCopySuccessIndicator();
   private linkPending = false;
@@ -123,7 +131,9 @@ export class Shell {
   /** Set while the selected screen's markup is replaced, so a field losing focus to removal is not a save. */
   private replacingScreen = false;
   /** The route the selected screen was last rendered for, so drafts are kept only within one screen. */
-  private renderedRouteKey: string | null = null;
+  private renderedRoute: ShellRoute | null = null;
+  /** Drafts on Workspace settings tabs the Person left, kept while they stay in that Workspace's settings. */
+  private settingsDrafts: { workspaceId: string; tabs: Map<string, readonly Draft[]> } | null = null;
   /** The last failed Recover or Dispose, for Retry and for a later successful refresh. */
   private packageLifecycleFeedback: PackageLifecycleFeedback | null = null;
   /** The message that result put in the Workspace page's message area. */
@@ -134,6 +144,10 @@ export class Shell {
   private presentationRevision = 0;
   private applicationUpdating = false;
   private packagePageTabFocus = false;
+  /** Set when a settings tab was chosen from the keyboard or a click, so focus returns to it after rendering. */
+  private settingsTabFocus = false;
+  /** The Recent entries Home last rendered, so a click opens the entry it showed. */
+  private homeRecent: readonly NavigationEntry[] = [];
   private configurationUnavailable = false;
   /** Counts navigations, so one that finishes unmounting after a newer one started leaves the newer one's mount alone. */
   private navigation = 0;
@@ -141,6 +155,14 @@ export class Shell {
   private recoveryNavigation: number | null = null;
   private readonly packageManagement: PackageManagementController;
   private readonly packagePage: PackagePageController;
+  /** Per-Workspace Back/Forward history (ADR 0055). Fed by Shell navigation and Current Resource reports only. */
+  private readonly navigationHistory = new ShellNavigation();
+  private readonly toolbar: Toolbar;
+  private readonly removeShortcuts: () => void;
+  private readonly insidePackage = (element: Element | null): boolean => {
+    const mount = this.shellFrame.packageMount;
+    return element !== null && typeof mount.contains === "function" && mount.contains(element);
+  };
 
   public constructor(
     private readonly shellFrame: ShellFrame,
@@ -155,16 +177,36 @@ export class Shell {
         return snapshot;
       },
       clear: () => { this.linkPending = true; this.options.packageShell.cancelResource(); this.clearCurrentResource(); },
-      open: (destination) => this.openLinkDestination(destination),
-      fail: (message, recovery) => {
-        this.linkPending = false;
-        this.options.packageShell.resumeResourceReports();
-        this.linkRecovery = recovery ?? null;
-        this.showLinkFeedback(message, true);
+      open: (destination, intent) => this.openLinkDestination(destination, intent),
+      fail: (message, recovery) => { this.failLink(message, recovery); },
+    });
+    this.linkFeedback = new StatusMessageSlot(() => { this.renderNotifications(); }, options.timers);
+    this.shellFrame.packageMount.hidden = true;
+    this.toolbar = new Toolbar(shellFrame.toolbar, {
+      selectWorkspace: (index) => { this.selectWorkspaceAt(index); },
+      addWorkspace: () => { void this.navigate({ kind: "workspace-chooser" }); },
+      selectTheme: (preference) => { this.options.theme.selectPreference(preference); this.renderToolbar(); },
+      back: () => { void this.back(); },
+      forward: () => { void this.forward(); },
+      goToHistory: (index) => { void this.goToHistory(index); },
+      copyLink: () => { this.copySuccess.cancel(); void this.copyCurrentLink(); },
+      openSettings: () => {
+        const workspaceId = this.workspaceModel?.activeWorkspaceId;
+        if (workspaceId) void this.navigate({ kind: "workspace-settings", workspaceId });
+      },
+      openAddress: (input) => { void this.openAddress(input); },
+      openPackage: (id) => {
+        const instance = this.packageActionTargets[Number(id)];
+        if (instance) void this.navigate({ kind: "package-instance", instance });
       },
     });
-    this.linkFeedback = new StatusMessageSlot(() => { this.renderLinkHeader(); }, options.timers);
-    this.shellFrame.packageMount.hidden = true;
+    this.removeShortcuts = installShellShortcuts(shellFrame.toolbar.ownerDocument, {
+      back: () => { void this.back(); },
+      forward: () => { void this.forward(); },
+      focusAddress: () => { if (!this.applicationUpdating) this.toolbar.focusAddress(); },
+      selectWorkspace: (index) => { this.selectWorkspaceAt(index); },
+      dismiss: () => this.toolbar.dismiss(),
+    }, this.insidePackage);
     this.packageManagement = new PackageManagementController(options.packageManagement, {
       changed: () => { this.renderPackageConsumers(); },
       refresh: async () => {
@@ -190,16 +232,35 @@ export class Shell {
           throw error;
         }
       },
-      removed: (target) => { void this.navigate({ kind: "workspace-settings", workspaceId: target.workspaceId }); },
+      // Removing a Package from its page returns to the Packages tab it is managed from.
+      removed: (target) => { void this.navigate({ kind: "workspace-settings", workspaceId: target.workspaceId, tab: "packages" }); },
       copy: (value) => (this.options.copy ?? ((text) => navigator.clipboard.writeText(text)))(value),
     }, options.timers);
+  }
+
+  /** Removes the Shell's document listeners. */
+  public dispose(): void {
+    this.removeShortcuts();
+    this.toolbar.dispose();
+  }
+
+  /** The Workspace menu and Ctrl+1 to Ctrl+9: switch to the Workspace at that position. */
+  private selectWorkspaceAt(index: number): void {
+    const model = this.workspaceModel;
+    const workspace = model?.workspaces[index];
+    if (this.applicationUpdating || !model || !workspace) return;
+    if (workspace.id !== model.activeWorkspaceId) { this.options.workspaceActions.selectWorkspace(workspace.id); return; }
+    if (this.selectedRoute.kind !== "workspace-chooser") return;
+    // Choosing the active Workspace from the chooser returns to where it was.
+    this.switchWorkspace(workspace.id);
+    void this.preparePresentation().then((ready) => { if (ready) this.renderAll(); });
   }
 
   private clearCurrentResource(): void {
     this.currentResource = null;
     this.liveLinkOrigin = null;
     this.copySequence += 1;
-    this.renderLinkHeader();
+    this.renderChrome();
   }
 
   private currentLinkOrigin(origin: PackageLinkOrigin): boolean {
@@ -214,14 +275,16 @@ export class Shell {
   }
 
   public packageLinkOpened(origin: PackageLinkOrigin): void {
-    if (this.currentLinkOrigin(origin)) { this.liveLinkOrigin = origin; this.renderLinkHeader(); }
+    if (this.currentLinkOrigin(origin)) { this.liveLinkOrigin = origin; this.renderChrome(); }
   }
 
   public reportCurrentResource(origin: PackageLinkOrigin, resource: CurrentResource | null): void {
     if (!this.currentLinkOrigin(origin) || origin.view !== "main" || this.linkPending) return;
     this.copySequence += 1;
     this.currentResource = resource && parseCurrentResource(resource) ? { origin, resource } : null;
-    this.renderLinkHeader();
+    // History sees only the canonical address and label the Package already reported; `null` records nothing.
+    if (this.currentResource) this.navigationHistory.observeCurrentResource(this.resourceEntry(origin, this.currentResource.resource));
+    this.renderChrome();
   }
 
   public cancelPackageFollow(origin: PackageLinkOrigin): void {
@@ -233,29 +296,100 @@ export class Shell {
     this.lastLink = href;
     this.linkRecovery = null;
     this.linkFeedback.clear();
-    await this.links.follow(href, () => this.currentLinkOrigin(origin));
+    await this.routeAddress(href, "push", () => this.currentLinkOrigin(origin));
+  }
+
+  /**
+   * Opens what the person typed or pasted: a `teamarness://` address, or a Markdown or
+   * angle-bracket link that wraps one. The outcome matches following that link.
+   */
+  public async openAddress(input: string): Promise<void> {
+    if (this.applicationUpdating) return;
+    const href = unwrapLinkInput(input);
+    this.lastLink = href;
+    this.linkRecovery = null;
+    this.linkFeedback.clear();
+    await this.routeAddress(href, "push");
+  }
+
+  /** The active Workspace's history: entries and the current index. */
+  public history(): HistoryView { return this.navigationHistory.entries(); }
+
+  /** Distinct recently visited addresses in the active Workspace, newest first. */
+  public recentHistory(limit?: number): readonly NavigationEntry[] { return this.navigationHistory.recent(limit); }
+
+  /** Replays the previous entry. Resolves `false` when there is none. */
+  public async back(): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.back());
+  }
+
+  public async forward(): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.forward());
+  }
+
+  public async goToHistory(index: number): Promise<boolean> {
+    return this.applicationUpdating ? false : this.traverse(this.navigationHistory.go(index));
+  }
+
+  /** Replays a history entry through the ordinary router. A failed replay leaves the index where it moved. */
+  private async traverse(entry: NavigationEntry | null): Promise<boolean> {
+    if (!entry) return false;
+    // The index moved; show it now, even if the replay then fails.
+    this.renderToolbar();
+    this.lastLink = entry.address;
+    this.linkRecovery = null;
+    this.linkFeedback.clear();
+    await this.routeAddress(entry.address, "traverse");
+    return true;
+  }
+
+  /**
+   * The Shell router: Shell addresses first, then Package addresses and roots through
+   * `PackageLinksRouter`. Unknown or malformed addresses fail explicitly.
+   */
+  private async routeAddress(href: string, intent: NavigationIntent, originCurrent: () => boolean = () => true): Promise<void> {
+    const shellAddress = parseShellAddress(href);
+    if (shellAddress === null) {
+      await this.links.follow(href, originCurrent, intent);
+      return;
+    }
+    if (this.applicationUpdating || !originCurrent()) return;
+    this.links.invalidate();
+    const workspaceId = this.workspaceModel?.activeWorkspaceId ?? null;
+    if (!shellAddress.ok) { this.failLink(shellAddress.reason); return; }
+    if (workspaceId === null) { this.failLink("Open a Workspace to use this link."); return; }
+    await this.navigate(shellRoute(shellAddress.address, workspaceId), false, undefined, intent);
+    if (intent === "traverse") this.navigationHistory.settleTraversal();
+  }
+
+  private failLink(message: string, recovery?: PackageInstanceKey): void {
+    this.linkPending = false;
+    this.options.packageShell.resumeResourceReports();
+    this.linkRecovery = recovery ?? null;
+    this.navigationHistory.settleTraversal();
+    this.showLinkFeedback(message, true);
   }
 
   public packageLinkOutcome(origin: PackageLinkOrigin, outcome: NavigationOutcome): void {
     if (!this.currentLinkOrigin(origin)) return;
-    if (outcome === "complete") { this.linkFeedback.clear(); this.renderLinkHeader(); return; }
+    if (outcome === "complete") { this.linkFeedback.clear(); this.renderChrome(); return; }
     this.clearCurrentResource();
     this.showLinkFeedback(outcome === "unsupported" ? "This Package does not support resource links."
       : outcome === "timeout" ? "Resource navigation timed out. Retry the link or reload the Package interface."
       : "Resource navigation failed. Retry the link or reload the Package interface.", true);
   }
 
-  private async openLinkDestination(destination: PackageLinkRoute): Promise<void> {
+  private async openLinkDestination(destination: PackageLinkRoute, intent: NavigationIntent = "push"): Promise<void> {
     if (destination.page) {
-      await this.navigate({ kind: "package-page", ...destination.instance, tab: destination.page }, false, destination);
+      await this.navigate({ kind: "package-page", ...destination.instance, tab: destination.page }, false, destination, intent);
       return;
     }
-    await this.navigate({ kind: "package-instance", instance: destination.instance }, false, destination);
+    await this.navigate({ kind: "package-instance", instance: destination.instance }, false, destination, intent);
   }
 
   private showLinkFeedback(message: string, failed: boolean): void {
     this.linkFeedback.set({ message, failed });
-    this.renderLinkHeader();
+    this.renderNotifications();
   }
 
   public async copyPackageLink(origin: PackageLinkOrigin, resource: CurrentResource): Promise<CopyLinkResult> {
@@ -264,22 +398,73 @@ export class Shell {
 
   private async copyOwnResource(origin: PackageLinkOrigin, resource: CurrentResource, confirm: boolean): Promise<CopyLinkResult> {
     if (!this.currentLinkOrigin(origin) || !parseCurrentResource(resource)) return { ok: false, error: "No resource selected" };
-    return this.copyResource({ ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier }, resource.label,
-      () => this.currentLinkOrigin(origin), confirm);
+    const link: InternalLink = { ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier };
+    return this.copyResource(() => formatInternalLinkMarkdown(link, resource.label), () => this.currentLinkOrigin(origin), confirm);
   }
 
+  /**
+   * The global Copy link (ADR 0055): the Current Resource when there is one, the Package root on a
+   * Package main view without one, or the Shell page's or Package page's own address. It is
+   * unavailable on the Workspace chooser, while a link is opening, and where the Shell cannot name
+   * the page (a Package it cannot find).
+   */
   public async copyCurrentLink(): Promise<CopyLinkResult> {
-    const route = this.selectedRoute;
     if (this.linkPending || this.applicationUpdating) return { ok: false, error: "No resource selected" };
-    if (route.kind === "package-page" && this.packageSnapshot) {
-      const tier = this.liveLinkOrigin && this.currentLinkOrigin(this.liveLinkOrigin)
-        ? this.liveLinkOrigin.tier : packageAdmissionTier(this.packageSnapshot, route.packageIdentity);
-      const page = buildPackagePagePresentation(this.packageSnapshot, route);
-      if (tier && page) return this.copyResource({ packageIdentity: route.packageIdentity, tier, segments: ["_", route.tab ?? "about"] },
-        `${page.name} — ${route.tab === "configuration" ? "Configuration" : "About"}`, () => this.selectedRoute === route, true);
+    const copy = this.locate().copy;
+    return copy ? copy() : { ok: false, error: "No resource selected" };
+  }
+
+  /** Where the Shell is, as the address bar shows it, and how Copy link copies that same address. */
+  private locate(): Readonly<{ location: AddressLocation; copy: (() => Promise<CopyLinkResult>) | null }> {
+    const route = this.selectedRoute;
+    const current = (): boolean => this.selectedRoute === route;
+    if (route.kind === "workspace-chooser") {
+      return { location: { address: null, title: WORKSPACE_CHOOSER_TITLE, detail: null, tier: null, icon: "workspaces" }, copy: null };
     }
-    const current = this.currentResource;
-    return current ? this.copyOwnResource(current.origin, current.resource, true) : { ok: false, error: "No resource selected" };
+    if (route.kind === "home" || route.kind === "workspace-settings") {
+      const address: ShellAddress = route.kind === "home" ? { page: "home" } : { page: "settings", tab: route.tab ?? "general" };
+      const title = route.kind === "home" ? "Home" : "Workspace settings";
+      const detail = route.kind === "workspace-settings" && route.tab ? shellAddressLabel(address) : null;
+      return {
+        location: { address: formatShellAddress(address), title, detail, tier: null, icon: route.kind === "home" ? "home" : route.tab === "members" ? "members" : route.tab === "packages" ? "package" : "settings" },
+        copy: () => this.copyResource(() => formatShellLinkMarkdown(address, detail ? `${title} — ${detail}` : title), current, true),
+      };
+    }
+    const packageIdentity = route.kind === "package-instance" ? route.instance.packageIdentity : route.packageIdentity;
+    const name = this.packageDisplayName(packageIdentity);
+    const tier = this.liveLinkOrigin && this.currentLinkOrigin(this.liveLinkOrigin)
+      ? this.liveLinkOrigin.tier
+      : this.packageSnapshot ? packageAdmissionTier(this.packageSnapshot, packageIdentity) : null;
+    if (route.kind === "package-page") {
+      const tab = route.tab ?? "about";
+      const detail = tab === "configuration" ? "Configuration" : "About";
+      const page = buildPackagePagePresentation(this.packageSnapshot, route);
+      // Nothing to name or copy where the Shell cannot find the Package or its Configuration is unavailable.
+      if (!tier || !page || (tab === "configuration" && this.configurationUnavailable)) {
+        return { location: { address: null, title: page?.name ?? name, detail, tier: null, icon: "package" }, copy: null };
+      }
+      const link: InternalLink = { packageIdentity, tier, segments: ["_", tab] };
+      return {
+        location: { address: formatInternalLink(link), title: page.name, detail, tier, icon: "package" },
+        copy: () => this.copyResource(() => formatInternalLinkMarkdown(link, `${page.name} — ${detail}`), current, true),
+      };
+    }
+    const resource = this.currentResource;
+    if (resource && this.currentLinkOrigin(resource.origin)) {
+      let address: string | null;
+      try { address = formatInternalLink({ ...resource.resource.target, packageIdentity, tier: resource.origin.tier }); } catch { address = null; }
+      return {
+        location: { address, title: name, detail: resource.resource.label, tier: resource.origin.tier, icon: "package" },
+        copy: () => this.copyOwnResource(resource.origin, resource.resource, true),
+      };
+    }
+    if (!tier) return { location: { address: null, title: name, detail: null, tier: null, icon: "package" }, copy: null };
+    // No Current Resource: the Package root, labelled with the Package's name.
+    const root: InternalLink = { packageIdentity, tier, segments: [] };
+    return {
+      location: { address: packageRootAddress(packageIdentity, tier), title: name, detail: null, tier, icon: "package" },
+      copy: () => this.copyResource(() => formatInternalLinkMarkdown(root, name), current, true),
+    };
   }
 
   /**
@@ -287,20 +472,20 @@ export class Shell {
    * global Copy link) it also swaps that button's icon and announces the copy. A Package's own copy
    * control confirms in the Package. Failure keeps its visible message and recovery actions.
    */
-  private async copyResource(link: InternalLink, label: string, current: () => boolean, confirm: boolean): Promise<CopyLinkResult> {
+  private async copyResource(markdown: () => string, current: () => boolean, confirm: boolean): Promise<CopyLinkResult> {
     if (this.copying) return { ok: false, error: "Copy link is already pending" };
     const sequence = ++this.copySequence;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const markdown = formatInternalLinkMarkdown(link, label);
+      const text = markdown();
       this.copying = true;
-      const writing = Promise.resolve().then(() => (this.options.copy ?? ((text) => navigator.clipboard.writeText(text)))(markdown));
+      const writing = Promise.resolve().then(() => (this.options.copy ?? ((value) => navigator.clipboard.writeText(value)))(text));
       void writing.then(() => { this.copying = false; }, () => { this.copying = false; });
       await Promise.race([writing, new Promise<never>((_, reject) => {
         timer = setTimeout(() => { reject(new Error("Clipboard timed out")); }, FRAME_CONNECT_TIMEOUT_MS);
       })]);
       if (sequence !== this.copySequence || !current() || this.applicationUpdating) return { ok: false, error: "Selection changed" };
-      if (this.linkFeedback.current()) { this.linkFeedback.clear(); this.renderLinkHeader(); }
+      if (this.linkFeedback.current()) { this.linkFeedback.clear(); this.renderNotifications(); }
       if (confirm) this.confirmLinkCopied();
       return { ok: true };
     } catch {
@@ -310,12 +495,10 @@ export class Shell {
   }
 
   private confirmLinkCopied(): void {
-    const header = this.shellFrame.packageLinks;
-    if (!header || !hasQueries(header)) return;
-    const button = header.querySelector("[data-copy-link]");
+    const button = this.toolbar.copyButton();
     if (!button || button.getAttribute("aria-disabled") === "true") return;
     this.copySuccess.show(button, "global");
-    this.announceLink("Link copied");
+    this.toolbar.announce("Link copied");
   }
 
   /** Shows success on the copy button now rendered for `selector`; the screen may have re-rendered. */
@@ -326,41 +509,90 @@ export class Shell {
     if (button) this.screenCopySuccess.show(button, key);
   }
 
-  /** A visually hidden polite announcement, so the icon swap is not the only confirmation. */
-  private announceLink(text: string): void {
-    const header = this.shellFrame.packageLinks;
-    if (!header || !hasQueries(header)) return;
-    const live = header.querySelector("[data-link-announcement]");
-    if (live) live.textContent = text;
+  /** Renders everything outside the selected screen: the toolbar and the notification row. */
+  private renderChrome(): void {
+    this.renderToolbar();
+    this.renderNotifications();
   }
 
-  private renderLinkHeader(): void {
-    const header = this.shellFrame.packageLinks;
-    if (!header) return;
+  private renderToolbar(): void {
+    if (this.applicationUpdating) return;
+    this.updatePackagePresentation();
+    this.shellFrame.toolbar.hidden = false;
+    const model = this.toolbarModel();
+    this.toolbar.update(model);
+    if (!model.copyEnabled) this.copySuccess.cancel();
+    const updates = this.toolbar.updateSlot();
+    if (updates) this.options.mountApplicationUpdates?.(updates);
+  }
+
+  private toolbarModel(): ToolbarModel {
+    const model = this.workspaceModel;
     const route = this.selectedRoute;
-    const isPackage = route.kind === "package-instance" || route.kind === "package-page";
-    header.hidden = this.applicationUpdating || (!isPackage && !this.linkFeedback?.current());
-    if (header.hidden) return;
-    const page = route.kind === "package-page" ? buildPackagePagePresentation(this.packageSnapshot, route) : null;
-    const enabled = !this.linkPending && (page !== null || (this.currentResource !== null && this.currentLinkOrigin(this.currentResource.origin)));
-    // Icon only, so it can later sit beside an address bar. `aria-disabled` rather than `disabled`
-    // keeps the tooltip explaining why nothing can be copied: WKWebView may not show it otherwise.
-    const copyName = enabled ? "Copy link" : "No shared resource selected";
-    header.innerHTML = `<div class="package-link-actions"><button type="button" class="package-copy-link" data-copy-link aria-label="${copyName}" title="${copyName}"${enabled ? "" : ' aria-disabled="true"'}>${copyButtonMarkup()}</button><span class="visually-hidden" role="status" aria-live="polite" data-link-announcement></span></div>${renderStatusMessageSlot(this.linkFeedback?.current() ?? null, "data-link-dismiss", this.linkFeedback?.current()?.failed ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}` : "")}`;
-    if (!hasQueries(header)) { if (!enabled) this.copySuccess.cancel(); return; }
-    const copy = header.querySelector("[data-copy-link]");
-    if (copy && enabled) this.copySuccess.adopt(copy, "global"); else this.copySuccess.cancel();
-    copy?.addEventListener("click", () => {
-      if (copy.getAttribute("aria-disabled") === "true") return;
-      this.copySuccess.cancel();
-      void this.copyCurrentLink();
-    });
-    header.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderLinkHeader(); });
-    header.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.links.follow(this.lastLink); });
-    header.querySelector("[data-link-manage]")?.addEventListener("click", () => {
+    const activeId = model?.activeWorkspaceId ?? null;
+    const { location, copy } = this.locate();
+    const visible = (row: PackageInstancePresentation): boolean => {
+      const instance = this.packageActionTargets[row.actionIndex];
+      return !instance || !this.options.packageVisibility.isHidden(instance);
+    };
+    return {
+      // Inert until a Core or host Workspace activity signal exists (AC1 amended, Verify SF-001): Backlog Ticket #1894.
+      workspaces: (model?.workspaces ?? []).map(({ id, name }) => ({ name, current: id === activeId, unread: false })),
+      chooserCurrent: route.kind === "workspace-chooser",
+      theme: this.options.theme.getPreference(),
+      history: this.navigationHistory.entries(),
+      copyEnabled: !this.linkPending && copy !== null,
+      settings: { enabled: activeId !== null, current: route.kind === "workspace-settings" },
+      address: {
+        location,
+        packages: packageRows(this.packagePresentation).filter(visible)
+          .map(({ actionIndex, name, tier }) => ({ id: String(actionIndex), name, tier })),
+        workspacePages: activeId !== null,
+        recent: this.navigationHistory.recent(),
+      },
+    };
+  }
+
+  /** The active Workspace's Packages, for the launcher, Workspace settings and lifecycle actions. */
+  private updatePackagePresentation(): void {
+    const model = this.workspaceModel;
+    const active = model?.workspaces.find(({ id }) => id === model.activeWorkspaceId);
+    if (!active) {
+      this.packageActionTargets = [];
+      this.packagePresentation = { teamPackages: [], privatePackages: [] };
+      return;
+    }
+    this.packageActionTargets = this.packageSnapshot?.instances
+      .filter(({ key }) => key.workspaceId === active.id)
+      .map(({ key }) => key) ?? [];
+    this.packagePresentation = buildPackageNavigationPresentation(this.packageSnapshot, active.id);
+  }
+
+  /**
+   * The notification row under the toolbar: a link failure with Retry link, Configuration and
+   * Reload UI, and Package information failures on screens that have no place of their own for it.
+   */
+  private renderNotifications(): void {
+    const row = this.shellFrame.notifications;
+    if (!row || this.applicationUpdating) return;
+    const route = this.selectedRoute;
+    const feedback = this.linkFeedback?.current() ?? null;
+    const ownsSnapshotFailure = (route.kind === "workspace-settings" && route.tab === "packages") || route.kind === "package-page";
+    const snapshotFailure = ownsSnapshotFailure ? "" : renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null);
+    row.hidden = feedback === null && !snapshotFailure;
+    if (row.hidden) { row.innerHTML = ""; return; }
+    const actions = feedback?.failed
+      ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}`
+      : "";
+    row.innerHTML = `${snapshotFailure ? `<div class="status-message-slot">${snapshotFailure}</div>` : ""}${feedback ? renderStatusMessageSlot(feedback, "data-link-dismiss", actions) : ""}`;
+    if (!hasQueries(row)) return;
+    row.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderNotifications(); });
+    row.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.routeAddress(this.lastLink, "push"); });
+    row.querySelector("[data-link-manage]")?.addEventListener("click", () => {
       if (this.linkRecovery) void this.navigate({ kind: "package-page", ...this.linkRecovery, tab: "configuration" });
     });
-    header.querySelector("[data-link-reload]")?.addEventListener("click", () => { this.links.invalidate(); this.linkPending = false; void this.options.packageShell.reloadUi(); });
+    row.querySelector("[data-link-reload]")?.addEventListener("click", () => { this.links.invalidate(); this.linkPending = false; void this.options.packageShell.reloadUi(); });
+    this.bindPackageSnapshotRetry(row);
   }
 
   public setApplicationUpdating(blocked: boolean): void {
@@ -371,15 +603,26 @@ export class Shell {
     this.presentationRevision += 1;
     this.options.packageShell.setBlocked(blocked);
     if (blocked) {
+      this.toolbar.dismiss();
       for (const region of Object.values(this.shellFrame)) { region.innerHTML = ""; region.hidden = true; }
     } else {
-      this.shellFrame.workspaceRail.hidden = false;
-      this.shellFrame.contextualNavigation.hidden = false;
+      this.shellFrame.toolbar.hidden = false;
       if (this.workspaceModel) void this.updateWorkspace(this.workspaceModel);
     }
   }
 
   public frame(): ShellFrame { return this.shellFrame; }
+
+  /**
+   * The macOS Go menu's Open Location (⌘L) or Go To (⌘K), chosen with the mouse or by key from
+   * inside a Package frame. When the Shell's own key handler takes the key it prevents the
+   * default, so WebKit never offers it to the menu as well. Focusing an address bar that is
+   * already being edited only selects its URL again.
+   */
+  public focusAddressFromMenu(): void {
+    if (this.applicationUpdating) return;
+    this.toolbar.focusAddress();
+  }
 
   public route(): ShellRoute { return this.selectedRoute; }
 
@@ -392,18 +635,42 @@ export class Shell {
         this.setRoute({ kind: "workspace-chooser" });
       }
       this.observedActiveWorkspaceId = null;
+      this.navigationHistory.switchWorkspace(null);
     } else if (model.activeWorkspaceId !== null && model.activeWorkspaceId !== this.observedActiveWorkspaceId) {
-      this.observedActiveWorkspaceId = model.activeWorkspaceId;
-      this.deactivatePackage();
-      this.setRoute({ kind: "workspace-settings", workspaceId: model.activeWorkspaceId });
+      this.switchWorkspace(model.activeWorkspaceId);
     }
     if (await this.preparePresentation()) {
       this.renderAll();
       if (this.recoveryNavigation === this.navigation) {
         this.recoveryNavigation = null;
-        void this.navigate(this.selectedRoute);
+        // Recovery after an update replays the current route; it is not a new history entry.
+        void this.navigate(this.selectedRoute, false, undefined, "traverse");
       }
     }
+  }
+
+  /**
+   * The Workspace-switch policy (ADR 0055): show that Workspace's current history entry, replayed,
+   * or Home when it has none. App start is the first switch.
+   */
+  private switchWorkspace(workspaceId: string): void {
+    this.observedActiveWorkspaceId = workspaceId;
+    this.deactivatePackage();
+    this.linkRecovery = null;
+    const entry = this.navigationHistory.switchWorkspace(workspaceId);
+    const shellAddress = entry ? parseShellAddress(entry.address) : null;
+    if (shellAddress?.ok) {
+      this.setRoute(shellRoute(shellAddress.address, workspaceId));
+      return;
+    }
+    // Home shows until a Package entry's replay opens it, or explains why it cannot.
+    this.setRoute({ kind: "home", workspaceId });
+    if (!entry) {
+      this.navigationHistory.record(shellEntry({ page: "home" }), "push");
+      return;
+    }
+    this.lastLink = entry.address;
+    void this.routeAddress(entry.address, "traverse");
   }
 
   public updatePackages(snapshot: PackageHostSnapshot): void {
@@ -471,7 +738,11 @@ export class Shell {
       && buildPackagePagePresentation(this.packageSnapshot, route)?.settings === true;
   }
 
-  public async navigate(requested: ShellRoute, unavailable = false, destination?: PackageLinkRoute): Promise<void> {
+  /**
+   * Shows a route. `intent` says how history records it: `push` (default), `replace`, or `traverse`
+   * for a replay (Back, Forward, a Workspace switch, update or Configuration recovery), which records nothing.
+   */
+  public async navigate(requested: ShellRoute, unavailable = false, destination?: PackageLinkRoute, intent: NavigationIntent = "push"): Promise<void> {
     if (this.applicationUpdating) return;
     this.links.invalidate();
     this.linkPending = false;
@@ -479,15 +750,18 @@ export class Shell {
     const navigation = ++this.navigation;
     const route = this.availableRoute(requested);
     this.setRoute(route);
+    const entry = this.routeEntry(route, destination);
+    if (entry && this.navigationHistory.record(entry, intent)) this.renderToolbar();
     this.configurationUnavailable = isPackageConfiguration(route) && (unavailable || !this.configurationAvailable(route));
     if (route.kind === "package-instance") {
       placePackageMount(this.shellFrame.packageMount, "pane");
       this.shellFrame.shellScreen.hidden = true;
       this.shellFrame.packageMount.hidden = false;
-      this.renderContextualNavigation();
-      this.renderLinkHeader();
-      if (destination) {
+      if (destination && destination.target.segments.length > 0) {
         await this.options.packageShell.openResource(route.instance, destination.generation, { target: destination.target, tier: destination.tier });
+      } else if (destination) {
+        // A Package root opens the main view with no target, so the Package restores its remembered state.
+        await this.options.packageShell.select(route.instance, "main", destination.tier);
       } else await this.options.packageShell.select(route.instance, "main");
       return;
     }
@@ -516,6 +790,49 @@ export class Shell {
     this.shellFrame.packageMount.hidden = true;
     this.shellFrame.shellScreen.hidden = false;
     if (await this.preparePresentation()) this.renderAll();
+  }
+
+  /** The history entry for a route, or `null` for the Workspace chooser or a Package with unknown tier. */
+  private routeEntry(route: ShellRoute, destination?: PackageLinkRoute): NavigationEntry | null {
+    if (route.kind === "workspace-chooser") return null;
+    if (route.kind === "home") return shellEntry({ page: "home" });
+    if (route.kind === "workspace-settings") return shellEntry({ page: "settings", tab: route.tab ?? "general" });
+    const packageIdentity = route.kind === "package-instance" ? route.instance.packageIdentity : route.packageIdentity;
+    const tier = destination?.tier ?? (this.packageSnapshot ? packageAdmissionTier(this.packageSnapshot, packageIdentity) : null);
+    if (!tier) return null;
+    const packageName = this.packageDisplayName(packageIdentity);
+    try {
+      if (route.kind === "package-page") {
+        const tab = route.tab ?? "about";
+        return { address: formatInternalLink({ packageIdentity, tier, segments: ["_", tab] }),
+          label: `${packageName} — ${tab === "configuration" ? "Configuration" : "About"}`, packageName, tier };
+      }
+      const target = destination?.target;
+      // Until the Package reports the resource's label, a followed resource carries the Package's name.
+      const address = target && target.segments.length > 0
+        ? formatInternalLink({ ...target, packageIdentity, tier })
+        : packageRootAddress(packageIdentity, tier);
+      return { address, label: packageName, packageName, tier };
+    } catch {
+      return null;
+    }
+  }
+
+  private resourceEntry(origin: PackageLinkOrigin, resource: CurrentResource): NavigationEntry | null {
+    try {
+      return {
+        address: formatInternalLink({ ...resource.target, packageIdentity: origin.instance.packageIdentity, tier: origin.tier }),
+        label: resource.label,
+        packageName: this.packageDisplayName(origin.instance.packageIdentity),
+        tier: origin.tier,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private packageDisplayName(packageIdentity: string): string {
+    return this.packageSnapshot?.packages.find(({ identity }) => identity === packageIdentity)?.displayName ?? packageIdentity;
   }
 
   /** Keep unavailable Configuration explicit; never silently substitute About. */
@@ -553,7 +870,7 @@ export class Shell {
     }
     this.linkPending = false;
     this.selectedRoute = route;
-    this.renderLinkHeader();
+    this.renderChrome();
     this.options.onRouteChange?.(route);
   }
 
@@ -569,101 +886,8 @@ export class Shell {
 
   private renderAll(): void {
     if (this.applicationUpdating) return;
-    this.renderWorkspaceRail();
-    this.renderContextualNavigation();
+    this.renderChrome();
     this.renderSelectedScreen();
-  }
-
-  private renderWorkspaceRail(): void {
-    if (this.applicationUpdating) return;
-    const model = this.workspaceModel;
-    const presentation = this.workspacePresentation;
-    if (!model || !presentation) return;
-    const workspaces = presentation.workspaceChoices.map((workspace, index) => {
-      const current = index === presentation.activeWorkspaceIndex ? ' aria-current="page"' : "";
-      return `<li><button type="button" data-workspace-index="${index}"${current} aria-label="Switch to ${escape(workspace.name)}">${escape(workspaceMark(workspace.name))}</button></li>`;
-    }).join("");
-    const preference = this.options.theme.getPreference();
-    const addCurrent = this.selectedRoute.kind === "workspace-chooser" ? ' aria-current="page"' : "";
-    this.shellFrame.workspaceRail.innerHTML = `<div class="workspace-rail__brand" aria-label="Teamarness">T</div>
-      <ul class="workspace-switcher">${workspaces}</ul>
-      <button class="workspace-add" id="choose-workspace" type="button" aria-label="Add or join a Workspace"${addCurrent}>+</button>
-      <div class="theme-switcher" role="group" aria-label="Theme">${THEME_OPTIONS.map((option) => themeButton(option, preference)).join("")}</div>
-      <div class="application-update-footer" data-application-update-footer></div>`;
-    if (!hasQueries(this.shellFrame.workspaceRail)) return;
-    this.shellFrame.workspaceRail.querySelectorAll<HTMLButtonElement>("[data-workspace-index]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const workspace = model.workspaces[Number(button.dataset.workspaceIndex)];
-        if (workspace) this.options.workspaceActions.selectWorkspace(workspace.id);
-      });
-    });
-    this.shellFrame.workspaceRail.querySelector<HTMLButtonElement>("#choose-workspace")?.addEventListener("click", () => {
-      void this.navigate({ kind: "workspace-chooser" });
-    });
-    this.shellFrame.workspaceRail.querySelectorAll<HTMLButtonElement>("[data-theme-preference]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const value = button.dataset.themePreference;
-        if (value === undefined || !isThemePreference(value)) return;
-        this.options.theme.selectPreference(value);
-        this.renderWorkspaceRail();
-        // Re-rendering replaces the buttons, so return keyboard focus to the chosen one.
-        this.shellFrame.workspaceRail.querySelector<HTMLButtonElement>(`[data-theme-preference="${value}"]`)?.focus();
-      });
-    });
-    const updates = this.shellFrame.workspaceRail.querySelector<HTMLElement>("[data-application-update-footer]");
-    if (updates) this.options.mountApplicationUpdates?.(updates);
-  }
-
-  private renderContextualNavigation(): void {
-    if (this.applicationUpdating) return;
-    const model = this.workspaceModel;
-    const presentation = this.workspacePresentation;
-    if (!model || !presentation) return;
-    const activeIndex = presentation.activeWorkspaceIndex;
-    const active = activeIndex === null ? undefined : model.workspaces[activeIndex];
-    const activePresentation = activeIndex === null ? undefined : presentation.workspaceChoices[activeIndex];
-    if (!active || !activePresentation) {
-      this.packageActionTargets = [];
-      this.shellFrame.contextualNavigation.innerHTML = '<header class="workspace-context"><p>Workspaces</p><h1>Add a Workspace</h1></header>';
-      return;
-    }
-
-    this.packageActionTargets = this.packageSnapshot?.instances
-      .filter(({ key }) => key.workspaceId === active.id)
-      .map(({ key }) => key) ?? [];
-    this.packagePresentation = buildPackageNavigationPresentation(this.packageSnapshot, active.id);
-    const visible = (row: PackageInstancePresentation): boolean => {
-      const instance = this.packageActionTargets[row.actionIndex];
-      return !instance || !this.options.packageVisibility.isHidden(instance);
-    };
-    const team = this.packagePresentation.teamPackages.filter(visible)
-      .map((row) => packageButton(row, this.selectedRoute, this.packageActionTargets)).join("");
-    const privatePackages = this.packagePresentation.privatePackages.filter(visible)
-      .map((row) => packageButton(row, this.selectedRoute, this.packageActionTargets)).join("");
-
-    const settingsCurrent = this.selectedRoute.kind === "workspace-settings" ? ' aria-current="page"' : "";
-    this.shellFrame.contextualNavigation.innerHTML = `<header class="workspace-context"><div><p>Workspace</p><h1>${escape(activePresentation.name)}</h1></div>
-      <button type="button" class="workspace-settings-link" data-screen="workspace-settings" aria-label="Workspace settings" title="Workspace settings"${settingsCurrent}>${SETTINGS_ICON}</button></header>
-      <nav class="contextual-navigation__body" aria-label="Active Workspace">
-      ${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}
-      <section class="package-group" aria-labelledby="team-packages-heading"><h2 id="team-packages-heading">Team Packages</h2><ul>${team || "<li>None available</li>"}</ul></section>
-      <section class="package-group" aria-labelledby="private-packages-heading"><h2 id="private-packages-heading">Personal Packages</h2><ul>${privatePackages || "<li>None available</li>"}</ul></section></nav>`;
-
-    if (!hasQueries(this.shellFrame.contextualNavigation)) return;
-    this.shellFrame.contextualNavigation.querySelectorAll<HTMLButtonElement>("[data-screen]").forEach((button) => {
-      button.addEventListener("click", () => {
-        if (button.dataset.screen === "workspace-settings") {
-          void this.navigate({ kind: "workspace-settings", workspaceId: active.id });
-        }
-      });
-    });
-    this.shellFrame.contextualNavigation.querySelectorAll<HTMLButtonElement>("[data-package-index]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const instance = this.packageActionTargets[Number(button.dataset.packageIndex)];
-        if (instance) void this.navigate({ kind: "package-instance", instance });
-      });
-    });
-    this.bindPackageSnapshotRetry(this.shellFrame.contextualNavigation);
   }
 
   private deactivatePackage(): void {
@@ -698,19 +922,14 @@ export class Shell {
       }
       return;
     }
-    const packageSettings = this.selectedRoute.kind === "workspace-settings"
+    const packageSettings = this.selectedRoute.kind === "workspace-settings" && this.selectedRoute.tab === "packages"
       ? `${renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null)}${this.packageManagement.renderMessage(this.packageSnapshot)}${this.packageManagement.renderPanel(this.packageSnapshot)}${renderPackageInstanceSettings(
         this.packagePresentation,
         this.packageActionTargets,
         this.options.packageVisibility,
       )}${this.packageManagement.renderRegistrations(this.packageSnapshot)}`
       : undefined;
-    // What the Person is typing survives a render caused by something else, such as a notice
-    // hiding itself or a roster update, but never carries over to a different screen.
-    const routeKey = JSON.stringify(this.selectedRoute);
-    const drafts = this.renderedRouteKey === routeKey && hasQueries(this.shellFrame.shellScreen)
-      ? captureDrafts(this.shellFrame.shellScreen)
-      : [];
+    const drafts = this.selectedScreenDrafts();
     const editingAgentId = this.editingAgentId !== null
       && this.workspacePresentation.workspace?.members.some(({ agentId, canRenameAgent }) => canRenameAgent && agentId === this.editingAgentId)
       ? this.editingAgentId
@@ -721,15 +940,120 @@ export class Shell {
       this.shellFrame.shellScreen.innerHTML = renderShell(
         this.workspacePresentation,
         this.selectedRoute,
-        { packageSettings, editingAgentId, packageInstallOpen: this.packageManagement.state().kind !== "closed" },
+        {
+          packageSettings,
+          editingAgentId,
+          packageInstallOpen: this.packageManagement.state().kind !== "closed",
+          ...(this.selectedRoute.kind === "home" ? { home: this.homeInput() } : {}),
+        },
       );
     } finally {
       this.replacingScreen = false;
     }
-    this.renderedRouteKey = routeKey;
+    this.renderedRoute = this.selectedRoute;
     this.bindSelectedScreen();
     if (hasQueries(this.shellFrame.shellScreen)) restoreDrafts(this.shellFrame.shellScreen, drafts);
     this.focusPackageInstallStep();
+    this.focusSettingsTab();
+  }
+
+  /**
+   * What the Person is typing survives a render caused by something else, such as a notice hiding
+   * itself or a roster update, but never carries over to a different screen. Workspace settings
+   * tabs are one screen for this: a tab the Person leaves keeps its drafts until they return to
+   * it, while they stay in that Workspace's settings.
+   */
+  private selectedScreenDrafts(): readonly Draft[] {
+    const route = this.selectedRoute;
+    const previous = this.renderedRoute;
+    const screen = this.shellFrame.shellScreen;
+    const sameScreen = previous !== null && JSON.stringify(previous) === JSON.stringify(route);
+    if (route.kind !== "workspace-settings") {
+      this.settingsDrafts = null;
+      return sameScreen && hasQueries(screen) ? captureDrafts(screen) : [];
+    }
+    const fromSettings = previous?.kind === "workspace-settings" && previous.workspaceId === route.workspaceId;
+    if (!fromSettings || this.settingsDrafts?.workspaceId !== route.workspaceId) {
+      this.settingsDrafts = { workspaceId: route.workspaceId, tabs: new Map() };
+    }
+    if (!fromSettings || !hasQueries(screen)) return [];
+    const captured = captureDrafts(screen);
+    if (sameScreen) return captured;
+    // The tab that is no longer shown keeps its fields, without focus, for when the Person returns.
+    this.settingsDrafts.tabs.set(previous.tab ?? "general", captured.map((draft) => ({ ...draft, focused: false })));
+    return this.settingsDrafts.tabs.get(route.tab ?? "general") ?? [];
+  }
+
+  /**
+   * Home's launcher and Recent, from what the Shell already holds: the Package snapshot and
+   * visibility setting, and this Workspace's history. Home itself is left out of Recent.
+   */
+  private homeInput(): HomeInput {
+    const home = formatShellAddress({ page: "home" });
+    this.homeRecent = this.navigationHistory.recent().filter(({ address }) => address !== home);
+    const packages = this.packageSnapshot === null ? null : packageRows(this.packagePresentation)
+      .filter(({ actionIndex }) => {
+        const instance = this.packageActionTargets[actionIndex];
+        return instance !== undefined && !this.options.packageVisibility.isHidden(instance);
+      })
+      .map(({ actionIndex, name, tier, availability }) => ({ id: String(actionIndex), name, tier, availability }));
+    return { packages, recent: this.homeRecent };
+  }
+
+  /** Selects a Workspace settings tab. Each tab replaces the current history entry with its own address. */
+  private async selectSettingsTab(tab: string | undefined, focus: boolean): Promise<void> {
+    const route = this.selectedRoute;
+    const selected = SETTINGS_TABS.find(({ id }) => id === tab)?.id;
+    if (route.kind !== "workspace-settings" || !selected || (route.tab ?? "general") === selected) return;
+    this.settingsTabFocus = focus;
+    await this.navigate(shellRoute({ page: "settings", tab: selected }, route.workspaceId), false, undefined, "replace");
+  }
+
+  /** Rendering replaced the tabs, so return keyboard focus to the selected one. */
+  private focusSettingsTab(): void {
+    if (!this.settingsTabFocus || this.selectedRoute.kind !== "workspace-settings") return;
+    this.settingsTabFocus = false;
+    if (!hasQueries(this.shellFrame.shellScreen)) return;
+    this.shellFrame.shellScreen.querySelector<HTMLElement>(`[data-settings-tab="${this.selectedRoute.tab ?? "general"}"]`)?.focus();
+  }
+
+  /** Home's Package tiles, Recent entries and its link to the Packages tab. */
+  private bindHome(screen: HTMLElement): void {
+    screen.querySelectorAll<HTMLButtonElement>("[data-home-package]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const instance = this.packageActionTargets[Number(button.dataset.homePackage)];
+        if (instance) void this.navigate({ kind: "package-instance", instance });
+      });
+    });
+    const recent = this.homeRecent;
+    screen.querySelectorAll<HTMLButtonElement>("[data-home-recent]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const entry = recent[Number(button.dataset.homeRecent)];
+        if (entry) void this.openAddress(entry.address);
+      });
+    });
+    screen.querySelector<HTMLButtonElement>("[data-home-settings]")?.addEventListener("click", () => {
+      const workspaceId = routeWorkspaceId(this.selectedRoute);
+      if (workspaceId) void this.navigate({ kind: "workspace-settings", workspaceId, tab: "packages" });
+    });
+  }
+
+  private bindSettingsTabs(screen: HTMLElement): void {
+    screen.querySelectorAll<HTMLButtonElement>("[data-settings-tab]").forEach((button) => {
+      button.addEventListener("click", () => { void this.selectSettingsTab(button.dataset.settingsTab, true); });
+    });
+    screen.querySelector<HTMLElement>("[data-settings-tabs]")?.addEventListener("keydown", (event) => {
+      const route = this.selectedRoute;
+      if (route.kind !== "workspace-settings") return;
+      const key = (event as KeyboardEvent).key;
+      const index = SETTINGS_TABS.findIndex(({ id }) => id === (route.tab ?? "general"));
+      const step = key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0;
+      const next = key === "Home" ? SETTINGS_TABS[0] : key === "End" ? SETTINGS_TABS.at(-1)
+        : step ? SETTINGS_TABS[(index + step + SETTINGS_TABS.length) % SETTINGS_TABS.length] : undefined;
+      if (!next) return;
+      event.preventDefault();
+      void this.selectSettingsTab(next.id, true);
+    });
   }
 
   /** Starts or ends editing an Agent's name in place, and moves focus to the field or the name. */
@@ -849,8 +1173,7 @@ export class Shell {
   }
 
   private bindSelectedScreen(): void {
-    const model = this.workspaceModel;
-    if (!model || !hasQueries(this.shellFrame.shellScreen)) return;
+    if (!this.workspaceModel || !hasQueries(this.shellFrame.shellScreen)) return;
     this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#create-workspace")?.addEventListener("submit", (event) => {
       event.preventDefault();
       const input = this.shellFrame.shellScreen.querySelector<HTMLInputElement>("#workspace-name");
@@ -862,12 +1185,6 @@ export class Shell {
       const input = this.shellFrame.shellScreen.querySelector<HTMLTextAreaElement>("#invitation-value");
       const person = this.shellFrame.shellScreen.querySelector<HTMLInputElement>("#join-person-name");
       if (input && person) void this.options.workspaceActions.joinWorkspace(input.value, person.value);
-    });
-    this.shellFrame.shellScreen.querySelectorAll<HTMLButtonElement>("[data-choose-workspace]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const workspace = model.workspaces[Number(button.dataset.chooseWorkspace)];
-        if (workspace) this.options.workspaceActions.selectWorkspace(workspace.id);
-      });
     });
     const workspaceId = routeWorkspaceId(this.selectedRoute);
     if (workspaceId) {
@@ -964,6 +1281,8 @@ export class Shell {
     });
     this.bindPackageSnapshotRetry(this.shellFrame.shellScreen);
     this.bindPackageManagement();
+    this.bindHome(this.shellFrame.shellScreen);
+    this.bindSettingsTabs(this.shellFrame.shellScreen);
     this.shellFrame.shellScreen.querySelectorAll<HTMLButtonElement>("[data-package-action]").forEach((button) => {
       button.addEventListener("click", () => {
         const index = Number(button.dataset.packageActionIndex);
@@ -1002,12 +1321,11 @@ export class Shell {
     const route = this.selectedRoute;
     // Retire a settings frame when its destination disappears, keeping an explicit explanation.
     if (isPackageConfiguration(route) && !this.configurationUnavailable && !this.configurationAvailable(route)) {
-      void this.navigate(route);
+      void this.navigate(route, false, undefined, "traverse");
       return;
     }
-    this.renderLinkHeader();
-    this.renderContextualNavigation();
-    if (this.selectedRoute.kind === "workspace-settings" || this.selectedRoute.kind === "package-page") {
+    this.renderChrome();
+    if (this.selectedRoute.kind === "home" || this.selectedRoute.kind === "workspace-settings" || this.selectedRoute.kind === "package-page") {
       this.renderSelectedScreen();
     }
   }
@@ -1078,15 +1396,23 @@ export class Shell {
 }
 
 export function shellFrameFromDocument(root: ParentNode = document): ShellFrame {
-  const workspaceRail = root.querySelector<HTMLElement>("#workspace-rail");
-  const contextualNavigation = root.querySelector<HTMLElement>("#contextual-navigation");
+  const toolbar = root.querySelector<HTMLElement>("#shell-toolbar");
   const shellScreen = root.querySelector<HTMLElement>("#shell-screen");
   const packageMount = root.querySelector<HTMLElement>("#package-mount");
-  if (!workspaceRail || !contextualNavigation || !shellScreen || !packageMount) {
+  if (!toolbar || !shellScreen || !packageMount) {
     throw new Error("Shell frame is unavailable");
   }
-  const packageLinks = root.querySelector<HTMLElement>("#package-links") ?? undefined;
-  return Object.freeze({ workspaceRail, contextualNavigation, shellScreen, packageMount, ...(packageLinks ? { packageLinks } : {}) });
+  const notifications = root.querySelector<HTMLElement>("#shell-notifications") ?? undefined;
+  return Object.freeze({ toolbar, shellScreen, packageMount, ...(notifications ? { notifications } : {}) });
+}
+
+function shellRoute(address: ShellAddress, workspaceId: string): ShellRoute {
+  if (address.page === "home") return { kind: "home", workspaceId };
+  return address.tab === "general" ? { kind: "workspace-settings", workspaceId } : { kind: "workspace-settings", workspaceId, tab: address.tab };
+}
+
+function shellEntry(address: ShellAddress): NavigationEntry {
+  return { address: formatShellAddress(address), label: shellAddressLabel(address), packageName: null, tier: null };
 }
 
 function isPackageConfiguration(route: ShellRoute): route is Extract<ShellRoute, { kind: "package-page" }> {
@@ -1135,38 +1461,9 @@ function routeWorkspaceId(route: ShellRoute): string | null {
     : route.kind === "package-instance" ? route.instance.workspaceId : route.workspaceId;
 }
 
-function workspaceMark(name: string): string {
-  return name.trim().slice(0, 2).toLocaleUpperCase() || "W";
-}
-
-function themeButton(option: (typeof THEME_OPTIONS)[number], selected: ThemePreference): string {
-  const pressed = option.preference === selected ? "true" : "false";
-  return `<button type="button" class="theme-switcher__option" data-theme-preference="${option.preference}" aria-pressed="${pressed}" aria-label="${option.label}" title="${option.label}">${option.icon}</button>`;
-}
-
-function isThemePreference(value: string): value is ThemePreference {
-  return value === "system" || value === "light" || value === "dark";
-}
-
-const SETTINGS_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
-
 const EYE_OPEN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 
 const EYE_CLOSED_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M2 2l20 20"/></svg>';
-
-function packageButton(
-  row: PackageInstancePresentation,
-  route: ShellRoute,
-  packageActionTargets: readonly PackageInstanceKey[],
-): string {
-  const instance = packageActionTargets[row.actionIndex];
-  const current = route.kind === "package-instance" && instance
-    && route.instance.packageIdentity === instance.packageIdentity
-    && route.instance.workspaceId === instance.workspaceId
-    ? ' aria-current="page"'
-    : "";
-  return `<li><button type="button" data-package-index="${row.actionIndex}"${current}><span>${escape(row.name)}</span><small>${escape(row.availability)}</small></button></li>`;
-}
 
 function renderPackageInstanceSettings(
   presentation: PackageNavigationPresentation,

@@ -1,6 +1,6 @@
 # Teamarness Package UI SDK
 
-`@teamarness/package-ui-sdk` is the TypeScript contract for a Package UI mounted by the Teamarness Shell. It provides the mount, client, and presentation types, the typed Package error, contract-typed requests, Package-owned style adoption, the authoritative theme-token names, an optional framework-neutral CSS kit, and a testing entry point. The client implementation is Shell-owned and lives in the Package UI Frame; the SDK carries no Shell or Tauri code.
+`@teamarness/package-ui-sdk` is the TypeScript contract for a Package UI mounted by the Teamarness Shell. It provides the mount, client, and presentation types, the typed Package error, contract-typed requests, Package-owned style adoption, the authoritative theme-token names, an optional framework-neutral CSS kit, a panel layout, a remembered-state helper, copy controls, and a testing entry point. This is version 0.2.0; it describes mount contract 4. The client implementation is Shell-owned and lives in the Package UI Frame; the SDK carries no Shell or Tauri code.
 
 A Package owns everything it renders inside its Shadow Root. The Shell supplies the mount and inherited semantic values; it does not own a Package-owned header, secondary navigation, content hierarchy, dialogs, tables, or domain patterns. The CSS kit styles only classes a Package explicitly applies.
 
@@ -49,7 +49,7 @@ Do not use Tauri, URLs or parent DOM access as a fallback. Test the offered case
 
 ## Internal Links (mount contract 4)
 
-An Internal Link identifies a destination in the current Workspace, not a permission or an availability promise. Its canonical form is `teamarness://<package-identity>.<team|personal>/<segments>[#fragment]`. `context.package.tier` is the Host's actual admission tier. Never infer it from `source`: a local Team override is still Team.
+An Internal Link identifies a destination in the current Workspace, not a permission or an availability promise. Its canonical form is `teamarness://<package-identity>.<team|personal>/<segments>[#fragment]`. The Package root, `teamarness://<package-identity>.<team|personal>/` with no segments and no fragment, names the Package's main view with no target (ADR 0055). `context.package.tier` is the Host's actual admission tier. Never infer it from `source`: a local Team override is still Team.
 
 `LinkTarget` holds decoded `segments` and an optional decoded `fragment`. `InternalLink` adds `packageIdentity` and `tier`. `CurrentResource` holds a `target` and a plain-text `label`. The Package owns path validation, resource lookup, and presentation. The Shell owns Workspace capture, exact-tier routing, lifecycle checks, and clipboard access. No target data returns to the source Package.
 
@@ -66,9 +66,9 @@ An Internal Link identifies a destination in the current Workspace, not a permis
 
 `MAX_INTERNAL_LINK_BYTES` is 8192; `MAX_LINK_LABEL_BYTES` is 512 before Markdown escaping. Identity follows the existing reverse-DNS grammar: at least two lowercase labels, each starting with a letter, containing letters, digits or hyphens, never ending with a hyphen, at most 63 bytes each and 128 bytes overall.
 
-The parser rejects credentials, ports, query delimiters, surrounding whitespace, empty paths/segments/fragments, trailing slashes, controls, invalid UTF-8/escapes, dot segments, and decoded slash or backslash inside a segment. Encoded percent signs decode once: `%252F` is the literal target text `%2F`, not a slash. A fragment is a nonempty UTF-8 value with no controls. Literal question marks in target data must be encoded. Stored Markdown destinations are not rewritten into canonical form by rendering.
+The parser accepts the root, a single slash after the authority with nothing after it, as `segments: []`, and `formatInternalLink` with `segments: []` and no fragment formats it. It rejects a root with a fragment, credentials, ports, query delimiters, surrounding whitespace, empty segments/fragments, other trailing slashes, controls, invalid UTF-8/escapes, dot segments, and decoded slash or backslash inside a segment. Encoded percent signs decode once: `%252F` is the literal target text `%2F`, not a slash. A fragment is a nonempty UTF-8 value with no controls. Literal question marks in target data must be encoded. Stored Markdown destinations are not rewritten into canonical form by rendering.
 
-The first segment `_` is reserved to the Shell: `/_/about` and `/_/configuration`. Other reserved paths fail at navigation. The parser does not validate Package path vocabulary. Stable full IDs, not names or short references, make resource addresses survive renames and moves. Shared path meanings remain compatible across bridge versions.
+The first segment `_` is reserved to the Shell: `/_/about` and `/_/configuration`. Other reserved paths fail at navigation. The Shell opens a root itself: a navigation handler never receives an empty target, and the frame bridge refuses one from `setCurrentResource` and `copyLink`. The authority `shell` has no dot, so the parser rejects Shell page addresses such as `teamarness://shell/home`; only the Shell handles them. The parser does not validate Package path vocabulary. Stable full IDs, not names or short references, make resource addresses survive renames and moves. Shared path meanings remain compatible across bridge versions.
 
 ```ts
 formatInternalLinkMarkdown({
@@ -95,7 +95,7 @@ Initial delivery waits for successful mount completion and registration. Handler
 
 The runtime delivers a cold target once after `mount()` returns and a handler is registered. Registration may finish later within the 10-second budget. Without a handler, resource navigation reports “This Package does not support resource links.” Shell-owned About and Configuration remain available. Do not await delivery from inside `mount()`, because delivery waits for mount completion.
 
-Copy requests allow one outstanding operation per frame and expire after 10 seconds. Disposal resolves an outstanding request as failure. Follow intents retain only the latest pending destination; neither following nor copying grants clipboard, parent-DOM, or destination-data access. A same-Package main-view link reuses the live frame; ordinary sidebar selection still remounts it.
+Copy requests allow one outstanding operation per frame and expire after 10 seconds. Disposal resolves an outstanding request as failure. Follow intents retain only the latest pending destination; neither following nor copying grants clipboard, parent-DOM, or destination-data access. A same-Package main-view link reuses the live frame; ordinary Package selection, from the address bar or Home, still remounts it.
 
 Known metadata may remain linkable while content is pending, but an unconfirmed heading cannot. Preserve existing drafts and edit behavior. Follow/copy authority expires with the live mount, Workspace, and process generation. Clean up handlers and anchor listeners during unmount. For rendered Markdown, attach the anchor helper only after sanitization; keep editor modifier-click policy in the editor adapter. Neither rendering nor registration performs a destination lookup.
 
@@ -231,6 +231,109 @@ A test that needs its own `PackageClient`, for example one that holds replies op
 Every copy action, in the Shell and in each Package, shows the same icon. `COPY_ICON_SVG` is two overlapping rounded rectangles and `COPIED_ICON_SVG` is a check mark. Both are 24×24 stroke icons drawn in `currentColor`. `setCopyButtonContent(button, label?)` gives a button the copy icon, followed by `label` when the action keeps its text; `copyButtonMarkup(label?)` returns the same content, escaped, for string rendering. Give an icon-only button an accessible name and a `title`.
 
 `createCopySuccessIndicator()` confirms a completed copy. `show(button, key?)` swaps that button's icon for the check mark for `COPY_SUCCESS_DURATION_MS` (2 seconds) and then restores it. Call `cancel()` when a new copy starts, and `dispose()` when the view goes away; both cancel the pending restore. A UI that re-creates its buttons calls `adopt(newButton, key)` while rendering, so the confirmation stays on the same item. Show it only after the copy succeeded, for example after `context.links.copyLink` resolves `{ ok: true }`, and keep failure text visible.
+
+`createInlineCopyLink({ label, indicator, copy, key?, title?, current?, onResult? })` returns an icon-only copy button for a row or a heading. It needs the CSS kit. It is faint at rest and fully visible on hover, on focus, while confirming success, and when its host row has `INLINE_COPY_HOST_CLASS` and is hovered or holds focus. A click cancels any confirmation in progress, calls `copy()`, and shows the shared indicator only for `{ ok: true }`. `onResult` receives `{ ok }` for every answer, including `{ ok: false }` for a rejection, so the Package can show failure text. For a UI that re-renders before the answer, `current()` returns the button now shown for the item, and the same `key` keeps the confirmation on re-created buttons. The click does not propagate to the host row.
+
+```ts
+const copySuccess = createCopySuccessIndicator();
+row.classList.add(INLINE_COPY_HOST_CLASS);
+row.append(createInlineCopyLink({
+  label: "Copy message link",
+  indicator: copySuccess,
+  key: message.id,
+  copy: () => context.links?.copyLink({ target, label }),
+}));
+```
+
+## Panels
+
+`createPanelLayout` builds the same side panels in every Package (ADR 0056): zero or more left panels, one main view, and zero or more right panels. It needs the CSS kit, so call `installPackageUiKit(context.root)` first. Panels are UI only. They add nothing to the mount contract and the Shell never sees them.
+
+```ts
+import { createPanelLayout, installPackageUiKit } from "@teamarness/package-ui-sdk";
+
+const cleanupKit = installPackageUiKit(context.root);
+const layout = createPanelLayout({
+  root: context.root,
+  left: [{ id: "items", title: "Items", content: list, defaultWidth: 260, minWidth: 180, maxWidth: 440 }],
+  main: detail,
+  right: [{ id: "details", title: "Details", content: info, defaultWidth: 300, minWidth: 220, maxWidth: 480, defaultCollapsed: true }],
+  state: null,
+  onChange: (state) => remembered.update({ layout: state }),
+});
+// Later, when the remembered state arrives:
+layout.restore(rememberedState?.layout);
+// And in the unmount:
+layout.dispose();
+cleanupKit();
+```
+
+Each `PanelSpec` has an `id` (a lowercase letter, then up to 31 of `a-z`, `0-9` and `-`; `PANEL_ID_PATTERN`), a `title`, its `content`, and `defaultWidth`, `minWidth` and `maxWidth` in CSS pixels. `defaultCollapsed` and header `actions` are optional.
+
+- **Header.** Each side panel shows its title, its header actions, and a collapse chevron.
+- **Collapsed strip.** A collapsed panel becomes a 2rem strip with a vertical title. A click anywhere on the strip expands it. Focus moves between the chevron and the strip.
+- **Resize handle.** A `role="separator"` handle with `aria-valuemin`, `aria-valuemax` and `aria-valuenow`. Drag it with the pointer (the handle captures the pointer). Arrow keys move the edge by `PANEL_KEY_STEP_PX` (16 px). Home or a double-click returns the default width. Widths are clamped to the panel's bounds.
+- **Narrow frames.** Below `PANEL_OVERLAY_BELOW_PX` (760 px) of layout width, expanded side panels overlay the main view, resize handles hide, and Escape inside an overlay collapses it. Collapsed strips stay in place. The layout watches its own width with `ResizeObserver`.
+- **Theme.** The kit styles panels with theme tokens only.
+
+`PanelLayoutState` is plain JSON: `{ [panelId]: { width, collapsed } }`. `onChange` receives the whole state after a person collapses, expands or resizes a panel; a drag reports once, when it ends. `restore(state)` applies state that arrives after mount without calling `onChange`; unknown ids are ignored and widths are clamped. `state()` returns the current state, `setCollapsed(id, collapsed)` acts as the person would, `isOverlay()` reports the narrow mode, and `dispose()` removes the layout and its listeners. Each call is idempotent after disposal.
+
+The Package remembers its layout in its own remembered-state operation, held in its Backend's memory. There is no host storage. A remembered-state schema for the layout in `ui-contract.json`:
+
+```json
+"panelLayout": {
+  "type": "object",
+  "maxProperties": 16,
+  "propertyNames": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+  "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["width", "collapsed"],
+    "properties": {
+      "width": { "type": "integer", "minimum": 0, "maximum": 4096 },
+      "collapsed": { "type": "boolean" }
+    }
+  }
+}
+```
+
+The kit's panel classes are applied by `createPanelLayout`; style Package content inside them with your own classes.
+
+| Class | Purpose |
+|---|---|
+| `.teamarness-panels` | The layout row; `data-layout` is `inline` or `overlay` |
+| `.teamarness-panels__main` | The main view |
+| `.teamarness-panel-side` | A side panel; `data-side`, `data-panel-id` and `data-collapsed` describe it |
+| `.teamarness-panel-side__header` | Title, actions and chevron |
+| `.teamarness-panel-side__title` | The panel title |
+| `.teamarness-panel-side__actions` | Package header controls |
+| `.teamarness-panel-side__body` | The scrolling panel body |
+| `.teamarness-panel-chevron` | The collapse control |
+| `.teamarness-panel-strip` | The collapsed strip, with `.teamarness-panel-strip__title` |
+| `.teamarness-panel-handle` | The resize separator |
+
+## Remembered state
+
+`createRememberedState({ load, save, debounceMs, maxBytes })` wires a Package's own remembered-state operations to a debounced, size-bounded saver. Remembering is a convenience, so no failure reaches the UI.
+
+```ts
+const remembered = createRememberedState<UiState>({
+  load: async () => (await client.request("example.ui_state.get", {})).state,
+  save: (state) => client.request("example.ui_state.put", { state }),
+  maxBytes: 16_384,
+});
+const state = await remembered.load();       // null when nothing is remembered or the read failed
+remembered.update({ layout: layout.state() }); // saved once changes pause
+// In the unmount, before the client goes away:
+await remembered.close();
+```
+
+- `load()` never rejects. It returns `null` for a failure, `null` or `undefined`.
+- `update(state)` keeps only the latest state and saves it `debounceMs` after the last update (default `REMEMBERED_STATE_DEBOUNCE_MS`, 300 ms). It returns `false` and keeps the last accepted state pending when the state is larger than `maxBytes` as compact UTF-8 JSON (`rememberedStateBytes`), or after `close()`. Keep `maxBytes` within your Backend's bound.
+- Saves run one at a time, in order. A failed save is ignored.
+- `flush()` saves a pending state now. `close()` flushes and then ignores later updates.
+
+Selection memory stays the Package's own. A non-null `context.links.initialTarget` still wins over a remembered selection.
 
 ## Package-owned composition
 

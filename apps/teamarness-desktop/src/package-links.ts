@@ -1,11 +1,13 @@
 import { parseInternalLink, type LinkTarget, type PackageTier } from "@teamarness/package-ui-sdk";
 import type { PackageHostSnapshot, PackageInstanceKey } from "./package-contracts";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
+import type { NavigationIntent } from "./shell-navigation";
 
 export type PackageLinkRoute = Readonly<{
   instance: PackageInstanceKey;
   tier: PackageTier;
   generation: number | null;
+  /** Empty segments are the Package root: open the main view with no target (ADR 0055). */
   target: LinkTarget;
   page: "about" | "configuration" | null;
 }>;
@@ -24,14 +26,14 @@ export class PackageLinksRouter {
     workspace(): string | null;
     blocked(): boolean;
     refresh(): Promise<PackageHostSnapshot>;
-    open(destination: PackageLinkRoute): Promise<void>;
+    open(destination: PackageLinkRoute, intent: NavigationIntent): Promise<void>;
     clear(): void;
     fail(message: string, recovery?: PackageInstanceKey): void;
   }>) {}
 
   public invalidate(): void { this.sequence += 1; this.adapters.clear(); }
 
-  public async follow(href: string, originCurrent: () => boolean = () => true): Promise<void> {
+  public async follow(href: string, originCurrent: () => boolean = () => true, intent: NavigationIntent = "push"): Promise<void> {
     const workspaceId = this.adapters.workspace();
     if (this.adapters.blocked() || !workspaceId || !originCurrent()) return;
     const sequence = ++this.sequence;
@@ -71,6 +73,6 @@ export class PackageLinksRouter {
       this.adapters.fail("This Package is unavailable. Open Configuration for management and recovery, then retry the link.", instance);
       return;
     }
-    await this.adapters.open({ instance, tier, generation: installed?.processGeneration ?? null, target, page });
+    await this.adapters.open({ instance, tier, generation: installed?.processGeneration ?? null, target, page }, intent);
   }
 }

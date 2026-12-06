@@ -4,6 +4,7 @@ import { TEAMARNESS_THEME_TOKENS } from "@teamarness/package-ui-sdk";
 import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type {
+  LinkTarget,
   PackageClient,
   PackageMountContext,
   PackageUnmount,
@@ -373,9 +374,11 @@ describe("Conversations Package surface", () => {
     const channels = [snapshot().channels[0]!, { id: SECOND_CHANNEL, slug: "team", canHide: true, unreadCount: 0 }];
     const source = backend({ channels });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
-    const rail = root.querySelector(".channel-rail");
-    const heading = rail?.querySelector(".channel-heading");
-    const list = rail?.querySelector(".channel-list");
+    // The Channels panel header holds the title and "+"; the list scrolls in the panel body.
+    const panel = root.querySelector('.teamarness-panel-side[data-panel-id="channels"]');
+    const heading = panel?.querySelector(".teamarness-panel-side__header");
+    const list = panel?.querySelector(".channel-list");
+    expect(heading?.querySelector("h2")?.textContent).toBe("Channels");
     expect(heading?.contains(list ?? null)).toBe(false);
     const create = heading?.querySelector<HTMLButtonElement>('button[aria-label="Create Channel"]');
     expect(create?.textContent).toBe("+");
@@ -384,7 +387,7 @@ describe("Conversations Package surface", () => {
     await vi.waitFor(() => expect(root.querySelector(`[data-channel-id="${SECOND_CHANNEL}"]`)?.getAttribute("aria-current")).toBe("page"));
     create?.click();
     await vi.waitFor(() => expect(root.activeElement).toBe(root.querySelector('[aria-label="New Channel name"]')));
-    expect(heading?.querySelector("form")).not.toBeNull();
+    expect(panel?.querySelector(".channel-rail .channel-create form")).not.toBeNull();
     const input = root.querySelector<HTMLInputElement>('[aria-label="New Channel name"]');
     input!.value = "valid-channel";
     input?.closest("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -636,7 +639,7 @@ describe("package UI kit integration", () => {
       // Both the UI kit and Conversations layout must be adopted into this ShadowRoot.
       expect(root.adoptedStyleSheets.length).toBe(initialSheetCount + 2);
       const layoutSheet = root.adoptedStyleSheets.at(-1)!;
-      expect(cssBySheet.get(layoutSheet)).toMatch(/\.conversations-shell\s*\{[^}]*display:\s*grid/);
+      expect(cssBySheet.get(layoutSheet)).toMatch(/\.conversations-shell\s*\{[^}]*display:\s*flex/);
       expect(root.querySelector("style,link[rel=stylesheet]")).toBeNull();
 
       // The page header names the Package.
@@ -795,7 +798,7 @@ describe("composer acknowledgement ownership", () => {
     resolvePost({ ok: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(textarea.value).toBe(edited ? "edited while pending" : "");
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false);
     await unmount();
   });
 });
@@ -827,7 +830,7 @@ describe("pending post and live refresh", () => {
     const root = shadowRoot();
     const unmount = await mount(createTestMountContext({ root, client }));
     const textarea = root.querySelector<HTMLTextAreaElement>("textarea")!;
-    const button = root.querySelector<HTMLButtonElement>(".composer button")!;
+    const button = root.querySelector<HTMLButtonElement>(".composer button[type=submit]")!;
     const send = () => textarea.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     textarea.value = "draft"; textarea.dispatchEvent(new Event("input", { bubbles: true }));
     send();
@@ -930,7 +933,7 @@ describe("automatic older history in the Message container", () => {
     expect(root.querySelector(".history-status")?.textContent).toMatch(/loading|retrying/i);
     expect(root.querySelector(".history-status")?.textContent).not.toContain("Beginning");
     expect(root.querySelector(".warning")).toBeNull();
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(true);
     retryReject(new Error("still unavailable"));
     await vi.waitFor(() => expect(retry.hidden).toBe(false));
     expect(retry.disabled).toBe(false);
@@ -942,7 +945,7 @@ describe("automatic older history in the Message container", () => {
     await vi.waitFor(() => expect(root.querySelector(".history-status")?.textContent).toBe(""));
     expect(retry.hidden).toBe(true);
     expect(root.querySelector(".warning")).toBeNull();
-    expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false);
     await unmount();
   });
 
@@ -1400,6 +1403,7 @@ describe("short initial history", () => {
           if (operation === "conversations.snapshot") return Promise.resolve(snapshot()) as unknown as Promise<T>;
           if (operation === "conversations.channel.open") return Promise.resolve({ ...emptyPage(), messages: [message("newest")], nextBefore: "older" }) as unknown as Promise<T>;
           if (operation === "conversations.channel.changes") return Promise.resolve({ events: [], continuation: "0", highWater: "0" }) as unknown as Promise<T>;
+          if (operation === "conversations.view.get" || operation === "conversations.view.set") return Promise.resolve({}) as unknown as Promise<T>;
           return new Promise((resolve) => { resolvePage = (page) => resolve(page as unknown as T); });
         },
         subscribe: async () => ({ close: async () => undefined }),
@@ -1591,7 +1595,7 @@ describe("remembered Channel drafts", () => {
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     type(root, "not sent yet");
     send(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>(".composer button")?.disabled).toBe(false), deadline);
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>(".composer button[type=submit]")?.disabled).toBe(false), deadline);
     expect(textareaOf(root).value).toBe("not sent yet");
     await unmount();
     expect(source.drafts.get(CHANNEL)).toBe("not sent yet");
@@ -1671,7 +1675,7 @@ describe("Conversations linking mount", () => {
     await handler(target, new AbortController().signal);
     await vi.waitFor(() => expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#general" }));
     root.querySelector<HTMLButtonElement>(".message-copy-link")!.click();
-    expect(copied).toEqual([{ target, label: "Message by bob in #general" }]);
+    await vi.waitFor(() => expect(copied).toEqual([{ target, label: "Message by bob in #general" }]));
     await fake.emit("conversations.changes", { ...snapshot(), channels: [{ ...snapshot().channels[0]!, slug: "renamed" }] });
     expect(reported.at(-1)).toEqual({ target: { segments: ["channels", channelId] }, label: "#renamed" });
     await handler({ segments: ["channels", "f".repeat(32)] }, new AbortController().signal);
@@ -1723,6 +1727,8 @@ describe("Message copy link presentation (B3)", () => {
     try {
       const [first, second] = copyButtons(root);
       second!.click();
+      // The SDK inline copy link asks for the copy one microtask after the click.
+      for (let i = 0; i < 5 && copied.length === 0; i++) await Promise.resolve();
       expect(copied).toHaveLength(1);
       expect(iconOf(second)).toBe("copy");
       await settle(0);
@@ -1740,10 +1746,174 @@ describe("Message copy link presentation (B3)", () => {
   });
 
   it("keeps the copy icon when the Shell reports failure", async () => {
-    const { root, unmount, settle } = await mounted([{ ok: false, error: "Could not copy link" }]);
+    const { root, unmount, settle, copied } = await mounted([{ ok: false, error: "Could not copy link" }]);
     copyButtons(root)[0]!.click();
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
     await settle(0);
     expect(copyButtons(root).map(iconOf)).toEqual(["copy", "copy"]);
+    await unmount();
+  });
+});
+
+describe("remembered Channel and panels (shell-refresh, 573F, F7A6)", () => {
+  type View = { selectedChannelId?: string; layout?: Record<string, { width: number; collapsed: boolean }> };
+  const GENERAL = snapshot().channels[0]!.id;
+  const TEAM = SECOND_CHANNEL;
+  const MESSAGE_ID = "9".repeat(32);
+  const channels = () => [snapshot().channels[0]!, { id: TEAM, slug: "team", canHide: false, unreadCount: 0 }];
+
+  /** A Backend that keeps the view state in memory across mounts, as the real one does. */
+  function rememberingBackend(initial: View = {}) {
+    let remembered: View = initial;
+    const saved: View[] = [];
+    const fake = createFakePackageClient({ contract: uiContract, requests: {
+      "conversations.snapshot": () => ({ ...snapshot(), channels: channels() }),
+      "conversations.channel.open": () => emptyPage(),
+      "conversations.channel.jump": () => ({ messages: [{ ...message("Linked"), id: MESSAGE_ID }], pending: [], epoch: testEpoch, revision: "0", target: "ready" }),
+      "conversations.channel.changes": () => ({ events: [], continuation: "0", highWater: "0" }),
+      "conversations.draft.get": () => ({ text: "" }),
+      "conversations.view.get": () => remembered as PackageValue,
+      "conversations.view.set": (payload) => { saved.push(payload as View); remembered = payload as View; return {}; },
+    }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
+    return { fake, saved, remembered: () => remembered };
+  }
+  const opened = (fake: ReturnType<typeof createFakePackageClient>) =>
+    fake.calls.filter((call) => call.operation === "conversations.channel.open").map((call) => (call.payload as { channelId: string }).channelId);
+  const current = (root: ShadowRoot) => root.querySelector('.channel-button[aria-current="page"]')?.textContent;
+  const section = (root: ShadowRoot, id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+  const links = (initialTarget: LinkTarget | null, copied: unknown[] = []) => ({
+    initialTarget, onNavigate: () => () => undefined, setCurrentResource: () => undefined, follow: () => undefined,
+    copyLink: async (resource: unknown) => { copied.push(resource); return { ok: true as const }; },
+  });
+
+  it("returns to the Channel selected before a Package switch", async () => {
+    const { fake, saved } = rememberingBackend();
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client }));
+    expect(current(root)).toBe("#general");
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${TEAM}"]`)!.click();
+    await vi.waitFor(() => expect(saved.at(-1)?.selectedChannelId).toBe(TEAM), { timeout: 2000 });
+    await unmount();
+
+    const again = shadowRoot();
+    const remount = await mount(createTestMountContext({ root: again, client: fake.client }));
+    expect(current(again)).toBe("#team");
+    expect(opened(fake).at(-1)).toBe(TEAM);
+    await remount();
+  });
+
+  it("falls back to #general when the remembered Channel is gone", async () => {
+    const { fake } = rememberingBackend({ selectedChannelId: "7".repeat(32) });
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client }));
+    expect(current(root)).toBe("#general");
+    expect(opened(fake)).toEqual([GENERAL]);
+    await unmount();
+  });
+
+  it("lets an initial Channel or Message target win over the remembered Channel, and still restores the layout", async () => {
+    for (const target of [{ segments: ["channels", GENERAL] }, { segments: ["channels", GENERAL, "messages", MESSAGE_ID] }]) {
+      const { fake } = rememberingBackend({ selectedChannelId: TEAM, layout: { channels: { width: 300, collapsed: false }, details: { width: 280, collapsed: false } } });
+      let navigate!: (next: typeof target, signal: AbortSignal) => void | Promise<void>;
+      const root = shadowRoot();
+      const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+        ...links(target), onNavigate: (handler) => { navigate = handler; return () => undefined; },
+      } }));
+      // Nothing opens the remembered Channel; the target is opened by the Shell's navigation.
+      expect(opened(fake)).toEqual([]);
+      expect(section(root, "details").dataset.collapsed).toBe("false");
+      expect(root.querySelector('[role=separator][aria-label="Resize Channels"]')?.getAttribute("aria-valuenow")).toBe("300");
+      await navigate(target, new AbortController().signal);
+      await vi.waitFor(() => expect(current(root)).toBe("#general"));
+      expect(fake.calls.some((call) => (call.payload as { channelId?: string } | null)?.channelId === TEAM)).toBe(false);
+      await unmount();
+    }
+  });
+
+  it("remembers the panel layout, with Channel details collapsed by default", async () => {
+    const { fake, saved } = rememberingBackend();
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client }));
+    expect(section(root, "channels").dataset.side).toBe("left");
+    expect(section(root, "details").dataset.side).toBe("right");
+    expect(section(root, "details").dataset.collapsed).toBe("true");
+    expect(root.querySelector(".teamarness-panels__main")).toBe(root.querySelector(".conversation-panel"));
+    root.querySelector<HTMLButtonElement>('[aria-label="Expand Channel details"]')!.click();
+    expect(section(root, "details").textContent).toContain("#general");
+    const handle = root.querySelector<HTMLElement>('[role=separator][aria-label="Resize Channels"]')!;
+    expect(handle.getAttribute("aria-valuenow")).toBe("240");
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await vi.waitFor(() => expect(saved.at(-1)?.layout).toEqual({
+      channels: { width: 272, collapsed: false }, details: { width: 260, collapsed: false } }), { timeout: 2000 });
+    expect(saved.at(-1)?.selectedChannelId).toBe(GENERAL);
+    await unmount();
+
+    const again = shadowRoot();
+    const remount = await mount(createTestMountContext({ root: again, client: fake.client }));
+    expect(section(again, "details").dataset.collapsed).toBe("false");
+    expect(again.querySelector('[role=separator][aria-label="Resize Channels"]')?.getAttribute("aria-valuenow")).toBe("272");
+    await remount();
+  });
+
+  it("shows the selected Channel and its members in Channel details", async () => {
+    const { fake } = rememberingBackend({ layout: { details: { width: 260, collapsed: false } } });
+    const root = shadowRoot();
+    const unmount = await mount(createTestMountContext({ root, client: fake.client }));
+    const details = () => section(root, "details").querySelector(".channel-details")!;
+    expect(details().querySelector(".channel-details-name")?.textContent).toBe("#general");
+    expect(details().textContent).toContain("Members are not available yet.");
+    await fake.emit("conversations.principals", { available: true, cursor: "1", principals: [
+      { identity: "b".repeat(64), principalId: "b".repeat(64), kind: "person", stewardPrincipalId: null, name: "Bea", fingerprint: "bbbbbbbbbbbb" },
+      { identity: "c".repeat(64), principalId: "c".repeat(64), kind: "agent", stewardPrincipalId: "b".repeat(64), name: "Helper", fingerprint: "cccccccccccc" },
+    ] });
+    expect([...details().querySelectorAll(".channel-details-members li")].map((item) => item.textContent)).toEqual(["Bea", "Helper Agent"]);
+    root.querySelector<HTMLButtonElement>(`[data-channel-id="${TEAM}"]`)!.click();
+    await vi.waitFor(() => expect(details().querySelector(".channel-details-name")?.textContent).toBe("#team"));
+    await unmount();
+  });
+
+  it("overlays one panel at a time in a narrow frame", async () => {
+    const observers: ((width: number) => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe() { observers.push((width) => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver)); }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const { fake } = rememberingBackend();
+      const root = shadowRoot();
+      const unmount = await mount(createTestMountContext({ root, client: fake.client }));
+      // Only the panel layout's observer reacts to the frame width; the history's ignores this report.
+      for (const report of observers) report(600);
+      expect(root.querySelector<HTMLElement>(".teamarness-panels")?.dataset.layout).toBe("overlay");
+      root.querySelector<HTMLButtonElement>('[aria-label="Expand Channel details"]')!.click();
+      expect(section(root, "details").dataset.collapsed).toBe("false");
+      expect(section(root, "channels").dataset.collapsed).toBe("true");
+      root.querySelector<HTMLButtonElement>('[aria-label="Expand Channels"]')!.click();
+      expect(section(root, "channels").dataset.collapsed).toBe("false");
+      expect(section(root, "details").dataset.collapsed).toBe("true");
+      await unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the Message copy request unchanged", async () => {
+    const copied: unknown[] = [];
+    const { fake } = rememberingBackend();
+    const root = shadowRoot();
+    let navigate!: (next: { segments: string[] }, signal: AbortSignal) => void | Promise<void>;
+    const unmount = await mount(createTestMountContext({ root, client: fake.client, links: {
+      ...links(null, copied), onNavigate: (handler) => { navigate = handler; return () => undefined; },
+    } }));
+    await navigate({ segments: ["channels", GENERAL, "messages", MESSAGE_ID] }, new AbortController().signal);
+    await vi.waitFor(() => expect(root.querySelector(".message-copy-link")).not.toBeNull());
+    root.querySelector<HTMLButtonElement>(".message-copy-link")!.click();
+    await vi.waitFor(() => expect(copied).toEqual([{
+      target: { segments: ["channels", GENERAL, "messages", MESSAGE_ID] }, label: "Message by bob in #general" }]));
     await unmount();
   });
 });

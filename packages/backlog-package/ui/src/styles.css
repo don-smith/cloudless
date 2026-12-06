@@ -4,30 +4,22 @@
 button, input, textarea { font: inherit; }
 .backlog-page.teamarness-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; container-type: inline-size; }
 .backlog-page.teamarness-page > * + * { margin-top: 0; }
-.backlog-page .teamarness-page-header { display: flex; flex: none; align-items: center; gap: .6rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
+.backlog-page .teamarness-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
 .backlog-page .teamarness-page-title { margin: 0; font-size: 1.4rem; }
 .availability { margin: 0; color: var(--teamarness-color-text-muted); font-size: .8rem; }
 .backlog-warnings:empty, .backlog-page [hidden] { display: none; }
 .backlog-warnings .teamarness-notice, .backlog-page .teamarness-notice--danger { margin: .6rem 1.4rem 0; }
+/* The SDK panel layout (Epics, Tickets, then the Ticket) fills the rest of the page. */
 .backlog-shell { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
-
-/* Left rail */
-.epic-rail { position: relative; flex: none; width: var(--epic-rail-width, min(320px, 40%)); min-width: min(320px, 40%); max-width: max(min(320px, 40%), calc(100% - 320px)); display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--teamarness-color-border); background: color-mix(in srgb, var(--teamarness-color-panel) 80%, var(--teamarness-color-background)); }
-.epic-rail-header { display: flex; align-items: center; gap: .25rem; flex: none; border-bottom: 1px solid var(--teamarness-color-border); padding: .55rem; }
-.epic-rail h2 { flex: 1; margin: 0 0 0 .3rem; color: var(--teamarness-color-text-muted); font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; }
+.backlog-shell .teamarness-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
 .backlog-icon { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border: 1px solid transparent; border-radius: var(--teamarness-radius-control, 6px); background: transparent; color: var(--teamarness-color-text-muted); cursor: pointer; padding: .3rem; }
 .backlog-icon:hover, .backlog-icon[aria-expanded="true"], .backlog-icon[aria-pressed="true"] { color: var(--teamarness-color-text); background: var(--teamarness-color-background); border-color: var(--teamarness-color-border); }
-.backlog-icon svg, .epic-button svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.backlog-icon svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .backlog-tooltip-control { position: relative; }
 .control-tooltip { position: absolute; z-index: 8; top: 100%; right: 0; width: max-content; max-width: min(22rem, 80vw); padding: .3rem .5rem; border-radius: var(--teamarness-radius-control, 6px); background: var(--teamarness-color-text); color: var(--teamarness-color-background); font-size: .75rem; font-weight: 400; white-space: normal; overflow-wrap: anywhere; visibility: hidden; pointer-events: none; }
 .backlog-tooltip-control:hover .control-tooltip, .backlog-tooltip-control:focus-visible .control-tooltip { visibility: visible; }
 .backlog-page button:focus-visible, .backlog-page input:focus-visible, .backlog-page textarea:focus-visible { outline: 2px solid var(--teamarness-color-accent); outline-offset: -2px; }
 
-/* The rail's right edge: drag to widen it, arrow keys to step it, double-click or Home to reset. */
-.epic-rail-resizer { position: absolute; z-index: 4; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
-.epic-rail-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .12s; }
-.epic-rail-resizer:hover::after, .epic-rail-resizer.is-dragging::after, .epic-rail-resizer:focus-visible::after { background: var(--teamarness-color-accent); }
-.epic-rail-resizer:focus-visible { outline: none; }
 .backlog-icon:disabled { cursor: default; opacity: .5; }
 
 /* Filters */
@@ -35,25 +27,24 @@ button, input, textarea { font: inherit; }
 .backlog-filter { display: flex; flex: 1 1 8rem; align-items: center; gap: .15rem; min-width: 0; }
 .backlog-filter .backlog-listbox { flex: 1; min-width: 0; }
 
-/* Tree */
-.epic-list, .ticket-list { list-style: none; margin: 0; }
-.epic-list { flex: 1; min-height: 0; overflow: auto; padding: .5rem; }
+/* Lists: Epics, and the current Epic's Tickets */
+.epic-list, .ticket-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: .5rem; }
+.tickets-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.tickets-epic { flex: none; margin: 0; padding: .55rem .8rem 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .epic-group { position: relative; }
 .tree-row, .ticket-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--teamarness-radius-control, 6px); }
 .tree-row:hover, .ticket-row:hover { background: var(--teamarness-color-background); }
 .epic-button, .ticket-title { display: flex; flex: 1; align-items: center; gap: .3rem; min-width: 0; text-align: left; border: 0; border-radius: var(--teamarness-radius-control, 6px); background: transparent; color: var(--teamarness-color-text); cursor: pointer; padding: .55rem .25rem; }
-.epic-button { font-weight: 700; }
-.epic-button svg { flex: none; width: 1rem; height: 1rem; color: var(--teamarness-color-text-muted); transition: transform .12s; }
-.epic-button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.epic-button { padding-left: .5rem; }
+.epic-count { flex: none; color: var(--teamarness-color-text-muted); font-size: .75rem; }
 .epic-title, .ticket-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ticket-title { font-size: .92rem; }
 .ticket-ref { flex: none; color: var(--teamarness-color-text-muted); font-family: var(--teamarness-font-mono, ui-monospace, monospace); font-size: .75rem; }
 .ticket-meta { flex: none; color: var(--teamarness-color-text-muted); font-size: .75rem; }
 .ticket-meta.priority-high { color: var(--teamarness-color-danger, var(--teamarness-color-text)); }
-/* The selected Ticket: a copy of the Shell navigation's selected item (`.package-group button`). */
-.ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--teamarness-color-accent); background: var(--teamarness-color-background); }
+/* The current Epic and the selected Ticket. */
+.epic-button:hover, .epic-button[aria-current="true"], .ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--teamarness-color-accent); background: var(--teamarness-color-background); }
 .is-archived .epic-title, .is-archived .ticket-title-text { color: var(--teamarness-color-text-muted); text-decoration: line-through; }
-.ticket-list { padding: 0 0 0 1.4rem; }
 .backlog-empty { padding: .5rem; color: var(--teamarness-color-text-muted); font-size: .85rem; }
 .epic-create, .ticket-create, .epic-rename { display: flex; gap: .25rem; align-items: center; margin: .3rem 0; }
 .epic-create .teamarness-input, .ticket-create .teamarness-input, .epic-rename .teamarness-input { flex: 1; min-width: 0; }
@@ -112,7 +103,4 @@ button, input, textarea { font: inherit; }
 
 @container (max-width: 640px) {
   .backlog-page .teamarness-page-header { padding: .5rem; }
-  .backlog-shell { flex-direction: column; }
-  .epic-rail-resizer { display: none; }
-  .epic-rail { width: 100%; min-width: 0; max-width: none; max-height: 60%; border-right: 0; border-bottom: 1px solid var(--teamarness-color-border); }
 }

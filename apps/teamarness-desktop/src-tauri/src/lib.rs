@@ -10,6 +10,7 @@ mod package_commands;
 mod package_dto;
 mod package_error;
 mod package_protocol;
+mod shell_menu;
 mod update;
 mod update_commands;
 
@@ -257,7 +258,7 @@ pub fn run() {
             + update_commands::COMMAND_NAMES.len(),
         39
     );
-    let app = update::configure(tauri::Builder::default())
+    let app = shell_menu::install(update::configure(tauri::Builder::default()))
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(
             "teamarness-package",

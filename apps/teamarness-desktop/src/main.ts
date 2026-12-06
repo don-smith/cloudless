@@ -2,6 +2,7 @@ import "./styles.css";
 import { applicationUpdateBridge } from "./application-update-bridge";
 import { ApplicationUpdateController, BrowserApplicationUpdateView } from "./application-update";
 import { bridge } from "./bridge";
+import { subscribeOpenLocation } from "./native-menu";
 import { createTauriPackageManagementBridge, packageBridge } from "./package-bridge";
 import { browserFrameDom, browserThemeSource, PackageMountController } from "./package-mount";
 import { createPackageShell } from "./package-shell";
@@ -48,6 +49,7 @@ const updateView = new BrowserApplicationUpdateView(
 );
 const shell = new Shell(frame, {
   packageShell,
+  // The update control sits right of the gear in the toolbar; only its mount host moved (R07).
   mountApplicationUpdates: (root) => { updateView.mountFooter(root); },
   packageManagement: createTauriPackageManagementBridge(),
   theme,
@@ -79,7 +81,11 @@ void packageShell.startSnapshotUpdates({
   fail: () => { shell.updatePackageSnapshotFailure(); },
 }).catch(() => undefined);
 void controller.load();
-window.addEventListener("beforeunload", () => controller.dispose(), { once: true });
+window.addEventListener("beforeunload", () => { controller.dispose(); shell.dispose(); }, { once: true });
+
+// The macOS Go menu (⌘L, ⌘K) reaches the Shell even while a Package frame has focus.
+const stopOpenLocation = subscribeOpenLocation(() => { shell.focusAddressFromMenu(); }).catch(() => () => undefined);
+window.addEventListener("beforeunload", () => { void stopOpenLocation.then((stop) => { stop(); }); }, { once: true });
 
 const updates = new ApplicationUpdateController(applicationUpdateBridge, (view) => { updateView.render(view, updates); });
 void updates.attach();

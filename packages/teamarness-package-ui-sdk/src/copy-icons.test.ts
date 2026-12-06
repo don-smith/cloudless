@@ -5,8 +5,12 @@ import {
   COPIED_ICON_SVG,
   COPY_ICON_SVG,
   COPY_SUCCESS_DURATION_MS,
+  INLINE_COPY_HOST_CLASS,
+  INLINE_COPY_LINK_CLASS,
   copyButtonMarkup,
   createCopySuccessIndicator,
+  createInlineCopyLink,
+  installPackageUiKit,
   setCopyButtonContent,
 } from "./index";
 
@@ -148,5 +152,132 @@ describe("copy success indicator", () => {
     expect(vi.getTimerCount()).toBe(0);
     indicator.dispose();
     expect(restored).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("InlineCopyLink", () => {
+  const settle = async () => {
+    for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  };
+
+  it("renders an icon-only kit button with an accessible name and a tooltip", () => {
+    const indicator = createCopySuccessIndicator();
+    const button = createInlineCopyLink({ label: "Copy message link", indicator, copy: () => ({ ok: true }) });
+    expect(button.type).toBe("button");
+    expect(button.className).toBe(INLINE_COPY_LINK_CLASS);
+    expect(button.getAttribute("aria-label")).toBe("Copy message link");
+    expect(button.title).toBe("Copy link");
+    expect(button.textContent).toBe("");
+    expect(shown(button)).toBe("copy");
+    expect(button.hasAttribute("data-teamarness-copied")).toBe(false);
+    expect(createInlineCopyLink({ label: "x", title: "Copy heading link", indicator, copy: () => undefined }).title)
+      .toBe("Copy heading link");
+  });
+
+  it("shows success only after an ok answer, then returns to rest", async () => {
+    vi.useFakeTimers();
+    const indicator = createCopySuccessIndicator();
+    const copy = vi.fn(async () => ({ ok: true }));
+    const results: unknown[] = [];
+    const button = createInlineCopyLink({ label: "Copy", indicator, copy, onResult: (result) => results.push(result) });
+    button.click();
+    expect(shown(button)).toBe("copy");
+    await settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(shown(button)).toBe("copied");
+    expect(button.hasAttribute("data-teamarness-copied")).toBe(true);
+    expect(results).toEqual([{ ok: true }]);
+    vi.advanceTimersByTime(COPY_SUCCESS_DURATION_MS);
+    expect(shown(button)).toBe("copy");
+    expect(button.hasAttribute("data-teamarness-copied")).toBe(false);
+  });
+
+  it("keeps the copy icon and reports failure for a refused, missing or rejected copy", async () => {
+    const indicator = createCopySuccessIndicator();
+    for (const copy of [
+      () => ({ ok: false }),
+      () => undefined,
+      () => Promise.reject(new Error("no clipboard")),
+      () => { throw new Error("sync failure"); },
+    ]) {
+      const results: unknown[] = [];
+      const button = createInlineCopyLink({ label: "Copy", indicator, copy, onResult: (result) => results.push(result) });
+      button.click();
+      await settle();
+      expect(shown(button)).toBe("copy");
+      expect(results).toEqual([{ ok: false }]);
+    }
+  });
+
+  it("cancels a confirmation in progress when a new copy starts", async () => {
+    const indicator = createCopySuccessIndicator();
+    const first = createInlineCopyLink({ label: "First", indicator, copy: () => ({ ok: true }) });
+    first.click();
+    await settle();
+    expect(shown(first)).toBe("copied");
+    const second = createInlineCopyLink({ label: "Second", indicator, copy: () => new Promise(() => undefined) });
+    second.click();
+    expect(shown(first)).toBe("copy");
+    expect(shown(second)).toBe("copy");
+    indicator.dispose();
+  });
+
+  it("confirms on the button shown now when the UI re-rendered, and adopts confirmation by key", async () => {
+    const indicator = createCopySuccessIndicator();
+    let answer!: (value: { ok: boolean }) => void;
+    let current: HTMLButtonElement | null = null;
+    const make = () => createInlineCopyLink({
+      label: "Copy",
+      indicator,
+      key: "message-1",
+      copy: () => new Promise<{ ok: boolean }>((resolve) => { answer = resolve; }),
+      current: () => current,
+    });
+    const original = make();
+    original.click();
+    await settle();
+    current = make();
+    answer({ ok: true });
+    await settle();
+    expect(shown(original)).toBe("copy");
+    expect(shown(current)).toBe("copied");
+    const rerendered = make();
+    expect(shown(rerendered)).toBe("copied");
+    expect(shown(current)).toBe("copy");
+    indicator.dispose();
+  });
+
+  it("does not let the click reach its host row", () => {
+    const host = document.createElement("div");
+    host.className = INLINE_COPY_HOST_CLASS;
+    const hostClick = vi.fn();
+    host.addEventListener("click", hostClick);
+    const button = createInlineCopyLink({ label: "Copy", indicator: createCopySuccessIndicator(), copy: () => undefined });
+    host.append(button);
+    button.click();
+    expect(hostClick).not.toHaveBeenCalled();
+  });
+
+  it("is faint at rest and visible on hover, focus, host hover or focus, and success in the kit", () => {
+    class Sheet { cssText = ""; replaceSync(css: string) { this.cssText = css; } }
+    vi.stubGlobal("CSSStyleSheet", Sheet);
+    // A plain root: the kit's input suppressor needs no observer here.
+    vi.stubGlobal("MutationObserver", undefined);
+    try {
+      const root = { adoptedStyleSheets: [] } as unknown as ShadowRoot;
+      const cleanup = installPackageUiKit(root);
+      const css = (root.adoptedStyleSheets[0] as unknown as Sheet).cssText;
+      expect(css).toMatch(/\.teamarness-inline-copy-link \{[^}]*opacity: 0\.35/);
+      for (const selector of [
+        ".teamarness-inline-copy-link:hover",
+        ".teamarness-inline-copy-link:focus-visible",
+        ".teamarness-inline-copy-link[data-teamarness-copied]",
+        ".teamarness-inline-copy-host:hover .teamarness-inline-copy-link",
+        ".teamarness-inline-copy-host:focus-within .teamarness-inline-copy-link",
+      ]) expect(css).toContain(selector);
+      cleanup();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

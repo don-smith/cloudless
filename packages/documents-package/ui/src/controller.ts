@@ -1,5 +1,5 @@
 import { describePackageError, isAbortError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { LinkTarget, TypedPackageClient } from "@teamarness/package-ui-sdk";
+import type { LinkTarget, PanelLayoutState, TypedPackageClient } from "@teamarness/package-ui-sdk";
 import type { Collection, Comment, Document, DocumentsContract, Names, Snapshot } from "./contract.generated";
 import { EditorSession, clientBridge } from "./editor/session";
 import type { LostNotice, SessionState } from "./editor/session";
@@ -66,6 +66,13 @@ export class DocumentsController {
   private restoredScroll: { documentId: string; scrollTop: number } | null = null;
   private placeTimer: ReturnType<typeof setTimeout> | undefined;
   private lastSavedPlace: string | null = null;
+  /** The panel layout, remembered with the place; `null` until the remembered place is read. */
+  private layout: PanelLayoutState | null = null;
+  /** The person changed the layout, so a remembered one that arrives later must not replace it. */
+  private layoutChanged = false;
+  /** Whether the remembered place has been read; a save before then would forget its layout. */
+  private placeRead = false;
+  private placeSaveWaiting = false;
 
   constructor(client: TypedPackageClient<DocumentsContract>, announce: () => void) {
     this.client = client;
@@ -121,27 +128,63 @@ export class DocumentsController {
     );
   }
 
+  /** The panel layout to show: the person's latest, or the remembered one. `null` until known. */
+  get rememberedLayout(): PanelLayoutState | null {
+    return this.layout;
+  }
+
+  /** Records a layout the person changed, saved with the place soon after it settles. */
+  setLayout(layout: PanelLayoutState): void {
+    if (this.disposed) return;
+    this.layout = layout;
+    this.layoutChanged = true;
+    this.schedulePlaceSave();
+  }
+
+  /**
+   * Shows the remembered place. An explicit target, or a selection the Member made meanwhile,
+   * keeps its own selection: only the remembered layout is restored then.
+   */
   async initialize(explicitTarget = false): Promise<void> {
     const sequence = this.selectionSequence;
     const snapshot = await this.client.request("documents.snapshot", {});
-    if (explicitTarget || sequence !== this.selectionSequence || this.disposed) {
-      if (!this.disposed) this.applySnapshot(snapshot);
+    if (this.disposed) return;
+    if (explicitTarget || sequence !== this.selectionSequence) {
+      this.applySnapshot(snapshot);
+      this.placeArrived(await this.readPlace());
+      if (!this.disposed) this.announce();
       return;
     }
     const place = await this.readPlace();
-    if (this.disposed || sequence !== this.selectionSequence) return;
+    if (this.disposed) return;
+    this.placeArrived(place);
+    if (sequence !== this.selectionSequence) {
+      this.announce();
+      return;
+    }
     const restored = this.restorable(snapshot, place);
     if (restored.collectionId !== null) {
       // Chosen before the first listing is shown, so the first selection is the remembered one.
       this._state = { ...this._state, selectedCollectionId: restored.collectionId };
     }
-    this.lastSavedPlace = JSON.stringify(placeOf(restored.collectionId, restored.documentId, restored.scrollTop));
+    this.lastSavedPlace = JSON.stringify(placeOf(restored.collectionId, restored.documentId, restored.scrollTop, this.layout));
     this.applySnapshot(snapshot);
     if (restored.documentId !== null) {
       if (restored.scrollTop !== undefined) {
         this.restoredScroll = { documentId: restored.documentId, scrollTop: restored.scrollTop };
       }
       void this.openDocumentById(restored.documentId);
+    }
+  }
+
+  /** Takes the remembered layout, unless the person already changed it, and lets saves start. */
+  private placeArrived(place: Place): void {
+    if (this.disposed || this.placeRead) return;
+    this.placeRead = true;
+    if (!this.layoutChanged && place.layout !== undefined) this.layout = place.layout;
+    if (this.placeSaveWaiting) {
+      this.placeSaveWaiting = false;
+      this.schedulePlaceSave();
     }
   }
 
@@ -197,7 +240,12 @@ export class DocumentsController {
   private savePlace(): void {
     if (this.placeTimer !== undefined) clearTimeout(this.placeTimer);
     this.placeTimer = undefined;
-    const place = placeOf(this._state.selectedCollectionId, this._state.openDocumentId, this.scrollTop);
+    if (!this.placeRead) {
+      // Saving now would replace the remembered layout before it was read.
+      this.placeSaveWaiting = true;
+      return;
+    }
+    const place = placeOf(this._state.selectedCollectionId, this._state.openDocumentId, this.scrollTop, this.layout);
     const key = JSON.stringify(place);
     if (key === this.lastSavedPlace) return;
     this.lastSavedPlace = key;
@@ -531,11 +579,14 @@ async function digestMatches(text: string, digest: string): Promise<boolean> {
   return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("") === digest;
 }
 
-function placeOf(collectionId: string | null, documentId: string | null, scrollTop: number | undefined): Place {
+function placeOf(
+  collectionId: string | null, documentId: string | null, scrollTop: number | undefined, layout: PanelLayoutState | null,
+): Place {
   return {
     ...(collectionId !== null ? { collectionId } : {}),
     ...(documentId !== null ? { documentId } : {}),
     ...(documentId !== null && scrollTop !== undefined ? { scrollTop } : {}),
+    ...(layout !== null ? { layout } : {}),
   };
 }
 

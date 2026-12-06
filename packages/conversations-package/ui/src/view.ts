@@ -1,4 +1,7 @@
-import { boundedLinkLabel, createCopySuccessIndicator, setCopyButtonContent, type CopyLinkResult, type CurrentResource } from "@teamarness/package-ui-sdk";
+import {
+  INLINE_COPY_HOST_CLASS, boundedLinkLabel, createCopySuccessIndicator, createInlineCopyLink, createPanelLayout,
+  type CopyLinkResult, type CurrentResource, type PanelLayout, type PanelLayoutState,
+} from "@teamarness/package-ui-sdk";
 import { authorLabel, renderMarkdownInto, shortenedIdentity } from "./markdown";
 import type { ConversationsController, ControllerState } from "./controller";
 
@@ -12,13 +15,25 @@ const KIT_CLASS = {
   noticeDanger: "teamarness-notice teamarness-notice--danger",
 } as const;
 
-function agentAttribution(description: string, tooltipId: string): HTMLElement {
+/** The Channels panel's id in the remembered layout, and its widths in CSS pixels. */
+export const CHANNELS_PANEL = { id: "channels", defaultWidth: 240, minWidth: 160, maxWidth: 480 } as const;
+/** The Channel details panel's id in the remembered layout, and its widths in CSS pixels. */
+export const DETAILS_PANEL = { id: "details", defaultWidth: 260, minWidth: 200, maxWidth: 480 } as const;
+
+/** The class names of one information control: its wrapper, button and tooltip. */
+type InfoHintClasses = { wrapper: string; button: string; tooltip: string };
+
+/**
+ * An information control with a tooltip. Hover, focus and click show the tooltip and Escape
+ * dismisses it. The Agent attribution and the composer's Message hint share it.
+ */
+function infoHint(classes: InfoHintClasses, label: string, text: string, tooltipId: string): HTMLElement {
   const wrapper = document.createElement("span");
-  wrapper.className = "message-agent-attribution";
+  wrapper.className = classes.wrapper;
   const info = document.createElement("button");
   info.type = "button";
-  info.className = "message-agent-info";
-  info.setAttribute("aria-label", "About this Agent");
+  info.className = classes.button;
+  info.setAttribute("aria-label", label);
   info.setAttribute("aria-describedby", tooltipId);
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   icon.setAttribute("viewBox", "0 0 24 24");
@@ -34,9 +49,9 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
   info.append(icon);
   const tooltip = document.createElement("span");
   tooltip.id = tooltipId;
-  tooltip.className = "message-agent-tooltip";
+  tooltip.className = classes.tooltip;
   tooltip.setAttribute("role", "tooltip");
-  tooltip.textContent = description;
+  tooltip.textContent = text;
   tooltip.hidden = true;
   let hovered = false;
   let focused = false;
@@ -54,6 +69,17 @@ function agentAttribution(description: string, tooltipId: string): HTMLElement {
   return wrapper;
 }
 
+function agentAttribution(description: string, tooltipId: string): HTMLElement {
+  return infoHint(
+    { wrapper: "message-agent-attribution", button: "message-agent-info", tooltip: "message-agent-tooltip" },
+    "About this Agent", description, tooltipId,
+  );
+}
+
+/** The composer hint's tooltip id; it is also the Message textarea's description. */
+const COMPOSER_HINT_ID = "message-composer-hint";
+const COMPOSER_HINT = "Enter sends; Shift+Enter adds a line. Supports Markdown.";
+
 /**
  * Builds the Conversations DOM once and updates regions in-place.
  * The composer (textarea + send button) is created during construction and
@@ -63,8 +89,14 @@ export class ConversationsView {
   private linkCleanups: (() => void)[] = [];
   private readonly root: ShadowRoot | HTMLElement;
   private readonly controller: ConversationsController;
-  private readonly shell: HTMLDivElement;
   private readonly rail: HTMLElement;
+  private readonly layout: PanelLayout;
+  /** The controller layout the panels last showed; a different one (the remembered one) is applied. */
+  private shownLayout: PanelLayoutState | null = null;
+  /** The layout as last reported, to tell which panel a change opened. */
+  private panelState: PanelLayoutState;
+  private readonly details: HTMLElement;
+  private renderedDetails: unknown[] = [];
   private readonly panel: HTMLElement;
   private readonly headerSlot: HTMLElement;
   private readonly status: HTMLElement;
@@ -127,17 +159,12 @@ export class ConversationsView {
     pageHeader.append(pageTitle, this.status);
 
     // --- shell ---
-    this.shell = document.createElement("div");
-    this.shell.className = "conversations-shell";
+    const shell = document.createElement("div");
+    shell.className = "conversations-shell";
 
-    // --- channel rail ---
-    this.rail = document.createElement("aside");
+    // --- channel rail (the Channels panel's body; its title and "+" sit in the panel header) ---
+    this.rail = document.createElement("div");
     this.rail.className = "channel-rail";
-    this.rail.setAttribute("aria-label", "Channels");
-    const channelHeading = document.createElement("div");
-    channelHeading.className = "channel-heading";
-    const heading = document.createElement("h2");
-    heading.textContent = "Channels";
     this.createArea = document.createElement("div");
     this.createArea.className = "channel-create";
     this.createButton = document.createElement("button");
@@ -147,12 +174,14 @@ export class ConversationsView {
     this.createButton.setAttribute("aria-label", "Create Channel");
     this.createButton.setAttribute("aria-expanded", "false");
     this.createButton.addEventListener("click", () => this.controller.toggleCreate());
-    this.createArea.append(this.createButton);
-    channelHeading.append(heading, this.createArea);
     this.channelList = document.createElement("ul");
     this.channelList.className = "channel-list";
     this.channelList.setAttribute("aria-label", "Conversation channels");
-    this.rail.append(channelHeading, this.channelList);
+    this.rail.append(this.createArea, this.channelList);
+
+    // --- Channel details (the right panel's body) ---
+    this.details = document.createElement("div");
+    this.details.className = "channel-details";
 
     // --- conversation panel ---
     this.panel = document.createElement("section");
@@ -207,10 +236,17 @@ export class ConversationsView {
     this.composer = document.createElement("form");
     this.composer.className = `composer ${KIT_CLASS.field}`;
 
+    // The label row holds the information control outside the <label>, which would otherwise label it.
+    const labelRow = document.createElement("div");
+    labelRow.className = "composer-label-row";
     const label = document.createElement("label");
     label.htmlFor = "message-markdown";
-    label.textContent = "Message (Markdown)";
-    this.composer.append(label);
+    label.textContent = "Message";
+    labelRow.append(label, infoHint(
+      { wrapper: "composer-hint", button: "composer-hint-info", tooltip: "composer-hint-tooltip" },
+      "About sending messages", COMPOSER_HINT, COMPOSER_HINT_ID,
+    ));
+    this.composer.append(labelRow);
 
     this.textarea = document.createElement("textarea");
     this.textarea.id = "message-markdown";
@@ -222,6 +258,16 @@ export class ConversationsView {
     this.textarea.addEventListener("input", () => {
       ++this.inputRevision;
       controller.editDraft(this.textarea.value);
+    });
+    this.textarea.setAttribute("aria-describedby", COMPOSER_HINT_ID);
+    // Enter sends and Shift+Enter keeps the textarea's new line. Enter that confirms an IME
+    // composition (keyCode 229 in browsers that report it so) never sends. Enter with nothing
+    // to send does nothing; submitting would show the browser's "fill out this field" bubble.
+    this.textarea.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (this.sendButton.disabled || this.textarea.value.trim() === "") return;
+      this.composer.requestSubmit();
     });
     this.composer.append(this.textarea);
 
@@ -245,8 +291,15 @@ export class ConversationsView {
     });
 
     this.panel.append(this.composer);
-    this.shell.append(this.rail, this.panel);
-    page.append(pageHeader, this.shell);
+    page.append(pageHeader, shell);
+    this.layout = createPanelLayout({
+      root: shell,
+      left: [{ ...CHANNELS_PANEL, title: "Channels", content: this.rail, actions: [this.createButton] }],
+      main: this.panel,
+      right: [{ ...DETAILS_PANEL, title: "Channel details", content: this.details, defaultCollapsed: true }],
+      onChange: (state) => this.layoutChanged(state),
+    });
+    this.panelState = this.layout.state();
     root.replaceChildren(page);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(entries => {
@@ -289,8 +342,10 @@ export class ConversationsView {
       ? (state.channels.find((c) => c.id === state.selectedChannelId) ?? null)
       : null;
 
-    // --- rail ---
+    // --- panels ---
+    this.renderLayout();
     this.renderRail(state);
+    this.renderDetails(state, selected);
     const labels = {
       waiting_for_history_access: "Waiting for history access",
       offline: "Sync unavailable",
@@ -360,11 +415,88 @@ export class ConversationsView {
     this.linkCleanups = [];
     this.disposed = true;
     this.copySuccess.dispose();
+    this.layout.dispose();
     this.history.removeEventListener("scroll", this.onHistoryScroll);
     this.resizeObserver?.disconnect();
     if (this.fillTimer !== null) clearTimeout(this.fillTimer);
     if (this.highlightTimer !== null) clearTimeout(this.highlightTimer);
     this.root.replaceChildren();
+  }
+
+  /** Shows the remembered layout once it arrives, unless the person changed the layout first. */
+  private renderLayout(): void {
+    const layout = this.controller.rememberedLayout;
+    if (layout === this.shownLayout) return;
+    this.shownLayout = layout;
+    this.layout.restore(layout);
+    this.panelState = this.layout.state();
+  }
+
+  /**
+   * Remembers a layout the person changed. In a narrow frame the panels overlay the Messages from
+   * both sides, so opening one closes the other.
+   */
+  private layoutChanged(state: PanelLayoutState): void {
+    const previous = this.panelState;
+    this.panelState = state;
+    if (this.layout.isOverlay()) {
+      const opened = [CHANNELS_PANEL.id, DETAILS_PANEL.id]
+        .find((id) => state[id]?.collapsed === false && previous[id]?.collapsed === true);
+      const other = opened === CHANNELS_PANEL.id ? DETAILS_PANEL.id : opened === DETAILS_PANEL.id ? CHANNELS_PANEL.id : null;
+      // Collapsing the other panel reports the layout again, with only one panel open.
+      if (other !== null && state[other]?.collapsed === false) {
+        this.layout.setCollapsed(other, true);
+        return;
+      }
+    }
+    this.shownLayout = state;
+    this.controller.setLayout(state);
+  }
+
+  /** The selected Channel's name and the Workspace's People and Agents who can read it. */
+  private renderDetails(state: ControllerState, selected: { id: string; slug: string } | null): void {
+    const inputs = [selected?.id, selected?.slug, state.principals];
+    if (inputs.length === this.renderedDetails.length && inputs.every((value, index) => value === this.renderedDetails[index])) return;
+    this.renderedDetails = inputs;
+    if (selected === null) {
+      const empty = document.createElement("p");
+      empty.className = "channel-details-empty";
+      empty.textContent = "Select a Channel to see its details.";
+      this.details.replaceChildren(empty);
+      return;
+    }
+    const name = document.createElement("p");
+    name.className = "channel-details-name";
+    name.textContent = `#${selected.slug}`;
+    const membersHeading = document.createElement("h3");
+    membersHeading.className = "channel-details-heading";
+    membersHeading.textContent = "Members";
+    const hint = document.createElement("p");
+    hint.className = "channel-details-hint";
+    hint.textContent = "Every Workspace member can read and post in this Channel.";
+    const members = document.createElement("ul");
+    members.className = "channel-details-members";
+    members.setAttribute("aria-label", "Channel members");
+    const principals = state.principals.available ? state.principals.principals : [];
+    for (const principal of [...principals].sort((a, b) => (a.name ?? a.identity).localeCompare(b.name ?? b.identity))) {
+      const item = document.createElement("li");
+      item.textContent = principal.name || shortenedIdentity(principal.identity);
+      item.title = principal.identity;
+      if (principal.kind === "agent") {
+        const kind = document.createElement("span");
+        kind.className = "channel-details-kind";
+        kind.textContent = "Agent";
+        item.append(" ", kind);
+      }
+      members.append(item);
+    }
+    if (principals.length === 0) {
+      const waiting = document.createElement("li");
+      waiting.className = "channel-details-empty";
+      waiting.textContent = state.principals.available ? "No members listed." : "Members are not available yet.";
+      members.append(waiting);
+    }
+    this.details.replaceChildren(name, membersHeading, hint, members);
   }
 
   private scheduleShortHistoryFill(): void {
@@ -655,7 +787,7 @@ export class ConversationsView {
     let previousLocal = false;
     for (const message of displayMessages) {
       const row = document.createElement("li");
-      row.className = "message";
+      row.className = `message ${INLINE_COPY_HOST_CLASS}`;
       row.dataset.messageId = message.id;
       if (jump?.targetId === message.id && this.highlightedJump === jump.sequence) row.classList.add("message--link-target");
       if (jump?.targetId === message.id && (jump.status === "pending" || jump.status === "unavailable")) {
@@ -687,25 +819,22 @@ export class ConversationsView {
       const authorLine = document.createElement("div");
       authorLine.className = "message-author-line";
       authorLine.append(author);
-      const copy = document.createElement("button");
-      copy.type = "button"; copy.className = "message-copy-link";
-      setCopyButtonContent(copy);
-      copy.setAttribute("aria-label", "Copy message link"); copy.title = "Copy link";
-      copy.addEventListener("click", () => {
-        const channel = this.controller.state.channels.find(row => row.id === this.controller.state.selectedChannelId);
-        if (!channel) return;
-        this.copySuccess.cancel();
-        const copying = this.copyMessage({ target: { segments: ["channels", channel.id, "messages", message.id] },
-          label: boundedLinkLabel(`Message by ${author.textContent} in #${channel.slug}`) });
-        void Promise.resolve(copying).then((result) => {
-          if (result?.ok !== true || this.disposed) return;
-          // A render since the click replaced the row; confirm on the button now shown for it.
-          const current = [...this.history.querySelectorAll<HTMLElement>(".message")]
-            .find(row => row.dataset.messageId === message.id)?.querySelector(".message-copy-link");
-          if (current) this.copySuccess.show(current, message.id);
-        }, () => undefined);
+      // The author's label as shown when the copy is asked for, which a click on the author changes.
+      const copy = createInlineCopyLink({
+        label: "Copy message link",
+        indicator: this.copySuccess,
+        key: message.id,
+        copy: () => {
+          const channel = this.controller.state.channels.find(row => row.id === this.controller.state.selectedChannelId);
+          if (!channel || this.disposed) return { ok: false };
+          return this.copyMessage({ target: { segments: ["channels", channel.id, "messages", message.id] },
+            label: boundedLinkLabel(`Message by ${author.textContent} in #${channel.slug}`) });
+        },
+        // A render since the click replaced the row; confirm on the button now shown for it.
+        current: () => this.disposed ? null : [...this.history.querySelectorAll<HTMLElement>(".message")]
+          .find(row => row.dataset.messageId === message.id)?.querySelector(".message-copy-link") ?? null,
       });
-      this.copySuccess.adopt(copy, message.id);
+      copy.classList.add("message-copy-link");
       authorLine.append(copy);
       if (!message.isLocal && principal?.kind === "agent") {
         const steward = state.principals.principals.find(candidate =>

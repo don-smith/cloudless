@@ -33,7 +33,7 @@ Package UI
 
 `ui-contract.json` defines the requests that may cross this path. Treat it as the shared boundary between the UI and Backend. Change the contract before implementing a new request on either side.
 
-The current foundation proves this path with `__REQUEST_NAMESPACE__.read`. It has one Backend, one bundled ESM UI entrypoint, one UI contract, no UI assets, no subscriptions, and no Semantic Capabilities. It targets `aarch64-apple-darwin`.
+The current foundation proves this path with `__REQUEST_NAMESPACE__.read`, and remembers its panel layout with `__REQUEST_NAMESPACE__.ui_state.get` and `__REQUEST_NAMESPACE__.ui_state.put`. It has one Backend, one bundled ESM UI entrypoint, one UI contract, no UI assets, no subscriptions, and no Semantic Capabilities. It targets `aarch64-apple-darwin`.
 
 ## Project map
 
@@ -44,7 +44,7 @@ The current foundation proves this path with `__REQUEST_NAMESPACE__.read`. It ha
 | `backend/src/lib.rs` | Owns domain behavior, lifecycle handling, validation, and Package data. |
 | `backend/src/main.rs` | Starts the Backend through the vendored SDK. Keep it thin. |
 | `backend/tests/` | Exercises Backend behavior through the SDK test harness, with no protocol frames. |
-| `ui/src/index.ts` | Mounts the Package UI and communicates through the supplied `PackageClient`. |
+| `ui/src/index.ts` | Mounts the Package UI, with its SDK panel layout, and communicates through the supplied `PackageClient`. |
 | `ui/src/styles.ts` | Holds this Package's CSS, adopted into the mount and removed on unmount. |
 | `ui/src/contract.generated.ts` | Generated request and response types. Regenerate it; never edit it. |
 | `ui/src/index.test.ts` | Exercises UI behavior with the UI SDK's fake Package client. |
@@ -130,6 +130,12 @@ The SDK owns the codes that are not about this product: `package.not_active`, `p
 The UI calls `typedPackageClient<PackageContract>(context.client)`, whose types come from `ui-contract.json` through `teamarness-contract-types`. Change the contract first, then run `npm run contract-types --workspace generated-package-ui` to regenerate `ui/src/contract.generated.ts` and commit it. `npm run typecheck` fails when the committed types are stale, and the UI cannot name an operation or build a payload the contract does not describe.
 
 Adopt Package CSS with `adoptPackageStyles(context.root, ...)` and drop it in the unmount. Present a failure with `describePackageError(error)`, and ignore an aborted request with `isAbortError(error)`.
+
+### Panels and remembered UI state
+
+The UI lays out one left panel, Items, beside the main view with the UI SDK's `createPanelLayout`, styled by `installPackageUiKit`. Every Package panel collapses to a strip, expands on a strip click, resizes by pointer and keyboard, and overlays the main view in a narrow frame. Add panels with more `PanelSpec` entries rather than writing your own resize or collapse code.
+
+The layout is plain data the Package owns. `createRememberedState` saves it, debounced and size-bounded, through `__REQUEST_NAMESPACE__.ui_state.put`, and the UI restores it from `__REQUEST_NAMESPACE__.ui_state.get` after mount. The Backend keeps that state in activation memory only, so it survives a Package switch but not a restart. To remember more, such as a selection, add an optional field to `uiState` in `ui-contract.json` and to `UiState` in the Backend. A non-null `context.links.initialTarget` still wins over a remembered selection. Read the vendored UI SDK README for the panel, remembered-state and inline copy link APIs.
 
 ### Keep the UI mount-scoped
 
