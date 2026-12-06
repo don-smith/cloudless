@@ -374,7 +374,6 @@ export class BacklogView {
     this.ticketsHeading.textContent = epic === null ? "" : epic.title + (epic.archived ? " (archived)" : "");
     this.ticketsHeading.hidden = epic === null;
     this.addTicket.hidden = epic === null || epic.archived;
-    if (epic !== null && !epic.archived) updateIcon(this.addTicket, "plus", `Add Ticket to ${epic.title}`);
     this.ticketList.setAttribute("aria-label", epic === null ? "Tickets" : `Tickets in ${epic.title}`);
     this.clearPriority.hidden = filters.priority === null;
     this.clearStatus.hidden = filters.status === null;

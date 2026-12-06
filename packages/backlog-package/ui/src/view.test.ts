@@ -116,7 +116,7 @@ describe("Backlog tree", () => {
     expect(ticketsIn("Alpha")).toEqual(["Old high (archived)", "High ready", "High done", "Medium in progress", "Low ready"]);
     // The archived Epic lists, but takes no new Tickets.
     expect(ticketsIn("Closed")).toEqual(["Closed ticket"]);
-    expect(q('[aria-label="Add Ticket to Closed"]')).toBeNull();
+    expect(q<HTMLButtonElement>('[aria-label="Add Ticket"]').hidden).toBe(true);
     toggle.click();
     expect(epicTitles()).toEqual(["Alpha", "ALPHA", "beta"]);
   });
@@ -139,6 +139,18 @@ describe("Backlog tree", () => {
     expect([...root.querySelectorAll(".ticket-list .ticket-title-text")].map((e) => e.textContent)).toEqual(["Beta medium"]);
     expect(root.activeElement).toBe(epicButton("beta"));
     expect(q(".ticket-detail-title").textContent).toBe("Low ready");
+  });
+
+  it("labels the add-Ticket control \"Add Ticket\" for every Epic, like New Epic", async () => {
+    const { root, epicButton } = await mounted();
+    for (const title of ["Alpha", "beta"]) {
+      epicButton(title)!.click();
+      const add = [...root.querySelectorAll<HTMLButtonElement>(".backlog-icon")].filter((control) => control.getAttribute("aria-label")?.startsWith("Add Ticket"));
+      expect(add).toHaveLength(1);
+      expect(add[0]!.getAttribute("aria-label")).toBe("Add Ticket");
+      expect(add[0]!.title).toBe("Add Ticket");
+      expect(add[0]!.hidden).toBe(false);
+    }
   });
 
   it("never renders a native select", async () => {
@@ -219,7 +231,7 @@ describe("Backlog actions", () => {
     expect(q(".epic-create")).toBeNull();
     expect(epicTitles()).toEqual(["Alpha", "ALPHA", "beta", "Roadmap"]);
 
-    labelled("Add Ticket to Roadmap").click();
+    labelled("Add Ticket").click();
     const ticketInput = q<HTMLInputElement>(".ticket-create input");
     ticketInput.value = "First step";
     q<HTMLFormElement>(".ticket-create").requestSubmit();
@@ -386,7 +398,7 @@ describe("Typing in inline forms", () => {
     await typeThroughRemoteChange(root, backlog, epicInput, "axyzb");
 
     epicButton("beta")!.click();
-    labelled("Add Ticket to beta").click();
+    labelled("Add Ticket").click();
     const ticketInput = q<HTMLInputElement>(".ticket-create input");
     expect(root.activeElement).toBe(ticketInput);
     ticketInput.value = "ab";
