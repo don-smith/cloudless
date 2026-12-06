@@ -1185,12 +1185,6 @@ export class Shell {
       const person = this.shellFrame.shellScreen.querySelector<HTMLInputElement>("#join-person-name");
       if (input && person) void this.options.workspaceActions.joinWorkspace(input.value, person.value);
     });
-    this.shellFrame.shellScreen.querySelectorAll<HTMLButtonElement>("[data-choose-workspace]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const workspace = model.workspaces[Number(button.dataset.chooseWorkspace)];
-        if (workspace) this.options.workspaceActions.selectWorkspace(workspace.id);
-      });
-    });
     const workspaceId = routeWorkspaceId(this.selectedRoute);
     if (workspaceId) {
       this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#rename-workspace")?.addEventListener("submit", (event) => {

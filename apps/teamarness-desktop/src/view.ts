@@ -450,18 +450,14 @@ export function renderShell(
       : "";
 
   if (route.kind === "workspace-chooser") {
-    const choices = presentation.workspaceChoices.map(({ name }, index) =>
-      `<li><button type="button" data-choose-workspace="${index}">${escape(name)}</button></li>`).join("");
-    const workspaceList = choices || (presentation.loading ? '<li class="empty-state">Loading Workspaces…</li>' : "");
-    const workspaceListSection = workspaceList
-      ? `<section class="screen-section" aria-labelledby="workspace-list-heading"><h2 id="workspace-list-heading">Your Workspaces</h2><ul class="workspace-list">${workspaceList}</ul></section>`
-      : "";
-    return `<section class="shell-screen" aria-labelledby="chooser-heading"><header class="screen-heading"><p class="eyebrow">Workspaces</p><h1 id="chooser-heading">Create or join a Workspace</h1><p>Create a new Workspace, or join one with a Workspace Invitation.</p></header>${topFeedback(["create", "join"])}
-      ${workspaceListSection}
-      <section class="screen-section"><h2>Create a Workspace</h2>${feedbackFor("create")}<form id="create-workspace"><label for="workspace-name">Workspace name</label>
-      <input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Create</button></form></section>
-      <section class="screen-section"><h2>Join a Workspace</h2>${feedbackFor("join")}<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>
-      <textarea id="invitation-value" required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Join</button></form></section></section>`;
+    // The settings page structure without tabs: Join first, because people join more often than they create.
+    const join = settingsGroup("join-workspace", "Join a Workspace", "", `${feedbackFor("join")}<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>
+      <textarea id="invitation-value" required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Join</button></form>`);
+    const create = settingsGroup("create-workspace", "Create a Workspace", "", `${feedbackFor("create")}<form id="create-workspace"><label for="workspace-name">Workspace name</label>
+      <input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Create</button></form>`);
+    return `<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces</p><h1 id="chooser-heading" class="package-page-title">Create or join a Workspace</h1><p class="package-page-subtitle">Create a new Workspace, or join one with a Workspace Invitation.</p></header><div class="workspace-settings-panel workspace-chooser-panel">${topFeedback(["create", "join"])}
+    ${join}
+    ${create}</div></section>`;
   }
 
   if (route.kind === "package-page") {
@@ -549,10 +545,10 @@ function renderDeleteWorkspace(name: string, loading: boolean, feedback: string)
   return `<section class="package-page-group workspace-delete" aria-labelledby="delete-workspace-heading"><div class="package-page-group-intro"><h2 id="delete-workspace-heading">Delete Workspace</h2><p>You created this Workspace and no one else is a Member.</p></div><div class="package-page-group-body">${feedback}<p>Deleting erases this Workspace and all of its data on this Installation, including its Agents and every Package's data. Files in folders mapped by Documents stay on disk. This cannot be undone.</p><form id="delete-workspace" data-workspace-name="${escape(name)}"><label for="delete-workspace-confirm">Type <strong>${escape(name)}</strong> to confirm</label><div class="inline-field"><input id="delete-workspace-confirm" autocomplete="off" spellcheck="false"><button type="submit" class="danger" disabled${loading ? ' aria-busy="true"' : ""}>Delete Workspace</button></div></form></div></section>`;
 }
 
-/** One Workspace settings group, in the Package page's two-column group structure, with an optional control beside its title. */
+/** One Workspace settings or chooser group, in the Package page's two-column group structure, with an optional intro and an optional control beside its title. */
 function settingsGroup(id: string, title: string, intro: string, body: string, headingAction = ""): string {
   const heading = `<h2 id="${id}-heading">${escape(title)}</h2>`;
-  return `<section class="package-page-group" aria-labelledby="${id}-heading"><div class="package-page-group-intro">${headingAction ? `<div class="section-heading">${heading}${headingAction}</div>` : heading}<p>${escape(intro)}</p></div><div class="package-page-group-body">${body}</div></section>`;
+  return `<section class="package-page-group" aria-labelledby="${id}-heading"><div class="package-page-group-intro">${headingAction ? `<div class="section-heading">${heading}${headingAction}</div>` : heading}${intro ? `<p>${escape(intro)}</p>` : ""}</div><div class="package-page-group-body">${body}</div></section>`;
 }
 
 function routeWorkspaceId(route: ShellRoute): string | null {

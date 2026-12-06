@@ -309,22 +309,6 @@ button.toolbar-theme[aria-checked="true"] { color: var(--teamarness-color-backgr
 .shell-screen > section { margin-top: 2rem; }
 h1, h2, p { margin-top: 0; }
 .shell-screen h1 { margin-bottom: 0.5rem; font-size: clamp(1.7rem, 4vw, 2.5rem); }
-.screen-heading > p:last-child { max-width: 40rem; color: var(--teamarness-color-text-muted); }
-.eyebrow {
-  margin-bottom: 0.4rem;
-  color: var(--teamarness-color-accent);
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.screen-section {
-  padding: 1.25rem;
-  background: var(--teamarness-color-panel);
-  border: 1px solid var(--teamarness-color-border);
-  border-radius: var(--teamarness-radius-panel);
-}
-.screen-section h2 { font-size: 1.05rem; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .settings-panel dl { display: grid; gap: 0.8rem; margin: 0; }
 .settings-panel dl div { display: grid; grid-template-columns: minmax(6rem, 0.4fr) 1fr; gap: 1rem; }
@@ -434,8 +418,6 @@ textarea:focus-visible {
   outline: 3px solid var(--teamarness-color-focus);
   outline-offset: 2px;
 }
-.workspace-list { display: grid; gap: 0.65rem; padding: 0; list-style: none; }
-.workspace-list button { width: 100%; text-align: left; }
 .members { display: grid; margin: 1rem 0 0; padding: 0; list-style: none; }
 .member-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.8rem 0; border-top: 1px solid var(--teamarness-color-border); }
 .member-row strong,
@@ -640,6 +622,8 @@ button.danger:not(:disabled):hover { color: var(--teamarness-color-panel); backg
 button.danger:disabled { cursor: not-allowed; opacity: 0.5; }
 .workspace-page .package-page-group-intro .section-heading { align-items: flex-start; margin-bottom: 0.35rem; }
 .workspace-page .package-page-group-intro .section-heading h2 { margin: 0; }
+/* The Workspace chooser: the settings page without tabs, so a rule under the header stands where the tab strip's would be. */
+.workspace-chooser .workspace-page-header { padding-bottom: 1.5rem; border-bottom: 1px solid var(--teamarness-color-border); }
 
 /* Home: the Package launcher grid, then Recent. */
 .home-header { padding-bottom: 1.5rem; border-bottom: 1px solid var(--teamarness-color-border); }

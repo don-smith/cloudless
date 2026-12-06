@@ -327,8 +327,8 @@ function harness(
     packageManagement,
     workspaceActions: {
       selectWorkspace: (workspaceId) => { calls.push(`workspace:${workspaceId}`); },
-      createWorkspace: async () => undefined,
-      joinWorkspace: async () => undefined,
+      createWorkspace: async (name, person) => { calls.push(`create:${name}:${person}`); },
+      joinWorkspace: async (invitation, person) => { calls.push(`join:${invitation}:${person}`); },
       rename: async () => undefined,
       renameWorkspace: async (id, name) => { calls.push(`rename-workspace:${id}:${name}`); },
       deleteWorkspace: async (id) => { calls.push(`delete-workspace:${id}`); },
@@ -2349,6 +2349,48 @@ describe("Shell pages (ADR 0055)", () => {
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" });
     expect(test.frame.notifications?.innerHTML).not.toContain("out of date");
     expect(test.screen.innerHTML).toContain("out of date");
+  });
+
+  it("shows Join then Create on first run, with no Workspace list, and both forms submit", async () => {
+    const test = pageHarness();
+    await test.shell.updateWorkspace({ ...model(null), workspaces: [], memberships: {} });
+    expect(test.shell.route()).toEqual({ kind: "workspace-chooser" });
+    await vi.waitFor(() => expect(test.screen.querySelector("#join-workspace")).not.toBeNull());
+    expect(test.screen.textContent).not.toContain("Your Workspaces");
+    expect(test.screen.querySelector("[data-choose-workspace], .workspace-list, .screen-section")).toBeNull();
+    const groups = [...test.screen.querySelectorAll(".workspace-chooser-panel > .package-page-group")];
+    expect(groups.map((group) => group.querySelector("h2")?.textContent)).toEqual(["Join a Workspace", "Create a Workspace"]);
+    expect(groups[0]!.querySelector("form")?.id).toBe("join-workspace");
+    expect(groups[1]!.querySelector("form")?.id).toBe("create-workspace");
+
+    test.screen.querySelector<HTMLTextAreaElement>("#invitation-value")!.value = "fixture invitation";
+    test.screen.querySelector<HTMLInputElement>("#join-person-name")!.value = "Alice";
+    test.screen.querySelector<HTMLFormElement>("#join-workspace")!.requestSubmit();
+    test.screen.querySelector<HTMLInputElement>("#workspace-name")!.value = "Design";
+    test.screen.querySelector<HTMLInputElement>("#create-person-name")!.value = "Bob";
+    test.screen.querySelector<HTMLFormElement>("#create-workspace")!.requestSubmit();
+    expect(test.calls).toContain("join:fixture invitation:Alice");
+    expect(test.calls).toContain("create:Design:Bob");
+  });
+
+  it("leaves the chooser by Back or by the Workspace menu, with no Workspace list on it", async () => {
+    const test = pageHarness();
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    control(test.frame, "[data-workspace-settings]").click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-settings", workspaceId: workspace.id }));
+    workspaceMenuItem(test.frame, "[data-workspace-add]").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#join-workspace")).not.toBeNull());
+    expect(test.screen.querySelector("[data-choose-workspace]")).toBeNull();
+    expect(test.screen.textContent).not.toContain(workspace.name);
+    control(test.frame, "[data-history-back]").click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#join-workspace")).toBeNull());
+    expect(test.shell.route()).not.toEqual({ kind: "workspace-chooser" });
+
+    workspaceMenuItem(test.frame, "[data-workspace-add]").click();
+    await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "workspace-chooser" }));
+    workspaceMenuItem(test.frame, '[data-workspace-index="0"]').click();
+    await vi.waitFor(() => expect(test.screen.querySelector("#join-workspace")).toBeNull());
+    expect(test.shell.route()).not.toEqual({ kind: "workspace-chooser" });
   });
 
   it("keeps no address for the Workspace chooser", async () => {

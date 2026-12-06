@@ -4,7 +4,6 @@ import type { PackageHostSnapshot } from "./package-contracts";
 import type { FeedbackSection, ShellModel } from "./view";
 
 export type ShellPresentation = Readonly<{
-  workspaceChoices: readonly Readonly<{ name: string }>[];
   activeWorkspaceIndex: number | null;
   workspace: Readonly<{
     name: string;
@@ -54,7 +53,6 @@ export async function buildShellPresentation(
     : model.workspaces.findIndex(({ id }) => id === model.activeWorkspaceId);
 
   return {
-    workspaceChoices: model.workspaces.map(({ name }) => ({ name })),
     activeWorkspaceIndex: activeWorkspaceIndex === -1 ? null : activeWorkspaceIndex,
     workspace: workspace ? {
       name: workspace.name,

@@ -250,7 +250,9 @@ describe("Shell Workspace screens", () => {
     });
     expect(controller.snapshot().principals[workspace.id]?.cursor).toBe("1");
     expect(controller.snapshot().principals[workspaceB.id]).toBeUndefined();
-    expect(await rendered(controller.snapshot(), { kind: "workspace-chooser" })).toContain(workspaceB.name);
+    // The chooser no longer lists Workspaces; the second Workspace still renders from the loaded model.
+    const second = renderShell(await buildShellPresentation(controller.snapshot(), workspaceB.id), { kind: "workspace-settings", workspaceId: workspaceB.id });
+    expect(second).toContain(workspaceB.name);
   });
 
   it("passes the chosen name on join and persists self rename only in the selected Workspace", async () => {
@@ -289,26 +291,27 @@ describe("Shell Workspace screens", () => {
     expect(memberList.indexOf("Remote")).toBeLessThan(memberList.indexOf("Alice"));
   });
 
-  it("renders chooser listing, create, join, loading, and no-Workspace states", async () => {
+  it("renders chooser create, join, loading, and no-Workspace states without a Workspace list", async () => {
     const chooser: ShellRoute = { kind: "workspace-chooser" };
     const normal = await rendered(model(), chooser);
-    expect(normal).toContain(workspace.name);
     expect(normal).toContain('id="create-workspace"');
     expect(normal).toContain('id="join-workspace"');
     expect(normal).toContain('<label for="invitation-value">Workspace Invitation</label>');
     expect(normal.replaceAll("Workspace Invitation", "")).not.toMatch(/\bInvitations?\b/);
 
     const loading = await rendered(model({ workspaces: [], memberships: {}, activeWorkspaceId: null, loading: true }), chooser);
-    expect(loading).toContain("Loading Workspaces…");
-    expect(loading).toContain("disabled");
+    expect(loading).not.toContain("Loading Workspaces…");
+    expect(loading.match(/<button disabled>(Join|Create)<\/button>/g)).toEqual(["<button disabled>Join</button>", "<button disabled>Create</button>"]);
 
     expect(normal).toContain("Create or join a Workspace");
-    expect(normal).toContain("Your Workspaces");
+    expect(normal).not.toContain("Your Workspaces");
+    expect(normal).not.toContain("data-choose-workspace");
     expect(normal).not.toMatch(/Choose a Workspace/);
 
     const empty = await rendered(model({ workspaces: [], memberships: {}, activeWorkspaceId: null }), chooser);
     expect(empty).toContain("Create or join a Workspace");
     expect(empty).not.toContain("Your Workspaces");
+    expect(empty.match(/<button >(Join|Create)<\/button>/g)).toEqual(["<button >Join</button>", "<button >Create</button>"]);
   });
 
   it("renders supported Workspace Invitation and read-only settings screens only", async () => {
@@ -871,5 +874,50 @@ describe("Shell pages (ADR 0055)", () => {
     expect(await rendered(source, settings("members"))).toContain('id="retry-membership-refresh"');
     expect(await rendered(source, settings())).not.toContain('id="retry-membership-refresh"');
     expect(await rendered(source, settings("packages"))).not.toContain('id="retry-membership-refresh"');
+  });
+});
+
+// Verifies: TEAM.SYS.SHELL-R08
+describe("Workspace chooser layout (Phase 14)", () => {
+  const chooser: ShellRoute = { kind: "workspace-chooser" };
+  const groupIds = (html: string): string[] => [...html.matchAll(/<section class="package-page-group[^"]*" aria-labelledby="([^"]+)-heading"/g)].map((match) => match[1]!);
+  const group = (html: string, id: string): string => {
+    const start = html.indexOf(`<section class="package-page-group" aria-labelledby="${id}-heading"`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return html.slice(start, html.indexOf("</section>", start));
+  };
+
+  it("uses the settings page header and two-column groups, with no boxed regions", async () => {
+    const html = await rendered(model(), chooser);
+    expect(html).toMatch(/^<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces<\/p><h1 id="chooser-heading" class="package-page-title">Create or join a Workspace<\/h1><p class="package-page-subtitle">Create a new Workspace, or join one with a Workspace Invitation\.<\/p><\/header>/);
+    expect(html).toContain('<div class="workspace-settings-panel workspace-chooser-panel">');
+    for (const old of ["screen-section", "screen-heading", "eyebrow", "workspace-list"]) expect(html).not.toContain(old);
+    expect(groupIds(html)).toEqual(["join-workspace", "create-workspace"]);
+    expect(html).toContain('<div class="package-page-group-intro"><h2 id="join-workspace-heading">Join a Workspace</h2></div><div class="package-page-group-body">');
+    expect(html).toContain('<div class="package-page-group-intro"><h2 id="create-workspace-heading">Create a Workspace</h2></div><div class="package-page-group-body">');
+  });
+
+  it("puts Join before Create, each with its unchanged fields and action", async () => {
+    const html = await rendered(model(), chooser);
+    expect(html.indexOf('id="join-workspace"')).toBeLessThan(html.indexOf('id="create-workspace"'));
+    const join = group(html, "join-workspace");
+    expect(join).toContain('<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>');
+    expect(join).toContain('<textarea id="invitation-value" required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button >Join</button></form>');
+    const create = group(html, "create-workspace");
+    expect(create).toContain('<form id="create-workspace"><label for="workspace-name">Workspace name</label>');
+    expect(create).toContain('<input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button >Create</button></form>');
+  });
+
+  it("keeps each result in its own group, and other results at the top of the panel", async () => {
+    const joinFailed = await rendered(model({ error: "invalid_input", feedbackSection: "join" }), chooser);
+    expect(group(joinFailed, "join-workspace")).toContain("The supplied value is invalid.");
+    expect(group(joinFailed, "create-workspace")).not.toContain("The supplied value is invalid.");
+    const createFailed = await rendered(model({ error: "invalid_input", feedbackSection: "create" }), chooser);
+    expect(group(createFailed, "create-workspace")).toContain("The supplied value is invalid.");
+    expect(group(createFailed, "join-workspace")).not.toContain("The supplied value is invalid.");
+    const loadFailed = await rendered(model({ error: "timeout" }), chooser);
+    const panel = loadFailed.split('<div class="workspace-settings-panel workspace-chooser-panel">')[1]!;
+    expect(panel.split('<section class="package-page-group"')[0]).toContain("Workspace onboarding timed out.");
+    expect(panel.split('<section class="package-page-group"')[0]).toContain('id="retry"');
   });
 });
