@@ -261,11 +261,13 @@ export class ConversationsView {
     });
     this.textarea.setAttribute("aria-describedby", COMPOSER_HINT_ID);
     // Enter sends and Shift+Enter keeps the textarea's new line. Enter that confirms an IME
-    // composition (keyCode 229 in browsers that report it so) never sends.
+    // composition (keyCode 229 in browsers that report it so) never sends. Enter with nothing
+    // to send does nothing; submitting would show the browser's "fill out this field" bubble.
     this.textarea.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      if (!this.sendButton.disabled) this.composer.requestSubmit();
+      if (this.sendButton.disabled || this.textarea.value.trim() === "") return;
+      this.composer.requestSubmit();
     });
     this.composer.append(this.textarea);
 

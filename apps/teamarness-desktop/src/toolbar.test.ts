@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
 import type { NavigationEntry } from "./shell-navigation";
-import { HISTORY_LONG_PRESS_MS, installShellShortcuts, menuShortcutApplies, Toolbar, type ToolbarModel } from "./toolbar";
+import { HISTORY_LONG_PRESS_MS, installShellShortcuts, isMacPlatform, Toolbar, type ToolbarModel } from "./toolbar";
 
 const entry = (address: string, label: string, packageName: string | null = null): NavigationEntry =>
   ({ address, label, packageName, tier: packageName ? "team" : null });
@@ -113,7 +113,7 @@ describe("Shell toolbar", () => {
     expect(document.activeElement).toBe($("[data-workspace-menu-button]"));
   });
 
-  it("adds or joins from the menu and marks it current on the chooser", () => {
+  it("opens the Workspace chooser from the menu and marks it current there", () => {
     const { $, items, calls, toolbar } = setup();
     toolbar.update(model({ chooserCurrent: true }));
     $("[data-workspace-menu-button]").click();
@@ -252,13 +252,6 @@ describe("Shell toolbar", () => {
     expect(toolbar.updateSlot()).not.toBe(slot);
   });
 
-  it("closes an open menu on a pointer press outside it", () => {
-    const { $, menu } = setup();
-    $("[data-workspace-menu-button]").click();
-    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    expect(menu().hidden).toBe(true);
-  });
-
   it.each(["workspace", "back history", "forward history"] as const)("closes the %s menu on a press, focus or window blur outside it, without moving focus", (kind) => {
     const { $, menu } = setup();
     const outside = document.createElement("button");
@@ -304,43 +297,79 @@ describe("Shell toolbar", () => {
 });
 
 describe("Shell shortcuts", () => {
-  function shortcuts() {
+  function shortcuts(mac = false) {
     const calls: string[] = [];
     let dismissed = false;
     const frame = document.createElement("iframe");
     const mount = document.createElement("div");
     mount.append(frame);
     const field = document.createElement("input");
+    const address = document.createElement("input");
+    address.dataset.addressInput = "";
     const button = document.createElement("button");
-    document.body.append(mount, field, button);
+    document.body.append(mount, field, address, button);
     const remove = installShellShortcuts(document, {
       back: () => { calls.push("back"); },
       forward: () => { calls.push("forward"); },
       focusAddress: () => { calls.push("address"); },
       selectWorkspace: (index) => { calls.push(`workspace:${index}`); },
       dismiss: () => { calls.push("dismiss"); return dismissed; },
-    }, (element) => element !== null && mount.contains(element));
+    }, (element) => element !== null && mount.contains(element), mac);
     const press = (init: KeyboardEventInit, target: HTMLElement = button): KeyboardEvent => {
       const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
       target.dispatchEvent(event);
       return event;
     };
-    return { calls, frame, field, button, remove, press, setDismissed: (value: boolean) => { dismissed = value; } };
+    return { calls, frame, field, address, button, remove, press, setDismissed: (value: boolean) => { dismissed = value; } };
   }
 
-  it("goes Back and Forward with Alt+arrows, focuses the address with ⌘L or Ctrl+L, and switches Workspaces with Ctrl+n", () => {
+  it("goes Back and Forward with Alt+arrows, focuses the address with Ctrl+L or Ctrl+K, and switches Workspaces with Ctrl+n", () => {
     const { calls, press, button, remove } = shortcuts();
     button.focus();
     expect(press({ key: "ArrowLeft", altKey: true }).defaultPrevented).toBe(true);
     press({ key: "ArrowRight", altKey: true });
-    press({ key: "l", metaKey: true });
     press({ key: "L", ctrlKey: true });
-    expect(press({ key: "k", metaKey: true }).defaultPrevented).toBe(true);
-    press({ key: "K", ctrlKey: true });
+    expect(press({ key: "k", ctrlKey: true }).defaultPrevented).toBe(true);
     press({ key: "3", code: "Digit3", ctrlKey: true });
     press({ key: "9", code: "Digit9", ctrlKey: true });
-    expect(calls).toEqual(["back", "forward", "address", "address", "address", "address", "workspace:2", "workspace:8"]);
+    expect(calls).toEqual(["back", "forward", "address", "address", "workspace:2", "workspace:8"]);
     remove();
+  });
+
+  it("uses only ⌘L and ⌘K on macOS, leaving Ctrl+K and Ctrl+L to text fields", () => {
+    const { calls, press, button, field, remove } = shortcuts(true);
+    button.focus();
+    expect(press({ key: "l", metaKey: true }).defaultPrevented).toBe(true);
+    expect(press({ key: "k", metaKey: true }).defaultPrevented).toBe(true);
+    expect(press({ key: "l", ctrlKey: true }).defaultPrevented).toBe(false);
+    field.focus();
+    // Ctrl+K is the macOS text field's "delete to end of line".
+    expect(press({ key: "k", ctrlKey: true }, field).defaultPrevented).toBe(false);
+    expect(press({ key: "k", metaKey: true }, field).defaultPrevented).toBe(true);
+    expect(calls).toEqual(["address", "address", "address"]);
+    remove();
+  });
+
+  it("ignores ⌘ for the address keys off macOS, and leaves Ctrl+K and Ctrl+L to other text fields", () => {
+    const { calls, press, field, address, remove } = shortcuts();
+    field.focus();
+    expect(press({ key: "k", ctrlKey: true }, field).defaultPrevented).toBe(false);
+    expect(press({ key: "l", ctrlKey: true }, field).defaultPrevented).toBe(false);
+    expect(press({ key: "l", metaKey: true }, field).defaultPrevented).toBe(false);
+    expect(calls).toEqual([]);
+    // The address bar's own field still re-selects its URL.
+    address.focus();
+    expect(press({ key: "l", ctrlKey: true }, address).defaultPrevented).toBe(true);
+    expect(calls).toEqual(["address"]);
+    remove();
+  });
+
+  it("detects macOS from the navigator platform, or the user agent when the platform is empty", () => {
+    expect(isMacPlatform({ platform: "MacIntel", userAgent: "" } as Navigator)).toBe(true);
+    expect(isMacPlatform({ platform: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" } as Navigator)).toBe(true);
+    expect(isMacPlatform({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" } as Navigator)).toBe(false);
+    expect(isMacPlatform({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" } as Navigator)).toBe(false);
+    expect(isMacPlatform(undefined)).toBe(false);
   });
 
   it("leaves other modifier combinations and Ctrl+0 alone", () => {
@@ -348,7 +377,7 @@ describe("Shell shortcuts", () => {
     button.focus();
     press({ key: "ArrowLeft", altKey: true, shiftKey: true });
     press({ key: "l", metaKey: true, shiftKey: true });
-    press({ key: "k", metaKey: true, altKey: true });
+    press({ key: "k", ctrlKey: true, altKey: true });
     press({ key: "k" });
     press({ key: "0", code: "Digit0", ctrlKey: true });
     press({ key: "1", code: "Digit1", metaKey: true });
@@ -377,27 +406,15 @@ describe("Shell shortcuts", () => {
     remove();
   });
 
-  it("lets the native Go menu act only where the Shell's own key handler cannot: inside a Package frame", () => {
-    const { frame, button, field, remove } = shortcuts();
-    const inside = (element: Element | null): boolean => element !== null && frame.parentElement!.contains(element);
-    frame.focus();
-    expect(menuShortcutApplies(document, inside)).toBe(true);
-    // With focus in the Shell, its keydown handler already focused the address bar.
-    button.focus();
-    expect(menuShortcutApplies(document, inside)).toBe(false);
-    field.focus();
-    expect(menuShortcutApplies(document, inside)).toBe(false);
-    remove();
-  });
-
-  it("leaves Alt+arrows to a focused text field", () => {
-    const { calls, press, field, remove } = shortcuts();
+  it("leaves Alt+arrows to a focused text field, and stops listening once removed", () => {
+    const { calls, press, field, address, remove } = shortcuts();
     field.focus();
     press({ key: "ArrowLeft", altKey: true }, field);
-    press({ key: "l", ctrlKey: true }, field);
+    address.focus();
+    press({ key: "l", ctrlKey: true }, address);
     expect(calls).toEqual(["address"]);
     remove();
-    press({ key: "l", ctrlKey: true }, field);
+    press({ key: "l", ctrlKey: true }, address);
     expect(calls).toEqual(["address"]);
   });
 });

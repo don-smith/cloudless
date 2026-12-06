@@ -151,13 +151,15 @@ describe("message composer", () => {
     done();
   });
 
-  it("does not send an empty or whitespace-only message", async () => {
-    const { type, press, posts, done } = await ready();
+  it("ignores Enter in an empty or whitespace-only composer, without submitting the form", async () => {
+    const { root, type, press, posts, done } = await ready();
+    const submit = vi.spyOn(root.querySelector<HTMLFormElement>("form.composer")!, "requestSubmit");
     type("");
-    press({});
+    expect(press({}).defaultPrevented).toBe(true);
     type("  \n ");
-    press({});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(press({}).defaultPrevented).toBe(true);
+    // Submitting would show the browser's "fill out this field" bubble for the required textarea.
+    expect(submit).not.toHaveBeenCalled();
     expect(posts()).toEqual([]);
     done();
   });

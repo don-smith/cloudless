@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fixture from "../contracts/fixtures/bridge-contract.json";
+import { ADDRESS_ICONS } from "./address-bar";
 import { ApplicationUpdateController, BrowserApplicationUpdateView } from "./application-update";
 import type { ApplicationUpdateBridge, ApplicationUpdateSnapshot } from "./application-update-contracts";
 import type { TeamarnessBridge } from "./bridge";
@@ -2191,14 +2192,36 @@ describe("Toolbar chrome (ADR 0055)", () => {
     await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
     press({ key: "2", code: "Digit2", ctrlKey: true });
     expect(test.calls).toContain(`workspace:${otherWorkspace.id}`);
-    press({ key: "l", metaKey: true });
+    press({ key: "l", ctrlKey: true });
     expect(document.activeElement).toBe(control(test.frame, '[role="combobox"]'));
     expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("true");
     press({ key: "Escape" });
     expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("focuses the address bar from the native Go menu while focus is inside a Package frame, once", async () => {
+  it.each(["home", "workspace-settings"] as const)("focuses the address bar from the native Go menu while focus is in the Shell on %s", async (kind) => {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const test = harness(screen);
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind, workspaceId: workspace.id });
+    const input = control(test.frame, '[role="combobox"]') as HTMLInputElement;
+    // A mouse pick from the macOS menu bar leaves the window focused, with focus on a Shell
+    // control or on the body.
+    const focusings = [() => { control(test.frame, "[data-workspace-settings]").focus(); }, () => { input.blur(); }];
+    for (const focusing of focusings) {
+      focusing();
+      expect(document.hasFocus()).toBe(true);
+      expect(document.activeElement).not.toBe(input);
+      test.shell.focusAddressFromMenu();
+      expect(document.activeElement).toBe(input);
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      expect(input.value).not.toBe("");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    }
+  });
+
+  it("focuses the address bar from the native Go menu inside a Package frame, re-selects while editing, and is fenced while updating", async () => {
     const mount = document.body.appendChild(document.createElement("div"));
     const frame = mount.appendChild(document.createElement("iframe"));
     const test = harness(undefined, {}, undefined, {}, undefined, undefined, undefined, mount);
@@ -2212,15 +2235,15 @@ describe("Toolbar chrome (ADR 0055)", () => {
     expect(input.getAttribute("aria-expanded")).toBe("true");
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
 
-    // ⌘K in the Shell document is handled there; a menu event that follows it changes nothing.
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    // A menu event while already editing selects the URL again, as the key itself would.
     input.setSelectionRange(3, 3);
-    expect(input.getAttribute("aria-expanded")).toBe("false");
     test.shell.focusAddressFromMenu();
-    expect(input.getAttribute("aria-expanded")).toBe("false");
-    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
 
     // Application updating fences the Shell: the menu opens nothing.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     input.blur();
     test.shell.setApplicationUpdating(true);
     test.shell.focusAddressFromMenu();
@@ -2249,6 +2272,10 @@ describe("Shell pages (ADR 0055)", () => {
     await test.shell.openAddress("teamarness://shell/settings/packages");
     await vi.waitFor(() => expect(test.screen.querySelector("#package-instances-heading")).not.toBeNull());
     expect(test.screen.querySelector("#copy-invitation")).toBeNull();
+    // The Packages tab shows the launcher row's Package icon at rest, not the settings gear.
+    const packageIcon = document.createElement("span");
+    packageIcon.innerHTML = ADDRESS_ICONS.package;
+    expect(control(test.frame, "[data-address-display] .address-bar__icon").innerHTML).toBe(packageIcon.innerHTML);
 
     const before = test.shell.history();
     await test.shell.openAddress("teamarness://shell/settings/bogus");

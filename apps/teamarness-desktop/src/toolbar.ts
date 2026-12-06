@@ -1,5 +1,5 @@
 import { copyButtonMarkup } from "@teamarness/package-ui-sdk";
-import { AddressBar, entryLabel, escape, type AddressBarActions, type AddressBarModel } from "./address-bar";
+import { AddressBar, entryLabel, escape, WORKSPACE_CHOOSER_TITLE, type AddressBarActions, type AddressBarModel } from "./address-bar";
 import { dismissOnOutside } from "./outside-dismiss";
 import type { HistoryView } from "./shell-navigation";
 import type { ThemePreference } from "./theme";
@@ -306,7 +306,7 @@ function renderWorkspaceMenu(model: ToolbarModel): string {
     const shortcut = index < 9 ? ` aria-keyshortcuts="Control+${index + 1}"` : "";
     return `<button type="button" class="toolbar-menu__item" role="menuitemradio" aria-checked="${workspace.current}" tabindex="-1" data-menu-key="workspace-${index}" data-workspace-index="${index}"${shortcut}><span class="toolbar-workspace__mark" aria-hidden="true">${escape(workspaceMark(workspace.name))}</span><span class="toolbar-menu__label">${escape(workspace.name)}${unread}</span>${hint}</button>`;
   }).join("");
-  const add = `<button type="button" class="toolbar-menu__item" role="menuitem" tabindex="-1" data-menu-key="workspace-add" data-workspace-add${model.chooserCurrent ? ' aria-current="page"' : ""}><span class="toolbar-workspace__mark toolbar-workspace__mark--add" aria-hidden="true">+</span><span class="toolbar-menu__label">Join or create a Workspace</span></button>`;
+  const add = `<button type="button" class="toolbar-menu__item" role="menuitem" tabindex="-1" data-menu-key="workspace-add" data-workspace-add${model.chooserCurrent ? ' aria-current="page"' : ""}><span class="toolbar-workspace__mark toolbar-workspace__mark--add" aria-hidden="true">+</span><span class="toolbar-menu__label">${WORKSPACE_CHOOSER_TITLE}</span></button>`;
   const themes = THEME_ORDER.map((preference) => {
     const icon = THEME_OPTIONS.find((option) => option.preference === preference)?.icon ?? "";
     return `<button type="button" class="toolbar-theme" role="menuitemradio" aria-checked="${model.theme === preference}" tabindex="-1" data-menu-key="theme-${preference}" data-theme-preference="${preference}" title="${THEME_NAMES[preference]} theme">${icon}<span>${THEME_NAMES[preference]}</span></button>`;
@@ -357,13 +357,15 @@ export type ShellShortcuts = Readonly<{
 /**
  * Shell-scoped keyboard shortcuts. They act only while focus is in the Shell document: a focused
  * Package frame keeps its own keys, and `insidePackage` lets the Shell say where frames live.
- * ⌘L and ⌘K also reach the Shell from inside a frame through the macOS Go menu; see
- * `menuShortcutApplies`.
+ * ⌘L and ⌘K also reach the Shell from inside a frame through the macOS Go menu, which
+ * `Shell.focusAddressFromMenu` handles. `mac` picks the address keys: ⌘ on macOS, where Ctrl+K
+ * is a text field's "delete to end of line", and Ctrl elsewhere.
  */
 export function installShellShortcuts(
   target: Document,
   shortcuts: ShellShortcuts,
   insidePackage: (element: Element | null) => boolean,
+  mac: boolean = isMacPlatform(target.defaultView?.navigator),
 ): () => void {
   const listener = (event: KeyboardEvent): void => {
     if (event.defaultPrevented || insidePackage(target.activeElement)) return;
@@ -373,7 +375,7 @@ export function installShellShortcuts(
       if (editable(event.target)) return;
       event.preventDefault();
       if (event.key === "ArrowLeft") shortcuts.back(); else shortcuts.forward();
-    } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && ADDRESS_KEYS.has(event.key.toLowerCase())) {
+    } else if (addressKey(event, mac)) {
       // Preventing the default also stops WebKit offering the key to the Go menu.
       event.preventDefault();
       shortcuts.focusAddress();
@@ -392,12 +394,20 @@ export function installShellShortcuts(
 const ADDRESS_KEYS: ReadonlySet<string> = new Set(["l", "k"]);
 
 /**
- * Whether a Go menu item (⌘L or ⌘K) should focus the address bar. The menu's key equivalent is
- * what reaches the Shell while a Package frame has focus. With focus in the Shell document the
- * keydown handler above has already acted, so the menu event is ignored and never acts twice.
+ * ⌘L or ⌘K on macOS. Elsewhere Ctrl+L or Ctrl+K, except in a text field other than the address
+ * bar's own, which keeps its Ctrl keys.
  */
-export function menuShortcutApplies(target: Document, insidePackage: (element: Element | null) => boolean): boolean {
-  return !target.hasFocus() || insidePackage(target.activeElement);
+function addressKey(event: KeyboardEvent, mac: boolean): boolean {
+  if (event.altKey || event.shiftKey || !ADDRESS_KEYS.has(event.key.toLowerCase())) return false;
+  if (mac) return event.metaKey && !event.ctrlKey;
+  if (!event.ctrlKey || event.metaKey) return false;
+  return !editable(event.target) || (event.target as Element).matches("[data-address-input]");
+}
+
+/** Whether the Shell runs on macOS, from the navigator's platform or, when that is empty, its user agent. */
+export function isMacPlatform(navigator: Navigator | undefined): boolean {
+  if (!navigator) return false;
+  return /Mac/u.test(navigator.platform || navigator.userAgent);
 }
 
 function editable(target: EventTarget | null): boolean {

@@ -16,7 +16,7 @@ With no linkable selection, **Copy link** copies the Package root, `teamarness:/
 
 Links resolve in the current Workspace and grant no access. They contain the Package's actual Team or Personal admission tier, not its source kind. A wrong tier never redirects. Paths use full stable IDs, so renames and moves do not break resource addresses. Provider guides document construction from existing Port IDs. See the [author contract and path reference](docs/package-author-guide.md#internal-link-author-contract) for SDK adoption and compatibility.
 
-The address bar always shows the address **Copy link** copies. Paste a link or a Markdown link into it and press Enter to open it, or focus it to choose a Package, a Workspace page or a Recent place. **Back** and **Forward** retrace every move in the current Workspace; right-click or hold either for its history list. Alt+← and Alt+→ go back and forward, ⌘L or Ctrl+L focuses the address bar, and Ctrl+1 to Ctrl+9 switch Workspaces. History is kept per Workspace and is lost when the application quits.
+The address bar always shows the address **Copy link** copies. Paste a link or a Markdown link into it and press Enter to open it, or focus it to choose a Package, a Workspace page or a Recent place. **Back** and **Forward** retrace every move in the current Workspace; right-click or hold either for its history list. Alt+← and Alt+→ go back and forward, ⌘L or ⌘K (Ctrl+L or Ctrl+K on Linux and Windows) focuses the address bar, and Ctrl+1 to Ctrl+9 switch Workspaces. On macOS the **Go** menu's Open Location and Go To items do the same, including from inside a Package. History is kept per Workspace and is lost when the application quits.
 
 ## Prerequisites
 

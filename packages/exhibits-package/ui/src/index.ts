@@ -57,8 +57,9 @@ export const EXHIBITS_PANEL = { id: "exhibits", defaultWidth: 296, minWidth: 200
 
 /**
  * Lays out the page header (the Package title and its status) above the Exhibits panel (the list
- * and its revisions), which sits beside the selection header and the viewer in the SDK panel layout. It owns the one viewer frame, which it creates with the
- * sandbox attribute set before any `src`, and reuses across revisions of the open Draft.
+ * and its revisions), which sits beside the selection header and the viewer in the SDK panel
+ * layout. It owns the one viewer frame, which it creates with the sandbox attribute set before
+ * any `src`, and reuses across revisions of the open Draft.
  *
  * The view installs no `message` listener: nothing an Exhibit posts can change Exhibits state.
  */
@@ -178,7 +179,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
 
   const render = () => {
     if (disposed) return;
-    view.renderStatus(status());
+    renderStatus();
     workflows.setDrafts(list);
     view.renderViewer(viewer, selected === undefined ? undefined : titleOf(selected));
   };

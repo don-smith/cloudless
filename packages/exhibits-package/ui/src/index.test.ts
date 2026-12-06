@@ -8,7 +8,7 @@ import {
 } from "@teamarness/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type { PackageUnmount, PackageValue } from "@teamarness/package-ui-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "./index";
 import exhibitsCss from "./styles.css?raw";
 import type { Page, Summary } from "./contract.generated";
@@ -150,10 +150,8 @@ describe("Exhibits page header", () => {
     const harness = await mountExhibits();
     harness.fake.terminate("exhibits.changed", createPackageRequestError({ code: "subscription_lagged" }));
     expect(headerStatus(harness.root)).toBe("Reconnecting");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await settle();
-    expect(calls(harness.fake, "exhibits.changed")).toHaveLength(2);
-    expect(headerStatus(harness.root)).toBe("Up to date");
+    await vi.waitFor(() => expect(calls(harness.fake, "exhibits.changed")).toHaveLength(2));
+    await vi.waitFor(() => expect(headerStatus(harness.root)).toBe("Up to date"));
   });
 });
 

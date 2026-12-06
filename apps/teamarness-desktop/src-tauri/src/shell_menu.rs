@@ -2,36 +2,33 @@
 //! focus the Shell address bar.
 //!
 //! A menu key equivalent fires even while a sandboxed Package frame has focus,
-//! where the Shell document never sees the keystroke. WebKit offers the key to
-//! the page first, so the Shell's own handler, which prevents the default
-//! action, keeps the item from firing a second time when focus is in the
-//! Shell. Windows and Linux keep no menu bar; there the shortcuts work only
-//! while focus is in the Shell.
+//! where the Shell document never sees the keystroke, and a mouse pick works
+//! wherever focus is. WebKit offers the key to the page first, so the Shell's
+//! own handler, which prevents the default action, keeps the item from firing
+//! a second time when focus is in the Shell. Windows and Linux keep no menu
+//! bar; there the shortcuts work only while focus is in the Shell.
+
+// Only the macOS `install` and the tests use the items below.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 /// Emitted to the main webview when the person chooses a Go menu item.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const OPEN_LOCATION_EVENT: &str = "shell-open-location";
+const OPEN_LOCATION_EVENT: &str = "shell-open-location";
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const OPEN_LOCATION_ID: &str = "shell.open-location";
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const GO_TO_ID: &str = "shell.go-to";
 
 /// The Go menu items: id, label and accelerator.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const GO_ITEMS: [(&str, &str, &str); 2] = [
     (OPEN_LOCATION_ID, "Open Location…", "CmdOrCtrl+L"),
     (GO_TO_ID, "Go To…", "CmdOrCtrl+K"),
 ];
 
 /// Whether a menu item id is one that opens the address bar.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn opens_location(id: &str) -> bool {
+fn opens_location(id: &str) -> bool {
     GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 /// Where the Go menu goes: before Window, as in Safari and Finder, or last.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn go_menu_position<'a>(submenu_ids: impl IntoIterator<Item = &'a str>) -> Option<usize> {
     submenu_ids
         .into_iter()

@@ -21,8 +21,8 @@ import type { InstallationThemeController } from "./theme";
 import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./view";
 import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
 import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
-import type { AddressLocation } from "./address-bar";
-import { installShellShortcuts, menuShortcutApplies, Toolbar, type ToolbarModel } from "./toolbar";
+import { WORKSPACE_CHOOSER_TITLE, type AddressLocation } from "./address-bar";
+import { installShellShortcuts, Toolbar, type ToolbarModel } from "./toolbar";
 
 export type ShellRoute =
   /** Join or create a Workspace. It is not Workspace-relative, so it has no address. */
@@ -419,14 +419,14 @@ export class Shell {
     const route = this.selectedRoute;
     const current = (): boolean => this.selectedRoute === route;
     if (route.kind === "workspace-chooser") {
-      return { location: { address: null, title: "Join or create a Workspace", detail: null, tier: null, icon: "workspaces" }, copy: null };
+      return { location: { address: null, title: WORKSPACE_CHOOSER_TITLE, detail: null, tier: null, icon: "workspaces" }, copy: null };
     }
     if (route.kind === "home" || route.kind === "workspace-settings") {
       const address: ShellAddress = route.kind === "home" ? { page: "home" } : { page: "settings", tab: route.tab ?? "general" };
       const title = route.kind === "home" ? "Home" : "Workspace settings";
       const detail = route.kind === "workspace-settings" && route.tab ? shellAddressLabel(address) : null;
       return {
-        location: { address: formatShellAddress(address), title, detail, tier: null, icon: route.kind === "home" ? "home" : route.tab === "members" ? "members" : "settings" },
+        location: { address: formatShellAddress(address), title, detail, tier: null, icon: route.kind === "home" ? "home" : route.tab === "members" ? "members" : route.tab === "packages" ? "package" : "settings" },
         copy: () => this.copyResource(() => formatShellLinkMarkdown(address, detail ? `${title} — ${detail}` : title), current, true),
       };
     }
@@ -614,11 +614,13 @@ export class Shell {
   public frame(): ShellFrame { return this.shellFrame; }
 
   /**
-   * The macOS Go menu's Open Location (⌘L) or Go To (⌘K). It acts only where the in-document
-   * shortcut cannot, so one key press never focuses the address bar twice.
+   * The macOS Go menu's Open Location (⌘L) or Go To (⌘K), chosen with the mouse or by key from
+   * inside a Package frame. When the Shell's own key handler takes the key it prevents the
+   * default, so WebKit never offers it to the menu as well. Focusing an address bar that is
+   * already being edited only selects its URL again.
    */
   public focusAddressFromMenu(): void {
-    if (this.applicationUpdating || !menuShortcutApplies(this.shellFrame.toolbar.ownerDocument, this.insidePackage)) return;
+    if (this.applicationUpdating) return;
     this.toolbar.focusAddress();
   }
 
@@ -1171,8 +1173,7 @@ export class Shell {
   }
 
   private bindSelectedScreen(): void {
-    const model = this.workspaceModel;
-    if (!model || !hasQueries(this.shellFrame.shellScreen)) return;
+    if (!this.workspaceModel || !hasQueries(this.shellFrame.shellScreen)) return;
     this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#create-workspace")?.addEventListener("submit", (event) => {
       event.preventDefault();
       const input = this.shellFrame.shellScreen.querySelector<HTMLInputElement>("#workspace-name");

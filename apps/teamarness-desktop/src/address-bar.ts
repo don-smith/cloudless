@@ -16,6 +16,9 @@ export type AddressLocation = Readonly<{
   icon: AddressIcon;
 }>;
 
+/** The Workspace chooser's name: its page heading, its title in the address bar and its Workspace menu item. */
+export const WORKSPACE_CHOOSER_TITLE = "Join or create a Workspace";
+
 export type AddressIcon = "package" | "home" | "settings" | "members" | "workspaces" | "link" | "recent";
 
 /** A visible Package the launcher can open. `id` is the Shell's own key for it. */
@@ -25,7 +28,7 @@ export type AddressBarModel = Readonly<{
   location: AddressLocation;
   /** Visible Packages, already filtered by the Installation's visibility setting. */
   packages: readonly LauncherPackage[];
-  /** Whether the Workspace pages (Home, settings, Members) can be opened. */
+  /** Whether the Workspace pages (Home, settings, Members, Packages) can be opened. */
   workspacePages: boolean;
   recent: readonly NavigationEntry[];
 }>;
