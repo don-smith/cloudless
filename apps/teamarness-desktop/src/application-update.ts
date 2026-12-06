@@ -1,4 +1,5 @@
 import type { ApplicationUpdateBridge, ApplicationUpdateSnapshot } from "./application-update-contracts";
+import { dismissOnOutside } from "./outside-dismiss";
 
 export interface ApplicationUpdateView {
   readonly snapshot: ApplicationUpdateSnapshot | null;
@@ -159,9 +160,7 @@ export class BrowserApplicationUpdateView {
   private menuOrigin = "menu-version";
   private dismissedError: string | null = null;
   private readonly document: Document | undefined;
-  private readonly outside = (event: Event): void => {
-    if (this.menuOpen && event.target instanceof Node && !this.footer?.contains(event.target)) this.closeMenu(false);
-  };
+  private readonly stopOutside: () => void;
   private readonly keyboard = (event: KeyboardEvent): void => {
     if (this.menuOpen && event.key === "Escape") { event.preventDefault(); this.closeMenu(true); }
   };
@@ -170,8 +169,9 @@ export class BrowserApplicationUpdateView {
     this.document = notice.ownerDocument;
     this.bindActions(notice);
     this.bindActions(terminal);
-    this.document?.addEventListener("pointerdown", this.outside);
-    this.document?.addEventListener("focusin", this.outside);
+    this.stopOutside = this.document
+      ? dismissOnOutside(this.document, (target) => this.footer?.contains(target) === true, () => this.menuOpen, () => { this.closeMenu(false); })
+      : () => undefined;
     this.document?.addEventListener("keydown", this.keyboard);
   }
 
@@ -203,8 +203,7 @@ export class BrowserApplicationUpdateView {
   }
 
   public dispose(): void {
-    this.document?.removeEventListener("pointerdown", this.outside);
-    this.document?.removeEventListener("focusin", this.outside);
+    this.stopOutside();
     this.document?.removeEventListener("keydown", this.keyboard);
     this.view = null;
     this.actions = null;

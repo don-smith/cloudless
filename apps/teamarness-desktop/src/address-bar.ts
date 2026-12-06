@@ -1,5 +1,5 @@
 import type { PackageTier } from "@teamarness/package-ui-sdk";
-import { unwrapLinkInput } from "./shell-address";
+import { formatShellAddress, shellAddressLabel, unwrapLinkInput, type ShellAddress } from "./shell-address";
 import type { NavigationEntry } from "./shell-navigation";
 
 /**
@@ -49,6 +49,8 @@ type Row = Readonly<{
 
 const SECTION_LABELS: Readonly<Record<Row["section"], string>> = { link: "Open link", open: "Open", workspace: "Workspace", recent: "Recent" };
 const LISTBOX_ID = "shell-address-listbox";
+/** A focusing press that moves further than this is a drag that selects text, not a click. */
+const CLICK_SLOP_PX = 4;
 const OPTION_PREFIX = "shell-address-option-";
 const NOT_A_LINK = "Paste or type a teamarness:// link, or choose a Package or page from the list.";
 const NO_MATCH = "No Package or page matches. Paste a teamarness:// link to open it.";
@@ -64,11 +66,14 @@ export const ADDRESS_ICONS: Readonly<Record<AddressIcon, string>> = {
   recent: `<svg ${SVG}><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.5"/></svg>`,
 };
 
-const WORKSPACE_PAGES: readonly Readonly<{ label: string; detail: string; address: string; icon: AddressIcon }>[] = [
-  { label: "Home", detail: "This Workspace's home", address: "teamarness://shell/home", icon: "home" },
-  { label: "Workspace settings", detail: "Workspace name and your name", address: "teamarness://shell/settings", icon: "settings" },
-  { label: "Members", detail: "Workspace settings", address: "teamarness://shell/settings/members", icon: "members" },
-];
+/** The Workspace pages, named and addressed exactly as the address bar and Copy link name them. */
+const WORKSPACE_PAGES: readonly Readonly<{ label: string; detail: string; address: string; icon: AddressIcon }>[] = ([
+  [{ page: "home" }, "This Workspace's home", "home"],
+  [{ page: "settings", tab: "general" }, "Workspace name and your name", "settings"],
+  [{ page: "settings", tab: "members" }, "Workspace settings", "members"],
+  [{ page: "settings", tab: "packages" }, "Workspace settings", "package"],
+] as const satisfies readonly (readonly [ShellAddress, string, AddressIcon])[])
+  .map(([address, detail, icon]) => ({ label: shellAddressLabel(address), detail, address: formatShellAddress(address), icon }));
 
 /**
  * The Shell's address bar: an ARIA combobox with a listbox popup. At rest it shows where the Shell
@@ -82,6 +87,8 @@ export class AddressBar {
   private active = -1;
   private open = false;
   private error: string | null = null;
+  /** Where the press that focuses the input went down, while it is under way. */
+  private focusingPress: Readonly<{ x: number; y: number }> | null = null;
   private readonly input: HTMLInputElement;
   private readonly display: HTMLElement;
   private readonly popup: HTMLElement;
@@ -98,6 +105,21 @@ export class AddressBar {
     this.popup = root.querySelector<HTMLElement>("[data-address-popup]")!;
     this.listbox = root.querySelector<HTMLElement>(`#${LISTBOX_ID}`)!;
     this.errorSlot = root.querySelector<HTMLElement>("[data-address-error]")!;
+    // The click that focuses the input selects the whole URL, like a browser's address bar.
+    // WebKit collapses the selection focus made to a caret as mouseup's default action, so that
+    // click's mouseup is cancelled; a drag keeps the range it made. Later clicks in the focused
+    // text place the caret as usual.
+    this.input.addEventListener("mousedown", (event) => {
+      this.focusingPress = this.editing() ? null : { x: event.clientX, y: event.clientY };
+    });
+    this.input.addEventListener("mouseup", (event) => {
+      const press = this.focusingPress;
+      this.focusingPress = null;
+      if (!press || !this.editing()) return;
+      if (Math.abs(event.clientX - press.x) > CLICK_SLOP_PX || Math.abs(event.clientY - press.y) > CLICK_SLOP_PX) return;
+      event.preventDefault();
+      this.input.select();
+    });
     this.input.addEventListener("focus", () => { this.startEditing(); });
     this.input.addEventListener("blur", () => { this.stopEditing(); });
     this.input.addEventListener("input", () => { this.filterChanged(); });

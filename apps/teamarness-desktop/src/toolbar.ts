@@ -1,5 +1,6 @@
 import { copyButtonMarkup } from "@teamarness/package-ui-sdk";
 import { AddressBar, entryLabel, escape, type AddressBarActions, type AddressBarModel } from "./address-bar";
+import { dismissOnOutside } from "./outside-dismiss";
 import type { HistoryView } from "./shell-navigation";
 import type { ThemePreference } from "./theme";
 import { THEME_OPTIONS } from "./theme-icons";
@@ -61,10 +62,7 @@ export class Toolbar {
   private pressTimer: unknown = null;
   private longPressed = false;
   private readonly timers: ToolbarTimers;
-  private readonly outside = (event: Event): void => {
-    if (this.menu && event.target instanceof Node && !this.root.querySelector("[data-toolbar-menu]")?.contains(event.target)
-      && !(event.target instanceof Element && event.target.closest("[data-menu-button]"))) this.closeMenu(false);
-  };
+  private readonly stopOutside: () => void;
 
   public constructor(
     private readonly root: HTMLElement,
@@ -72,11 +70,18 @@ export class Toolbar {
     options: Readonly<{ timers?: ToolbarTimers }> = {},
   ) {
     this.timers = options.timers ?? { setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); } };
-    root.ownerDocument.addEventListener("pointerdown", this.outside);
+    // The menu buttons toggle their own menus on click, so a press on one is not "outside".
+    this.stopOutside = dismissOnOutside(
+      root.ownerDocument,
+      (target) => this.query("[data-toolbar-menu]")?.contains(target) === true
+        || (target instanceof Element && target.closest("[data-menu-button]") !== null),
+      () => this.menu !== null,
+      () => { this.closeMenu(false); },
+    );
   }
 
   public dispose(): void {
-    this.root.ownerDocument.removeEventListener("pointerdown", this.outside);
+    this.stopOutside();
     this.cancelPress();
   }
 
@@ -352,6 +357,8 @@ export type ShellShortcuts = Readonly<{
 /**
  * Shell-scoped keyboard shortcuts. They act only while focus is in the Shell document: a focused
  * Package frame keeps its own keys, and `insidePackage` lets the Shell say where frames live.
+ * ⌘L and ⌘K also reach the Shell from inside a frame through the macOS Go menu; see
+ * `menuShortcutApplies`.
  */
 export function installShellShortcuts(
   target: Document,
@@ -366,7 +373,8 @@ export function installShellShortcuts(
       if (editable(event.target)) return;
       event.preventDefault();
       if (event.key === "ArrowLeft") shortcuts.back(); else shortcuts.forward();
-    } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l") {
+    } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && ADDRESS_KEYS.has(event.key.toLowerCase())) {
+      // Preventing the default also stops WebKit offering the key to the Go menu.
       event.preventDefault();
       shortcuts.focusAddress();
     } else if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && digit !== null) {
@@ -378,6 +386,18 @@ export function installShellShortcuts(
   };
   target.addEventListener("keydown", listener);
   return () => { target.removeEventListener("keydown", listener); };
+}
+
+/** ⌘L or Ctrl+L, the browser's location key, and ⌘K or Ctrl+K, the common "go to" key. */
+const ADDRESS_KEYS: ReadonlySet<string> = new Set(["l", "k"]);
+
+/**
+ * Whether a Go menu item (⌘L or ⌘K) should focus the address bar. The menu's key equivalent is
+ * what reaches the Shell while a Package frame has focus. With focus in the Shell document the
+ * keydown handler above has already acted, so the menu event is ignored and never acts twice.
+ */
+export function menuShortcutApplies(target: Document, insidePackage: (element: Element | null) => boolean): boolean {
+  return !target.hasFocus() || insidePackage(target.activeElement);
 }
 
 function editable(target: EventTarget | null): boolean {

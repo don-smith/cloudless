@@ -286,7 +286,7 @@ button.toolbar-theme[aria-checked="true"] { color: var(--teamarness-color-backgr
   outline: none;
 }
 #shell-screen { min-height: 100%; padding: var(--shell-screen-padding); }
-#package-mount { width: 100%; min-height: 100%; height: 100%; }
+#package-mount { width: 100%; min-height: 100%; height: 100%; background: var(--teamarness-color-background); }
 /* A Package page's Configuration tab: the page header and tabs, then the settings view filling the rest. */
 .selected-content:has(> #package-mount[data-placement="package-page"]:not([hidden])) { display: flex; flex-direction: column; }
 .selected-content:has(> #package-mount[data-placement="package-page"]:not([hidden])) > #shell-screen { flex: none; min-height: 0; padding-bottom: 0; }
@@ -297,7 +297,10 @@ button.toolbar-theme[aria-checked="true"] { color: var(--teamarness-color-backgr
   min-height: 20rem;
   margin-inline: auto;
 }
-.package-ui-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+/* A new frame's document has no color scheme until its theme arrives. A frame whose scheme
+   differs from its document's paints an opaque canvas, white in the dark theme, so the frame keeps
+   the document's default scheme and stays transparent over the mount until the Package paints. */
+.package-ui-frame { display: block; width: 100%; height: 100%; border: 0; color-scheme: normal; background: transparent; }
 /* A settings view sized to its content: the frame takes its reported height and the page scrolls as one. */
 #package-mount[data-placement="package-page"][data-content-sized] { flex: none; min-height: 0; padding-bottom: var(--shell-screen-padding); }
 #package-mount > .error { margin: clamp(1.25rem, 4vw, 3rem); }

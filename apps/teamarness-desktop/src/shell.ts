@@ -22,7 +22,7 @@ import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./v
 import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
 import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
 import type { AddressLocation } from "./address-bar";
-import { installShellShortcuts, Toolbar, type ToolbarModel } from "./toolbar";
+import { installShellShortcuts, menuShortcutApplies, Toolbar, type ToolbarModel } from "./toolbar";
 
 export type ShellRoute =
   /** Add or join a Workspace. It is not Workspace-relative, so it has no address. */
@@ -159,6 +159,10 @@ export class Shell {
   private readonly navigationHistory = new ShellNavigation();
   private readonly toolbar: Toolbar;
   private readonly removeShortcuts: () => void;
+  private readonly insidePackage = (element: Element | null): boolean => {
+    const mount = this.shellFrame.packageMount;
+    return element !== null && typeof mount.contains === "function" && mount.contains(element);
+  };
 
   public constructor(
     private readonly shellFrame: ShellFrame,
@@ -196,14 +200,13 @@ export class Shell {
         if (instance) void this.navigate({ kind: "package-instance", instance });
       },
     });
-    const mount = shellFrame.packageMount;
     this.removeShortcuts = installShellShortcuts(shellFrame.toolbar.ownerDocument, {
       back: () => { void this.back(); },
       forward: () => { void this.forward(); },
       focusAddress: () => { if (!this.applicationUpdating) this.toolbar.focusAddress(); },
       selectWorkspace: (index) => { this.selectWorkspaceAt(index); },
       dismiss: () => this.toolbar.dismiss(),
-    }, (element) => element !== null && typeof mount.contains === "function" && mount.contains(element));
+    }, this.insidePackage);
     this.packageManagement = new PackageManagementController(options.packageManagement, {
       changed: () => { this.renderPackageConsumers(); },
       refresh: async () => {
@@ -609,6 +612,15 @@ export class Shell {
   }
 
   public frame(): ShellFrame { return this.shellFrame; }
+
+  /**
+   * The macOS Go menu's Open Location (⌘L) or Go To (⌘K). It acts only where the in-document
+   * shortcut cannot, so one key press never focuses the address bar twice.
+   */
+  public focusAddressFromMenu(): void {
+    if (this.applicationUpdating || !menuShortcutApplies(this.shellFrame.toolbar.ownerDocument, this.insidePackage)) return;
+    this.toolbar.focusAddress();
+  }
 
   public route(): ShellRoute { return this.selectedRoute; }
 

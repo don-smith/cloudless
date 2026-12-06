@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
 import type { NavigationEntry } from "./shell-navigation";
-import { HISTORY_LONG_PRESS_MS, installShellShortcuts, Toolbar, type ToolbarModel } from "./toolbar";
+import { HISTORY_LONG_PRESS_MS, installShellShortcuts, menuShortcutApplies, Toolbar, type ToolbarModel } from "./toolbar";
 
 const entry = (address: string, label: string, packageName: string | null = null): NavigationEntry =>
   ({ address, label, packageName, tier: packageName ? "team" : null });
@@ -258,6 +258,49 @@ describe("Shell toolbar", () => {
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expect(menu().hidden).toBe(true);
   });
+
+  it.each(["workspace", "back history", "forward history"] as const)("closes the %s menu on a press, focus or window blur outside it, without moving focus", (kind) => {
+    const { $, menu } = setup();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const open = (): void => {
+      if (kind === "workspace") $("[data-workspace-menu-button]").click();
+      else $(kind === "back history" ? "[data-history-back]" : "[data-history-forward]").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      expect(menu().hidden).toBe(false);
+    };
+    open();
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(menu().hidden).toBe(true);
+    open();
+    outside.focus();
+    expect(menu().hidden).toBe(true);
+    expect(document.activeElement).toBe(outside);
+    open();
+    // A click inside a Package frame reaches the Shell only as the window losing focus.
+    window.dispatchEvent(new Event("blur"));
+    expect(menu().hidden).toBe(true);
+    expect($("[data-workspace-menu-button]").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the menu open for presses and focus inside it, and still toggles from the chip", () => {
+    const { $, menu, items } = setup();
+    $("[data-workspace-menu-button]").click();
+    items()[1]!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    items()[1]!.focus();
+    expect(menu().hidden).toBe(false);
+    $("[data-workspace-menu-button]").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    $("[data-workspace-menu-button]").click();
+    expect(menu().hidden).toBe(true);
+    expect(document.activeElement).toBe($("[data-workspace-menu-button]"));
+  });
+
+  it("stops listening for outside presses once disposed", () => {
+    const { $, menu, toolbar } = setup();
+    $("[data-workspace-menu-button]").click();
+    toolbar.dispose();
+    window.dispatchEvent(new Event("blur"));
+    expect(menu().hidden).toBe(false);
+  });
 });
 
 describe("Shell shortcuts", () => {
@@ -292,9 +335,11 @@ describe("Shell shortcuts", () => {
     press({ key: "ArrowRight", altKey: true });
     press({ key: "l", metaKey: true });
     press({ key: "L", ctrlKey: true });
+    expect(press({ key: "k", metaKey: true }).defaultPrevented).toBe(true);
+    press({ key: "K", ctrlKey: true });
     press({ key: "3", code: "Digit3", ctrlKey: true });
     press({ key: "9", code: "Digit9", ctrlKey: true });
-    expect(calls).toEqual(["back", "forward", "address", "address", "workspace:2", "workspace:8"]);
+    expect(calls).toEqual(["back", "forward", "address", "address", "address", "address", "workspace:2", "workspace:8"]);
     remove();
   });
 
@@ -303,6 +348,8 @@ describe("Shell shortcuts", () => {
     button.focus();
     press({ key: "ArrowLeft", altKey: true, shiftKey: true });
     press({ key: "l", metaKey: true, shiftKey: true });
+    press({ key: "k", metaKey: true, altKey: true });
+    press({ key: "k" });
     press({ key: "0", code: "Digit0", ctrlKey: true });
     press({ key: "1", code: "Digit1", metaKey: true });
     expect(calls).toEqual([]);
@@ -327,6 +374,19 @@ describe("Shell shortcuts", () => {
       expect(press(init, frame).defaultPrevented).toBe(false);
     }
     expect(calls).toEqual([]);
+    remove();
+  });
+
+  it("lets the native Go menu act only where the Shell's own key handler cannot: inside a Package frame", () => {
+    const { frame, button, field, remove } = shortcuts();
+    const inside = (element: Element | null): boolean => element !== null && frame.parentElement!.contains(element);
+    frame.focus();
+    expect(menuShortcutApplies(document, inside)).toBe(true);
+    // With focus in the Shell, its keydown handler already focused the address bar.
+    button.focus();
+    expect(menuShortcutApplies(document, inside)).toBe(false);
+    field.focus();
+    expect(menuShortcutApplies(document, inside)).toBe(false);
     remove();
   });
 

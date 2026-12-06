@@ -471,7 +471,7 @@ describe("persistent Shell frame", () => {
     await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id, tab: "packages" });
 
     // No Packages: only the Workspace pages, then Recent (newest first).
-    expect(launcherLabels(test.frame)).toEqual(["Home", "Workspace settings", "Members", "Packages", "Home"]);
+    expect(launcherLabels(test.frame)).toEqual(["Home", "Workspace settings", "Members", "Packages", "Packages", "Home"]);
     expect(test.frame.shellScreen.innerHTML).toContain("No Packages are available for this Workspace.");
   });
 
@@ -2196,6 +2196,35 @@ describe("Toolbar chrome (ADR 0055)", () => {
     expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("true");
     press({ key: "Escape" });
     expect(control(test.frame, '[role="combobox"]').getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("focuses the address bar from the native Go menu while focus is inside a Package frame, once", async () => {
+    const mount = document.body.appendChild(document.createElement("div"));
+    const frame = mount.appendChild(document.createElement("iframe"));
+    const test = harness(undefined, {}, undefined, {}, undefined, undefined, undefined, mount);
+    await test.shell.updateWorkspace(model()); test.shell.updatePackages(packages);
+    await test.shell.navigate({ kind: "workspace-settings", workspaceId: workspace.id });
+    const input = control(test.frame, '[role="combobox"]') as HTMLInputElement;
+
+    frame.focus();
+    test.shell.focusAddressFromMenu();
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+
+    // ⌘K in the Shell document is handled there; a menu event that follows it changes nothing.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    input.setSelectionRange(3, 3);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    test.shell.focusAddressFromMenu();
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+
+    // Application updating fences the Shell: the menu opens nothing.
+    input.blur();
+    test.shell.setApplicationUpdating(true);
+    test.shell.focusAddressFromMenu();
+    expect(document.activeElement?.getAttribute("role")).not.toBe("combobox");
   });
 });
 

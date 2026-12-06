@@ -15,4 +15,13 @@ describe("Shell layout", () => {
     expect(css).toMatch(/\.selected-content \{ grid-row: 3; \}/);
     expect(html).toMatch(/id="shell-notifications"[^>]*hidden/);
   });
+
+  it("never paints a light canvas under a new Package frame in the dark theme", () => {
+    // The frame document has no color scheme until the Package's theme arrives with its mount
+    // message. An iframe whose own scheme (inherited dark) differs from its document's gets an
+    // opaque light canvas, so the frame keeps the document's default scheme and stays
+    // transparent over the mount, which paints the Shell background. Checked in WebKit.
+    expect(css).toMatch(/\.package-ui-frame \{[^}]*color-scheme: normal;[^}]*background: transparent;[^}]*\}/);
+    expect(css).toMatch(/#package-mount \{[^}]*background: var\(--teamarness-color-background\);[^}]*\}/);
+  });
 });

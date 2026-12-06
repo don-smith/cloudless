@@ -68,10 +68,42 @@ describe("Address bar", () => {
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(WIDGET.length);
     expect([...root.querySelectorAll(".address-bar__section")].map((section) => section.textContent)).toEqual(["Open", "Workspace", "Recent"]);
-    expect(labels()).toEqual(["Backlog", "Documents", "Zed notes", "Home", "Workspace settings", "Members", "Workspace settings", "One › Widget one"]);
+    expect(labels()).toEqual(["Backlog", "Documents", "Zed notes", "Home", "Workspace settings", "Members", "Packages", "Workspace settings", "One › Widget one"]);
     const tags = [...root.querySelectorAll(".address-bar__group--open .tier-tag")].map((tag) => tag.textContent);
     expect(tags).toEqual(["Personal"]);
     expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+
+  it("keeps the whole URL selected after the click that focuses it, and places a caret on a later click", () => {
+    const { input } = setup();
+    const mouse = (type: string, clientX = 40): MouseEvent => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY: 10 });
+      input.dispatchEvent(event);
+      return event;
+    };
+    // The engine's mousedown default focuses the input, which selects the URL; WebKit then
+    // collapses that to a caret as mouseup's default action unless mouseup is cancelled.
+    mouse("mousedown");
+    input.focus();
+    input.setSelectionRange(5, 5);
+    expect(mouse("mouseup", 42).defaultPrevented).toBe(true);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, WIDGET.length]);
+
+    mouse("mousedown");
+    input.setSelectionRange(7, 7);
+    expect(mouse("mouseup").defaultPrevented).toBe(false);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([7, 7]);
+  });
+
+  it("keeps a range the person dragged out on the focusing click", () => {
+    const { input } = setup();
+    input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 }));
+    input.focus();
+    input.setSelectionRange(2, 9);
+    const up = new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 10 });
+    input.dispatchEvent(up);
+    expect(up.defaultPrevented).toBe(false);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 9]);
   });
 
   it("lists only the Packages it is given, so hidden Packages stay out", () => {
@@ -88,7 +120,7 @@ describe("Address bar", () => {
     typeValue("doc");
     expect(labels()).toEqual(["Documents"]);
     typeValue("settings");
-    expect(labels()).toEqual(["Workspace settings", "Members", "Workspace settings"]);
+    expect(labels()).toEqual(["Workspace settings", "Members", "Packages", "Workspace settings"]);
     typeValue("zzz");
     expect(labels()).toEqual([]);
     expect(root.querySelector(".address-bar__empty")!.textContent).toBe("No matches");
@@ -147,6 +179,22 @@ describe("Address bar", () => {
     type("members");
     key("Enter");
     expect(openAddress).toHaveBeenCalledExactlyOnceWith("teamarness://shell/settings/members");
+  });
+
+  it("opens each Workspace page at its canonical Shell address", () => {
+    const { input, options, labels, openAddress } = setup({ packages: [], recent: [] });
+    input.focus();
+    expect(labels()).toEqual(["Home", "Workspace settings", "Members", "Packages"]);
+    for (const index of [0, 1, 2, 3]) {
+      input.focus();
+      options()[index]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }
+    expect(openAddress.mock.calls.map(([address]) => address)).toEqual([
+      "teamarness://shell/home",
+      "teamarness://shell/settings",
+      "teamarness://shell/settings/members",
+      "teamarness://shell/settings/packages",
+    ]);
   });
 
   it("opens a row on click", () => {
