@@ -32,13 +32,13 @@ test("Package authoring guidance follows the local Package development path", as
   for (const phrase of [
     "Checked-in Backlog source",
     "`packages/backlog-package/`",
-    "`packages/dev.teamarness.backlog/`",
-    "`dev.teamarness.backlog`",
+    "`packages/team.cloudless.backlog/`",
+    "`team.cloudless.backlog`",
     "Package Source values `bundled` and `local`",
     "Shell presents bundled Backlog as `Team` and registered local Emojart as `Personal`",
     "Team` and `Personal` are UI aliases, not trust verdicts",
     "registration scope, Workspace enablement, synchronization, sharing, networking, or collaboration",
-    "Teamarness Core Runtime",
+    "Cloudless Core Runtime",
     "Package Host",
     "Package UI",
     "Package Backend",
@@ -54,17 +54,17 @@ test("Package authoring guidance follows the local Package development path", as
     "Do not add independent random noise to each cell",
     "palette dropdown first",
     "no visible labels",
-    "$HOME/Projects/teamarness/local-packages",
+    "$HOME/Projects/cloudless/local-packages",
     "separate project directory",
     "registration entry is the only connection",
-    "teamarness.package.json",
-    "dev.teamarness.emojart",
+    "cloudless.package.json",
+    "team.cloudless.emojart",
     "npm run create:package --",
     "--output",
-    "--identity dev.teamarness.emojart",
+    "--identity team.cloudless.emojart",
     "--display-name Emojart",
-    "teamarness-authoring.json",
-    "vendor/teamarness/",
+    "cloudless-authoring.json",
+    "vendor/cloudless/",
     "Cargo.lock",
     "package-lock.json",
     "aarch64-apple-darwin",
@@ -82,7 +82,7 @@ test("Package authoring guidance follows the local Package development path", as
     "collaboration",
   ]) assert.ok(guide.includes(phrase), `guide must include ${phrase}`);
   const authorGuide = await read("docs/package-author-guide.md");
-  for (const phrase of ["teamarness-package-validate", "npm run validate", "typedPackageClient"]) {
+  for (const phrase of ["cloudless-package-validate", "npm run validate", "typedPackageClient"]) {
     assert.ok(authorGuide.includes(phrase), `author guide must include ${phrase}`);
   }
   assert.ok(readme.includes("npm run create:package --"));
@@ -92,59 +92,59 @@ test("Package authoring guidance follows the local Package development path", as
 });
 
 test("Package UI guidance publishes every theme token and opt-in kit class", async () => {
-  const sdk = await read("packages/teamarness-package-ui-sdk/README.md");
+  const sdk = await read("packages/cloudless-package-ui-sdk/README.md");
   for (const token of [
-    "--teamarness-color-background",
-    "--teamarness-color-panel",
-    "--teamarness-color-text",
-    "--teamarness-color-text-muted",
-    "--teamarness-color-border",
-    "--teamarness-color-accent",
-    "--teamarness-color-danger",
-    "--teamarness-color-focus",
-    "--teamarness-font-body",
-    "--teamarness-font-mono",
-    "--teamarness-radius-control",
-    "--teamarness-radius-panel",
+    "--cloudless-color-background",
+    "--cloudless-color-panel",
+    "--cloudless-color-text",
+    "--cloudless-color-text-muted",
+    "--cloudless-color-border",
+    "--cloudless-color-accent",
+    "--cloudless-color-danger",
+    "--cloudless-color-focus",
+    "--cloudless-font-body",
+    "--cloudless-font-mono",
+    "--cloudless-radius-control",
+    "--cloudless-radius-panel",
   ]) {
     assert.ok(sdk.includes(token), `UI SDK guidance must document ${token}`);
   }
   for (const className of [
-    ".teamarness-control",
-    ".teamarness-control--primary",
-    ".teamarness-control--secondary",
-    ".teamarness-field",
-    ".teamarness-input",
-    ".teamarness-help",
-    ".teamarness-validation",
-    ".teamarness-notice",
-    ".teamarness-notice--danger",
-    ".teamarness-panel",
-    ".teamarness-stack",
-    ".teamarness-inline",
-    ".teamarness-focus",
+    ".cloudless-control",
+    ".cloudless-control--primary",
+    ".cloudless-control--secondary",
+    ".cloudless-field",
+    ".cloudless-input",
+    ".cloudless-help",
+    ".cloudless-validation",
+    ".cloudless-notice",
+    ".cloudless-notice--danger",
+    ".cloudless-panel",
+    ".cloudless-stack",
+    ".cloudless-inline",
+    ".cloudless-focus",
   ]) {
     assert.ok(sdk.includes(className), `UI SDK guidance must document ${className}`);
   }
 });
 
 test("Package UI SDK publishes panels, remembered state and inline copy links, and the template adopts them", async () => {
-  const sdkManifest = JSON.parse(await read("packages/teamarness-package-ui-sdk/package.json"));
+  const sdkManifest = JSON.parse(await read("packages/cloudless-package-ui-sdk/package.json"));
   assert.equal(sdkManifest.version, "0.2.0");
-  const index = await read("packages/teamarness-package-ui-sdk/src/index.ts");
+  const index = await read("packages/cloudless-package-ui-sdk/src/index.ts");
   for (const module of ["./panels", "./remembered", "./copy-icons"]) {
     assert.ok(index.includes(`export * from "${module}"`), `the SDK must export ${module}`);
   }
   assert.match(index, /PACKAGE_UI_HOST_VERSION = 4;/, "panels must not change the mount contract version");
-  const panels = await read("packages/teamarness-package-ui-sdk/src/panels.ts");
+  const panels = await read("packages/cloudless-package-ui-sdk/src/panels.ts");
   assert.match(panels, /export function createPanelLayout\(/);
   assert.match(panels, /export type PanelLayoutState = /);
-  const remembered = await read("packages/teamarness-package-ui-sdk/src/remembered.ts");
+  const remembered = await read("packages/cloudless-package-ui-sdk/src/remembered.ts");
   assert.match(remembered, /export function createRememberedState</);
-  const copy = await read("packages/teamarness-package-ui-sdk/src/copy-icons.ts");
+  const copy = await read("packages/cloudless-package-ui-sdk/src/copy-icons.ts");
   assert.match(copy, /export function createInlineCopyLink\(/);
 
-  const sdk = await read("packages/teamarness-package-ui-sdk/README.md");
+  const sdk = await read("packages/cloudless-package-ui-sdk/README.md");
   for (const phrase of [
     "## Panels",
     "createPanelLayout",
@@ -152,9 +152,9 @@ test("Package UI SDK publishes panels, remembered state and inline copy links, a
     "## Remembered state",
     "createRememberedState",
     "createInlineCopyLink",
-    ".teamarness-panels",
-    ".teamarness-panel-strip",
-    ".teamarness-panel-handle",
+    ".cloudless-panels",
+    ".cloudless-panel-strip",
+    ".cloudless-panel-handle",
   ]) assert.ok(sdk.includes(phrase), `UI SDK guidance must document ${phrase}`);
 
   const templateUi = await read("templates/package-foundation/v1/ui/src/index.ts");
@@ -171,7 +171,7 @@ test("Package UI SDK publishes panels, remembered state and inline copy links, a
 });
 
 test("Package styles preserve the strict host policy and avoid inline style APIs", async () => {
-  const config = JSON.parse(await read("apps/teamarness-desktop/src-tauri/tauri.conf.json"));
+  const config = JSON.parse(await read("apps/cloudless-desktop/src-tauri/tauri.conf.json"));
   const styleDirective = config.app.security.csp
     .split(";")
     .map((directive) => directive.trim().split(/\s+/))
@@ -179,9 +179,9 @@ test("Package styles preserve the strict host policy and avoid inline style APIs
   assert.deepEqual(styleDirective, ["style-src", "'self'"]);
 
   for (const path of [
-    "packages/teamarness-package-ui-sdk/src/index.ts",
+    "packages/cloudless-package-ui-sdk/src/index.ts",
     "packages/backlog-package/ui/src/index.ts",
-    "apps/teamarness-desktop/src/package-frame/runtime.ts",
+    "apps/cloudless-desktop/src/package-frame/runtime.ts",
   ]) {
     const source = await read(path);
     assert.doesNotMatch(source, /createElement\(\s*["']style["']/, `${path} must not create inline style elements`);
@@ -218,13 +218,13 @@ test("Package UIs use contract-typed requests and shared style adoption", async 
     }
 
     const generated = await read(`${directory}/src/contract.generated.ts`);
-    assert.match(generated, /Generated from ui-contract\.json by teamarness-contract-types/);
+    assert.match(generated, /Generated from ui-contract\.json by cloudless-contract-types/);
     assert.match(generated, new RegExp(`export type ${typeName} = \\{`));
 
     const manifest = JSON.parse(await read(`${directory}/package.json`));
     assert.match(
       manifest.scripts.typecheck,
-      /teamarness-contract-types .*--check/,
+      /cloudless-contract-types .*--check/,
       `${directory} must check its generated contract types before tsc`,
     );
   }
@@ -318,7 +318,7 @@ test("packaged smoke waits for Package navigation and captures safe timeout diag
 test("generated foundation and bundled Package policies remain independent", async () => {
   const packageJson = JSON.parse(await read("package.json"));
   const agents = await read("templates/package-foundation/v1/AGENTS.md");
-  assert.match(agents, /Teamarness Core Runtime/);
+  assert.match(agents, /Cloudless Core Runtime/);
   assert.match(agents, /Package Host/);
   assert.match(agents, /PackageClient/);
   assert.match(agents, /Package Data Directory/);
@@ -328,7 +328,7 @@ test("generated foundation and bundled Package policies remain independent", asy
   assert.equal(packageJson.scripts["build:application-packages"], "node scripts/build-application-packages.mjs");
   assert.equal(
     packageJson.scripts.build,
-    "npm --workspace @teamarness/package-ui-sdk run build && npm run build:application-packages && npm --workspace teamarness-desktop run build",
+    "npm --workspace @cloudless/package-ui-sdk run build && npm run build:application-packages && npm --workspace cloudless-desktop run build",
   );
   assert.equal(packageJson.scripts[["setup", "tutorial"].join(":")], undefined);
   assert.ok(!packageJson.workspaces.includes(["packages", "emojart", "ui"].join("/")));
@@ -336,23 +336,23 @@ test("generated foundation and bundled Package policies remain independent", asy
   const index = JSON.parse(await read("packages/application-packages.v1.json"));
   const bundled = await readBundledPackages();
   assert.deepEqual(bundled.map(({ identity }) => identity), [
-    "dev.teamarness.conversations",
-    "dev.teamarness.documents",
-    "dev.teamarness.exhibits",
-    "dev.teamarness.backlog",
+    "team.cloudless.conversations",
+    "team.cloudless.documents",
+    "team.cloudless.exhibits",
+    "team.cloudless.backlog",
   ]);
   assert.deepEqual(index, applicationIndexDocument(bundled));
 });
 
 test("delivery configuration includes all bundled Package Directories and source badges", async () => {
-  const config = JSON.parse(await read("apps/teamarness-desktop/src-tauri/tauri.conf.json"));
+  const config = JSON.parse(await read("apps/cloudless-desktop/src-tauri/tauri.conf.json"));
   const expected = tauriBundleConfiguration(await readBundledPackages());
   assert.deepEqual(config.bundle.resources, expected.resources);
   assert.deepEqual(config.bundle.externalBin, expected.externalBin);
-  const shell = await read("apps/teamarness-desktop/src/shell.ts");
+  const shell = await read("apps/cloudless-desktop/src/shell.ts");
   // The toolbar's address bar shows the tier badge since the Package column was removed (ADR 0055).
-  const addressBar = await read("apps/teamarness-desktop/src/address-bar.ts");
-  const presentation = await read("apps/teamarness-desktop/src/presentation.ts");
+  const addressBar = await read("apps/cloudless-desktop/src/address-bar.ts");
+  const presentation = await read("apps/cloudless-desktop/src/presentation.ts");
   assert.match(shell, /Package source/);
   assert.match(addressBar, /"Team"/);
   assert.match(addressBar, /"Personal"/);
@@ -361,10 +361,10 @@ test("delivery configuration includes all bundled Package Directories and source
 });
 
 test("Package UIs run only in sandboxed frames and the Shell realm loads no Package code", async () => {
-  const mount = await read("apps/teamarness-desktop/src/package-mount.ts");
+  const mount = await read("apps/cloudless-desktop/src/package-mount.ts");
   assert.match(mount, /"allow-scripts"/);
 
-  const desktopSources = await sourceFiles("apps/teamarness-desktop/src");
+  const desktopSources = await sourceFiles("apps/cloudless-desktop/src");
   assert.ok(desktopSources.some(({ path }) => path.endsWith("/package-mount.ts")), "desktop sources were not read");
   assert.ok(desktopSources.some(({ path }) => path.includes("/package-frame/")), "frame sources were not read");
   assert.ok(desktopSources.length >= 10, "desktop source scan found too few files");
@@ -382,18 +382,18 @@ test("Package UIs run only in sandboxed frames and the Shell realm loads no Pack
     }
   }
 
-  const csp = JSON.parse(await read("apps/teamarness-desktop/src-tauri/tauri.conf.json")).app.security.csp;
+  const csp = JSON.parse(await read("apps/cloudless-desktop/src-tauri/tauri.conf.json")).app.security.csp;
   const scriptDirective = csp.split(";").map((directive) => directive.trim()).find((directive) => directive.startsWith("script-src"));
   assert.equal(scriptDirective, "script-src 'self'");
-  assert.ok(csp.includes("frame-src teamarness-package:"));
+  assert.ok(csp.includes("frame-src cloudless-package:"));
 
-  const sdkManifest = JSON.parse(await read("packages/teamarness-package-ui-sdk/package.json"));
+  const sdkManifest = JSON.parse(await read("packages/cloudless-package-ui-sdk/package.json"));
   assert.equal(sdkManifest.dependencies?.["@tauri-apps/api"], undefined);
   const authorTrees = [
-    "packages/teamarness-package-ui-sdk/src",
+    "packages/cloudless-package-ui-sdk/src",
     "packages/conversations-package/ui/src",
     "templates/package-foundation/v1/ui/src",
-    "apps/teamarness-desktop/src/package-frame",
+    "apps/cloudless-desktop/src/package-frame",
   ];
   for (const tree of authorTrees) {
     const sources = await sourceFiles(tree);
@@ -429,10 +429,10 @@ test("delivery configuration has one local admitted loader and no deferred Packa
   const packageJson = JSON.parse(await read("package.json"));
   assert.equal(packageJson.scripts["verify:packaged-app"], "node scripts/smoke-packaged-app.mjs");
 
-  const config = JSON.parse(await read("apps/teamarness-desktop/src-tauri/tauri.conf.json"));
+  const config = JSON.parse(await read("apps/cloudless-desktop/src-tauri/tauri.conf.json"));
   assert.deepEqual(config.bundle.targets, ["app", "dmg"]);
   assert.deepEqual(config.bundle.resources, tauriBundleConfiguration(await readBundledPackages()).resources);
-  assert.ok(config.app.security.csp.includes("teamarness-package:"));
+  assert.ok(config.app.security.csp.includes("cloudless-package:"));
   assert.ok(!config.app.security.csp.includes("file:"));
   assert.ok(!config.app.security.csp.includes("https:"));
 
@@ -475,16 +475,16 @@ test("delivery configuration has one local admitted loader and no deferred Packa
   );
 
   const productionPaths = [
-    "apps/teamarness-desktop/src/package-bridge.ts",
-    "apps/teamarness-desktop/src/package-contracts.ts",
-    "apps/teamarness-desktop/src/package-mount.ts",
-    "apps/teamarness-desktop/src/package-port-host.ts",
-    "apps/teamarness-desktop/src/package-frame/protocol.ts",
-    "apps/teamarness-desktop/src/package-frame/runtime.ts",
-    "apps/teamarness-desktop/src-tauri/src/package_commands.rs",
-    "apps/teamarness-desktop/src-tauri/src/package_dto.rs",
-    "apps/teamarness-desktop/src-tauri/src/package_protocol.rs",
-    "crates/teamarness-package-host/src/lib.rs",
+    "apps/cloudless-desktop/src/package-bridge.ts",
+    "apps/cloudless-desktop/src/package-contracts.ts",
+    "apps/cloudless-desktop/src/package-mount.ts",
+    "apps/cloudless-desktop/src/package-port-host.ts",
+    "apps/cloudless-desktop/src/package-frame/protocol.ts",
+    "apps/cloudless-desktop/src/package-frame/runtime.ts",
+    "apps/cloudless-desktop/src-tauri/src/package_commands.rs",
+    "apps/cloudless-desktop/src-tauri/src/package_dto.rs",
+    "apps/cloudless-desktop/src-tauri/src/package_protocol.rs",
+    "crates/cloudless-package-host/src/lib.rs",
   ];
   const production = (await Promise.all(productionPaths.map(async (path) =>
     (await read(path)).split("#[cfg(test)]")[0]))).join("\n").toLowerCase();

@@ -2,10 +2,10 @@
 //! Test-only Provider with an identity absent from the Agent's historical catalog.
 use std::{process::ExitCode, sync::Mutex};
 
+use cloudless_package_sdk::{Activation, BackendError, Context, Empty, Router, ports::PortActor};
 use serde_json::{Value, json};
-use teamarness_package_sdk::{Activation, BackendError, Context, Empty, Router, ports::PortActor};
 
-const CONTRACT: &str = "dev.teamarness.qualification";
+const CONTRACT: &str = "team.cloudless.qualification";
 
 #[derive(Default)]
 struct Provider(Mutex<Vec<Value>>);

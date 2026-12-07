@@ -1,5 +1,5 @@
 // Runs the Package Host's admission rules over every bundled Package, through the same
-// `teamarness-package-validate` binary a Package author runs.
+// `cloudless-package-validate` binary a Package author runs.
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -66,9 +66,9 @@ function runValidator(root, validatorArguments) {
     "--quiet",
     "--locked",
     "-p",
-    "teamarness-package-contract",
+    "cloudless-package-contract",
     "--bin",
-    "teamarness-package-validate",
+    "cloudless-package-validate",
     "--",
     ...validatorArguments,
     "--json",

@@ -1,7 +1,7 @@
 //! Open/delete admission owns its work even if the request waiter is cancelled.
+use cloudless_package_sdk::BackendError;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
-use teamarness_package_sdk::BackendError;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 #[derive(Default)]
@@ -42,7 +42,7 @@ impl DraftViews {
     }
     pub(crate) async fn make_room(
         &self,
-        views: &teamarness_package_sdk::capabilities::content_views::ContentViews,
+        views: &cloudless_package_sdk::capabilities::content_views::ContentViews,
     ) -> Result<(), BackendError> {
         let oldest = {
             let handles = self.handles.lock().unwrap();
@@ -64,7 +64,7 @@ impl DraftViews {
         id: &str,
         incarnation: &str,
         revision: u64,
-        views: &teamarness_package_sdk::capabilities::content_views::ContentViews,
+        views: &cloudless_package_sdk::capabilities::content_views::ContentViews,
     ) -> Result<(), BackendError> {
         let tokens: Vec<_> = self
             .handles
@@ -83,7 +83,7 @@ impl DraftViews {
     pub(crate) async fn close(
         &self,
         id: &str,
-        views: &teamarness_package_sdk::capabilities::content_views::ContentViews,
+        views: &cloudless_package_sdk::capabilities::content_views::ContentViews,
     ) -> Result<(), BackendError> {
         let tokens: Vec<_> = self
             .handles

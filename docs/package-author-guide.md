@@ -1,26 +1,26 @@
 # Package author guide
 
-A Teamarness Package is a directory of files, not a Rust library or a dynamic ABI. Build the complete Package Directory in your own repository, test it as a Personal Package installed from the Shell, then give the same declared bytes to the Teamarness application build. For a supported starter project, run `npm run create:package -- --output <directory> --identity <reverse-dns-id> --display-name <name>` from a Teamarness checkout. The generator creates a foundation outside the Teamarness workspaces and vendors the current Rust and TypeScript SDK source with exact lockfiles. Generated SDK copies have no supported in-place upgrade yet.
+A Cloudless Package is a directory of files, not a Rust library or a dynamic ABI. Build the complete Package Directory in your own repository, test it as a Personal Package installed from the Shell, then give the same declared bytes to the Cloudless application build. For a supported starter project, run `npm run create:package -- --output <directory> --identity <reverse-dns-id> --display-name <name>` from a Cloudless checkout. The generator creates a foundation outside the Cloudless workspaces and vendors the current Rust and TypeScript SDK source with exact lockfiles. Generated SDK copies have no supported in-place upgrade yet.
 
-Teamarness supports `aarch64-apple-darwin`, and ships a Rust Backend SDK and a TypeScript UI SDK. The Package Process Protocol is language-neutral, but no other production Backend SDK exists yet.
+Cloudless supports `aarch64-apple-darwin`, and ships a Rust Backend SDK and a TypeScript UI SDK. The Package Process Protocol is language-neutral, but no other production Backend SDK exists yet.
 
 ## Package Directory
 
-The directory root contains `teamarness.package.json`. The manifest points to one target Backend, one ESM UI entrypoint, optional UI assets, and one UI contract. A Package Directory has this shape:
+The directory root contains `cloudless.package.json`. The manifest points to one target Backend, one ESM UI entrypoint, optional UI assets, and one UI contract. A Package Directory has this shape:
 
 ```text
-teamarness.package.json
+cloudless.package.json
 backend/
-  teamarness-example-package-aarch64-apple-darwin
+  cloudless-example-package-aarch64-apple-darwin
 ui/
   index.js
   contract.json
   probe.svg
 ```
 
-You own executable packaging. Ship a self-contained executable for every declared target. Teamarness does not install Node, Python, shared libraries, language runtimes, or Package dependencies. It starts the exact admitted Backend path without a command shell and uses the Package Data Directory as its working directory.
+You own executable packaging. Ship a self-contained executable for every declared target. Cloudless does not install Node, Python, shared libraries, language runtimes, or Package dependencies. It starts the exact admitted Backend path without a command shell and uses the Package Data Directory as its working directory.
 
-Do not use symlinks. Every manifest path must be normalized relative UTF-8 with no empty, `.`, `..`, absolute, or backslash segment. Compute each declared byte size and lowercase SHA-256 digest after the final build. Any later byte change invalidates admission until Teamarness admits the directory again: select **Reload** on the Package page, or restart Teamarness.
+Do not use symlinks. Every manifest path must be normalized relative UTF-8 with no empty, `.`, `..`, absolute, or backslash segment. Compute each declared byte size and lowercase SHA-256 digest after the final build. Any later byte change invalidates admission until Cloudless admits the directory again: select **Reload** on the Package page, or restart Cloudless.
 
 ## Package Manifest
 
@@ -54,7 +54,7 @@ The optional presentation fields describe the Package to the people who install 
 
 Source, trust, override policy, installation paths, and data paths do not belong in the manifest. Keep registration metadata outside the Package Directory.
 
-The current application selects exactly one `aarch64-apple-darwin` Backend. The Backend executable implements [`contracts/package-process/v1`](../contracts/package-process/v1/README.md). It must keep reading control frames while work runs, honor lifecycle requests, and exit when stdin closes. Rust authors can use [`teamarness-package-sdk`](../crates/teamarness-package-sdk/README.md).
+The current application selects exactly one `aarch64-apple-darwin` Backend. The Backend executable implements [`contracts/package-process/v1`](../contracts/package-process/v1/README.md). It must keep reading control frames while work runs, honor lifecycle requests, and exit when stdin closes. Rust authors can use [`cloudless-package-sdk`](../crates/cloudless-package-sdk/README.md).
 
 ## UI contract and module
 
@@ -85,7 +85,7 @@ The contract file may use at most 1 MiB. Each generic request, response, subscri
 
 Build one UTF-8 ESM entrypoint of at most 8 MiB. Declare at most 64 static assets, each at most 8 MiB. The entrypoint, assets, and contract may total at most 32 MiB. Do not emit undeclared chunks or remote imports.
 
-Export `mount(context)`. The context provides a fresh Shadow Root inside the Package UI Frame, Package and Workspace presentation, the view to show, theme token names, the UI host version, and a mount-scoped typed client. Return an idempotent unmount function. `context.client` gives requests, cancellation, ordered subscriptions, and post-listener acknowledgement; `@teamarness/package-ui-sdk` supplies the types and the optional CSS kit.
+Export `mount(context)`. The context provides a fresh Shadow Root inside the Package UI Frame, Package and Workspace presentation, the view to show, theme token names, the UI host version, and a mount-scoped typed client. Return an idempotent unmount function. `context.client` gives requests, cancellation, ordered subscriptions, and post-listener acknowledgement; `@cloudless/package-ui-sdk` supplies the types and the optional CSS kit.
 
 ### Settings view
 
@@ -130,17 +130,17 @@ Tauri command, URL selector, Semantic Capability or frame permission is added.
 
 The Package page always offers **Configuration**. When declared settings are runnable, this tab mounts the settings view in the current Workspace, below the Shell's page header and tabs. Otherwise it shows Shell-owned status and applicable management controls, without starting unavailable settings. Selecting **About** or leaving the page unmounts it. Both views use the same Backend, client, and UI contract.
 
-A manifest with another value, or with `"settings"` twice, fails admission with `manifest_malformed` and a pointer such as `/ui/views/0`. When the Shell asks for a view the manifest does not declare, the Host refuses the mount with `ui_view_not_declared`. A UI that declares no views can ignore `context.view`, because it is always `"main"`. In tests, `createTestMountContext({ root, client, view: "settings" })` from `@teamarness/package-ui-sdk/testing` builds a settings context. The view defaults to `"main"`.
+A manifest with another value, or with `"settings"` twice, fails admission with `manifest_malformed` and a pointer such as `/ui/views/0`. When the Shell asks for a view the manifest does not declare, the Host refuses the mount with `ui_view_not_declared`. A UI that declares no views can ignore `context.view`, because it is always `"main"`. In tests, `createTestMountContext({ root, client, view: "settings" })` from `@cloudless/package-ui-sdk/testing` builds a settings context. The view defaults to `"main"`.
 
 ### Internal Link author contract
 
 Mount contract 4 supplies the Host-derived `context.package.tier` and optional `context.links`. The desktop frame runtime implements this interface. Feature-detect the optional interface; a version number alone does not advertise handler support. Existing UIs need no linking handler to mount. `navigation.openSettings()` keeps its target-free semantics.
 
-Addresses use `teamarness://<full-package-identity>.<team|personal>/<path>[#fragment]` in the current Workspace. Use the actual admission tier, never `source` or Port Contract Identity. A local Team override stays Team. Wrong-tier addresses never redirect to the opposite tier. Addresses contain no Workspace ID and grant no access to destination data.
+Addresses use `cloudless://<full-package-identity>.<team|personal>/<path>[#fragment]` in the current Workspace. Use the actual admission tier, never `source` or Port Contract Identity. A local Team override stays Team. Wrong-tier addresses never redirect to the opposite tier. Addresses contain no Workspace ID and grant no access to destination data.
 
 A Package owns all paths except the reserved first segment `_`. The Shell owns `/_/about` and `/_/configuration`.
 
-The Package root, `teamarness://<full-package-identity>.<team|personal>/` with exactly one trailing slash and no fragment, is also a valid address (ADR 0055). It names your main view with no target. The Shell applies the usual identity, tier and availability checks, then opens the main view with `initialTarget` null, so your UI restores its own remembered selection and layout. Your handler never receives an empty target, and the frame bridge refuses an empty target from `setCurrentResource` and `copyLink`, so you do not report or copy the root yourself. Shell pages such as `teamarness://shell/home` use the reserved authority `shell`; the SDK parser rejects them and a Package never handles them. Use stable full IDs and preserve published path meanings across implementation changes. The bundled resource vocabulary is:
+The Package root, `cloudless://<full-package-identity>.<team|personal>/` with exactly one trailing slash and no fragment, is also a valid address (ADR 0055). It names your main view with no target. The Shell applies the usual identity, tier and availability checks, then opens the main view with `initialTarget` null, so your UI restores its own remembered selection and layout. Your handler never receives an empty target, and the frame bridge refuses an empty target from `setCurrentResource` and `copyLink`, so you do not report or copy the root yourself. Shell pages such as `cloudless://shell/home` use the reserved authority `shell`; the SDK parser rejects them and a Package never handles them. Use stable full IDs and preserve published path meanings across implementation changes. The bundled resource vocabulary is:
 
 | Package | Resource path |
 |---|---|
@@ -149,7 +149,7 @@ The Package root, `teamarness://<full-package-identity>.<team|personal>/` with e
 | Conversations | `/channels/<channel-id>` or `/channels/<channel-id>/messages/<message-id>` |
 | Exhibits | `/snapshots/<full-snapshot-id>` (exact shared Snapshot, never latest or a local-only Draft) |
 
-Use the [SDK Internal Link reference](../packages/teamarness-package-ui-sdk/README.md#internal-links-mount-contract-4) for types, grammar, formatting, and bounds. Its pure parser decodes once without browser URL normalization. Addresses are bounded to 8 KiB and are never shortened; copy labels are bounded to 512 UTF-8 bytes, collapse line breaks, and escape Markdown delimiters.
+Use the [SDK Internal Link reference](../packages/cloudless-package-ui-sdk/README.md#internal-links-mount-contract-4) for types, grammar, formatting, and bounds. Its pure parser decodes once without browser URL normalization. Addresses are bounded to 8 KiB and are never shortened; copy labels are bounded to 512 UTF-8 bytes, collapse line breaks, and escape Markdown delimiters.
 
 Register one `links.onNavigate` handler and return its cleanup during unmount. If `initialTarget` is non-null, suppress remembered selection and let only the handler open it. Complete when a target presentation is committed, including loading or domain failure, not when remote content arrives. Observe cancellation or controller generations before committing asynchronous results. The runtime bounds work to one active handler and one latest pending target with a 10-second deadline; a timeout is recoverable navigation failure, not not-found.
 
@@ -159,7 +159,7 @@ The Shell toolbar offers **Copy link**, and its address bar shows the same addre
 
 The Shell owns routing, fresh availability, mount lifetime, and clipboard authority. The Package validates path vocabulary and presents loading, unknown, unavailable, or operational failures without redirecting to a default resource. Preserve existing edits and drafts. Rendering performs no availability lookups. Admit the app scheme at both Markdown parser and sanitizer boundaries, then attach the SDK's sanitized-anchor activation helper. Keep ordinary editor clicks as editing and use the editor's modifier policy for activation. Do not fall back to browser navigation, Tauri, or parent DOM access.
 
-Preserve an internal Markdown destination exactly, including its escape spelling. Recognize `teamarness:` without validating the whole address during rendering: malformed app addresses must reach Shell feedback when selected, not an external opener. Internal anchors have no `_blank` target. Call the activation helper's cleanup before replacing rendered content and during disposal. The bundled `markdown.ts` modules expose `renderMarkdownInto` examples for Ticket bodies, Channel messages, and Document comments; their view adapters pass `context.links.follow` without querying any destination.
+Preserve an internal Markdown destination exactly, including its escape spelling. Recognize `cloudless:` without validating the whole address during rendering: malformed app addresses must reach Shell feedback when selected, not an external opener. Internal anchors have no `_blank` target. Call the activation helper's cleanup before replacing rendered content and during disposal. The bundled `markdown.ts` modules expose `renderMarkdownInto` examples for Ticket bodies, Channel messages, and Document comments; their view adapters pass `context.links.follow` without querying any destination.
 
 Documents also preserves internal hrefs in its editor link marks. Ctrl/Cmd-click and Ctrl/Cmd-Enter follow the link; plain clicks edit. Document targets open at the top, while heading fragments scroll after the body is ready. A missing fragment also opens at the top. These actions change no collaborative body content.
 
@@ -173,13 +173,13 @@ The private frame protocol is 6 and the author mount contract is 4. URI meaning 
 
 ### Panels, remembered state and inline copy links
 
-Use the UI SDK's panel layout for side panels, so your Package behaves like the bundled ones (ADR 0056). The [SDK reference](../packages/teamarness-package-ui-sdk/README.md#panels) is authoritative for the exact options, classes and bounds.
+Use the UI SDK's panel layout for side panels, so your Package behaves like the bundled ones (ADR 0056). The [SDK reference](../packages/cloudless-package-ui-sdk/README.md#panels) is authoritative for the exact options, classes and bounds.
 
 - **`createPanelLayout({ root, left, main, right, state, onChange })`** builds zero or more left panels, one main view and zero or more right panels. Install the CSS kit with `installPackageUiKit(context.root)` first. Each `PanelSpec` has an `id`, a `title`, its `content`, and default, minimum and maximum widths, plus optional `defaultCollapsed` and header `actions`. A side panel collapses to a strip that expands when any part of it is clicked, and resizes by pointer, by Arrow keys in 16 px steps, and back to its default by Home or double-click. Call `dispose()` in your unmount.
 - **Narrow frames.** Below 760 px of layout width, expanded side panels overlay the main view instead of squeezing it, and Escape inside an overlay collapses it. When two panels on the same side, or a left and a right panel, could cover the whole main view, collapse the other one in `onChange`, as Backlog and Documents do.
 - **`PanelLayoutState`** is plain JSON, `{ [panelId]: { width, collapsed } }`. `onChange` gives you the whole state after a person changes it; a drag reports once, when it ends. `restore(state)` applies a remembered state that arrives after mount without calling `onChange`. The layout stores nothing itself.
 
-A Package UI has no browser storage, and the Shell replaces its frame on every Package switch. To keep a layout, a selection or a draft across a switch, ask: *what must survive a Package switch?* Keep that state in your own Backend's memory through your own UI operations, such as `example.ui_state.get` and `example.ui_state.put`, and add the layout to their schema as an optional `layout` property. The [SDK reference](../packages/teamarness-package-ui-sdk/README.md#panels) has the `panelLayout` schema to copy.
+A Package UI has no browser storage, and the Shell replaces its frame on every Package switch. To keep a layout, a selection or a draft across a switch, ask: *what must survive a Package switch?* Keep that state in your own Backend's memory through your own UI operations, such as `example.ui_state.get` and `example.ui_state.put`, and add the layout to their schema as an optional `layout` property. The [SDK reference](../packages/cloudless-package-ui-sdk/README.md#panels) has the `panelLayout` schema to copy.
 
 - **`createRememberedState({ load, save, debounceMs, maxBytes })`** wires those operations to a debounced, size-bounded saver. `load()` returns the remembered state or `null` and never rejects. `update(state)` saves once changes pause, 300 ms by default, and refuses a state larger than `maxBytes`. Keep `maxBytes` within your Backend's bound. Call `close()` in your unmount, before the client goes away, so a change made just before a switch is saved.
 - **Restore order.** Restoration is asynchronous. A layout change the person made before the remembered one arrived wins over it. A non-null `context.links.initialTarget` wins over a remembered selection, but restore the remembered layout anyway.
@@ -199,45 +199,45 @@ The Shell runs each Package UI Mount in its own sandboxed frame with an opaque o
 - There are no popups, no `window.open`, and no `alert`, `confirm`, or `prompt`.
 - A `position: fixed` overlay covers the Package pane, not the window.
 - Navigating the frame away faults the mount.
-- Nested frames are denied unless your Package declares `teamarness.content-views`; see [Show content in a nested frame](#show-content-in-a-nested-frame).
+- Nested frames are denied unless your Package declares `cloudless.content-views`; see [Show content in a nested frame](#show-content-in-a-nested-frame).
 - Any uncaught error or unhandled rejection anywhere in the frame is a UI fault, not only one attributed to your module.
-- The `__teamarness/` path of the resource URL is reserved for the Shell-owned frame document, stylesheet, and runtime. A declared asset under that path is shadowed.
-- WebAssembly can run: the frame's policy allows `'wasm-unsafe-eval'` and nothing more (ADR 0031 in the Context Collection of Teamarness Documents). Ship the module's bytes in your entrypoint or a declared asset; you cannot fetch it. `eval` and `new Function` stay refused, and workers stay denied. A runaway module freezes the Shell as runaway JavaScript does.
+- The `__cloudless/` path of the resource URL is reserved for the Shell-owned frame document, stylesheet, and runtime. A declared asset under that path is shadowed.
+- WebAssembly can run: the frame's policy allows `'wasm-unsafe-eval'` and nothing more (ADR 0031 in the Context Collection of Cloudless Documents). Ship the module's bytes in your entrypoint or a declared asset; you cannot fetch it. `eval` and `new Function` stay refused, and workers stay denied. A runaway module freezes the Shell as runaway JavaScript does.
 - Some controls misbehave under the frame policy (DELTA-014 in the Context Collection). Creating a `<select>` element makes WebKit report a `style-src-attr` violation, so use buttons or a listbox built from other elements. Chromium does not fire `submit` in the sandboxed frame, so make every form act on its button's click and keep `submit` only as a fallback.
 
 ### Theme and Package-owned composition
 
-The UI SDK's [Package UI theme and CSS kit guide](../packages/teamarness-package-ui-sdk/README.md) is authoritative for the exact 12 semantic token names and the optional class-based kit. The Shell sends token values across the frame bridge and the frame runtime defines them on the frame document root. Use the tokens inside your Shadow Root so System, Light, and Dark changes apply without a Package event.
+The UI SDK's [Package UI theme and CSS kit guide](../packages/cloudless-package-ui-sdk/README.md) is authoritative for the exact 12 semantic token names and the optional class-based kit. The Shell sends token values across the frame bridge and the frame runtime defines them on the frame document root. Use the tokens inside your Shadow Root so System, Light, and Dark changes apply without a Package event.
 
 A Package owns its complete internal composition, including its Package-owned header, secondary navigation, forms, state feedback, and domain content. The Shell owns Workspace and Package selection, the mount, inherited token values, and generic recovery; do not copy Shell navigation into a Package. The optional `installPackageUiKit(root)` helper supplies only common controls, fields, validation, notices, panels, flow, and visible focus. It uses a constructed stylesheet in the Shadow Root's `adoptedStyleSheets`. Retain its cleanup callback and invoke it from your idempotent unmount function.
 
-The kit also includes opt-in page-structure classes whose values mirror the Shell's screens: `teamarness-page`, `teamarness-page--readable`, `teamarness-page-header`, `teamarness-eyebrow`, `teamarness-page-title`, `teamarness-page-subtitle`, `teamarness-section`, and `teamarness-section-title`. Use them when a Package page should read like a Shell screen:
+The kit also includes opt-in page-structure classes whose values mirror the Shell's screens: `cloudless-page`, `cloudless-page--readable`, `cloudless-page-header`, `cloudless-eyebrow`, `cloudless-page-title`, `cloudless-page-subtitle`, `cloudless-section`, and `cloudless-section-title`. Use them when a Package page should read like a Shell screen:
 
 ```html
-<main class="teamarness-page teamarness-page--readable">
-  <header class="teamarness-page-header">
-    <h1 class="teamarness-page-title">Milestones</h1>
-    <p class="teamarness-page-subtitle">Track what the team is shipping next.</p>
+<main class="cloudless-page cloudless-page--readable">
+  <header class="cloudless-page-header">
+    <h1 class="cloudless-page-title">Milestones</h1>
+    <p class="cloudless-page-subtitle">Track what the team is shipping next.</p>
   </header>
-  <section class="teamarness-section">
-    <h2 class="teamarness-section-title">Current milestone</h2>
+  <section class="cloudless-section">
+    <h2 class="cloudless-section-title">Current milestone</h2>
   </section>
 </main>
 ```
 
 The frame document policy rejects runtime inline `<style>` elements and `style` attributes. Package-owned styling must respect that policy too. Use a separate constructed `CSSStyleSheet` in the Package Shadow Root, and remove only that sheet during unmount. Do not fall back to inline styles, nonces, hashes, `data:` styles, or `blob:` styles if constructed stylesheets are unavailable.
 
-The Package UI Frame loads admitted resources through `teamarness-package://`. The loader accepts only `GET` and `HEAD` for exact admitted paths. It rejects traversal, encoded separators, query selectors, stale tokens, undeclared files, changed cache bytes, and MIME changes. Responses disable sniffing and storage. Package code never receives the mount token or a source, cache, or data path.
+The Package UI Frame loads admitted resources through `cloudless-package://`. The loader accepts only `GET` and `HEAD` for exact admitted paths. It rejects traversal, encoded separators, query selectors, stale tokens, undeclared files, changed cache bytes, and MIME changes. Responses disable sniffing and storage. Package code never receives the mount token or a source, cache, or data path.
 
 ## Validate without the GUI
 
-`teamarness-package-validate` applies Package Admission's Package Manifest and UI contract rules, and answers with the same verdict the Package Host reaches. A generated project runs it as `npm run validate` for the project it is in, and `npm run validate:dist` for the assembled Package Directory, where `--smoke` also launches the Backend through handshake, a ping, activation and disposal.
+`cloudless-package-validate` applies Package Admission's Package Manifest and UI contract rules, and answers with the same verdict the Package Host reaches. A generated project runs it as `npm run validate` for the project it is in, and `npm run validate:dist` for the assembled Package Directory, where `--smoke` also launches the Backend through handshake, a ping, activation and disposal.
 
 ```sh
 # The project you are editing: placeholders and unbuilt artifacts are tolerated.
-cargo run -p teamarness-package-contract --bin teamarness-package-validate -- source .
+cargo run -p cloudless-package-contract --bin cloudless-package-validate -- source .
 # An assembled Package Directory: exact bytes, sizes, digests, and a Backend smoke launch.
-cargo run -p teamarness-package-contract --bin teamarness-package-validate -- directory dist/<identity> --smoke
+cargo run -p cloudless-package-contract --bin cloudless-package-validate -- directory dist/<identity> --smoke
 ```
 
 A failure names the rule that failed and where, for example `error[ui_contract_violation/ui_contract.reference_not_local] ui-contract.json#/requests/...`. `--json` prints the same verdict as data. Exit 0 is admitted, 1 is refused, 2 is a usage error. In this repository, `npm run validate:packages` validates every bundled Package's source and staged directory.
@@ -259,16 +259,16 @@ Name a Package error code after your Package — `emojart.storage_failed` — an
 
 Anything that blocks — files, SQLite, hashing, a directory walk — belongs in `ctx.blocking(...)`, which moves it off the async runtime and hands the closure a cancellation token. The token fires when the caller cancels, when the request deadline passes, and when the Instance is suspended or disposed. A handler that blocks the runtime stalls every other request, including the host's health probe.
 
-`backend/tests/` drives the Backend through `teamarness_package_sdk::testing`: activate, request, subscribe, suspend, recover, dispose and shutdown against a real temporary Package Data Directory, with no hand-built frames. `assert_router_matches_contract` proves the router and `ui-contract.json` declare the same operations.
+`backend/tests/` drives the Backend through `cloudless_package_sdk::testing`: activate, request, subscribe, suspend, recover, dispose and shutdown against a real temporary Package Data Directory, with no hand-built frames. `assert_router_matches_contract` proves the router and `ui-contract.json` declare the same operations.
 
 In the UI, `adoptPackageStyles(context.root, css)` adopts one Package-owned stylesheet and returns the cleanup your unmount calls.
 
 ## Package errors in the UI
 
-A Package Backend's error reaches the Package UI unchanged: its stable code, its retryability, and up to 4 KiB of bounded `details`, beside the Teamarness code that says what Teamarness did with the failure.
+A Package Backend's error reaches the Package UI unchanged: its stable code, its retryability, and up to 4 KiB of bounded `details`, beside the Cloudless code that says what Cloudless did with the failure.
 
 ```ts
-import { describePackageError, isAbortError, packageErrorCode } from "@teamarness/package-ui-sdk";
+import { describePackageError, isAbortError, packageErrorCode } from "@cloudless/package-ui-sdk";
 
 try {
   await client.request("emojart.save", { recipe });
@@ -279,19 +279,19 @@ try {
 }
 ```
 
-`isPackageRequestError(error)` narrows an unknown rejection; `error.packageError` is `null` when Teamarness owns the failure. A subscription's `onTerminated` is called once with the Package's terminal error, or `null` when the Package completed the stream; neither recovers the mount by itself. Show a code, not raw `details`: details are your data, not display text.
+`isPackageRequestError(error)` narrows an unknown rejection; `error.packageError` is `null` when Cloudless owns the failure. A subscription's `onTerminated` is called once with the Package's terminal error, or `null` when the Package completed the stream; neither recovers the mount by itself. Show a code, not raw `details`: details are your data, not display text.
 
-Generate the UI's request types from the contract with `teamarness-contract-types --contract ui-contract.json --out ui/src/contract.generated.ts --type-name PackageContract`, commit the result, and call through `typedPackageClient<PackageContract>(context.client)`. The UI then cannot name an operation, or build a payload, the contract does not describe, and a stale generated module fails `npm run typecheck`.
+Generate the UI's request types from the contract with `cloudless-contract-types --contract ui-contract.json --out ui/src/contract.generated.ts --type-name PackageContract`, commit the result, and call through `typedPackageClient<PackageContract>(context.client)`. The UI then cannot name an operation, or build a payload, the contract does not describe, and a stale generated module fails `npm run typecheck`.
 
 ## Consume a Package Port
 
-Declare `teamarness.package-ports` 2.0 and each contract identity, version range, Port name, and kind in `consumedPorts`. A Provider declares its independently versioned `portContract` file and SHA-256 digest. The [Port declaration reference](../contracts/package-ports/v1/README.md) lists the bounds and schemas. The Host resolves one Provider per contract at admission, limits each grant to the declared ports in the calling Workspace, and does not let you select an actor or signer. A persisted Provider stays selected when it participates in a feasible graph, irrespective of discovery order or recent calls. A dense contested dependency component can instead be refused with `port_graph_search_limit` after 4,096 search states; inspect the authoring catalog, fix invalid declarations or reduce competition, and reopen the Host. Unrelated Packages continue.
+Declare `cloudless.package-ports` 2.0 and each contract identity, version range, Port name, and kind in `consumedPorts`. A Provider declares its independently versioned `portContract` file and SHA-256 digest. The [Port declaration reference](../contracts/package-ports/v1/README.md) lists the bounds and schemas. The Host resolves one Provider per contract at admission, limits each grant to the declared ports in the calling Workspace, and does not let you select an actor or signer. A persisted Provider stays selected when it participates in a feasible graph, irrespective of discovery order or recent calls. A dense contested dependency component can instead be refused with `port_graph_search_limit` after 4,096 search states; inspect the authoring catalog, fix invalid declarations or reduce competition, and reopen the Host. Unrelated Packages continue.
 
 Which Providers you can reach depends on your admission tier (ADR 0036). A Team Package sees Team Providers only. A contract that only a Personal Package provides is unavailable to it: its declared row reports `available:false`, and a call fails with `port_unavailable`. A Personal Package sees Team and Personal Providers. A Personal Provider that keeps running after it loses one of its own required Ports is not served: no consumer is routed to it, and Agent discovery does not offer it until the dependency returns. [Local Package registration](local-package-registration.md#understand-the-two-tiers) describes the tiers.
 
-In Rust, find the granted token through `activation.initialization().capability("teamarness.package-ports")`, then construct `ports::PortClient` with `activation.capabilities().clone()` and that token. Pass `ports::PortAccess::Declared`, the contract identity, and the contract major to `command`, `query`, `live_query`, or `subscribe_event`. Use `declared_contracts()` to list bounded summaries and `describe(PortAccess::Declared, contract, metadata_sha256)` to reconstruct complete validated schemas and reachable definitions. See the [2.0 wire reference](../contracts/package-capabilities/v1/README.md#teamarnesspackage-ports-20). Discovery does not start a Provider or require a binding. Subscribe explicitly before querying your initial page. Treat `messages.changed` from Conversations as a live, coalescible invalidation with an empty payload. A display can refresh `message.page` after an event. A Consumer that must process each newly delivered Message should declare Conversations 1.2 `message.changes`: save the initial page's epoch/revision, then query `{channelId, epoch, after, limit?}` after notification or reconnection. Process revision-ordered changes and acknowledge only an examined prefix; continue bounded batches when behind, and retain unresolved pending content for safe query retry. Do not treat a Message's display position or timestamp as delivery progress. A changed epoch reports `resyncRequired`; choose an explicit recovery policy rather than replaying side effects. The Agent Package stops on invalid saved continuity and never retries an already settled reply.
+In Rust, find the granted token through `activation.initialization().capability("cloudless.package-ports")`, then construct `ports::PortClient` with `activation.capabilities().clone()` and that token. Pass `ports::PortAccess::Declared`, the contract identity, and the contract major to `command`, `query`, `live_query`, or `subscribe_event`. Use `declared_contracts()` to list bounded summaries and `describe(PortAccess::Declared, contract, metadata_sha256)` to reconstruct complete validated schemas and reachable definitions. See the [2.0 wire reference](../contracts/package-capabilities/v1/README.md#cloudlesspackage-ports-20). Discovery does not start a Provider or require a binding. Subscribe explicitly before querying your initial page. Treat `messages.changed` from Conversations as a live, coalescible invalidation with an empty payload. A display can refresh `message.page` after an event. A Consumer that must process each newly delivered Message should declare Conversations 1.2 `message.changes`: save the initial page's epoch/revision, then query `{channelId, epoch, after, limit?}` after notification or reconnection. Process revision-ordered changes and acknowledge only an examined prefix; continue bounded batches when behind, and retain unresolved pending content for safe query retry. Do not treat a Message's display position or timestamp as delivery progress. A changed epoch reports `resyncRequired`; choose an explicit recovery policy rather than replaying side effects. The Agent Package stops on invalid saved continuity and never retries an already settled reply.
 
-Its `message.post` command (Conversations 1.1) signs as the Host-derived actor: the local Installation Person, or the Workspace Agent your Package is bound to through `teamarness.agent-binding` (see [Act as a Workspace Agent](#act-as-a-workspace-agent)). Its `channel.list` query returns the Channels you may post to. Documents 1.1 `document.revise` and 1.2 `document.create` accept the same two actors, so a bound Agent's revision or new Document is signed with the Agent's key; Core's refusal surfaces as `documents.principal_not_bound`. Documents 1.2 also has a `runtime.guide`, so a bound Agent uses it only after its harness enables it (ADR 0035, ADR 0038). The version a revise returns may include concurrent edits, so read again before revising. For a non-object Provider event, use `EventSender::send_port_value` rather than `send`; the Port router wraps every Provider response/event for Package Process 1.0 and the Host validates the original JSON value, including an object that resembles the reserved transport shape. The SDK Port client returns the original response or event value. A non-Rust Provider or Consumer must handle the reserved Port transport envelope documented in [Package Process 1.0](../contracts/package-process/v1/README.md). Port Contract majors are independent of Package Process 1.0 and package-ports 2.0. If your command durably commits before a later local step fails, return `BackendError::new(...).with_outcome_uncertain(true)`; the SDK sends `outcomeUncertain:true` and disables retry. Never retry an `outcomeUncertain` command automatically. The test-only SDK Consumer in `tests/system/src/bin/conversations_port_consumer.rs` exercises this sequence without a UI mount.
+Its `message.post` command (Conversations 1.1) signs as the Host-derived actor: the local Installation Person, or the Workspace Agent your Package is bound to through `cloudless.agent-binding` (see [Act as a Workspace Agent](#act-as-a-workspace-agent)). Its `channel.list` query returns the Channels you may post to. Documents 1.1 `document.revise` and 1.2 `document.create` accept the same two actors, so a bound Agent's revision or new Document is signed with the Agent's key; Core's refusal surfaces as `documents.principal_not_bound`. Documents 1.2 also has a `runtime.guide`, so a bound Agent uses it only after its harness enables it (ADR 0035, ADR 0038). The version a revise returns may include concurrent edits, so read again before revising. For a non-object Provider event, use `EventSender::send_port_value` rather than `send`; the Port router wraps every Provider response/event for Package Process 1.0 and the Host validates the original JSON value, including an object that resembles the reserved transport shape. The SDK Port client returns the original response or event value. A non-Rust Provider or Consumer must handle the reserved Port transport envelope documented in [Package Process 1.0](../contracts/package-process/v1/README.md). Port Contract majors are independent of Package Process 1.0 and package-ports 2.0. If your command durably commits before a later local step fails, return `BackendError::new(...).with_outcome_uncertain(true)`; the SDK sends `outcomeUncertain:true` and disables retry. Never retry an `outcomeUncertain` command automatically. The test-only SDK Consumer in `tests/system/src/bin/conversations_port_consumer.rs` exercises this sequence without a UI mount.
 
 Conversations 1.3 adds `runtime.guide`, an ordinary query with request `{}` and a bounded `{markdown}` response. Declare it to retrieve complete guide metadata and read the Provider's recovery instructions through the same generic client. Its five existing operation shapes stay unchanged. The [Conversations Package reference](../packages/conversations-package/README.md) lists limits and the distinction between the page schema's 64-item ceiling and the Backend's 32-row cap. Adding this guide makes Conversations agent-facing: bound-Agent access is now default-denied even through declared Ports. Use `agent_contracts()` and `describe(PortAccess::Agent, ...)` for complete metadata after binding. Person-authored declared consumption remains supported.
 
@@ -308,11 +308,11 @@ A Provider handler must register listeners and initialize change-filter baseline
 before returning its `EventSubscription`. Ready proves setup, not durable history
 or replay. See the [process reference](../contracts/package-process/v1/README.md#confirmed-stream-setup-11).
 
-For local diagnosis, `PackageHost::observe_ports()` and `Package::observe_ports()` provide bounded receivers. Acquire the Host receiver before making calls. Match a Consumer process scope and `p:` ID to the Host's assigned Provider `h:` ID; a shared event upstream has multiple Consumer scopes. A slow receiver reports `Lagged` and does not block routing. Neither receiver carries payloads or proves a write committed. To log the Conversations Provider's SDK observations during development, start its Backend with `TEAMARNESS_CONVERSATIONS_PORT_DIAGNOSTICS=1`. The resulting structured lines go to the Host's private rotated stderr files under `packages/logs/`; normal operation emits no Port observations. These files are not an in-app diagnostics API. Do not copy Message text, actor identity, grants, keys, or records into your own diagnostics.
+For local diagnosis, `PackageHost::observe_ports()` and `Package::observe_ports()` provide bounded receivers. Acquire the Host receiver before making calls. Match a Consumer process scope and `p:` ID to the Host's assigned Provider `h:` ID; a shared event upstream has multiple Consumer scopes. A slow receiver reports `Lagged` and does not block routing. Neither receiver carries payloads or proves a write committed. To log the Conversations Provider's SDK observations during development, start its Backend with `CLOUDLESS_CONVERSATIONS_PORT_DIAGNOSTICS=1`. The resulting structured lines go to the Host's private rotated stderr files under `packages/logs/`; normal operation emits no Port observations. These files are not an in-app diagnostics API. Do not copy Message text, actor identity, grants, keys, or records into your own diagnostics.
 
 ## Discover Ports as the local Person
 
-Declare `teamarness.package-ports` 3.0 and use `ports_v3::PortClientV3::from_initialization`. Do not construct the major-2 client over a major-3 grant. `PortAccessV3::Person` requires an unbound Instance and current local Workspace Person; neither an Agent Package nor a model configuration is needed. The Host derives the Person and refuses actor, Workspace, and Provider selectors. Agent access still requires a binding and never falls back to Person.
+Declare `cloudless.package-ports` 3.0 and use `ports_v3::PortClientV3::from_initialization`. Do not construct the major-2 client over a major-3 grant. `PortAccessV3::Person` requires an unbound Instance and current local Workspace Person; neither an Agent Package nor a model configuration is needed. The Host derives the Person and refuses actor, Workspace, and Provider selectors. Agent access still requires a binding and never falls back to Person.
 
 Read one `available(Person, cursor)` page at a time, within your operation's budgets. Summaries identify the Provider separately from the contract, guide eligibility, current offered major, saved selected major, complete metadata digest, and an opaque route revision. An admitted guide-less Provider appears with `GuideEligibility::Missing` but cannot be enabled. Team callers see Team Providers only; Personal callers see both tiers. Graph-rejected Providers are not offered.
 
@@ -322,7 +322,7 @@ Treat `port_catalog_changed` as a refusal, not permission to replay work. Metada
 
 ## Act as a Workspace Agent
 
-A Workspace Agent is a Principal with a Core-custodied signing key and a Steward (ADR 0023). A Package acts as one through an Agent Binding: Installation-local Core state, keyed by Workspace and Package Identity, that names the one Agent this Package Instance acts as. Declare `teamarness.agent-binding` 1.0 and, to notice removals and renames, `teamarness.principals` 1.0. The [capability reference](../contracts/package-capabilities/v1/README.md) lists the methods `current`, `candidates`, `bind`, and `unbind`. The grant fixes your Package and Workspace, so a request never names a Package and you cannot read or change another Package's binding. `candidates` lists only the Agents this Installation stewards; `bind` on another Person's Agent fails with `agent_not_stewarded`, and `bind` on an unknown Principal fails with `agent_not_found`.
+A Workspace Agent is a Principal with a Core-custodied signing key and a Steward (ADR 0023). A Package acts as one through an Agent Binding: Installation-local Core state, keyed by Workspace and Package Identity, that names the one Agent this Package Instance acts as. Declare `cloudless.agent-binding` 1.0 and, to notice removals and renames, `cloudless.principals` 1.0. The [capability reference](../contracts/package-capabilities/v1/README.md) lists the methods `current`, `candidates`, `bind`, and `unbind`. The grant fixes your Package and Workspace, so a request never names a Package and you cannot read or change another Package's binding. `candidates` lists only the Agents this Installation stewards; `bind` on another Person's Agent fails with `agent_not_stewarded`, and `bind` on an unknown Principal fails with `agent_not_found`.
 
 In Rust, build `capabilities::agent_binding::AgentBinding::from_initialization(activation.initialization(), activation.capabilities().clone())` and call `bind(principal_id)`. Once bound, two things change (ADRs 0030 and 0035). Guide-bearing contracts default to `port_not_enabled` even when declared; declaring a Port cannot bypass a disabled selection. Call `PortClient::agent_contracts()` to discover eligible guide-bearing contracts without starting Providers. Call `enable(contract, major)` to durably select a contract, then use `PortAccess::Agent` for commands, queries, live queries and events without individual `consumedPorts` entries. `disable(contract)` removes the selection, even if its Provider is missing. No-guide declared composition remains supported.
 
@@ -336,7 +336,7 @@ Disable ends Agent-authorized live queries and events with `port_not_enabled`, i
 
 Provider suspend, exit, disposal or generation replacement ends affected streams with `provider_exited`. After recovery, reconnect explicitly and reconcile with fresh queries. Recovery does not revive old streams or replay commands. An already-authorized command keeps its original actor and certainty verdict. Disabling or rebinding does not prove that command failed; never automatically retry an uncertain command.
 
-The [generic client](../tests/system/src/bin/generic_port_consumer.rs) is a test-only example with no Provider-specific adapter or `consumedPorts`. Its [system proof](../tests/system/tests/agent_port_discovery.rs) scripts Conversations through discovered schemas: explicit enablement, guide loading, subscribe-before-read, Agent-attributed posts, revision recovery after reconnect, revocation and restart retention. Run it with `cargo test -p teamarness-system-tests --test agent_port_discovery --locked`. It validates the complete reconstructed document and request/response values. Operation names and request values live in the test script, not in a Provider adapter.
+The [generic client](../tests/system/src/bin/generic_port_consumer.rs) is a test-only example with no Provider-specific adapter or `consumedPorts`. Its [system proof](../tests/system/tests/agent_port_discovery.rs) scripts Conversations through discovered schemas: explicit enablement, guide loading, subscribe-before-read, Agent-attributed posts, revision recovery after reconnect, revocation and restart retention. Run it with `cargo test -p cloudless-system-tests --test agent_port_discovery --locked`. It validates the complete reconstructed document and request/response values. Operation names and request values live in the test script, not in a Provider adapter.
 
 Keep a selected contract's complete schemas, including `$defs`; do not turn events into callable request tools or mistake a query's event schema for a response schema. Load `runtime.guide` only after the Steward enables that contract. Subscribe before reading, retain acknowledged revision progress, and reconcile explicitly after reconnect. Never automatically retry an uncertain command.
 
@@ -345,13 +345,13 @@ The scripted proof does not qualify a model's schema dialect or tool quality. Re
 - Every Port command and live query your Package makes carries `actor:{kind:"agent",principal,identity}` instead of the Person actor. The Host reads the binding at each dispatch; event subscriptions carry the Person. A Provider that accepts the Agent kind, such as Conversations 1.1 `message.post`, appends with that `principal`, so the record is signed with the Agent's key and every Installation attributes it to the Agent. A Provider that serves only Persons refuses the Agent kind with its own error code.
 - Core signs a record-log 1.1 append that carries the Agent's `principal` for any Package Instance on this Installation, not only yours. The rule is: the Agent is a current Workspace Principal, its Steward's key group contains this Installation's key, and the Agent has at least one binding here. Anything else is `principal_not_bound`.
 
-Core clears the binding when this Installation removes the Agent, and `current` answers `null` once the Agent is no longer current, including after a peer removes it. Re-read `current` on each `teamarness.principals` snapshot to notice removal and rename; the Agent's current name is also how Members address it. Bindings are never replicated, and no Shell control binds a Package. The optional standalone `dev.teamarness.agent` Personal Package follows this pattern: Package-owned settings, a key file with mode `0600` in the Package Data Directory, and a mention-triggered reply loop over the Conversations Ports.
+Core clears the binding when this Installation removes the Agent, and `current` answers `null` once the Agent is no longer current, including after a peer removes it. Re-read `current` on each `cloudless.principals` snapshot to notice removal and rename; the Agent's current name is also how Members address it. Bindings are never replicated, and no Shell control binds a Package. The optional standalone `team.cloudless.agent` Personal Package follows this pattern: Package-owned settings, a key file with mode `0600` in the Package Data Directory, and a mention-triggered reply loop over the Conversations Ports.
 
 For a Provider, accept `ports::PortActor::Agent { principal, identity }` where your contract allows it and pass `principal` to `RecordLog::append_with_principal`; refuse the kind with your own code where it does not. Do not store bindings and do not select a signer from request content.
 
 ## Retain sealed file content
 
-Declare `teamarness.synchronization.blobs` major 1, minor 1 for scoped imports, retention, transfer, status, reads and explicit fetch preference (ADR 0051). The [capability reference](../contracts/package-capabilities/v1/README.md#teamarnesssynchronizationblobs-11) defines both supported minors. Use SDK `capabilities::blobs::Blobs::from_initialization`; all scope comes from the grant, never a caller Workspace, actor or Core path. Imports are relative to your Package Data Directory, regular files only, with size and SHA-256 checked.
+Declare `cloudless.synchronization.blobs` major 1, minor 1 for scoped imports, retention, transfer, status, reads and explicit fetch preference (ADR 0051). The [capability reference](../contracts/package-capabilities/v1/README.md#cloudlesssynchronizationblobs-11) defines both supported minors. Use SDK `capabilities::blobs::Blobs::from_initialization`; all scope comes from the grant, never a caller Workspace, actor or Core path. Imports are relative to your Package Data Directory, regular files only, with size and SHA-256 checked.
 
 Assign an opaque retention owner to each independently removable domain object or pending operation. Core atomically imports a verified file into its owner and replaces one owner's desired descriptor set on retain. Releasing an owner does not remove another owner's bytes. Persist desired state before reconciling Core ownership so a failed call conservatively retains extra content rather than deleting needed bytes.
 
@@ -359,19 +359,19 @@ Imports use the existing Content Key, never a Package-supplied key or a new key 
 
 Core fetch intent survives restart. Missing content can be queued, fetching or unavailable after the current eligible-peer search; unavailable is not permanent loss. Offline peer observations do not erase demand, and a later authenticated connection wakes another pass. Storage/integrity/capacity failures are distinct. The largest envelope resumes over multiple 8 MiB sessions under the shared record/key/blob limits; temporary receiving files share the import cap. Releasing the last owner cancels demand without remote deletion. Queries and passive reads never create fetching or ownership. Use minor-1 `prefer_fetch(owner)` only for an already retained owner's explicit open, Restore or continuation. Retain with `fetch:true` stays background; no passive status/read/refresh/open_blobs request enables fetch. Persist/reconcile retention before preference. Removed sources require explicit Restore; do not silently reacquire on open or continuation. The empty acknowledgment is scheduling intent, not presence or replication. Minor 0 refuses preference; the SDK never falls back. Initial/coalesced invalidations mean bounded re-query (up to 256 descriptors), including after reconnect. Generations drain actual Core work even if the caller times out; reconcile desired ownership after an uncertain acknowledgment rather than assuming nothing happened.
 
-For historical records, declare `teamarness.principals` minor 1 and call SDK `Principals::resolve_author` with up to 256 keys. Results preserve input order: resolved Principal ID/kind, unknown (retry after anchors arrive), or ambiguous (fail closed). Former Persons and Agents remain attributable; this grants no current append permission. Keep using current/lookup for the current roster.
+For historical records, declare `cloudless.principals` minor 1 and call SDK `Principals::resolve_author` with up to 256 keys. Results preserve input order: resolved Principal ID/kind, unknown (retry after anchors arrive), or ambiguous (fail closed). Former Persons and Agents remain attributable; this grants no current append permission. Keep using current/lookup for the current roster.
 
 ## Show content in a nested frame
 
-Use `teamarness.content-views` 1.0 to show web content your Package did not write, for example a set of HTML, CSS, script, image and media files that an Agent produced. The Host serves the files from your Package Data Directory and the Shell isolates them from your Package UI. Your Backend answers no request per file. The [capability reference](../contracts/package-capabilities/v1/README.md#teamarnesscontent-views-10) is normative for the request shape, path rules, bounds, error codes and media-type allowlist. ADR 0034 records the design.
+Use `cloudless.content-views` 1.0 to show web content your Package did not write, for example a set of HTML, CSS, script, image and media files that an Agent produced. The Host serves the files from your Package Data Directory and the Shell isolates them from your Package UI. Your Backend answers no request per file. The [capability reference](../contracts/package-capabilities/v1/README.md#cloudlesscontent-views-10) is normative for the request shape, path rules, bounds, error codes and media-type allowlist. ADR 0034 records the design.
 
 Declare the family in the manifest:
 
 ```json
-{ "identity": "teamarness.content-views", "major": 1, "minMinor": 0, "maxMinor": 0 }
+{ "identity": "cloudless.content-views", "major": 1, "minMinor": 0, "maxMinor": 0 }
 ```
 
-The declaration is also your Package UI's only opt-in to nesting. The Host reports `nestedContent: true` on your UI mounts, and the Shell gives those mounts `frame-src teamarness-content:` in place of `frame-src 'none'`. No other frame policy changes. A Package that does not declare the family cannot frame content.
+The declaration is also your Package UI's only opt-in to nesting. The Host reports `nestedContent: true` on your UI mounts, and the Shell gives those mounts `frame-src cloudless-content:` in place of `frame-src 'none'`. No other frame policy changes. A Package that does not declare the family cannot frame content.
 
 For verified Core content, negotiate content-views minor 1 and call `ContentViews::open_blobs` with `BlobContentFile {path,blob_id,sha256,size}` entries. It is owner-free and only accepts present content: request preference separately, wait via bounded blob status, then open. No persistent Host plaintext cache is created. File and blob views share the same token lifetime, close/read checks, media policy and 32-view cap. Native rendering qualification remains distinct from Host byte tests.
 
@@ -382,9 +382,9 @@ For verified Core content, negotiate content-views minor 1 and call `ContentView
 3. Send the returned `url` to your Package UI and set it as a nested frame's `src`.
 4. Call `close` with the returned `view` when nothing shows the view any more. `close` is idempotent.
 
-In Rust, build `capabilities::content_views::ContentViews::from_initialization(activation.initialization(), activation.capabilities().clone())`; see the [Rust SDK](../crates/teamarness-package-sdk/README.md#semantic-capabilities).
+In Rust, build `capabilities::content_views::ContentViews::from_initialization(activation.initialization(), activation.capabilities().clone())`; see the [Rust SDK](../crates/cloudless-package-sdk/README.md#semantic-capabilities).
 
-A view holds 1 to 1,000 files, at most 16 MiB each and 64 MiB in total, with content paths of at most 128 bytes. The extension of each path chooses its media type from the allowlist, in lowercase only: `image.PNG` is refused. To refuse a file before you store it, with the verdict the Host would give, call `teamarness_package_contract::media_types` (`media_type_for_path`, `is_valid_content_path`, and the `MAX_CONTENT_*` constants).
+A view holds 1 to 1,000 files, at most 16 MiB each and 64 MiB in total, with content paths of at most 128 bytes. The extension of each path chooses its media type from the allowlist, in lowercase only: `image.PNG` is refused. To refuse a file before you store it, with the verdict the Host would give, call `cloudless_package_contract::media_types` (`media_type_for_path`, `is_valid_content_path`, and the `MAX_CONTENT_*` constants).
 
 Keep these rules in mind:
 
@@ -406,7 +406,7 @@ frame.src = url;
 
 The Shell's content policy carries the CSP directive `sandbox allow-scripts` on every response, so content keeps an opaque origin even without the attribute. Set the attribute anyway. Trust no message from the frame: install no `message` listener that acts on messages whose `source` is the content window. Content cannot reach your bridge, your DOM, the Shell or another Package.
 
-Content can run inline scripts, script files, inline styles, stylesheets and WebAssembly. It cannot use `eval`, `new Function`, workers, plugins, forms or storage. A frame inside content cannot nest a further frame, because the content policy keeps `frame-src 'none'`. Subresources load only from `teamarness-content:`, `data:` and `blob:` URLs, and `fetch` reaches only `teamarness-content:`. The content policy does not yet control navigation or WebRTC, so content can reach the network. See DELTA-015 in the Context Collection. Content frames, like Package UI Frames, can see `webkit.messageHandlers.ipc`; only the Tauri invoke key rejects their posts (ADR 0015).
+Content can run inline scripts, script files, inline styles, stylesheets and WebAssembly. It cannot use `eval`, `new Function`, workers, plugins, forms or storage. A frame inside content cannot nest a further frame, because the content policy keeps `frame-src 'none'`. Subresources load only from `cloudless-content:`, `data:` and `blob:` URLs, and `fetch` reaches only `cloudless-content:`. The content policy does not yet control navigation or WebRTC, so content can reach the network. See DELTA-015 in the Context Collection. Content frames, like Package UI Frames, can see `webkit.messageHandlers.ipc`; only the Tauri invoke key rejects their posts (ADR 0015).
 
 The Exhibits Package (`packages/exhibits-package/`) follows this pattern. It reuses one frame across revisions and opens a new view when a newer revision arrives.
 
@@ -438,9 +438,9 @@ Source-built native smoke fixtures exercise Person UI publication, blob-backed r
 
 ## Capabilities and local data
 
-Declare only the capabilities you call. Teamarness provides Workspace context, canonical membership with membership transitions and historical membership checks, Workspace Principals, the Agent Binding, content views, domain-separated signing, and the immutable record log for Package-defined synchronized records. Each is a capability **family** with a version: a Package declares a family and the versions it accepts, and the Host grants one. Grants bind one Package Identity, Workspace, Installation, and process generation. A Package cannot select another scope. Private keys, Core database handles, Core types, raw secret bytes, and Iroh handles never cross this interface.
+Declare only the capabilities you call. Cloudless provides Workspace context, canonical membership with membership transitions and historical membership checks, Workspace Principals, the Agent Binding, content views, domain-separated signing, and the immutable record log for Package-defined synchronized records. Each is a capability **family** with a version: a Package declares a family and the versions it accepts, and the Host grants one. Grants bind one Package Identity, Workspace, Installation, and process generation. A Package cannot select another scope. Private keys, Core database handles, Core types, raw secret bytes, and Iroh handles never cross this interface.
 
-The `initialize` frame grants an absolute Package Data Directory, which the SDK gives an activation hook as `Activation::data_directory()`. Your Backend owns that directory's files, schema, and migration policy. The directory remains bound to Installation, Workspace, and Package Identity across Package source changes, versions, process generations, disposal, and application restarts. Teamarness does not inspect, migrate, back up, or delete Package-owned data.
+The `initialize` frame grants an absolute Package Data Directory, which the SDK gives an activation hook as `Activation::data_directory()`. Your Backend owns that directory's files, schema, and migration policy. The directory remains bound to Installation, Workspace, and Package Identity across Package source changes, versions, process generations, disposal, and application restarts. Cloudless does not inspect, migrate, back up, or delete Package-owned data.
 
 ## What can change under you
 
@@ -466,19 +466,19 @@ A Package UI runs in a sandboxed frame with an opaque origin, so it reaches neit
 
 ## Bundled and local Package Source kinds
 
-`packages/backlog-package/` is checked-in Backlog source. The application builder turns it into the bundled `dev.teamarness.backlog` Package Directory under `packages/dev.teamarness.backlog/`. A generated learner project such as `dev.teamarness.emojart` remains installation-local: you install it from the Shell, which writes the owner-only registration file. Package Source values `bundled` and `local` remain canonical technical source data; the Shell presents them as `Team` and `Personal`. `Team` and `Personal` are UI aliases, not trust verdicts, and do not define registration scope or imply Workspace enablement, synchronization, sharing, networking, or collaboration.
+`packages/backlog-package/` is checked-in Backlog source. The application builder turns it into the bundled `team.cloudless.backlog` Package Directory under `packages/team.cloudless.backlog/`. A generated learner project such as `team.cloudless.emojart` remains installation-local: you install it from the Shell, which writes the owner-only registration file. Package Source values `bundled` and `local` remain canonical technical source data; the Shell presents them as `Team` and `Personal`. `Team` and `Personal` are UI aliases, not trust verdicts, and do not define registration scope or imply Workspace enablement, synchronization, sharing, networking, or collaboration.
 
 ## Local development loop
 
 1. Run `npm run validate` after every contract or manifest change.
 2. Build the final Backend executable, ESM entrypoint, declared assets, and UI contract in the Package repository.
-3. Assemble the Package Directory and write final sizes and SHA-256 digests into `teamarness.package.json`. `npm run build` does both and validates the result.
+3. Assemble the Package Directory and write final sizes and SHA-256 digests into `cloudless.package.json`. `npm run build` does both and validates the result.
 4. Install the Package Directory from the Shell: open Workspace settings with the toolbar gear, then on the **Packages** tab select **+** (**Add Personal Package**), choose the folder, check the preview, and select **Trust and install**. It starts without a restart. [Local Package registration](local-package-registration.md) describes the flow, the Package page, and the hand-written registration file.
 5. Confirm the Package UI's display-safe readiness labels and exercise requests, subscriptions, restart, and data continuity. The Package page offers **Restart**, **Pause**, and **Resume**, and a **Configuration** tab with runnable settings or management/status. The **Packages** tab of Workspace settings offers Recover Backend and Dispose only for a Package Instance that needs recovery. Use development logs for protocol diagnostics rather than adding identifiers, trust enums, lifecycle enums, or process generations to normal Package UI.
-6. Rebuild in place when needed, then select **Reload** on the Package page. Reload admits the new bytes in every Workspace and keeps the Package Data Directory. There is no source watch: Teamarness admits new bytes only when you reload or restart it.
+6. Rebuild in place when needed, then select **Reload** on the Package page. Reload admits the new bytes in every Workspace and keeps the Package Data Directory. There is no source watch: Cloudless admits new bytes only when you reload or restart it.
 
 ## Promotion to application distribution
 
-Promotion changes distribution metadata, not Package-owned code or contracts. Give the release Package Directory to an application maintainer. The maintainer adds one reviewed entry (source directory and Cargo Backend package) to `packages/bundled-packages.json`, the single list of bundled Packages, and runs `node scripts/bundled-packages.mjs --write` to regenerate the matching Tauri resource and external-binary configuration; `npm test` fails if they diverge. The builder remains the only writer of `packages/application-packages.v1.json`; it stages and verifies every declared byte, size, and digest. Package authors do not edit that generated index or copy Tauri resources by hand. Run `npm run build:application-packages`, then remove the local registration (**Remove** or **Remove override** on the Package page) and restart Teamarness to confirm the bundled source uses the same Package Data Directory.
+Promotion changes distribution metadata, not Package-owned code or contracts. Give the release Package Directory to an application maintainer. The maintainer adds one reviewed entry (source directory and Cargo Backend package) to `packages/bundled-packages.json`, the single list of bundled Packages, and runs `node scripts/bundled-packages.mjs --write` to regenerate the matching Tauri resource and external-binary configuration; `npm test` fails if they diverge. The builder remains the only writer of `packages/application-packages.v1.json`; it stages and verifies every declared byte, size, and digest. Package authors do not edit that generated index or copy Tauri resources by hand. Run `npm run build:application-packages`, then remove the local registration (**Remove** or **Remove override** on the Package page) and restart Cloudless to confirm the bundled source uses the same Package Data Directory.
 
 Signing and notarization, Gatekeeper remediation, other operating systems, remote Package fetching, Package updates, source watching, enablement policy, and synchronization engines remain outside the current delivery claims.

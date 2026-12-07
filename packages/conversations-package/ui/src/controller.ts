@@ -1,7 +1,7 @@
 import {
   boundedLinkLabel, createRememberedState, isPackageRequestError, packageErrorCode,
   type CurrentResource, type LinkTarget, type PanelLayoutState, type RememberedStateStore, type TypedPackageClient,
-} from "@teamarness/package-ui-sdk";
+} from "@cloudless/package-ui-sdk";
 import type { Availability, ConversationsContract, Principals, WindowPage } from "./contract.generated";
 import type {
   ConversationChannel,

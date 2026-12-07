@@ -59,7 +59,7 @@ function checksJob(job) {
   const { scripts } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
   const commands = scripts["check:fast"].split(" && ");
   for (const command of [
-    "npm ci", "npm --workspace @teamarness/package-ui-sdk run build", "cargo fmt --all --check",
+    "npm ci", "npm --workspace @cloudless/package-ui-sdk run build", "cargo fmt --all --check",
     "node scripts/check-exact-pins.mjs", "node scripts/check-core-module-graph.mjs",
     "node scripts/check-error-context.mjs", "node scripts/check-test-sleeps.mjs",
     "node scripts/check-protocol-bounds.mjs", "node scripts/check-loopback-tests.mjs",
@@ -74,7 +74,7 @@ function checksJob(job) {
   const workflow = await load("release");
   assert.deepEqual(workflow.on, { push: { tags: ["v*"] } }); assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.deepEqual(Object.keys(workflow.jobs), ["checks", "signed-build", "publish"]);
-  const guard = "github.event_name == 'push' && github.repository == 'learn-ai-engineering/teamarness' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false";
+  const guard = "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false";
   for (const [name, job] of Object.entries(workflow.jobs)) {
     nativeJob(job); assert.equal(job.if, guard);
     const preflight = job.steps.findIndex((s) => s.run === 'node scripts/release/cli.mjs preflight --tag "$TAG"');
@@ -84,7 +84,7 @@ function checksJob(job) {
       if (JSON.stringify(step).includes("secrets.")) {
         assert.equal(name, "signed-build"); assert.ok(at > preflight);
         assert.equal(step.run, "node scripts/release/build.mjs --production");
-        assert.deepEqual(Object.keys(step.env).sort(), ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "TEAMARNESS_UPDATER_PUBLIC_KEY"]);
+        assert.deepEqual(Object.keys(step.env).sort(), ["CLOUDLESS_UPDATER_PUBLIC_KEY", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]);
       }
     }
     assert.ok(!JSON.stringify(job.env).includes("secrets."));
@@ -95,7 +95,7 @@ function checksJob(job) {
   assert.deepEqual(workflow.jobs["signed-build"].permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs.publish.needs, ["checks", "signed-build"]);
   assert.deepEqual(workflow.jobs.publish.permissions, { contents: "write" });
-  assert.deepEqual(workflow.jobs.publish.concurrency, { group: "teamarness-stable-publication", "cancel-in-progress": false });
+  assert.deepEqual(workflow.jobs.publish.concurrency, { group: "cloudless-stable-publication", "cancel-in-progress": false });
   assert.equal(JSON.stringify(workflow).match(/secrets\./g).length, 2);
 });
 // Verifies: TEAM.DEL-R04, TEAM.DEL-R05
@@ -110,8 +110,8 @@ function checksJob(job) {
     const qualifyAt = job.steps.findIndex((step) => step.run?.includes(qualifier));
     assert.ok(qualifyAt >= 0, `${name}: qualification step must exist`);
     for (const command of [
-      "cargo build --locked -p teamarness-desktop --example qualify-update",
-      "cargo build --locked -p teamarness-package-contract --bin teamarness-package-validate",
+      "cargo build --locked -p cloudless-desktop --example qualify-update",
+      "cargo build --locked -p cloudless-package-contract --bin cloudless-package-validate",
     ]) {
       const buildAt = job.steps.findIndex((step) => step.run?.split("\n").includes(command));
       assert.ok(buildAt >= 0 && buildAt < qualifyAt, `${name}: build ${command} before qualification`);
@@ -127,8 +127,8 @@ function checksJob(job) {
   const steps = workflow.jobs.publish.steps;
   const download = steps.find((s) => s.uses?.startsWith("actions/download-artifact@"));
   assert.deepEqual(download.with, { name: "qualified-stable-distribution", path: "target/release/distribution" });
-  assert.ok(steps.some((s) => s.run?.includes("cargo build --locked -p teamarness-desktop --example qualify-update")));
-  assert.ok(steps.some((s) => s.run?.includes("cargo build --locked -p teamarness-package-contract --bin teamarness-package-validate")));
+  assert.ok(steps.some((s) => s.run?.includes("cargo build --locked -p cloudless-desktop --example qualify-update")));
+  assert.ok(steps.some((s) => s.run?.includes("cargo build --locked -p cloudless-package-contract --bin cloudless-package-validate")));
   assert.ok(steps.at(-1).run.startsWith("npm run release:publish --"));
   const ci = await readFile(new URL("./ci.mjs", import.meta.url), "utf8");
   assert.ok(ci.includes('[...assetNames(tag), "qualification.json"]'));

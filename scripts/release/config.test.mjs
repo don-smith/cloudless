@@ -3,12 +3,12 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { ENDPOINT } from "./manifest.mjs";
 
-const configRoot = new URL("../../apps/teamarness-desktop/src-tauri/", import.meta.url);
+const configRoot = new URL("../../apps/cloudless-desktop/src-tauri/", import.meta.url);
 
 test("release opt-in alone configures updater/ad-hoc signing; base identity/isolation/resources stay unchanged", async () => {
   const base = JSON.parse(await readFile(new URL("tauri.conf.json", configRoot), "utf8"));
   const release = JSON.parse(await readFile(new URL("tauri.release.conf.json", configRoot), "utf8"));
-  assert.equal(base.identifier, "dev.teamarness.desktop");
+  assert.equal(base.identifier, "team.cloudless.desktop");
   assert.equal(base.bundle.createUpdaterArtifacts, undefined);
   assert.equal(base.bundle.macOS?.signingIdentity, undefined);
   assert.equal(base.build.features, undefined);

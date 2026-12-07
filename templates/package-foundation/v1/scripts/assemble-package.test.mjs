@@ -7,18 +7,18 @@ import test from "node:test";
 
 import { assemblePackage } from "./assemble-package.mjs";
 
-const identity = "dev.teamarness.fixture";
+const identity = "team.cloudless.fixture";
 const zeroDigest = "0".repeat(64);
 
 async function fixtureRoot() {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-assembler-test-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-assembler-test-"));
   await mkdir(join(root, "target/release"), { recursive: true });
   await mkdir(join(root, "ui/dist"), { recursive: true });
   await mkdir(join(root, "src"), { recursive: true });
   // A minimal Cargo project lets the assembler ask Cargo for the target directory.
   await writeFile(join(root, "Cargo.toml"), '[package]\nname = "assembler-fixture"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n');
   await writeFile(join(root, "src/main.rs"), "fn main() {}\n");
-  await writeFile(join(root, "teamarness.package.json"), JSON.stringify({
+  await writeFile(join(root, "cloudless.package.json"), JSON.stringify({
     schemaVersion: 1,
     identity,
     version: "1.0.0",
@@ -26,7 +26,7 @@ async function fixtureRoot() {
     protocol: { major: 1, minMinor: 0, maxMinor: 0 },
     backends: [{
       target: "aarch64-apple-darwin",
-      path: "backend/teamarness-generated-package-backend-aarch64-apple-darwin",
+      path: "backend/cloudless-generated-package-backend-aarch64-apple-darwin",
       size: 0,
       sha256: zeroDigest,
     }],
@@ -48,7 +48,7 @@ test("assembles exact final Package bytes, declarations, paths, and modes", asyn
   const root = await fixtureRoot();
   try {
     const backend = Buffer.from("#!/bin/sh\nexit 0\n");
-    await writeFile(join(root, "target/release/teamarness-generated-package-backend"), backend);
+    await writeFile(join(root, "target/release/cloudless-generated-package-backend"), backend);
 
     const sourceUi = await readFile(join(root, "ui/dist/index.js"));
     const sourceContract = await readFile(join(root, "ui-contract.json"));
@@ -56,12 +56,12 @@ test("assembles exact final Package bytes, declarations, paths, and modes", asyn
     const output = await assemblePackage({ projectRoot: root, env });
     assert.equal(output, join(root, "dist", identity));
 
-    const manifestBytes = await readFile(join(output, "teamarness.package.json"));
+    const manifestBytes = await readFile(join(output, "cloudless.package.json"));
     const manifest = JSON.parse(manifestBytes);
     const ui = await readFile(join(output, manifest.ui.entrypoint.path));
     const contract = await readFile(join(output, manifest.ui.contract.path));
     assert.equal(manifest.identity, identity);
-    assert.equal(manifest.backends[0].path, "backend/teamarness-generated-package-backend-aarch64-apple-darwin");
+    assert.equal(manifest.backends[0].path, "backend/cloudless-generated-package-backend-aarch64-apple-darwin");
     assert.deepEqual(await readFile(join(output, manifest.backends[0].path)), backend);
     assert.deepEqual(ui, sourceUi);
     assert.deepEqual(contract, sourceContract);
@@ -74,7 +74,7 @@ test("assembles exact final Package bytes, declarations, paths, and modes", asyn
       assert.match(value, /^[0-9a-f]{64}$/);
     }
     assert.equal((await stat(join(output, manifest.backends[0].path))).mode & 0o777, 0o700);
-    for (const path of [manifest.ui.entrypoint.path, manifest.ui.contract.path, "teamarness.package.json"]) {
+    for (const path of [manifest.ui.entrypoint.path, manifest.ui.contract.path, "cloudless.package.json"]) {
       assert.equal((await stat(join(output, path))).mode & 0o777, 0o600, path);
     }
   } finally {
@@ -84,16 +84,16 @@ test("assembles exact final Package bytes, declarations, paths, and modes", asyn
 
 test("reads the Backend from a custom CARGO_TARGET_DIR", async () => {
   const root = await fixtureRoot();
-  const targetDirectory = await mkdtemp(join(tmpdir(), "teamarness-assembler-target-"));
+  const targetDirectory = await mkdtemp(join(tmpdir(), "cloudless-assembler-target-"));
   try {
     const backend = Buffer.from("#!/bin/sh\necho custom target\n");
     await mkdir(join(targetDirectory, "release"), { recursive: true });
-    await writeFile(join(targetDirectory, "release/teamarness-generated-package-backend"), backend);
-    await writeFile(join(root, "target/release/teamarness-generated-package-backend"), "stale default target");
+    await writeFile(join(targetDirectory, "release/cloudless-generated-package-backend"), backend);
+    await writeFile(join(root, "target/release/cloudless-generated-package-backend"), "stale default target");
 
     const output = await assemblePackage({ projectRoot: root, env: { ...process.env, CARGO_TARGET_DIR: targetDirectory } });
 
-    const manifest = JSON.parse(await readFile(join(output, "teamarness.package.json")));
+    const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json")));
     assert.deepEqual(await readFile(join(output, manifest.backends[0].path)), backend);
     assert.equal(manifest.backends[0].sha256, digest(backend));
   } finally {

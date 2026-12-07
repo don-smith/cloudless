@@ -1,5 +1,5 @@
-import { createPanelLayout } from "@teamarness/package-ui-sdk";
-import type { PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
+import { createPanelLayout } from "@cloudless/package-ui-sdk";
+import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Epic, Priority, TicketSummary } from "./contract.generated";
 import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, TICKETS_PANEL_ID } from "./controller";
 import type { BacklogController, ControllerState, StatusFilter } from "./controller";
@@ -7,12 +7,12 @@ import { TicketDetailView } from "./detail";
 import { Listbox } from "./listbox";
 
 const KIT = {
-  primary: "teamarness-control teamarness-control--primary",
-  secondary: "teamarness-control teamarness-control--secondary",
-  field: "teamarness-field",
-  input: "teamarness-input",
-  notice: "teamarness-notice",
-  noticeDanger: "teamarness-notice teamarness-notice--danger",
+  primary: "cloudless-control cloudless-control--primary",
+  secondary: "cloudless-control cloudless-control--secondary",
+  field: "cloudless-field",
+  input: "cloudless-input",
+  notice: "cloudless-notice",
+  noticeDanger: "cloudless-notice cloudless-notice--danger",
 } as const;
 
 const AVAILABILITY_LABEL = {
@@ -202,12 +202,12 @@ export class BacklogView {
   constructor(root: ShadowRoot | HTMLElement, controller: BacklogController, title: string, follow: (href: string) => void = () => undefined) {
     this.controller = controller;
     this.page = document.createElement("div");
-    this.page.className = "teamarness-page backlog-page";
+    this.page.className = "cloudless-page backlog-page";
 
     const header = document.createElement("header");
-    header.className = "teamarness-page-header";
+    header.className = "cloudless-page-header";
     const heading = document.createElement("h1");
-    heading.className = "teamarness-page-title";
+    heading.className = "cloudless-page-title";
     heading.textContent = title;
     this.status = document.createElement("p");
     this.status.className = "availability";

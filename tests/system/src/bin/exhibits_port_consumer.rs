@@ -1,7 +1,7 @@
 //! Test-only Exhibits Port Consumer. It never ships.
 //!
 //! It stands in for an Agent's Package: it uploads embedded fixtures through the real
-//! `dev.teamarness.exhibits` Ports, as the Installation Person when unbound or as the Workspace
+//! `team.cloudless.exhibits` Ports, as the Installation Person when unbound or as the Workspace
 //! Agent it is bound to. Its UI operations (`tests/system/exhibits-consumer/ui-contract.json`)
 //! are the seam a test, a packaged smoke or a manual check drives it through:
 //!
@@ -17,7 +17,7 @@
 //! - `proof.start {prefix}` runs the system Port proof in the background, and `proof.result`
 //!   reports `idle`, `running` or `done` with the proof's report.
 //! - `frame.probe` serves the `isolation-probe` fixture from this Package's own content view and
-//!   returns its URL. The Consumer declares `teamarness.content-views`, so its UI may frame that
+//!   returns its URL. The Consumer declares `cloudless.content-views`, so its UI may frame that
 //!   URL; the packaged smoke has the UI do so *without* a `sandbox` attribute, to observe that
 //!   the content scheme alone keeps content opaque-origin.
 use std::collections::BTreeMap;
@@ -27,17 +27,17 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use cloudless_package_sdk::capabilities::agent_binding::AgentBinding;
+use cloudless_package_sdk::capabilities::content_views::{
+    ContentFile, ContentSource, ContentViews,
+};
+use cloudless_package_sdk::{BackendError, Context, Empty, Router, ports::PortClient};
+use cloudless_system_tests::exhibit_fixtures::{self, FixtureFile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use teamarness_package_sdk::capabilities::agent_binding::AgentBinding;
-use teamarness_package_sdk::capabilities::content_views::{
-    ContentFile, ContentSource, ContentViews,
-};
-use teamarness_package_sdk::{BackendError, Context, Empty, Router, ports::PortClient};
-use teamarness_system_tests::exhibit_fixtures::{self, FixtureFile};
 
-const CONTRACT: &str = "dev.teamarness.exhibits";
+const CONTRACT: &str = "team.cloudless.exhibits";
 const CHUNK: usize = 131_072;
 
 struct Consumer {
@@ -124,7 +124,7 @@ async fn main() -> ExitCode {
     Router::new(|activation| async move {
         let initialization = activation.initialization().clone();
         let grant = initialization
-            .capability("teamarness.package-ports")
+            .capability("cloudless.package-ports")
             .ok_or_else(|| failure("fixture.no_ports", json!({})))?
             .grant
             .clone();
@@ -151,7 +151,7 @@ async fn main() -> ExitCode {
     .request(
         "port.call",
         |c: Context<Consumer>, r: PortRequest| async move {
-            let access = teamarness_package_sdk::ports::PortAccess::Declared;
+            let access = cloudless_package_sdk::ports::PortAccess::Declared;
             let result = if r.kind == "query" {
                 c.state()
                     .ports
@@ -321,7 +321,7 @@ async fn main() -> ExitCode {
 async fn current_revision(ports: &PortClient, id: &str) -> Result<u64, BackendError> {
     match ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "exhibit.read",
@@ -338,7 +338,7 @@ async fn current_revision(ports: &PortClient, id: &str) -> Result<u64, BackendEr
 async fn put(ports: &PortClient, bytes: &[u8], index: usize) -> Result<Value, BackendError> {
     ports
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared, CONTRACT, 1,
+            cloudless_package_sdk::ports::PortAccess::Declared, CONTRACT, 1,
             "file.put",
             json!({
                 "sha256": sha(bytes), "size": bytes.len(), "chunkIndex": index,
@@ -355,7 +355,7 @@ async fn missing(
 ) -> Result<BTreeMap<String, Option<Vec<usize>>>, BackendError> {
     let answer = ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "files.missing",
@@ -419,7 +419,7 @@ async fn publish(
     }
     let answer = ports
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "draft.update",
@@ -437,7 +437,7 @@ async fn read_back(ports: &PortClient, sha256: &str) -> Result<Vec<u8>, BackendE
     loop {
         let answer = ports
             .query(
-                teamarness_package_sdk::ports::PortAccess::Declared,
+                cloudless_package_sdk::ports::PortAccess::Declared,
                 CONTRACT,
                 1,
                 "file.read",
@@ -461,7 +461,7 @@ async fn read_back(ports: &PortClient, sha256: &str) -> Result<Vec<u8>, BackendE
 async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> {
     let guide = ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "runtime.guide",
@@ -519,7 +519,7 @@ async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> 
         .map(|error| error.details()["code"].clone());
     let refused = ports
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "draft.update",
@@ -533,7 +533,7 @@ async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> 
 
     let list = ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "exhibit.list",
@@ -543,7 +543,7 @@ async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> 
         .map_err(|error| port_failure("exhibit.list", &error))?;
     let read = ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "exhibit.read",
@@ -576,7 +576,7 @@ async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> 
 
     let deleted = ports
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "draft.delete",
@@ -586,7 +586,7 @@ async fn proof(ports: &PortClient, prefix: &str) -> Result<Value, BackendError> 
         .map_err(|error| port_failure("draft.delete", &error))?;
     let after_delete = ports
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "exhibit.read",

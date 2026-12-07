@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import type { PackageValue } from "@teamarness/package-ui-sdk";
+import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
+import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { mount } from "./index";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
@@ -107,7 +107,7 @@ describe("Ticket detail", () => {
     const { q, labelled, detail, button, type, writes, ticket } = await opened("Write the guide");
     button("Edit")!.click();
     const area = q<HTMLTextAreaElement>("textarea.ticket-body-input");
-    expect(area.classList.contains("teamarness-input")).toBe(true);
+    expect(area.classList.contains("cloudless-input")).toBe(true);
     expect(area.value).toBe(ticket.body);
     expect(q(".ticket-body")).toBeNull();
     expect(labelled<HTMLInputElement>("Ticket title").value).toBe("Write the guide");

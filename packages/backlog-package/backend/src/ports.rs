@@ -1,4 +1,4 @@
-//! Backlog Port Contract 1.0 (`dev.teamarness.backlog`, `ports.json`): another Package, usually
+//! Backlog Port Contract 1.0 (`team.cloudless.backlog`, `ports.json`): another Package, usually
 //! an Agent, lists Epics and Tickets, reads a Ticket, creates one in an existing Epic, changes
 //! its title, body, status or priority against its version, observes changes, and reads the
 //! `runtime.guide`. This is the agent surface.
@@ -11,10 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cloudless_package_sdk::ports::PortActor;
+use cloudless_package_sdk::{BackendError, Context, EventSubscription, event_channel};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::ports::PortActor;
-use teamarness_package_sdk::{BackendError, Context, EventSubscription, event_channel};
 
 #[cfg(doc)]
 use super::append_as;
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::refs;
 
-pub(super) const CONTRACT: &str = "dev.teamarness.backlog";
+pub(super) const CONTRACT: &str = "team.cloudless.backlog";
 
 /// The most Epics, and the most Tickets, one `ticket.list` page holds.
 pub(crate) const MAX_PAGE: usize = 64;
@@ -332,10 +332,10 @@ pub(super) fn changed(context: &Context<BacklogActive>) -> Result<EventSubscript
 mod tests {
     use std::time::Duration;
 
-    use teamarness_package_contract::port_contract::{
+    use cloudless_package_contract::port_contract::{
         CompiledPortContracts, compile_port_contracts,
     };
-    use teamarness_package_sdk::testing::Harness;
+    use cloudless_package_sdk::testing::Harness;
 
     use super::super::tests::{
         ALICE, Ledger, Session, agent, agent_key, epic, get, hex, next_snapshot, request, start,
@@ -346,7 +346,7 @@ mod tests {
 
     /// The digest of the 1.0 contract projection, pinned so 1.0 never changes by accident.
     const CONTRACT_1_0_SHA256: &str =
-        "e34faf66ab93eb4a0abb134371a67b09d9b43a6435802221d48295043a6748ff";
+        "87266035c2e925e9eec8423eaa766a6a20f665fbae6cdc0955f51678ae3bb4cd";
 
     fn contract() -> CompiledPortContracts {
         compile_port_contracts(include_bytes!("../../ports.json")).unwrap()
@@ -370,14 +370,14 @@ mod tests {
     ) -> Result<JsonValue, BackendError> {
         harness
             .request(
-                &format!("teamarness.port.{kind}.v1"),
+                &format!("cloudless.port.{kind}.v1"),
                 json!({
                     "contract": CONTRACT, "major": 1, "minor": 0,
                     "port": port, "actor": actor, "request": request,
                 }),
             )
             .await
-            .map(|value| value["$teamarnessPortValue"].clone())
+            .map(|value| value["$cloudlessPortValue"].clone())
     }
 
     async fn agent_query(session: &mut Session, port: &str, request: JsonValue) -> JsonValue {
@@ -426,7 +426,7 @@ mod tests {
     // the shipped 1.1, and 1.1 only adds `ref`, ticket.get by ref and `cancelled` (ADR 0048).
     #[test]
     fn port_contract_1_1_is_pinned_additive_and_offers_no_structural_ports() {
-        use teamarness_package_contract::port_contract::check_additive_minor_documents;
+        use cloudless_package_contract::port_contract::check_additive_minor_documents;
         let fixture =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.0.json")).unwrap();
         let pinned = fixture.project_metadata(CONTRACT, None).unwrap();
@@ -621,7 +621,7 @@ mod tests {
             ]
         );
         let mut advice = vec![
-            "teamarness://dev.teamarness.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002".into(),
+            "cloudless://team.cloudless.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002".into(),
             "actual admission tier".into(),
             format!("1 to {MAX_TITLE} characters"),
             format!("at most {MAX_BODY} bytes"),
@@ -760,7 +760,7 @@ mod tests {
         let mut events = session
             .harness
             .subscribe(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 json!({
                     "contract": CONTRACT, "major": 1, "minor": 0, "port": "backlog.changed",
                     "actor": agent_actor(), "request": {},
@@ -803,7 +803,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(event["$teamarnessPortValue"], json!({}));
+        assert_eq!(event["$cloudlessPortValue"], json!({}));
 
         // A Person saves first; the Agent's save on the old version is refused with the
         // current Ticket and writes nothing.
@@ -1118,7 +1118,7 @@ mod tests {
         let mut events = session
             .harness
             .subscribe_confirmed(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 json!({
                     "contract": CONTRACT, "major": 1, "minor": 0, "port": "backlog.changed",
                     "actor": person_actor(), "request": {},
@@ -1140,7 +1140,7 @@ mod tests {
         while let Ok(event) =
             tokio::time::timeout(Duration::from_millis(200), events.next_event()).await
         {
-            assert_eq!(event.unwrap().unwrap()["$teamarnessPortValue"], json!({}));
+            assert_eq!(event.unwrap().unwrap()["$cloudlessPortValue"], json!({}));
             received += 1;
         }
         assert!(
@@ -1192,8 +1192,7 @@ mod tests {
     fn the_port_payload_bound_is_the_hosts() {
         const {
             assert!(
-                PORT_PAYLOAD_BYTES
-                    == teamarness_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES
+                PORT_PAYLOAD_BYTES == cloudless_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES
             )
         };
     }

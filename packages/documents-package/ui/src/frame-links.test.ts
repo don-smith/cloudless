@@ -6,13 +6,13 @@ import { LoroDoc } from 'loro-crdt';
 import { mount } from './index';
 import { DocumentEditor } from './editor/view';
 import { schema } from './editor/schema';
-import { FrameLinks } from '../../../../apps/teamarness-desktop/src/package-frame/links';
-import { LinkHost } from '../../../../apps/teamarness-desktop/src/package-frame/link-host';
-import { createPortPackageClient } from '../../../../apps/teamarness-desktop/src/package-frame/port-client';
-import { FRAME_CONNECT_TIMEOUT_MS } from '../../../../apps/teamarness-desktop/src/package-frame/deadline';
-import { parseFrameMessage, type FrameToShellMessage, type ShellToFrameMessage } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
-import { createTestMountContext } from '@teamarness/package-ui-sdk/testing';
-import type { LinkTarget, PackageValue } from '@teamarness/package-ui-sdk';
+import { FrameLinks } from '../../../../apps/cloudless-desktop/src/package-frame/links';
+import { LinkHost } from '../../../../apps/cloudless-desktop/src/package-frame/link-host';
+import { createPortPackageClient } from '../../../../apps/cloudless-desktop/src/package-frame/port-client';
+import { FRAME_CONNECT_TIMEOUT_MS } from '../../../../apps/cloudless-desktop/src/package-frame/deadline';
+import { parseFrameMessage, type FrameToShellMessage, type ShellToFrameMessage } from '../../../../apps/cloudless-desktop/src/package-frame/protocol';
+import { createTestMountContext } from '@cloudless/package-ui-sdk/testing';
+import type { LinkTarget, PackageValue } from '@cloudless/package-ui-sdk';
 
 const A = 'a'.repeat(64), B = 'b'.repeat(64), collection = 'c'.repeat(64);
 const target = (id = A, heading = false): LinkTarget => ({ segments: ['documents', id], ...(heading ? { fragment: 'later-heading' } : {}) });
@@ -210,7 +210,7 @@ it('retries rejected subscription setup independently of completed navigation', 
   const scroll = vi.spyOn(DocumentEditor.prototype, 'scrollToLocation');
   const h = await setup(target(A, true));
   expect(h.outcomes).toEqual(['complete']);
-  h.client.handle({ kind: 'subscribe_failed', id: h.sessions[0]!.id, error: { version: 1, namespace: 'teamarness.package-host', code: 'overloaded', stage: 'protocol', affectedPackage: null, affectedInstance: null, retryable: true, recovery: 'none', diagnosticId: 'fixture-subscribe-failure', packageError: null } });
+  h.client.handle({ kind: 'subscribe_failed', id: h.sessions[0]!.id, error: { version: 1, namespace: 'cloudless.package-host', code: 'overloaded', stage: 'protocol', affectedPackage: null, affectedInstance: null, retryable: true, recovery: 'none', diagnosticId: 'fixture-subscribe-failure', packageError: null } });
   await tick(); expect(h.state().status).toBe('Opening…');
   await vi.advanceTimersByTimeAsync(1000); expect(h.sessions).toHaveLength(2);
   h.release(h.sessions[1]!); await tick(); await h.body(h.sessions[1]!);
@@ -231,7 +231,7 @@ it('does not retry rejected startup for an obsolete session after B commits', as
   const h = await setup(target(A, true));
   h.host!.navigate(target(B, true)); await tick();
   expect(h.sessions).toHaveLength(2); expect(h.state().title).toBe('Document B');
-  h.client.handle({ kind: 'subscribe_failed', id: h.sessions[0]!.id, error: { version: 1, namespace: 'teamarness.package-host', code: 'overloaded', stage: 'protocol', affectedPackage: null, affectedInstance: null, retryable: true, recovery: 'none', diagnosticId: 'fixture-obsolete-subscribe', packageError: null } });
+  h.client.handle({ kind: 'subscribe_failed', id: h.sessions[0]!.id, error: { version: 1, namespace: 'cloudless.package-host', code: 'overloaded', stage: 'protocol', affectedPackage: null, affectedInstance: null, retryable: true, recovery: 'none', diagnosticId: 'fixture-obsolete-subscribe', packageError: null } });
   await vi.advanceTimersByTimeAsync(FRAME_CONNECT_TIMEOUT_MS + 1);
   expect(h.sessions).toHaveLength(2); expect(h.outcomes).toEqual(['complete', 'complete']);
   h.release(h.sessions[1]!); await tick(); await h.body(h.sessions[1]!);

@@ -8,7 +8,7 @@ const execFileAsync = promisify(execFile);
 const scriptPath = fileURLToPath(import.meta.url);
 export const repositoryRoot = resolve(dirname(scriptPath), "..");
 
-export const CORE_SOURCE = "crates/teamarness-core/src";
+export const CORE_SOURCE = "crates/cloudless-core/src";
 
 // `network` owns the Endpoint and Router and nothing else: every protocol
 // reaches it as an opaque registration from the runtime composition point.
@@ -25,7 +25,7 @@ export const TEST_HOOKS_ATTRIBUTE = '#[cfg(feature = "test-hooks")]';
 // ARC-10: a Package depends on what a Package an author writes can depend on —
 // the SDK and the protocol. Multi-profile tests that need a real Core Runtime
 // and Package Host live in `tests/system`, outside every Package crate.
-export const PACKAGE_FORBIDDEN_CRATES = ["teamarness-core", "teamarness-package-host"];
+export const PACKAGE_FORBIDDEN_CRATES = ["cloudless-core", "cloudless-package-host"];
 
 // Production escape hatches that plan phase 8 removed from the supported API.
 // The `test-hooks` feature exists so Host integration tests can observe Core,
@@ -70,7 +70,7 @@ function stripComment(line) {
   return line;
 }
 
-// Which Cargo table a `teamarness-core` entry that enables `test-hooks` sits in.
+// Which Cargo table a `cloudless-core` entry that enables `test-hooks` sits in.
 // Only another crate's `[dev-dependencies]` may enable it: a normal dependency
 // would ship the hooks in the application.
 export function findTestHooksMisuse(file, text) {

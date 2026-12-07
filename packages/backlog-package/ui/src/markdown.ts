@@ -1,4 +1,4 @@
-import { activateInternalLinkAnchors, isInternalLinkHref } from "@teamarness/package-ui-sdk";
+import { activateInternalLinkAnchors, isInternalLinkHref } from "@cloudless/package-ui-sdk";
 /**
  * Ticket body Markdown, copied from the Conversations Package (Packages share no code) and widened
  * for Tickets: tables and read-only task-list checkboxes. Raw HTML is never parsed, media never
@@ -10,7 +10,7 @@ import type { RenderRule } from "markdown-it/lib/renderer.mjs";
 import Token from "markdown-it/lib/token.mjs";
 
 const SAFE_SCHEMES = /^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i;
-const SAFE_URI = /^(?:(?:https?|mailto|tel|teamarness):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
+const SAFE_URI = /^(?:(?:https?|mailto|tel|cloudless):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
 const ALLOWED_TAGS = [
   "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre",
   "s", "strong", "ul", "table", "thead", "tbody", "tr", "th", "td", "input",

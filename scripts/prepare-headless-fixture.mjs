@@ -41,8 +41,8 @@ async function writeFixture(directory, bytes) {
   const manifest = { schemaVersion: 1, identity: "org.unfamiliar.headless-proof", version: "1.0.0", presentation: { displayName: "Independent proof" }, protocol: { major: 1, minMinor: 1, maxMinor: 1 }, activation: "eager",
     backends: [{ target: nativeBackendTarget(), path: "backend/fixture", size: bytes.length, sha256: hash(bytes) }],
     ui: { entrypoint: { path: "ui/index.js", size: ui.length, sha256: hash(ui) }, assets: [], contract: { path: "ui/contract.json", sha256: hash(contract) } },
-    capabilities: [{ identity: "teamarness.agent-binding", major: 1, minMinor: 0, maxMinor: 0 }] };
-  await writeFile(join(directory, "teamarness.package.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+    capabilities: [{ identity: "cloudless.agent-binding", major: 1, minMinor: 0, maxMinor: 0 }] };
+  await writeFile(join(directory, "cloudless.package.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   console.log(`Prepared test fixture only (not product qualification): ${JSON.stringify({ directory, target: nativeBackendTarget(), backendSha256: hash(bytes), contractSha256: hash(contract) })}`);
   return manifest;
 }

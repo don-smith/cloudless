@@ -17,20 +17,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use cloudless_package_host::{
+    InstallPersonal, PackageHostCommand, PackageHostOutcome, PackageIdentity, PackageInstanceKey,
+    PackageSourceKind, PackageTier, PackageTrustKind, PackageValue, RegistrationStatus, UiRequest,
+    UiRequestId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use support::harness::{
     self, Addressing, ConversationClient, GENERAL_ID, PACKAGE_ID, QUALIFICATION, create_invitation,
     introduce, object, open_core, open_host, open_mount, poll_until, shutdown,
 };
-use teamarness_package_host::{
-    InstallPersonal, PackageHostCommand, PackageHostOutcome, PackageIdentity, PackageInstanceKey,
-    PackageSourceKind, PackageTier, PackageTrustKind, PackageValue, RegistrationStatus, UiRequest,
-    UiRequestId, WorkspaceId,
-};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-const AGENT_PACKAGE_ID: &str = "dev.teamarness.agent";
+const AGENT_PACKAGE_ID: &str = "team.cloudless.agent";
 const REPLY: &str = "Hello from the stub model";
 const KEY: &str = "sk-system-test-key-never-logged";
 static NEXT_BINDING_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -250,7 +250,7 @@ fn files_contain(root: &Path, needle: &str) -> bool {
 /// Packaging smoke only: real admission, capability grants, activation and a UI-contract request.
 /// No model endpoint, delivery/backlog replay, or live developer profile access.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn local_agent_package_loads_from_registration() {
     let app = harness::StagedApplication::new();
     let root = app.root.path();
@@ -316,7 +316,7 @@ async fn local_agent_package_loads_from_registration() {
 
 /// Verifies: AC2, AC3 — the Agent answers once when addressed, on both Installations, as itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn the_agent_replies_once_when_addressed_across_two_profiles() {
     replies_across_two_profiles(AgentInstall::AtOpen).await;
 }
@@ -324,7 +324,7 @@ async fn the_agent_replies_once_when_addressed_across_two_profiles() {
 /// Verifies: AC9 — the same flow with the Agent installed live into the running Host as a
 /// Personal Package, instead of registered before the Host opens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn the_live_installed_agent_replies_once_when_addressed_across_two_profiles() {
     replies_across_two_profiles(AgentInstall::Live).await;
 }
@@ -339,8 +339,8 @@ enum AgentInstall {
 
 /// The external Agent Package Directory the qualification run supplies.
 fn agent_directory() -> std::path::PathBuf {
-    fs::canonicalize(std::env::var_os("TEAMARNESS_AGENT_PACKAGE_DIR").expect(
-        "build the standalone Agent, then set TEAMARNESS_AGENT_PACKAGE_DIR to its dist directory",
+    fs::canonicalize(std::env::var_os("CLOUDLESS_AGENT_PACKAGE_DIR").expect(
+        "build the standalone Agent, then set CLOUDLESS_AGENT_PACKAGE_DIR to its dist directory",
     ))
     .expect("the external Agent Package Directory exists")
 }
@@ -704,26 +704,26 @@ async fn replies_across_two_profiles(install: AgentInstall) {
 
 /// Verifies: TEAM.SYS.PKG-R13, TEAM.SYS.CONV-R18
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn authorized_reply_keeps_old_actor_during_rebind() {
     reply_at_rebind_boundary(ReplyBoundary::Authorized).await;
 }
 
 /// A reply not yet authorized must not acquire the replacement Agent's identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn cancelled_reply_before_authorization_never_posts_as_new_agent() {
     reply_at_rebind_boundary(ReplyBoundary::Preauthorization).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn uncertain_reply_requires_full_host_retirement_before_rebinding() {
     reply_at_rebind_boundary(ReplyBoundary::UncertainRecovery).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn disabled_pending_reply_is_refused_without_replay_after_rebind() {
     reply_at_rebind_boundary(ReplyBoundary::DisabledCancellation).await;
 }
@@ -874,7 +874,7 @@ async fn reply_at_rebind_boundary(boundary: ReplyBoundary) {
         println!(
             "timeline: actual deadline terminal while preauthorization held; binding_uncertain; Core A"
         );
-        use teamarness_package_host::{RecoverPackage, SuspendPackage};
+        use cloudless_package_host::{RecoverPackage, SuspendPackage};
         host.execute(PackageHostCommand::Suspend(SuspendPackage {
             instance: key(AGENT_PACKAGE_ID),
         }))
@@ -982,7 +982,7 @@ async fn reply_at_rebind_boundary(boundary: ReplyBoundary) {
                 let event = observations.recv().await.unwrap();
                 if event.consumer_package == AGENT_PACKAGE_ID
                     && event.kind == "command"
-                    && event.stage == teamarness_package_host::PortStage::Rejected
+                    && event.stage == cloudless_package_host::PortStage::Rejected
                 {
                     break event;
                 }
@@ -1143,9 +1143,9 @@ async fn reply_at_rebind_boundary(boundary: ReplyBoundary) {
 
 /// Verifies: TEAM.SYS.PKG-R13
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn cancelled_binding_waiter_cannot_reopen_dispatch_early() {
-    use teamarness_package_host::{CancelUiRequest, PackageHostCommand, UiRequest, UiRequestId};
+    use cloudless_package_host::{CancelUiRequest, PackageHostCommand, UiRequest, UiRequestId};
     let (endpoint, mut model_requests, model_count) = controlled_model().await;
     let app = harness::StagedApplication::new();
     stage_qualification_provider(&app.application_path);
@@ -1347,7 +1347,7 @@ async fn cancelled_binding_waiter_cannot_reopen_dispatch_early() {
     core.shutdown().await.unwrap();
 }
 
-async fn public_host_state(host: &teamarness_package_host::PackageHost, label: &str) {
+async fn public_host_state(host: &cloudless_package_host::PackageHost, label: &str) {
     let snapshot = host.snapshot().await;
     let diagnostics: Vec<_> = snapshot.diagnostics.iter().map(|error| json!({"code":error.code,"stage":error.stage,"package":error.affected_package,"instance":error.affected_instance})).collect();
     eprintln!(
@@ -1494,7 +1494,7 @@ async fn provider_rows(provider: &ConversationClient<'_>) -> Vec<Value> {
 
 /// Generic discovery, exact schemas, query/command actor results and abandoned actual commands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn unknown_provider_model_tools_retain_owned_commands_and_authorized_actor() {
     let (endpoint, mut requests, model_count) = controlled_model().await;
     let app = harness::StagedApplication::new();
@@ -1901,9 +1901,9 @@ async fn select_qualification(agent: &ConversationClient<'_>) {
 
 /// Whole-Host retirement is the supported recovery seam, not a per-Agent restart promise.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn uncertain_generic_command_requires_full_host_retirement_before_rebinding() {
-    use teamarness_package_host::{RecoverPackage, SuspendPackage};
+    use cloudless_package_host::{RecoverPackage, SuspendPackage};
     let (endpoint, mut requests, count) = controlled_model().await;
     let app = harness::StagedApplication::new();
     stage_qualification_provider(&app.application_path);
@@ -1969,7 +1969,7 @@ async fn uncertain_generic_command_requires_full_host_retirement_before_rebindin
     let snapshot = host.snapshot().await;
     assert_eq!(
         snapshot.state,
-        teamarness_package_host::PackageHostState::Running
+        cloudless_package_host::PackageHostState::Running
     );
     let instance = snapshot
         .instances
@@ -1979,7 +1979,7 @@ async fn uncertain_generic_command_requires_full_host_retirement_before_rebindin
     assert_eq!(instance.process_generation, Some(1));
     assert_eq!(
         instance.lifecycle,
-        teamarness_package_host::LifecycleState::Active
+        cloudless_package_host::LifecycleState::Active
     );
     assert!(snapshot.diagnostics.is_empty());
     public_host_state(&host, "generic-after-held-deadline").await;
@@ -2102,8 +2102,8 @@ async fn uncertain_generic_command_requires_full_host_retirement_before_rebindin
     core.shutdown().await.unwrap();
 }
 
-const DOCUMENTS: &str = "dev.teamarness.documents";
-const EXHIBITS: &str = "dev.teamarness.exhibits";
+const DOCUMENTS: &str = "team.cloudless.documents";
+const EXHIBITS: &str = "team.cloudless.exhibits";
 
 /// Conversations, Documents and Exhibits, all real, in one disposable application.
 fn stage_authoring_application() -> harness::StagedApplication {
@@ -2246,7 +2246,7 @@ async fn documents_ui(client: &ConversationClient<'_>, operation: &str, payload:
 /// reads its guide, creates and revises a Document, and revises a Document the Person created.
 /// Core signs the Agent's create and both edits with the Agent's key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn bound_agent_creates_and_revises_documents_through_model_tools() {
     let (endpoint, mut requests, _) = controlled_model().await;
     let app = stage_authoring_application();
@@ -2461,7 +2461,7 @@ fn written(text: &str) -> Value {
 /// writes two linked pages as plain text with `file.write` (Exhibits 1.1), creates a Draft from
 /// the returned hashes, finds it by title, revises it, and reads a stored page back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn bound_agent_authors_and_revises_an_exhibit_through_model_tools() {
     let (endpoint, mut requests, _) = controlled_model().await;
     let app = stage_authoring_application();
@@ -2617,7 +2617,7 @@ async fn bound_agent_authors_and_revises_an_exhibit_through_model_tools() {
 /// before dispatch, nothing is stored, the stored history carries a placeholder, and the turn
 /// continues to its reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires a freshly built external Agent and TEAMARNESS_AGENT_PACKAGE_DIR"]
+#[ignore = "requires a freshly built external Agent and CLOUDLESS_AGENT_PACKAGE_DIR"]
 async fn oversized_exhibit_file_put_is_refused_and_the_turn_continues() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let (endpoint, mut requests, _) = controlled_model().await;

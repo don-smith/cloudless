@@ -12,7 +12,7 @@ import {
 } from "./package-directory.mjs";
 
 test("staging records every declared byte and copies a byte-identical local Package", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-package-stage-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-package-stage-"));
   const source = join(root, "source");
   const output = join(root, "bundled");
   const local = join(root, "local");
@@ -26,7 +26,7 @@ test("staging records every declared byte and copies a byte-identical local Pack
   await writeFile(join(source, "contract.json"), contract);
   await writeFile(join(source, "manifest.json"), JSON.stringify({
     schemaVersion: 1,
-    identity: "dev.teamarness.example",
+    identity: "team.cloudless.example",
     version: "1.0.0",
     presentation: { displayName: "Example Package" },
     protocol: { major: 1, minMinor: 0, maxMinor: 0 },
@@ -48,7 +48,7 @@ test("staging records every declared byte and copies a byte-identical local Pack
   assert.equal(comparison.files.length, 3);
   assert.equal(comparison.totalBytes, backend.length + entrypoint.length + contract.length);
 
-  const manifest = JSON.parse(await readFile(join(output, "teamarness.package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json"), "utf8"));
   assert.equal(manifest.backends[0].size, backend.length);
   assert.equal(manifest.ui.entrypoint.size, entrypoint.length);
   assert.equal((await stat(join(output, manifest.backends[0].path))).mode & 0o777, 0o700);
@@ -59,7 +59,7 @@ test("staging records every declared byte and copies a byte-identical local Pack
 });
 
 test("staging selects exactly one target and hashes signed final bytes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-package-target-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-package-target-"));
   const manifestPath = join(root, "source.json");
   const backendPath = join(root, "backend-input");
   const ui = join(root, "ui.js");

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
-import { typedPackageClient, type LinkTarget } from "@teamarness/package-ui-sdk";
+import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
+import { typedPackageClient, type LinkTarget } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";
 import { BacklogController } from "./controller";
@@ -78,7 +78,7 @@ async function mounted(backlog: FakeBacklog) {
   };
   const epicButton = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".epic-button")]
     .find((b) => b.querySelector(".epic-title")?.textContent === title)!;
-  const panel = (id: string) => q(`.teamarness-panel-side[data-panel-id="${id}"]`);
+  const panel = (id: string) => q(`.cloudless-panel-side[data-panel-id="${id}"]`);
   const button = (text: string) => [...q(".ticket-detail").querySelectorAll<HTMLButtonElement>("button")]
     .find((b) => b.textContent === text) ?? null;
   const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -103,9 +103,9 @@ describe("remembered state across a Package switch", () => {
     first.type(first.area(), "Half-written body");
     // Listing another Epic keeps the Ticket and its draft in the detail pane.
     first.epicButton("Beta").click();
-    first.q('.teamarness-panel-handle[data-panel-id="tickets"]')
+    first.q('.cloudless-panel-handle[data-panel-id="tickets"]')
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    first.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+    first.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     // Unmounting before the debounce elapses still sends the state.
     await first.unmount();
 
@@ -127,7 +127,7 @@ describe("remembered state across a Package switch", () => {
     expect(second.labelled("Hide archived").getAttribute("aria-pressed")).toBe("true");
     expect(second.panel("epics").dataset.collapsed).toBe("true");
     expect(second.panel("tickets").dataset.collapsed).toBe("false");
-    expect(second.panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("336px");
+    expect(second.panel("tickets").style.getPropertyValue("--cloudless-panel-width")).toBe("336px");
     expect(second.epicButton("Beta").getAttribute("aria-current")).toBe("true");
     expect(second.q(".tickets-epic").textContent).toBe("Beta");
     expect(second.q<HTMLInputElement>(".ticket-title-input").value).toBe("Write the guide");
@@ -344,9 +344,9 @@ describe("remembered helpers", () => {
     await backlog.publish();
     await navigate!(target, new AbortController().signal);
     await settle();
-    const epics = root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="epics"]')!;
+    const epics = root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="epics"]')!;
     expect(epics.dataset.collapsed).toBe("true");
-    expect(epics.style.getPropertyValue("--teamarness-panel-width")).toBe("300px");
+    expect(epics.style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
     expect(root.querySelector(".ticket-detail-title")?.textContent).toBe("Write the guide");
     expect(root.querySelector('.epic-button[aria-current="true"] .epic-title')?.textContent).toBe("Alpha");
   });

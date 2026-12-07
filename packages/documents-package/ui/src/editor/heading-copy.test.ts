@@ -84,7 +84,7 @@ describe("heading copy controls", () => {
         expect((next as Element).className, "after the control").toMatch(/ProseMirror-(separator|trailingBreak)/);
         next = next.nextSibling;
       }
-      expect(control.parentElement?.classList.contains("teamarness-inline-copy-host")).toBe(true);
+      expect(control.parentElement?.classList.contains("cloudless-inline-copy-host")).toBe(true);
       expect(control.textContent).toBe("");
     }
     expect(found[1]!.querySelector("button")?.getAttribute("aria-label")).toBe("Copy link to heading Café");
@@ -110,7 +110,7 @@ describe("heading copy controls", () => {
     await nextTask();
     expect(loroState(loro)).toBe(before);
     // The confirmation shows on that heading's control.
-    expect(button.hasAttribute("data-teamarness-copied")).toBe(true);
+    expect(button.hasAttribute("data-cloudless-copied")).toBe(true);
   });
 
   it("leaves the Loro body exactly as an editor without controls leaves it", async () => {
@@ -165,7 +165,7 @@ describe("heading copy controls", () => {
     const button = controls(view)[0]!.querySelector("button")!;
     button.click();
     await nextTask();
-    expect(button.hasAttribute("data-teamarness-copied")).toBe(false);
+    expect(button.hasAttribute("data-cloudless-copied")).toBe(false);
   });
 
   it("reassigns slugs when a concurrent edit inserts an earlier heading with the same text", async () => {

@@ -43,7 +43,7 @@ Links resolve only in the current Workspace and grant no access. These examples 
 
 Use `/tickets/<ticket-id>` with the full 64-lowercase-hex `ticketId` from `ticket.list`, `ticket.get`, or `ticket.create`. A short `ref` is not a link identity. Renaming, moving, and archiving preserve this address. Fragments are not supported.
 
-Example for an illustrative full ID: [Ticket](teamarness://dev.teamarness.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002).
+Example for an illustrative full ID: [Ticket](cloudless://team.cloudless.backlog.team/tickets/0000000000000000000000000000000000000000000000000000000000000002).
 
 ## What this is
 
@@ -95,7 +95,7 @@ mod internal_link_tests {
     #[test]
     fn guide_documents_full_id_links_and_actual_admission() {
         let markdown = response()["markdown"].as_str().unwrap().to_owned();
-        assert!(markdown.contains("teamarness://dev.teamarness.backlog.team/"));
+        assert!(markdown.contains("cloudless://team.cloudless.backlog.team/"));
         assert!(markdown.contains("actual admission tier"));
         assert!(markdown.contains("current Workspace"));
         assert!(markdown.contains("/_/about"));

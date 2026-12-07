@@ -3,15 +3,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
-use teamarness_package_contract::media_types::media_type_for_path;
-use teamarness_package_sdk::capabilities::content_views::{
+use cloudless_package_contract::media_types::media_type_for_path;
+use cloudless_package_sdk::capabilities::content_views::{
     ContentFile, ContentSource, ContentViews,
 };
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     BackendError, Context, Empty, Router, event_channel, ports::PortActor,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
 use tokio::sync::broadcast;
 
 use crate::domain::{
@@ -24,7 +24,7 @@ use crate::store::{
 };
 
 /// The Port Contract this Package provides.
-pub const CONTRACT: &str = "dev.teamarness.exhibits";
+pub const CONTRACT: &str = "team.cloudless.exhibits";
 /// How often garbage collection runs while the Backend runs, beside the pass at startup.
 const GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Draft changes buffered per UI subscription. A subscriber that falls this far behind has its
@@ -160,7 +160,7 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
             let views = ContentViews::from_initialization(&initialization, capabilities.clone())
                 .map_err(|cause| capability_error("content-views", &cause))?;
             let directory = initialization.data_directory().path().to_owned();
-            let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
+            let store = cloudless_package_sdk::blocking(&cancellation, move |_| {
                 let store = ExhibitStore::open(directory, clock)?;
                 store.collect_garbage()?;
                 Ok(store)
@@ -1125,7 +1125,7 @@ struct PreferencesRequest {
 }
 fn shared_changes(
     c: &Context<ExhibitsActive>,
-) -> Result<teamarness_package_sdk::EventSubscription, BackendError> {
+) -> Result<cloudless_package_sdk::EventSubscription, BackendError> {
     let mut changes = c.state().shared.subscribe();
     let (sender, subscription) = event_channel(32);
     tokio::spawn(async move {

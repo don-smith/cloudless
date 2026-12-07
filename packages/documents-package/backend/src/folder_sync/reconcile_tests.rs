@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cloudless_package_sdk::testing::ScriptedCapability;
+use cloudless_package_sdk::{BackendError, CancellationToken};
 use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::testing::ScriptedCapability;
-use teamarness_package_sdk::{BackendError, CancellationToken};
 
 use super::super::codec::sha256;
 use super::{Crash, FolderSync, Outcome, Refusal, rename_file, request_id, title_of};
@@ -1507,7 +1507,7 @@ async fn recursive_invalid_folder_refusal_is_visible_through_mapping_list_contra
         listed["collections"][0]["mapping"]["refused"][0]["reason"],
         "invalid_folder"
     );
-    let compiled = teamarness_package_contract::ui_contract::compile_ui_contract(include_bytes!(
+    let compiled = cloudless_package_contract::ui_contract::compile_ui_contract(include_bytes!(
         "../../../ui-contract.json"
     ))
     .unwrap();
@@ -1628,7 +1628,7 @@ async fn recursive_reserved_suffix_refuses_export_placement_and_enable_without_m
             fixture.reconcile(&document).await;
         }
         fixture
-            .place(&document, "Parent/Scratch.teamarness-tmp")
+            .place(&document, "Parent/Scratch.cloudless-tmp")
             .await;
         let state = fixture.state(&document);
         let count = fixture.appends();
@@ -1661,9 +1661,9 @@ async fn recursive_reserved_suffix_refuses_export_placement_and_enable_without_m
         assert_eq!(fixture.state(&document), state);
         assert_eq!(
             fixture.titled("Note").folder,
-            "Parent/Scratch.teamarness-tmp"
+            "Parent/Scratch.cloudless-tmp"
         );
-        assert!(!fixture.root.join("Parent/Scratch.teamarness-tmp").exists());
+        assert!(!fixture.root.join("Parent/Scratch.cloudless-tmp").exists());
         assert!(
             fixture
                 .refusals()
@@ -1688,16 +1688,16 @@ async fn recursive_reserved_suffix_protects_existing_tracked_prefix_without_impo
     fixture.folder().await;
     let document = fixture.titled("Note").id;
     fixture
-        .place(&document, "Parent/Scratch.teamarness-tmp")
+        .place(&document, "Parent/Scratch.cloudless-tmp")
         .await;
     // Seed an association written by the affected version, without relying on unsafe export.
     let mut state = fixture.state(&document).unwrap();
     fs::rename(
         fixture.root.join("Parent/Scratch"),
-        fixture.root.join("Parent/Scratch.teamarness-tmp"),
+        fixture.root.join("Parent/Scratch.cloudless-tmp"),
     )
     .unwrap();
-    state.rel_path = "Parent/Scratch.teamarness-tmp/Note.md".to_owned();
+    state.rel_path = "Parent/Scratch.cloudless-tmp/Note.md".to_owned();
     state.name_key = super::super::codec::name_key(&state.rel_path);
     fixture
         .session
@@ -1706,7 +1706,7 @@ async fn recursive_reserved_suffix_protects_existing_tracked_prefix_without_impo
         .upsert_mapped_file(&state)
         .unwrap();
     fixture.write(
-        "Parent/Scratch.teamarness-tmp/Unmanaged.md",
+        "Parent/Scratch.cloudless-tmp/Unmanaged.md",
         "Never import.\n",
     );
     let count = fixture.appends();
@@ -2010,15 +2010,15 @@ async fn recursive_reserved_suffix_direct_document_preserves_legacy_state_and_by
         fixture.write("Note.md", "Original.\n");
         fixture.folder().await;
         let document = fixture.titled("Note").id;
-        fixture.place(&document, "Scratch.teamarness-tmp").await;
+        fixture.place(&document, "Scratch.cloudless-tmp").await;
         let mut state = fixture.state(&document).unwrap();
-        fs::create_dir(fixture.root.join("Scratch.teamarness-tmp")).unwrap();
+        fs::create_dir(fixture.root.join("Scratch.cloudless-tmp")).unwrap();
         fs::rename(
             fixture.root.join("Note.md"),
-            fixture.root.join("Scratch.teamarness-tmp/Note.md"),
+            fixture.root.join("Scratch.cloudless-tmp/Note.md"),
         )
         .unwrap();
-        state.rel_path = "Scratch.teamarness-tmp/Note.md".into();
+        state.rel_path = "Scratch.cloudless-tmp/Note.md".into();
         state.name_key = super::super::codec::name_key(&state.rel_path);
         if pending {
             state.pending_write_hash = Some(sha256(b"Outside.\n"));
@@ -2068,12 +2068,12 @@ async fn recursive_reserved_suffix_uncertain_relocation_is_not_adopted_or_cleare
     fixture.write("Sentinel.md", "Sentinel.\n");
     fixture.folder().await;
     let document = fixture.titled("Note").id;
-    fixture.place(&document, "Scratch.teamarness-tmp").await;
+    fixture.place(&document, "Scratch.cloudless-tmp").await;
     let state = fixture.state(&document).unwrap();
     let intent = crate::store::mappings::FileRelocation {
         document_id: document.clone(),
         source_path: "Note.md".into(),
-        destination_path: "Scratch.teamarness-tmp/Note.md".into(),
+        destination_path: "Scratch.cloudless-tmp/Note.md".into(),
         expected_hash: state.written_hash.unwrap(),
         operation_id: [9; 16],
         local_move: false,
@@ -2084,7 +2084,7 @@ async fn recursive_reserved_suffix_uncertain_relocation_is_not_adopted_or_cleare
         .store
         .begin_relocation(&intent)
         .unwrap();
-    fs::create_dir(fixture.root.join("Scratch.teamarness-tmp")).unwrap();
+    fs::create_dir(fixture.root.join("Scratch.cloudless-tmp")).unwrap();
     fs::rename(
         fixture.root.join("Note.md"),
         fixture.root.join(&intent.destination_path),
@@ -2543,7 +2543,7 @@ async fn recursive_case_only_relocation_recovery_validates_same_entry() {
 #[tokio::test]
 async fn internal_destinations_survive_both_folder_sync_directions() {
     let f = Fixture::new().await;
-    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let href = "cloudless://team.cloudless.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
     let source = format!("[Heading]({href})\n\nOriginal paragraph.\n");
     f.write("Links.md", &source);
     f.folder().await;

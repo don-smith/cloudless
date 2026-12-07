@@ -22,7 +22,7 @@ export function resolveDevelopmentDataDir(value, repositoryRoot = REPOSITORY_ROO
     );
   }
 
-  return join(repositoryRoot, ".teamarness-dev", value);
+  return join(repositoryRoot, ".cloudless-dev", value);
 }
 
 export function buildDevelopmentCommand(dataDir, platform = process.platform) {
@@ -30,7 +30,7 @@ export function buildDevelopmentCommand(dataDir, platform = process.platform) {
     command: platform === "win32" ? "npm.cmd" : "npm",
     args: [
       "--workspace",
-      "teamarness-desktop",
+      "cloudless-desktop",
       "run",
       "tauri",
       "--",
@@ -52,7 +52,7 @@ export function buildInstanceCommand(
     repositoryRoot,
     "target",
     "debug",
-    platform === "win32" ? "teamarness-desktop.exe" : "teamarness-desktop",
+    platform === "win32" ? "cloudless-desktop.exe" : "cloudless-desktop",
   );
   return {
     command: executable,

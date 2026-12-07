@@ -5,11 +5,11 @@ import { Listbox } from "./listbox";
 import { renderMarkdownInto } from "./markdown";
 
 const KIT = {
-  primary: "teamarness-control teamarness-control--primary",
-  secondary: "teamarness-control teamarness-control--secondary",
-  field: "teamarness-field",
-  input: "teamarness-input",
-  notice: "teamarness-notice",
+  primary: "cloudless-control cloudless-control--primary",
+  secondary: "cloudless-control cloudless-control--secondary",
+  field: "cloudless-field",
+  input: "cloudless-input",
+  notice: "cloudless-notice",
 } as const;
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });

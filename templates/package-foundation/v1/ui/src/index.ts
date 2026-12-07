@@ -8,7 +8,7 @@ import {
   typedPackageClient,
   type PackageMountContext,
   type PackageUnmount,
-} from "@teamarness/package-ui-sdk";
+} from "@cloudless/package-ui-sdk";
 
 import type { PackageContract, UiState } from "./contract.generated";
 import { PACKAGE_STYLES } from "./styles";
@@ -31,7 +31,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
   const items = document.createElement("div");
   items.className = "items";
   const hint = document.createElement("p");
-  hint.className = "teamarness-help";
+  hint.className = "cloudless-help";
   hint.textContent = "Your Package's list goes here.";
   items.append(hint);
 

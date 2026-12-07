@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import { TEAMARNESS_THEME_TOKENS } from "@teamarness/package-ui-sdk";
-import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { CLOUDLESS_THEME_TOKENS } from "@cloudless/package-ui-sdk";
+import { createFakePackageClient, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type {
   LinkTarget,
@@ -9,7 +9,7 @@ import type {
   PackageMountContext,
   PackageUnmount,
   PackageValue,
-} from "@teamarness/package-ui-sdk";
+} from "@cloudless/package-ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { ConversationPage, ConversationSnapshot } from "./index";
 import { mount } from "./index";
@@ -337,7 +337,7 @@ describe("Conversations Package surface", () => {
     const statuses = root.querySelectorAll('[role="status"]');
     expect(statuses).toHaveLength(1);
     const status = statuses.item(0)!;
-    expect(root.querySelector(".teamarness-page-header")?.contains(status)).toBe(true);
+    expect(root.querySelector(".cloudless-page-header")?.contains(status)).toBe(true);
     expect(status.textContent).toBe(label);
     expect(root.textContent).not.toContain(`Status: ${availability}`);
     if (availability === "current") expect(status.getAttribute("aria-description")).toMatch(/local|peer/i);
@@ -375,8 +375,8 @@ describe("Conversations Package surface", () => {
     const source = backend({ channels });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     // The Channels panel header holds the title and "+"; the list scrolls in the panel body.
-    const panel = root.querySelector('.teamarness-panel-side[data-panel-id="channels"]');
-    const heading = panel?.querySelector(".teamarness-panel-side__header");
+    const panel = root.querySelector('.cloudless-panel-side[data-panel-id="channels"]');
+    const heading = panel?.querySelector(".cloudless-panel-side__header");
     const list = panel?.querySelector(".channel-list");
     expect(heading?.querySelector("h2")?.textContent).toBe("Channels");
     expect(heading?.contains(list ?? null)).toBe(false);
@@ -610,7 +610,7 @@ describe("package UI kit integration", () => {
     const context = {
       root,
       package: {
-        identity: "dev.teamarness.conversations",
+        identity: "team.cloudless.conversations",
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
@@ -622,7 +622,7 @@ describe("package UI kit integration", () => {
       workspace: { id: "workspace", name: "Workspace" },
       view: "main",
       uiHostVersion: 2,
-      themeTokens: TEAMARNESS_THEME_TOKENS,
+      themeTokens: CLOUDLESS_THEME_TOKENS,
       client,
     } satisfies PackageMountContext;
 
@@ -645,18 +645,18 @@ describe("package UI kit integration", () => {
       // The page header names the Package.
       const title = root.querySelector("h1");
       expect(title?.textContent).toBe("Conversations");
-      expect(title?.className).toContain("teamarness-page-title");
-      expect(root.querySelector(".teamarness-page")?.lastElementChild?.className).toContain("conversations-shell");
+      expect(title?.className).toContain("cloudless-page-title");
+      expect(root.querySelector(".cloudless-page")?.lastElementChild?.className).toContain("conversations-shell");
 
       // The Package Page fills the frame without an enclosing kit panel.
       const section = root.querySelector("section");
-      expect(root.querySelector(".teamarness-page")).not.toBeNull();
-      expect(section?.classList.contains("teamarness-panel")).toBe(false);
-      expect(section?.classList.contains("teamarness-stack")).toBe(false);
+      expect(root.querySelector(".cloudless-page")).not.toBeNull();
+      expect(section?.classList.contains("cloudless-panel")).toBe(false);
+      expect(section?.classList.contains("cloudless-stack")).toBe(false);
 
       // The send button should have the kit primary class.
       const sendBtn = root.querySelector<HTMLButtonElement>("button[type=submit]");
-      expect(sendBtn?.className).toContain("teamarness-control--primary");
+      expect(sendBtn?.className).toContain("cloudless-control--primary");
 
       await unmount();
 
@@ -686,7 +686,7 @@ describe("package UI kit integration", () => {
     const context = {
       root,
       package: {
-        identity: "dev.teamarness.conversations",
+        identity: "team.cloudless.conversations",
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
@@ -699,7 +699,7 @@ describe("package UI kit integration", () => {
       view: "main",
       uiHostVersion: 2,
       // Provide the full set of 12 theme tokens as the Shell would.
-      themeTokens: TEAMARNESS_THEME_TOKENS,
+      themeTokens: CLOUDLESS_THEME_TOKENS,
       client,
     } satisfies PackageMountContext;
 
@@ -870,7 +870,7 @@ describe("composer availability", () => {
     const context = {
       root,
       package: {
-        identity: "dev.teamarness.conversations",
+        identity: "team.cloudless.conversations",
         version: "1.0.0",
         displayName: "Conversations",
         source: "bundled",
@@ -1620,7 +1620,7 @@ describe("remembered Channel drafts", () => {
 
 describe("Channel message internal link sources", () => {
   it("follows only on activation and removes listeners on unmount", async () => {
-    const href = "teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%c3%a9";
+    const href = "cloudless://team.cloudless.documents.team/documents/" + "a".repeat(64) + "#caf%c3%a9";
     const fake = createFakePackageClient({ contract: uiContract, requests: {
       "conversations.snapshot": () => snapshot(),
       "conversations.channel.open": () => page(`[Document](${href})`),
@@ -1689,7 +1689,7 @@ describe("Conversations linking mount", () => {
 
 describe("Message copy link presentation (B3)", () => {
   const iconOf = (button: Element | null | undefined) =>
-    button?.querySelector<HTMLElement>("[data-teamarness-copy-icon]")?.dataset.teamarnessCopyIcon;
+    button?.querySelector<HTMLElement>("[data-cloudless-copy-icon]")?.dataset.cloudlessCopyIcon;
   const copyButtons = (root: ShadowRoot) => [...root.querySelectorAll<HTMLButtonElement>(".message-copy-link")];
   async function mounted(results: Array<{ ok: true } | { ok: false; error: string }>) {
     const pending: Array<(result: { ok: true } | { ok: false; error: string }) => void> = [];
@@ -1780,7 +1780,7 @@ describe("remembered Channel and panels (shell-refresh, 573F, F7A6)", () => {
   const opened = (fake: ReturnType<typeof createFakePackageClient>) =>
     fake.calls.filter((call) => call.operation === "conversations.channel.open").map((call) => (call.payload as { channelId: string }).channelId);
   const current = (root: ShadowRoot) => root.querySelector('.channel-button[aria-current="page"]')?.textContent;
-  const section = (root: ShadowRoot, id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+  const section = (root: ShadowRoot, id: string) => root.querySelector(`.cloudless-panel-side[data-panel-id="${id}"]`) as HTMLElement;
   const links = (initialTarget: LinkTarget | null, copied: unknown[] = []) => ({
     initialTarget, onNavigate: () => () => undefined, setCurrentResource: () => undefined, follow: () => undefined,
     copyLink: async (resource: unknown) => { copied.push(resource); return { ok: true as const }; },
@@ -1837,7 +1837,7 @@ describe("remembered Channel and panels (shell-refresh, 573F, F7A6)", () => {
     expect(section(root, "channels").dataset.side).toBe("left");
     expect(section(root, "details").dataset.side).toBe("right");
     expect(section(root, "details").dataset.collapsed).toBe("true");
-    expect(root.querySelector(".teamarness-panels__main")).toBe(root.querySelector(".conversation-panel"));
+    expect(root.querySelector(".cloudless-panels__main")).toBe(root.querySelector(".conversation-panel"));
     root.querySelector<HTMLButtonElement>('[aria-label="Expand Channel details"]')!.click();
     expect(section(root, "details").textContent).toContain("#general");
     const handle = root.querySelector<HTMLElement>('[role=separator][aria-label="Resize Channels"]')!;
@@ -1888,7 +1888,7 @@ describe("remembered Channel and panels (shell-refresh, 573F, F7A6)", () => {
       const unmount = await mount(createTestMountContext({ root, client: fake.client }));
       // Only the panel layout's observer reacts to the frame width; the history's ignores this report.
       for (const report of observers) report(600);
-      expect(root.querySelector<HTMLElement>(".teamarness-panels")?.dataset.layout).toBe("overlay");
+      expect(root.querySelector<HTMLElement>(".cloudless-panels")?.dataset.layout).toBe("overlay");
       root.querySelector<HTMLButtonElement>('[aria-label="Expand Channel details"]')!.click();
       expect(section(root, "details").dataset.collapsed).toBe("false");
       expect(section(root, "channels").dataset.collapsed).toBe("true");

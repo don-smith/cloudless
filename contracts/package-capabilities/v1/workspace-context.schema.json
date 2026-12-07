@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://teamarness.dev/contracts/package-capabilities/v1/workspace-context.schema.json",
+  "$id": "https://cloudless.dev/contracts/package-capabilities/v1/workspace-context.schema.json",
   "title": "Workspace context capability 1.0",
   "$defs": {
     "call": {

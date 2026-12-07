@@ -1,7 +1,7 @@
 // Registers the test-only Exhibits fixture consumer as a local Package in a data directory.
 //
 // The consumer (`exhibits-port-consumer-under-test`, built from `tests/system`) uploads embedded
-// Exhibit fixtures through the real `dev.teamarness.exhibits` Ports. Its UI has one button per
+// Exhibit fixtures through the real `team.cloudless.exhibits` Ports. Its UI has one button per
 // fixture and a frame probe. The packaged smoke uses it, and a developer uses it for manual
 // checks in a named dev profile:
 //
@@ -22,16 +22,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(here, "../..");
 const source = join(repository, "tests/system/exhibits-consumer");
 
-export const EXHIBITS_FIXTURE_CONSUMER_IDENTITY = "dev.teamarness.exhibits-fixture-consumer";
+export const EXHIBITS_FIXTURE_CONSUMER_IDENTITY = "team.cloudless.exhibits-fixture-consumer";
 export const EXHIBITS_FIXTURE_CONSUMER_DISPLAY_NAME = "Exhibits fixture consumer";
 export const EXHIBITS_FIXTURE_CONSUMER_BINARY = "exhibits-port-consumer-under-test";
 export const DEFAULT_CONSUMER_BACKEND = join(repository, "target/debug", EXHIBITS_FIXTURE_CONSUMER_BINARY);
 const PACKAGE_DIRECTORY = "exhibits-fixture-consumer-package";
 // Written by the Core Runtime when it first opens a data directory.
-const PRIVATE_DIRECTORY_MARKER = ".teamarness-private-directory";
+const PRIVATE_DIRECTORY_MARKER = ".cloudless-private-directory";
 
 /**
- * Refuses a data directory that Teamarness has not opened yet. The Core Runtime accepts only an
+ * Refuses a data directory that Cloudless has not opened yet. The Core Runtime accepts only an
  * empty directory or one it set up itself, so registering into a new directory first would leave
  * one the app refuses to open.
  */
@@ -41,7 +41,7 @@ export async function requireOpenedDataDirectory(dataDirectory) {
   } catch (error) {
     if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
     throw new Error(
-      `Teamarness has not opened ${dataDirectory} yet. Start the app once with this profile or ` +
+      `Cloudless has not opened ${dataDirectory} yet. Start the app once with this profile or ` +
       "data directory, quit it, then run this script again.",
     );
   }
@@ -50,7 +50,7 @@ export async function requireOpenedDataDirectory(dataDirectory) {
 /** Builds the consumer binary with Cargo and returns its path. */
 export function buildExhibitsFixtureConsumer() {
   const built = spawnSync("cargo", [
-    "build", "--locked", "-p", "teamarness-system-tests", "--bin", EXHIBITS_FIXTURE_CONSUMER_BINARY,
+    "build", "--locked", "-p", "cloudless-system-tests", "--bin", EXHIBITS_FIXTURE_CONSUMER_BINARY,
   ], { cwd: repository, stdio: "inherit" });
   if (built.status !== 0) throw new Error("Building the Exhibits fixture consumer failed");
   return DEFAULT_CONSUMER_BACKEND;
@@ -63,9 +63,9 @@ export function buildExhibitsFixtureConsumer() {
  */
 export async function prepareExhibitsFixtureConsumer(dataDirectory, { backend = DEFAULT_CONSUMER_BACKEND } = {}) {
   const packageDirectory = join(dataDirectory, PACKAGE_DIRECTORY);
-  const manifest = JSON.parse(await readFile(join(source, "teamarness.package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(source, "cloudless.package.json"), "utf8"));
   // Keep the original 1.0 system-consumer template frozen; native sharing opts in explicitly.
-  const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "dev.teamarness.exhibits");
+  const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "team.cloudless.exhibits");
   exhibits.minMinor = 3;
   exhibits.maxMinor = 3;
   exhibits.ports.push({ name: "snapshot.archive", kind: "command" });
@@ -89,7 +89,7 @@ export async function prepareExhibitsFixtureConsumer(dataDirectory, { backend = 
   manifest.ui.entrypoint.size = entrypoint.length;
   manifest.ui.entrypoint.sha256 = digest(entrypoint);
   manifest.ui.contract.sha256 = digest(contract);
-  await writeFile(join(packageDirectory, "teamarness.package.json"), JSON.stringify(manifest), { mode: 0o600 });
+  await writeFile(join(packageDirectory, "cloudless.package.json"), JSON.stringify(manifest), { mode: 0o600 });
 
   const registration = join(dataDirectory, "packages/registrations.v1.json");
   let registrations = [];

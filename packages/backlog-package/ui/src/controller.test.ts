@@ -1,4 +1,4 @@
-import { typedPackageClient } from "@teamarness/package-ui-sdk";
+import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { BacklogContract, Epic, TicketSummary } from "./contract.generated";
 import { BacklogController, describeError, sortEpics, sortTickets } from "./controller";

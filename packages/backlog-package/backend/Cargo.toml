@@ -1,5 +1,5 @@
 [package]
-name = "teamarness-backlog-package"
+name = "cloudless-backlog-package"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,11 @@ license.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk" }
 tokio.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-teamarness-package-contract = { path = "../../../crates/teamarness-package-contract" }
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk", features = ["testing"] }
+cloudless-package-contract = { path = "../../../crates/cloudless-package-contract" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk", features = ["testing"] }
 tempfile.workspace = true

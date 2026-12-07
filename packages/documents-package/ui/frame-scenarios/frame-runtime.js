@@ -16,10 +16,10 @@ window.addEventListener("copy", (event) => {
 });
 
 const THEME = `:root {
-  --teamarness-color-background: #ffffff; --teamarness-color-panel: #f6f6f4; --teamarness-color-text: #1d1d1b;
-  --teamarness-color-text-muted: #66665f; --teamarness-color-border: #d9d9d3; --teamarness-color-accent: #2f6fde;
-  --teamarness-color-danger: #b42318; --teamarness-color-focus: #2f6fde; --teamarness-font-body: system-ui, sans-serif;
-  --teamarness-font-mono: ui-monospace, monospace; --teamarness-radius-control: 6px; --teamarness-radius-panel: 8px;
+  --cloudless-color-background: #ffffff; --cloudless-color-panel: #f6f6f4; --cloudless-color-text: #1d1d1b;
+  --cloudless-color-text-muted: #66665f; --cloudless-color-border: #d9d9d3; --cloudless-color-accent: #2f6fde;
+  --cloudless-color-danger: #b42318; --cloudless-color-focus: #2f6fde; --cloudless-font-body: system-ui, sans-serif;
+  --cloudless-font-mono: ui-monospace, monospace; --cloudless-radius-control: 6px; --cloudless-radius-panel: 8px;
 }`;
 
 let navigate = null;
@@ -100,13 +100,13 @@ async function mount(message) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(THEME);
     document.adoptedStyleSheets = [sheet];
-    const host = document.getElementById("teamarness-package-host");
+    const host = document.getElementById("cloudless-package-host");
     const root = host.attachShadow({ mode: "open" });
     const module = await import("./index.js");
     await module.mount(Object.freeze({
       root,
       package: Object.freeze({
-        identity: "dev.teamarness.documents", version: "1.0.0", displayName: message.displayName,
+        identity: "team.cloudless.documents", version: "1.0.0", displayName: message.displayName,
         source: "bundled", tier: "team", trust: "application_bundled", lifecycle: "active", processGeneration: "1",
       }),
       workspace: Object.freeze({ id: "frame-scenarios", name: "Frame scenarios" }),

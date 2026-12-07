@@ -29,8 +29,8 @@ function step(label, command, commandArgs) {
 }
 
 if (process.env.FRAME_SCENARIOS_SKIP_BUILD !== "1") {
-  step("build the Documents UI", "npm", ["--workspace", "@teamarness/documents-package-ui", "run", "build"]);
-  step("build the Rust Markdown authority", "cargo", ["build", "--quiet", "--locked", "-p", "teamarness-documents-package", "--example", "frame_scenarios"]);
+  step("build the Documents UI", "npm", ["--workspace", "@cloudless/documents-package-ui", "run", "build"]);
+  step("build the Rust Markdown authority", "cargo", ["build", "--quiet", "--locked", "-p", "cloudless-documents-package", "--example", "frame_scenarios"]);
   step("install the Playwright browsers", "npx", ["playwright", "install", ...engines.map(([name]) => name)]);
 }
 const binary = path.join(repository, "target/debug/examples/frame_scenarios");
@@ -59,7 +59,7 @@ for (const [engine, type] of engines) {
       if (process.env.FRAME_SCENARIOS_DEBUG) {
         for (const view of harness.views.keys()) {
           const state = await harness.rawFrame(view)?.evaluate(() => {
-            const root = document.getElementById("teamarness-package-host").shadowRoot;
+            const root = document.getElementById("cloudless-package-host").shadowRoot;
             return { notice: root.querySelector(".editor-notice")?.textContent, body: root.querySelector(".ProseMirror")?.innerHTML.slice(0, 600), active: root.activeElement?.className, composer: root.querySelector(".comment-input")?.value, error: root.querySelector(".documents-page [role=alert]")?.textContent };
           }).catch((reason) => String(reason));
           console.log(`  ${view}: ${JSON.stringify(state)}`);

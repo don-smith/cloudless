@@ -18,11 +18,11 @@ export const templateDirectory = join(repositoryRoot, "templates/package-foundat
  * checks are about its own Package.
  */
 export const canonicalSources = {
-  protocol: { from: "crates/teamarness-package-protocol/src", to: "package-protocol/src" },
-  backendSdk: { from: "crates/teamarness-package-sdk/src", to: "package-sdk/src" },
-  packageContract: { from: "crates/teamarness-package-contract/src", to: "package-contract/src" },
-  uiSdk: { from: "packages/teamarness-package-ui-sdk/src", to: "package-ui-sdk/src" },
-  uiSdkBin: { from: "packages/teamarness-package-ui-sdk/bin", to: "package-ui-sdk/bin" },
+  protocol: { from: "crates/cloudless-package-protocol/src", to: "package-protocol/src" },
+  backendSdk: { from: "crates/cloudless-package-sdk/src", to: "package-sdk/src" },
+  packageContract: { from: "crates/cloudless-package-contract/src", to: "package-contract/src" },
+  uiSdk: { from: "packages/cloudless-package-ui-sdk/src", to: "package-ui-sdk/src" },
+  uiSdkBin: { from: "packages/cloudless-package-ui-sdk/bin", to: "package-ui-sdk/bin" },
 };
 
 /** The checkout paths whose state decides whether a recorded revision is dirty. */
@@ -102,7 +102,7 @@ export async function createPackageProject(options) {
   validateArguments(args);
   const destinationState = await inspectDestination(args.output);
   const parent = dirname(args.output);
-  const temporary = await mkdtemp(join(parent, ".teamarness-package-"));
+  const temporary = await mkdtemp(join(parent, ".cloudless-package-"));
   try {
     await copyTemplate(temporary, args);
     await copyCanonicalSdkSources(temporary);
@@ -134,7 +134,7 @@ async function copyTemplate(destination, args) {
 }
 
 async function copyCanonicalSdkSources(destination) {
-  const vendorRoot = join(destination, "vendor/teamarness");
+  const vendorRoot = join(destination, "vendor/cloudless");
   for (const { from, to } of Object.values(canonicalSources)) {
     const target = join(vendorRoot, to);
     await rm(target, { recursive: true, force: true });
@@ -146,7 +146,7 @@ async function copyCanonicalSdkSources(destination) {
   await cp(join(scriptDirectory, "vendor-digest.mjs"), join(destination, "scripts/vendor-digest.mjs"));
 
   const generatedGuidePath = join(vendorRoot, "package-ui-sdk/README.md");
-  const canonicalGuidePath = join(repositoryRoot, "packages/teamarness-package-ui-sdk/README.md");
+  const canonicalGuidePath = join(repositoryRoot, "packages/cloudless-package-ui-sdk/README.md");
   const generatedNotice = await readFile(generatedGuidePath, "utf8");
   const canonicalGuide = await readFile(canonicalGuidePath, "utf8");
   const heading = canonicalGuide.slice(0, canonicalGuide.indexOf("\n"));
@@ -162,7 +162,7 @@ async function copyCanonicalSdkSources(destination) {
  * against, so an edited vendored file is reported rather than silently carried.
  */
 async function recordProvenance(destination) {
-  const path = join(destination, "teamarness-authoring.json");
+  const path = join(destination, "cloudless-authoring.json");
   const provenance = JSON.parse(await readFile(path, "utf8"));
   const { revision, dirty } = checkoutRevision();
   provenance.templateVersion = FOUNDATION_TEMPLATE_VERSION;
@@ -175,7 +175,7 @@ async function recordProvenance(destination) {
 async function vendorDigests(project) {
   const digests = {};
   for (const tree of VENDOR_TREES) {
-    digests[tree] = await vendorTreeDigest(join(project, "vendor/teamarness", tree));
+    digests[tree] = await vendorTreeDigest(join(project, "vendor/cloudless", tree));
   }
   return digests;
 }
@@ -202,9 +202,9 @@ function checkoutRevision() {
  */
 export async function vendorReport(project) {
   const projectRoot = resolve(project);
-  const provenance = JSON.parse(await readFile(join(projectRoot, "teamarness-authoring.json"), "utf8"));
-  const manifest = JSON.parse(await readFile(join(projectRoot, "teamarness.package.json"), "utf8"));
-  const parent = await mkdtemp(join(dirname(projectRoot), ".teamarness-vendor-report-"));
+  const provenance = JSON.parse(await readFile(join(projectRoot, "cloudless-authoring.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(projectRoot, "cloudless.package.json"), "utf8"));
+  const parent = await mkdtemp(join(dirname(projectRoot), ".cloudless-vendor-report-"));
   try {
     const comparison = join(parent, basename(projectRoot));
     await createPackageProject({
@@ -215,7 +215,7 @@ export async function vendorReport(project) {
     const current = await vendorDigests(comparison);
     const trees = {};
     for (const tree of VENDOR_TREES) {
-      const held = await vendorTreeDigest(join(projectRoot, "vendor/teamarness", tree));
+      const held = await vendorTreeDigest(join(projectRoot, "vendor/cloudless", tree));
       trees[tree] = held === current[tree] ? "same" : "differs";
     }
     const report = {

@@ -1,11 +1,11 @@
 //! Faults cross the SDK capability boundary; all Package transactions/files are real.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     BackendError,
     testing::{Harness, HarnessBuilder, ScriptedCapability},
 };
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Faults {
@@ -57,14 +57,14 @@ async fn start(
     let mut h = HarnessBuilder::new(crate::router().into_backend())
         .data_directory(dir)
         .installation(&"11".repeat(32), "Person")
-        .capability_minor("teamarness.content-views", ScriptedCapability::new(), 1)
+        .capability_minor("cloudless.content-views", ScriptedCapability::new(), 1)
         .capability_minor(
-            "teamarness.synchronization.immutable-record-log",
+            "cloudless.synchronization.immutable-record-log",
             log.clone(),
             1,
         )
-        .capability_minor("teamarness.principals", principals, 1)
-        .capability_minor("teamarness.synchronization.blobs", blobs.clone(), 1)
+        .capability_minor("cloudless.principals", principals, 1)
+        .capability_minor("cloudless.synchronization.blobs", blobs.clone(), 1)
         .start()
         .await;
     h.activate().await.unwrap();
@@ -88,13 +88,13 @@ async fn draft(f: &mut Fixture) -> Value {
     let command = |name: &str, payload: Value| json!({"contract":crate::CONTRACT,"major":1,"minor":3,"port":name,"actor":{"kind":"person","identity":"11".repeat(32)},"request":payload});
     let file =
         f.h.request(
-            "teamarness.port.command.v1",
+            "cloudless.port.command.v1",
             command("file.write", json!({"text":"selected"})),
         )
         .await
-        .unwrap()["$teamarnessPortValue"]
+        .unwrap()["$cloudlessPortValue"]
             .clone();
-    f.h.request("teamarness.port.command.v1",command("draft.update",json!({"exhibitId":"site","title":"Selected","entry":"index.html","files":[{"path":"index.html","sha256":file["sha256"]}],"expectedRevision":0}))).await.unwrap();
+    f.h.request("cloudless.port.command.v1",command("draft.update",json!({"exhibitId":"site","title":"Selected","entry":"index.html","files":[{"path":"index.html","sha256":file["sha256"]}],"expectedRevision":0}))).await.unwrap();
     let history =
         f.h.request("draft.history", json!({"exhibitId":"site"}))
             .await
@@ -448,7 +448,7 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
     let appended = records.lock().unwrap()[0].clone();
     f.log.stream().send(appended).await;
     until(&mut f, "complete", None).await;
-    let ui = teamarness_package_contract::ui_contract::compile_ui_contract(include_bytes!(
+    let ui = cloudless_package_contract::ui_contract::compile_ui_contract(include_bytes!(
         "../../../ui-contract.json"
     ))
     .unwrap();
@@ -484,12 +484,12 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
     let port = f
         .h
         .request(
-            "teamarness.port.query.v1",
+            "cloudless.port.query.v1",
             json!({"contract":crate::CONTRACT,"major":1,"minor":3,"port":"draft.history","actor":{"kind":"person","identity":"11".repeat(32)},"request":{"exhibitId":"site"}}),
         )
         .await
         .unwrap();
-    let revision = &port["$teamarnessPortValue"]["revisions"][0];
+    let revision = &port["$cloudlessPortValue"]["revisions"][0];
     assert!(
         revision["updatedBy"].get("name").is_none() && revision.get("shared").is_none(),
         "{port}"
@@ -503,12 +503,12 @@ async fn person_ui_history_and_snapshots_carry_names_times_and_sharing_state_but
         let port = f
             .h
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 json!({"contract":crate::CONTRACT,"major":1,"minor":3,"port":name,"actor":{"kind":"person","identity":"11".repeat(32)},"request":request}),
             )
             .await
             .unwrap();
-        let value = &port["$teamarnessPortValue"];
+        let value = &port["$cloudlessPortValue"];
         let summary = if name == "snapshot.list" {
             &value["snapshots"][0]
         } else {

@@ -13,20 +13,20 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use cloudless_package_host::{
+    OpenUiSubscription, PackageHostCommand, PackageHostNotification,
+    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
+    UiSubscriptionId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::harness::{
     Addressing, ConversationClient, open_core, open_host, open_mount, poll_short, shutdown,
     stage_backlog,
 };
-use teamarness_package_host::{
-    OpenUiSubscription, PackageHostCommand, PackageHostNotification,
-    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
-    UiSubscriptionId, WorkspaceId,
-};
 
-const BACKLOG: &str = "dev.teamarness.backlog";
-const CONSUMER: &str = "dev.teamarness.backlog-port-proof";
+const BACKLOG: &str = "team.cloudless.backlog";
+const CONSUMER: &str = "team.cloudless.backlog-port-proof";
 const LIVE: Duration = Duration::from_secs(10);
 
 fn digest(bytes: &[u8]) -> String {
@@ -53,10 +53,10 @@ fn stage_consumer(application: &Path) {
         "schemaVersion":1,"identity":CONSUMER,"version":"1.0.0",
         "presentation":{"displayName":"Backlog port proof"},
         "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],
             "contract":{"path":"ui-contract.json","sha256":digest(contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":2,"minMinor":0,"maxMinor":0}],
+        "capabilities":[{"identity":"cloudless.package-ports","major":2,"minMinor":0,"maxMinor":0}],
         "consumedPorts":[{"identity":BACKLOG,"major":1,"minMinor":0,"maxMinor":0,"ports":[
             {"name":"runtime.guide","kind":"query"},
             {"name":"ticket.list","kind":"query"},
@@ -67,7 +67,7 @@ fn stage_consumer(application: &Path) {
         ]}]
     });
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();

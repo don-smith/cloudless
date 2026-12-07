@@ -1,14 +1,14 @@
 //! Shared generators and helpers for the Markdown core suites.
 #![allow(dead_code)]
 
+use cloudless_documents_package::markdown::{
+    Block, Inline, Link, Marks, PreservedKind, write_tree,
+};
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap,
     ValueOrContainer,
 };
 use proptest::prelude::*;
-use teamarness_documents_package::markdown::{
-    Block, Inline, Link, Marks, PreservedKind, write_tree,
-};
 
 /// Cases per Markdown property; merge properties run a third of it.
 /// `CASES=60000 cargo test --release` runs the long search.

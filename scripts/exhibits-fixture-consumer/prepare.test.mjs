@@ -17,7 +17,7 @@ import {
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function withDataDirectory(body) {
-  const directory = await mkdtemp(join(tmpdir(), "teamarness-exhibits-consumer-"));
+  const directory = await mkdtemp(join(tmpdir(), "cloudless-exhibits-consumer-"));
   try {
     const backend = join(directory, "fake-backend");
     await writeFile(backend, "#!/bin/sh\nexit 0\n");
@@ -33,15 +33,15 @@ test("prepares a local consumer Package whose manifest sizes and digests match i
     const prepared = await prepareExhibitsFixtureConsumer(dataDirectory, { backend });
     assert.equal(prepared.identity, EXHIBITS_FIXTURE_CONSUMER_IDENTITY);
     assert.equal(prepared.displayName, EXHIBITS_FIXTURE_CONSUMER_DISPLAY_NAME);
-    const manifest = JSON.parse(await readFile(join(prepared.packageDirectory, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(prepared.packageDirectory, "cloudless.package.json"), "utf8"));
     assert.equal(manifest.identity, EXHIBITS_FIXTURE_CONSUMER_IDENTITY);
     assert.equal(manifest.backends[0].target, nativeBackendTarget());
-    const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "dev.teamarness.exhibits");
+    const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "team.cloudless.exhibits");
     assert.equal(exhibits.minMinor, 3);
     assert.equal(exhibits.maxMinor, 3);
     assert.ok(exhibits.ports.some(({ name }) => name === "snapshot.archive"));
     assert.ok(!exhibits.ports.some(({ name }) => name === "snapshot.publish"));
-    assert.ok(manifest.capabilities.some(({ identity }) => identity === "teamarness.content-views"));
+    assert.ok(manifest.capabilities.some(({ identity }) => identity === "cloudless.content-views"));
     for (const declared of [manifest.backends[0], manifest.ui.entrypoint]) {
       const bytes = await readFile(join(prepared.packageDirectory, declared.path));
       assert.equal(declared.size, bytes.length, `${declared.path} size`);
@@ -89,17 +89,17 @@ test("packaged smoke shares through Person UI and observes blob-backed rendering
     "blob-backed Snapshot rendering", "blob-backed Snapshot isolation", "blob-backed media seek"]) {
     assert.ok(smoke.includes(label), label);
   }
-  const template = JSON.parse(await readFile(new URL("../../tests/system/exhibits-consumer/teamarness.package.json", import.meta.url), "utf8"));
+  const template = JSON.parse(await readFile(new URL("../../tests/system/exhibits-consumer/cloudless.package.json", import.meta.url), "utf8"));
   assert.ok(!template.consumedPorts.flatMap(({ ports }) => ports).some(({ name }) => name === "snapshot.publish"));
 });
 
-test("refuses a data directory Teamarness has not opened, without creating anything", async () => {
+test("refuses a data directory Cloudless has not opened, without creating anything", async () => {
   await withDataDirectory(async (dataDirectory) => {
     await assert.rejects(requireOpenedDataDirectory(dataDirectory), /has not opened .* Start the app once/);
     await assert.rejects(stat(dataDirectory), { code: "ENOENT" });
     await mkdir(dataDirectory, { mode: 0o700 });
     await assert.rejects(requireOpenedDataDirectory(dataDirectory), /has not opened/);
-    await writeFile(join(dataDirectory, ".teamarness-private-directory"), "");
+    await writeFile(join(dataDirectory, ".cloudless-private-directory"), "");
     await requireOpenedDataDirectory(dataDirectory);
   });
 });

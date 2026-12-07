@@ -20,7 +20,7 @@ export function describeBuild(args, nativeTarget) {
   if (target !== nativeTarget) throw new Error(`Application target ${target} is not native (${nativeTarget})`);
   return app === "desktop"
     ? { app, target, command: "npm", args: ["run", "tauri", "build", "--", "--bundles", "app,dmg"], outputDirectory: "target/release/bundle" }
-    : { app, target, command: "node", args: ["scripts/build-headless.mjs", "--target", target], outputDirectory: `target/teamarness-applications/headless/${target}` };
+    : { app, target, command: "node", args: ["scripts/build-headless.mjs", "--target", target], outputDirectory: `target/cloudless-applications/headless/${target}` };
 }
 
 export async function buildApplication(args, { root = repositoryRoot, run = spawnSync } = {}) {

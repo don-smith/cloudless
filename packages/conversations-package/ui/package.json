@@ -1,17 +1,17 @@
 {
-  "name": "@teamarness/conversations-package-ui",
+  "name": "@cloudless/conversations-package-ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "contract-types": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name ConversationsContract",
-    "typecheck": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name ConversationsContract --check && tsc --noEmit",
+    "contract-types": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name ConversationsContract",
+    "typecheck": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name ConversationsContract --check && tsc --noEmit",
     "lint": "eslint src vite.config.ts",
     "test": "vitest run"
   },
   "dependencies": {
-    "@teamarness/package-ui-sdk": "0.2.0",
+    "@cloudless/package-ui-sdk": "0.2.0",
     "dompurify": "3.2.6",
     "markdown-it": "14.1.0"
   },

@@ -19,8 +19,8 @@ async function verifyNativeExecutable(path, target) {
 // Checks the final layout, not source manifest digests or Cargo's unsigned copies.
 export async function verifyHeadlessDistribution({ directory, target, packages }) {
   validateBackendTarget(target);
-  assert.deepEqual((await readdir(directory)).sort(), ["packages", "teamarness-headless"]);
-  const executableSha256 = await verifyNativeExecutable(join(directory, "teamarness-headless"), target);
+  assert.deepEqual((await readdir(directory)).sort(), ["cloudless-headless", "packages"]);
+  const executableSha256 = await verifyNativeExecutable(join(directory, "cloudless-headless"), target);
   const packageRoot = join(directory, "packages");
   assert.deepEqual((await readdir(packageRoot)).sort(), ["application-packages.v1.json", ...packages.map(({ identity }) => identity)].sort());
   assert.deepEqual(JSON.parse(await readFile(join(packageRoot, "application-packages.v1.json"))), applicationIndexDocument(packages));
@@ -29,7 +29,7 @@ export async function verifyHeadlessDistribution({ directory, target, packages }
     const packageDirectory = join(packageRoot, identity);
     const verified = await verifyPackageDirectory(packageDirectory);
     assert.equal(verified.identity, identity);
-    const manifest = JSON.parse(await readFile(join(packageDirectory, "teamarness.package.json")));
+    const manifest = JSON.parse(await readFile(join(packageDirectory, "cloudless.package.json")));
     assert.equal(manifest.backends.length, 1);
     assert.equal(manifest.backends[0].target, target);
     const actualFiles = await readdir(packageDirectory, { recursive: true, withFileTypes: true });
@@ -37,7 +37,7 @@ export async function verifyHeadlessDistribution({ directory, target, packages }
       if (!entry.isFile()) throw new Error("Distribution contains a nonregular file");
       return join(entry.parentPath, entry.name).slice(packageDirectory.length + 1);
     });
-    assert.deepEqual(files.sort(), ["teamarness.package.json", ...verified.files].sort());
+    assert.deepEqual(files.sort(), ["cloudless.package.json", ...verified.files].sort());
     backends.push({ identity, sha256: await verifyNativeExecutable(join(packageDirectory, manifest.backends[0].path), target) });
   }
   return { target, executableSha256, identities: packages.map(({ identity }) => identity), backends };

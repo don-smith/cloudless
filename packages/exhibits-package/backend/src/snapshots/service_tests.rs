@@ -1,11 +1,11 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     BackendError,
     testing::{Harness, HarnessBuilder, ScriptedCapability},
 };
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 fn event(n: u8, canonical: &[u8]) -> Value {
@@ -45,14 +45,14 @@ async fn start(
     let mut harness = HarnessBuilder::new(crate::router().into_backend())
         .data_directory(directory)
         .installation(&"11".repeat(32), "Person")
-        .capability_minor("teamarness.content-views", views, 1)
+        .capability_minor("cloudless.content-views", views, 1)
         .capability_minor(
-            "teamarness.synchronization.immutable-record-log",
+            "cloudless.synchronization.immutable-record-log",
             log.clone(),
             1,
         )
-        .capability_minor("teamarness.principals", principals.clone(), 1)
-        .capability_minor("teamarness.synchronization.blobs", blobs.clone(), 1)
+        .capability_minor("cloudless.principals", principals.clone(), 1)
+        .capability_minor("cloudless.synchronization.blobs", blobs.clone(), 1)
         .start()
         .await;
     harness.activate().await.unwrap();
@@ -224,7 +224,7 @@ async fn maximum_shared_pages_bind_query_identity_and_never_fetch() {
         assert!(f.log.stream().send(r.clone()).await);
         wait_call(&f, n + 1).await;
     }
-    let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+    let contract = cloudless_package_contract::port_contract::compile_port_contracts(
         include_bytes!("../../../ports.json"),
     )
     .unwrap();

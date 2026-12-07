@@ -1,16 +1,16 @@
 //! The Exhibit rules every Port and UI request shares: identities, titles, content paths, the
 //! upload chunking, the bounds and the `exhibits.*` error codes.
 //!
-//! Paths, extensions and size bounds come from `teamarness-package-contract`'s content rules,
+//! Paths, extensions and size bounds come from `cloudless-package-contract`'s content rules,
 //! the same code the Package Host applies when it opens a content view, so a file this Package
 //! accepts is a file the Host will serve.
 
-use serde_json::{Value as JsonValue, json};
-use teamarness_package_contract::media_types::{
+use cloudless_package_contract::media_types::{
     MAX_CONTENT_FILE_BYTES, MAX_CONTENT_FILES, MAX_CONTENT_PATH_BYTES, MAX_CONTENT_TOTAL_BYTES,
     is_valid_content_path, media_type_for_path,
 };
-use teamarness_package_sdk::BackendError;
+use cloudless_package_sdk::BackendError;
+use serde_json::{Value as JsonValue, json};
 
 /// The raw size of every `file.put` chunk except the last (128 KiB).
 pub const CHUNK_BYTES: usize = 131_072;

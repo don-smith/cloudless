@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "packages": [
     {
-      "directory": "packages/dev.teamarness.conversations"
+      "directory": "packages/team.cloudless.conversations"
     },
     {
-      "directory": "packages/dev.teamarness.documents"
+      "directory": "packages/team.cloudless.documents"
     },
     {
-      "directory": "packages/dev.teamarness.exhibits"
+      "directory": "packages/team.cloudless.exhibits"
     },
     {
-      "directory": "packages/dev.teamarness.backlog"
+      "directory": "packages/team.cloudless.backlog"
     }
   ]
 }

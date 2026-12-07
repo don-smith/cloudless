@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import backlogCss from "./styles.css?raw";
 import viewSource from "./view.ts?raw";
@@ -66,7 +66,7 @@ async function mounted(backlog: FakeBacklog = createFakeBacklog(seed())) {
     const list = q(`[aria-label="Tickets in ${title}"]`);
     return list === null ? null : [...list.querySelectorAll(".ticket-title-text")].map((element) => element.textContent);
   };
-  const panel = (id: string) => q(`.teamarness-panel-side[data-panel-id="${id}"]`);
+  const panel = (id: string) => q(`.cloudless-panel-side[data-panel-id="${id}"]`);
   /** Chooses `label` in the listbox whose button is `name`. */
   const choose = (name: string, label: string) => {
     labelled(name).click();
@@ -81,14 +81,14 @@ async function mounted(backlog: FakeBacklog = createFakeBacklog(seed())) {
 describe("Backlog tree", () => {
   it("matches the Conversations page header: the title, then the status on the right", async () => {
     const { q } = await mounted();
-    const header = q(".backlog-page > .teamarness-page-header");
+    const header = q(".backlog-page > .cloudless-page-header");
     expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
-      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+      .toEqual(["h1.cloudless-page-title", "p.availability"]);
     expect(header.lastElementChild?.getAttribute("role")).toBe("status");
     expect(header.lastElementChild?.textContent).toBe("Up to date");
-    const rule = /\.backlog-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(backlogCss)?.[1] ?? "";
+    const rule = /\.backlog-page \.cloudless-page-header\s*\{([^}]*)\}/.exec(backlogCss)?.[1] ?? "";
     expect(rule).toMatch(/justify-content:\s*space-between/);
-    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--cloudless-color-border\)/);
   });
 
   it("orders Epics alphabetically and Tickets by priority, status and creation", async () => {
@@ -459,15 +459,15 @@ describe("Backlog navigation polish", () => {
 describe("Backlog panels", () => {
   it("lays out Epics and Tickets as SDK panels beside the Ticket", async () => {
     const { root, q, panel } = await mounted();
-    const sides = [...root.querySelectorAll<HTMLElement>(".teamarness-panels > .teamarness-panel-side")];
+    const sides = [...root.querySelectorAll<HTMLElement>(".cloudless-panels > .cloudless-panel-side")];
     expect(sides.map((side) => [side.dataset.panelId, side.dataset.side])).toEqual([["epics", "left"], ["tickets", "left"]]);
-    expect(panel("epics").querySelector(".teamarness-panel-side__title")!.textContent).toBe("Epics");
-    expect(panel("tickets").querySelector(".teamarness-panel-side__title")!.textContent).toBe("Tickets");
+    expect(panel("epics").querySelector(".cloudless-panel-side__title")!.textContent).toBe("Epics");
+    expect(panel("tickets").querySelector(".cloudless-panel-side__title")!.textContent).toBe("Tickets");
     expect(panel("epics").querySelector(".archived-toggle")).not.toBeNull();
     expect(panel("tickets").querySelector(".backlog-filters")).not.toBeNull();
-    expect(q(".teamarness-panels__main").classList.contains("ticket-detail")).toBe(true);
+    expect(q(".cloudless-panels__main").classList.contains("ticket-detail")).toBe(true);
     expect(root.querySelectorAll('[role="separator"]')).toHaveLength(2);
-    expect(root.querySelectorAll('[role="separator"]:not(.teamarness-panel-handle)')).toHaveLength(0);
+    expect(root.querySelectorAll('[role="separator"]:not(.cloudless-panel-handle)')).toHaveLength(0);
   });
 
   it("keeps no resize code of its own", () => {
@@ -480,8 +480,8 @@ describe("Backlog panels", () => {
   it("restores collapsed panels and widths after a remount", async () => {
     const backlog = createFakeBacklog(seed());
     const first = await mounted(backlog);
-    first.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
-    const handle = first.q('.teamarness-panel-handle[data-panel-id="tickets"]');
+    first.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    const handle = first.q('.cloudless-panel-handle[data-panel-id="tickets"]');
     handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     await first.unmount();
@@ -491,9 +491,9 @@ describe("Backlog panels", () => {
     const again = await mounted(backlog);
     await tick();
     expect(again.panel("epics").dataset.collapsed).toBe("true");
-    expect(again.panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("288px");
+    expect(again.panel("tickets").style.getPropertyValue("--cloudless-panel-width")).toBe("288px");
     // A click anywhere on the collapsed strip expands the panel.
-    again.panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+    again.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-strip")!.click();
     expect(again.panel("epics").dataset.collapsed).toBe("false");
   });
 
@@ -504,7 +504,7 @@ describe("Backlog panels", () => {
     } });
     const { panel } = await mounted(backlog);
     await tick();
-    expect(panel("tickets").style.getPropertyValue("--teamarness-panel-width")).toBe("400px");
+    expect(panel("tickets").style.getPropertyValue("--cloudless-panel-width")).toBe("400px");
     expect(backlog.remembered).not.toHaveProperty("layout");
   });
 
@@ -520,11 +520,11 @@ describe("Backlog panels", () => {
     try {
       const { panel } = await mounted();
       for (const report of observers) report(600);
-      panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
-      panel("tickets").querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
-      panel("epics").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+      panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+      panel("tickets").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+      panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-strip")!.click();
       expect(panel("epics").dataset.collapsed).toBe("false");
-      panel("tickets").querySelector<HTMLButtonElement>(".teamarness-panel-strip")!.click();
+      panel("tickets").querySelector<HTMLButtonElement>(".cloudless-panel-strip")!.click();
       expect(panel("tickets").dataset.collapsed).toBe("false");
       expect(panel("epics").dataset.collapsed).toBe("true");
     } finally {

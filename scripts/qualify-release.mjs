@@ -18,7 +18,7 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
   const existing = await readdir(directory);
   if (existing.some((name) => ![...names, "qualification.json"].includes(name))) throw new Error("Unexpected release assets in output directory");
   await rm(join(directory, "qualification.json"), { force: true }); // A failed rerun can never retain a passing record.
-  const app = join(root, "target/release/bundle/macos/Teamarness.app");
+  const app = join(root, "target/release/bundle/macos/Cloudless.app");
   if (collect && referenceRecord) throw new Error("Readback qualification cannot collect build outputs");
   if (collect) {
     for (const name of names.slice(0, 3)) {
@@ -40,9 +40,9 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
   if (!keyInfo.isFile() || keyInfo.size > 4096) throw new Error("Expected bounded regular public-key file");
   const archive = join(directory, names[1]);
   for (const target of TARGETS) {
-    console.log(native("cargo", ["run", "--quiet", "--locked", "-p", "teamarness-desktop", "--example", "qualify-update", "--", "--manifest", manifestPath, "--archive", archive, "--public-key", publicKey, "--tag", tag, "--target", target], { root }));
+    console.log(native("cargo", ["run", "--quiet", "--locked", "-p", "cloudless-desktop", "--example", "qualify-update", "--", "--manifest", manifestPath, "--archive", archive, "--public-key", publicKey, "--tag", tag, "--target", target], { root }));
   }
-  const temporary = await mkdtemp(join(tmpdir(), "teamarness-release-extract-"));
+  const temporary = await mkdtemp(join(tmpdir(), "cloudless-release-extract-"));
   try {
     const extracted = await extractArchive(archive, join(temporary, "archive"));
     // A publish job rebuilds trusted validators, not the signed app. The same-run
@@ -58,7 +58,7 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
       schemaVersion: 1,
       sourceSha: native("git", ["rev-parse", "HEAD"], { root }),
       workingTreeDirty: native("git", ["status", "--porcelain"], { root }) !== "",
-      tag, version: manifest.version, identifier: "dev.teamarness.desktop", architecture: "arm64", appDigest, digests,
+      tag, version: manifest.version, identifier: "team.cloudless.desktop", architecture: "arm64", appDigest, digests,
     };
     await writeFile(join(directory, "qualification.json"), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
     await checkAssetDirectory({ root, directory, tag });

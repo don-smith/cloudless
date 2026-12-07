@@ -1,5 +1,5 @@
 [package]
-name = "teamarness-documents-package"
+name = "cloudless-documents-package"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,12 +16,12 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk" }
 tokio.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-teamarness-package-contract = { path = "../../../crates/teamarness-package-contract" }
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk", features = ["testing"] }
+cloudless-package-contract = { path = "../../../crates/cloudless-package-contract" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk", features = ["testing"] }
 tempfile.workspace = true

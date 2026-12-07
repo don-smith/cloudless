@@ -15,12 +15,12 @@ test('immutable record capability schema is closed to exactly append subscribe o
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.properties.methods.properties && Object.keys(schema.properties.methods.properties).sort(), ['append', 'open', 'subscribe']);
   assert.deepEqual(schema.properties.methods.required, ['append', 'subscribe', 'open']);
-  assert.equal(schema.$id, 'teamarness.synchronization.immutable-record-log/1.1');
+  assert.equal(schema.$id, 'cloudless.synchronization.immutable-record-log/1.1');
 });
 
 test('v1.1 adds only a closed credited replay-end event while v1.0 remains unchanged', () => {
   assert.equal(schema.$defs.subscribe.properties.events.items.oneOf.length, 3);
-  assert.equal(schema11.$id, 'teamarness.synchronization.immutable-record-log/1.1');
+  assert.equal(schema11.$id, 'cloudless.synchronization.immutable-record-log/1.1');
   assert.deepEqual(schema11.$defs.subscribe.properties.events.items.oneOf.slice(0, 3), schema.$defs.subscribe.properties.events.items.oneOf);
   assert.deepEqual(schema11.$defs.subscribe.properties.events.items.oneOf[3], { $ref: '#/$defs/replayEndEvent' });
   closed(schema11.$defs.replayEndEvent.properties, ['kind', 'cursor', 'gapFree']);

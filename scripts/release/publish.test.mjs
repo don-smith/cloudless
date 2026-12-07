@@ -5,10 +5,10 @@ import { publishRelease, preflight, provenance } from "./publish.mjs";
 import { assetNames } from "./manifest.mjs";
 
 const sha = "a".repeat(40), tag = "v0.1.0";
-const event = { name: "push", repository: "learn-ai-engineering/teamarness", ref: `refs/tags/${tag}`, sha, deleted: false };
+const event = { name: "push", repository: "don-smith/cloudless", ref: `refs/tags/${tag}`, sha, deleted: false };
 function fixture() {
   const files = Object.fromEntries(assetNames(tag).map((name) => [name, Buffer.from(name)]));
-  const record = { schemaVersion: 1, sourceSha: sha, workingTreeDirty: false, tag, version: "0.1.0", identifier: "dev.teamarness.desktop", architecture: "arm64", appDigest: "b".repeat(64), digests: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) };
+  const record = { schemaVersion: 1, sourceSha: sha, workingTreeDirty: false, tag, version: "0.1.0", identifier: "team.cloudless.desktop", architecture: "arm64", appDigest: "b".repeat(64), digests: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) };
   const calls = [], releases = []; let next = 1;
   const api = {
     repository: async () => ({ full_name: event.repository, private: false, visibility: "public", fork: false }),
@@ -38,7 +38,7 @@ function fixture() {
     (f) => f.options.event = { ...event, name: "pull_request" },
     (f) => f.options.event = { ...event, deleted: true },
     (f) => f.options.event = { ...event, ref: "refs/tags/v01.1.0" },
-    (f) => f.options.event = { ...event, repository: "fork/teamarness" },
+    (f) => f.options.event = { ...event, repository: "fork/cloudless" },
     (f) => f.api.repository = async () => ({ full_name: event.repository, private: true }),
     (f) => f.api.repository = async () => ({ full_name: event.repository, private: false, visibility: "public", fork: true }),
     (f) => f.api.tagSha = async () => "c".repeat(40),

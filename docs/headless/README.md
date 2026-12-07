@@ -1,8 +1,8 @@
-# Run a headless Teamarness Installation
+# Run a headless Cloudless Installation
 
 Use the headless application as a continuously available peer without a graphical session. It uses the same Core Runtime and Package Host as desktop. Agent and External Gateway source, artifacts, and registrations are not required. They remain independent Personal Packages; their native product compatibility is not established by this application build.
 
-To set up a Linux machine, follow [Install headless Teamarness on Linux](install-linux.md). Findings from the first Linux deploy are in [Linux deploy findings](follow-ups/linux-deploy-findings.md).
+To set up a Linux machine, follow [Install headless Cloudless on Linux](install-linux.md). Findings from the first Linux deploy are in [Linux deploy findings](follow-ups/linux-deploy-findings.md).
 
 Use the [canonical verification runbook](verification.md) for source-current loopback tests, final Mac M, native Ubuntu N, and Don's M1–M5 observations. Independent Package work starts from the [Agent](follow-ups/agent.md) or [External Gateway](follow-ups/external-gateway.md) handoff. Generic fixture evidence is not actual product compatibility.
 
@@ -25,8 +25,8 @@ Desktop delegates to `npm run tauri build -- --bundles app,dmg` and retains `tar
 Headless builds only its binary and the Team Packages in `packages/bundled-packages.json`. It never invokes the desktop frontend or Tauri. The result is:
 
 ```text
-target/teamarness-applications/headless/<target>/
-  teamarness-headless
+target/cloudless-applications/headless/<target>/
+  cloudless-headless
   packages/
     application-packages.v1.json
     <Package Identity>/...
@@ -37,7 +37,7 @@ Keep this complete directory together. Each Package contains one native Backend 
 Run the final artifact smoke from the checkout. Set `TARGET` to your native selection (`aarch64-apple-darwin` or `x86_64-unknown-linux-gnu`):
 
 ```sh
-node scripts/smoke-headless.mjs "target/teamarness-applications/headless/$TARGET"
+node scripts/smoke-headless.mjs "target/cloudless-applications/headless/$TARGET"
 ```
 
 The smoke copies the final distribution outside the checkout, removes GUI environment variables, tests offline help/version, starts disposable storage, checks admitted Team Packages, and verifies SIGTERM, SIGINT, and persistent identity. It does not join a Workspace or prove domain synchronization. The copy goes to the system temporary directory. If `/tmp` is a small `tmpfs` or has a user quota, the copy can fail with error `-122` (`EDQUOT`). In that case, set `TMPDIR` to a private directory on a larger disk. Linux native build, smoke, systemd syntax, and actual Ubuntu service/logout/reboot observations remain pending native qualification; Mac checks cannot qualify Linux.
@@ -47,8 +47,8 @@ The smoke copies the final distribution outside the checkout, removes GUI enviro
 Copy the complete native distribution to a private, stable directory. Preserve executable modes and do not re-sign or edit declared Package files after assembly. In the following commands, set `APP` to the installed executable's absolute path and `DATA` to a new private absolute path:
 
 ```sh
-APP="$HOME/.local/lib/teamarness-headless/teamarness-headless"
-DATA="$HOME/.local/share/teamarness-headless"
+APP="$HOME/.local/lib/cloudless-headless/cloudless-headless"
+DATA="$HOME/.local/share/cloudless-headless"
 umask 077
 "$APP" --help
 "$APP" --version
@@ -139,16 +139,16 @@ Proven input, unknown-operation, digest, and busy preflight refusals are certain
 
 ## Run the Linux user service manually
 
-Run under the same unprivileged account as local agents. Do not use a system-wide root service. The [example user unit](teamarness-headless.service.example) expects the complete distribution at `%h/.local/lib/teamarness-headless/` and data at `%h/.local/share/teamarness-headless`. Replace both paths in the unit if your installation differs. `%h` is the user home; systemd does not expand `$HOME` in `ExecStart`. For paths with spaces, use systemd argument quoting. The executable finds resources beside itself.
+Run under the same unprivileged account as local agents. Do not use a system-wide root service. The [example user unit](cloudless-headless.service.example) expects the complete distribution at `%h/.local/lib/cloudless-headless/` and data at `%h/.local/share/cloudless-headless`. Replace both paths in the unit if your installation differs. `%h` is the user home; systemd does not expand `$HOME` in `ExecStart`. For paths with spaces, use systemd argument quoting. The executable finds resources beside itself.
 
-After verifying the foreground artifact, manually copy the unit to `~/.config/systemd/user/teamarness-headless.service`. Create the unit directory with private permissions if needed. Review the unit before enabling it:
+After verifying the foreground artifact, manually copy the unit to `~/.config/systemd/user/cloudless-headless.service`. Create the unit directory with private permissions if needed. Review the unit before enabling it:
 
 ```sh
-systemd-analyze --user verify "$HOME/.config/systemd/user/teamarness-headless.service"
+systemd-analyze --user verify "$HOME/.config/systemd/user/cloudless-headless.service"
 systemctl --user daemon-reload
-systemctl --user enable --now teamarness-headless.service
-systemctl --user status teamarness-headless.service
-journalctl --user -u teamarness-headless.service -b
+systemctl --user enable --now cloudless-headless.service
+systemctl --user status cloudless-headless.service
+journalctl --user -u cloudless-headless.service -b
 ```
 
 To request boot startup and survival after logout, manually enable lingering for your account, subject to the machine's administrator policy:
@@ -161,12 +161,12 @@ loginctl show-user "$USER" -p Linger
 The unit uses `UMask=0077` and `Restart=on-failure`. It sends SIGTERM to the main process first (`KillMode=mixed`). The application has 120 seconds from the first terminal signal to drain admitted operations and shut down Host then Core. `TimeoutStopSec=150s` leaves margin before systemd forcibly kills remaining cgroup processes. Forced cleanup is not a successful graceful shutdown; a deadline exit is nonzero/uncertain. Do not shorten the unit timeout below the application's budget.
 
 ```sh
-systemctl --user stop teamarness-headless.service
-systemctl --user start teamarness-headless.service
-systemctl --user restart teamarness-headless.service
+systemctl --user stop cloudless-headless.service
+systemctl --user start cloudless-headless.service
+systemctl --user restart cloudless-headless.service
 ```
 
-Before replacing a distribution, stop its service and preserve private data. Do not delete ownership locks or process leases to bypass refusal. Inspect bounded diagnostics and resolve ownership or ambiguous process evidence safely. Use `journalctl` to distinguish graceful stops from failure restarts and forced termination. Disable with `systemctl --user disable --now teamarness-headless.service` when intended. No build or smoke command installs a unit, enables lingering, or changes login policy.
+Before replacing a distribution, stop its service and preserve private data. Do not delete ownership locks or process leases to bypass refusal. Inspect bounded diagnostics and resolve ownership or ambiguous process evidence safely. Use `journalctl` to distinguish graceful stops from failure restarts and forced termination. Disable with `systemctl --user disable --now cloudless-headless.service` when intended. No build or smoke command installs a unit, enables lingering, or changes login policy.
 
 Verify logout persistence, reboot startup, retained identity/membership, stop/restart, and catch-up on the actual Ubuntu 26.04 machine. Syntax checks alone do not establish these outcomes. Native Linux and human observations remain required before overall acceptance.
 

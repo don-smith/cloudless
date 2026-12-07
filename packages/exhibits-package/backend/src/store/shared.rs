@@ -2,7 +2,7 @@
 //! projection publication; failed reconciliation leaves extra retention and retryable work.
 use super::*;
 use crate::snapshots::Projection;
-use teamarness_package_sdk::capabilities::record_log::{Cursor, RecordEvent};
+use cloudless_package_sdk::capabilities::record_log::{Cursor, RecordEvent};
 
 #[derive(Clone)]
 pub(crate) struct SealedInput {
@@ -170,7 +170,7 @@ impl ExhibitStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use teamarness_package_sdk::capabilities::record_log::{OrderKey, RecordId};
+    use cloudless_package_sdk::capabilities::record_log::{OrderKey, RecordId};
     #[test]
     fn sealed_ingest_and_cursor_commit_together_and_projection_failure_keeps_durable_work() {
         let dir = tempfile::tempdir().unwrap();
@@ -212,10 +212,10 @@ mod tests {
                 purpose: domain.purpose().into(),
                 domain: Ok(domain),
                 attribution:
-                    teamarness_package_sdk::capabilities::principals::AuthorResolution::Resolved {
+                    cloudless_package_sdk::capabilities::principals::AuthorResolution::Resolved {
                         principal_id: "aa".repeat(32),
                         kind:
-                            teamarness_package_sdk::capabilities::principals::PrincipalKind::Person,
+                            cloudless_package_sdk::capabilities::principals::PrincipalKind::Person,
                     },
             },
         );

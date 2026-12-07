@@ -3,15 +3,15 @@ import contract from '../../ui-contract.json';
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mount } from './index';
-import { FrameLinks } from '../../../../apps/teamarness-desktop/src/package-frame/links';
-import { LinkHost } from '../../../../apps/teamarness-desktop/src/package-frame/link-host';
-import { FRAME_CONNECT_TIMEOUT_MS } from '../../../../apps/teamarness-desktop/src/package-frame/deadline';
-import { createFakePackageClient, createTestMountContext, createPackageRequestError } from '../../../teamarness-package-ui-sdk/src/testing';
-import type { FrameToShellMessage } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
-import { parseInternalLink } from '@teamarness/package-ui-sdk';
-import { parseLinkTarget } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
+import { FrameLinks } from '../../../../apps/cloudless-desktop/src/package-frame/links';
+import { LinkHost } from '../../../../apps/cloudless-desktop/src/package-frame/link-host';
+import { FRAME_CONNECT_TIMEOUT_MS } from '../../../../apps/cloudless-desktop/src/package-frame/deadline';
+import { createFakePackageClient, createTestMountContext, createPackageRequestError } from '../../../cloudless-package-ui-sdk/src/testing';
+import type { FrameToShellMessage } from '../../../../apps/cloudless-desktop/src/package-frame/protocol';
+import { parseInternalLink } from '@cloudless/package-ui-sdk';
+import { parseLinkTarget } from '../../../../apps/cloudless-desktop/src/package-frame/protocol';
 import type { ConversationsContract } from './contract.generated';
-import type { PackageValue, LinkTarget } from '../../../teamarness-package-ui-sdk/src/index';
+import type { PackageValue, LinkTarget } from '../../../cloudless-package-ui-sdk/src/index';
 
 const channel = '1'.repeat(32), other = '2'.repeat(32), messageA = 'a'.repeat(32), messageB = 'b'.repeat(32);
 const targetA = { segments: ['channels', channel, 'messages', messageA] };
@@ -180,7 +180,7 @@ it.each([false, true])('retires failed Message retry on unsupported delivery (sn
   const h = await setup(targetA);
   h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
   expect(retryButton(h.root).hidden).toBe(false);
-  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  await deliverHref(h, 'cloudless://team.cloudless.conversations.team/unsupported');
   if (snapshotFirst) { await h.backend.emit('conversations.changes', snapshot); await vi.advanceTimersByTimeAsync(0); }
   expect(h.root.textContent).toContain('Unsupported Conversations link');
   expect(retryButton(h.root).hidden).toBe(true);
@@ -200,7 +200,7 @@ it.each([false, true])('retires failed Message retry on unsupported delivery (sn
 it('retires failed history ownership for an absent non-null Channel without requesting it', async () => {
   const h = await setup(targetA);
   h.reads[0]!.reject(storageFailure()); await vi.advanceTimersByTimeAsync(0);
-  await deliverHref(h, `teamarness://dev.teamarness.conversations.team/channels/${'f'.repeat(32)}`);
+  await deliverHref(h, `cloudless://team.cloudless.conversations.team/channels/${'f'.repeat(32)}`);
   expect(h.root.textContent).toContain('Channel not found'); expect(retryButton(h.root).hidden).toBe(true);
   retryButton(h.root).click(); await vi.advanceTimersByTimeAsync(0);
   await h.backend.emit('conversations.changes', snapshot); await vi.advanceTimersByTimeAsync(0);
@@ -222,7 +222,7 @@ it.each(['conversations.unknown_channel', 'conversations.channel_hidden'])('keep
   const h = await setup(targetA);
   h.reads[0]!.reject(createPackageRequestError({ packageError: { code } })); await vi.advanceTimersByTimeAsync(0);
   expect(h.root.textContent).toContain('Channel not found'); expect(retryButton(h.root).hidden).toBe(true);
-  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  await deliverHref(h, 'cloudless://team.cloudless.conversations.team/unsupported');
   expect(h.root.textContent).toContain('Unsupported Conversations link'); expect(h.status()).toBe('');
 });
 
@@ -248,7 +248,7 @@ it('clears destination-owned pending history feedback without losing a Channel d
   h.reads[0]!.resolve(windowPage(messageA, 'pending')); await vi.advanceTimersByTimeAsync(0);
   const composer = h.root.querySelector<HTMLTextAreaElement>('textarea')!;
   composer.value = 'Unsent draft'; composer.dispatchEvent(new Event('input'));
-  await deliverHref(h, 'teamarness://dev.teamarness.conversations.team/unsupported');
+  await deliverHref(h, 'cloudless://team.cloudless.conversations.team/unsupported');
   expect(h.status()).toBe(''); expect(h.root.textContent).toContain('Unsupported Conversations link');
   h.root.querySelector<HTMLButtonElement>(`[data-channel-id="${channel}"]`)!.click(); await vi.advanceTimersByTimeAsync(0);
   h.reads[1]!.resolve(historyPage(h.reads[1]!.operation)); await vi.advanceTimersByTimeAsync(0);

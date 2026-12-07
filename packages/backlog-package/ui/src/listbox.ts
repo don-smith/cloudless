@@ -62,7 +62,7 @@ export class Listbox<V extends string> {
 
     this.button = document.createElement("button");
     this.button.type = "button";
-    this.button.className = "teamarness-input backlog-listbox-button";
+    this.button.className = "cloudless-input backlog-listbox-button";
     this.button.id = `${this.id}-button`;
     this.button.setAttribute("role", "combobox");
     this.button.setAttribute("aria-haspopup", "listbox");

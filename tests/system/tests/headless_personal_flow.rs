@@ -1,6 +1,7 @@
 //! Unknown Personal fixture uses existing Person Ports; removal leaves Team replication intact.
 #[path = "support/headless.rs"]
 mod headless;
+use cloudless_package_host::{PackageHostCommand, ReconcileWorkspaces};
 use headless::*;
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +9,6 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
-use teamarness_package_host::{PackageHostCommand, ReconcileWorkspaces};
 
 // Execute the canonical runbook against disposable loopback storage. This is not Don's M4 observation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -153,10 +153,10 @@ fn stage_driver(root: &Path) -> PathBuf {
     let contract = serde_json::to_vec(&json!({"schemaVersion":1,"$defs":{},"requests":{"proof.execute":{"request":{"type":"object"},"response":{"type":"object"}}},"subscriptions":{}})).unwrap();
     fs::write(directory.join("ui/index.js"), ui).unwrap();
     fs::write(directory.join("ui-contract.json"), &contract).unwrap();
-    fs::write(directory.join("teamarness.package.json"),serde_json::to_vec(&json!({"schemaVersion":1,"identity":DRIVER,"version":"1.0.0","presentation":{"displayName":"Independent mesh fixture"},"protocol":{"major":1,"minMinor":0,"maxMinor":1},"activation":"eager",
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/driver","size":backend.len(),"sha256":digest(&backend)}],
+    fs::write(directory.join("cloudless.package.json"),serde_json::to_vec(&json!({"schemaVersion":1,"identity":DRIVER,"version":"1.0.0","presentation":{"displayName":"Independent mesh fixture"},"protocol":{"major":1,"minMinor":0,"maxMinor":1},"activation":"eager",
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/driver","size":backend.len(),"sha256":digest(&backend)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],"contract":{"path":"ui-contract.json","sha256":digest(&contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":3,"minMinor":0,"maxMinor":0}]})).unwrap()).unwrap();
+        "capabilities":[{"identity":"cloudless.package-ports","major":3,"minMinor":0,"maxMinor":0}]})).unwrap()).unwrap();
     directory
 }
 async fn execute(node: &Headless, ws: &str, input: Value) -> Value {
@@ -336,7 +336,7 @@ async fn independent_personal_install_remove_preserves_team_generations_and_docu
     assert_eq!(team_generations(&a).await, a_generations);
     assert_eq!(team_generations(&b).await, b_generations);
     assert!(
-        a.call(teamarness_headless::control::Operation::PackagesList {})
+        a.call(cloudless_headless::control::Operation::PackagesList {})
             .await
             .to_string()
             .find(DRIVER)

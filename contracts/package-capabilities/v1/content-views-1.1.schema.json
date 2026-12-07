@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://teamarness.dev/contracts/package-capabilities/v1/content-views-1.1.schema.json",
+  "$id": "https://cloudless.dev/contracts/package-capabilities/v1/content-views-1.1.schema.json",
   "title": "Content views capability 1.1",
-  "description": "A Package states which files in its own Package Data Directory make up a view; the Host resolves, verifies and serves them under teamarness-content://localhost/<view>/<path> with a media type from the shared extension allowlist. Declaring this family is also the Package's opt-in to nesting content frames in its UI mounts. The grant fixes the Package, Workspace and process generation, so no request names a Package and a view ends with the generation.",
+  "description": "A Package states which files in its own Package Data Directory make up a view; the Host resolves, verifies and serves them under cloudless-content://localhost/<view>/<path> with a media type from the shared extension allowlist. Declaring this family is also the Package's opt-in to nesting content frames in its UI mounts. The grant fixes the Package, Workspace and process generation, so no request names a Package and a view ends with the generation.",
   "$defs": {
     "contentPath": {
       "description": "A normalized relative path: non-empty '/'-separated segments, none of them '.' or '..', no '\\\\', NUL, '%', '?', '#' or control characters. The extension of the last segment must be on the allowlist and match lowercase only.",
@@ -105,9 +105,9 @@
           "$ref": "#/$defs/view"
         },
         "url": {
-          "description": "teamarness-content://localhost/<view>/<entry>, with the entry percent-encoded outside unreserved characters and '/'.",
+          "description": "cloudless-content://localhost/<view>/<entry>, with the entry percent-encoded outside unreserved characters and '/'.",
           "type": "string",
-          "pattern": "^teamarness-content://localhost/[0-9a-f]{32}/"
+          "pattern": "^cloudless-content://localhost/[0-9a-f]{32}/"
         }
       }
     },

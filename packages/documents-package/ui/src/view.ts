@@ -1,5 +1,5 @@
-import { boundedLinkLabel, createCopySuccessIndicator, createPanelLayout, setCopyButtonContent } from "@teamarness/package-ui-sdk";
-import type { CopyLinkResult, CurrentResource, PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, createCopySuccessIndicator, createPanelLayout, setCopyButtonContent } from "@cloudless/package-ui-sdk";
+import type { CopyLinkResult, CurrentResource, PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Collection, Comment, Document } from "./contract.generated";
 import type { DocumentsController } from "./controller";
 import { DocumentEditor, hasBody } from "./editor/view";
@@ -9,12 +9,12 @@ import { documentFolders, folderAncestors } from "./folders";
 import type { DocumentFolder } from "./folders";
 
 const KIT = {
-  primary: "teamarness-control teamarness-control--primary",
-  secondary: "teamarness-control teamarness-control--secondary",
-  field: "teamarness-field",
-  input: "teamarness-input",
-  notice: "teamarness-notice",
-  noticeDanger: "teamarness-notice teamarness-notice--danger",
+  primary: "cloudless-control cloudless-control--primary",
+  secondary: "cloudless-control cloudless-control--secondary",
+  field: "cloudless-field",
+  input: "cloudless-input",
+  notice: "cloudless-notice",
+  noticeDanger: "cloudless-notice cloudless-notice--danger",
 } as const;
 
 /** The Collections panel's id in the remembered layout, and its widths in CSS pixels. */
@@ -313,12 +313,12 @@ export class DocumentsView {
   ) {
     this.controller = controller;
     this.page = document.createElement("div");
-    this.page.className = "teamarness-page documents-page";
+    this.page.className = "cloudless-page documents-page";
 
     const header = document.createElement("header");
-    header.className = "teamarness-page-header";
+    header.className = "cloudless-page-header";
     const heading = document.createElement("h1");
-    heading.className = "teamarness-page-title";
+    heading.className = "cloudless-page-title";
     heading.textContent = title;
     this.status = document.createElement("p");
     this.status.className = "availability";

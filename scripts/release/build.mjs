@@ -20,9 +20,9 @@ export async function buildRelease(args) {
   if ((!disposable && (args.length !== 1 || args[0] !== "--production")) || (disposable && (args.length !== 3 || args[1] !== "--public-key-out"))) throw new Error("Usage: node scripts/release/build.mjs --production | --disposable --public-key-out FILE");
   assertEnvironment();
   const version = await checkVersion({ root: repositoryRoot });
-  const temporary = await mkdtemp(join(tmpdir(), "teamarness-private-signing-"));
+  const temporary = await mkdtemp(join(tmpdir(), "cloudless-private-signing-"));
   try {
-    let publicKey = process.env.TEAMARNESS_UPDATER_PUBLIC_KEY;
+    let publicKey = process.env.CLOUDLESS_UPDATER_PUBLIC_KEY;
     let signingKey = process.env.TAURI_SIGNING_PRIVATE_KEY;
     let password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
     if (disposable) {

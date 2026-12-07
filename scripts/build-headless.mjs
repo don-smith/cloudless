@@ -22,10 +22,10 @@ export async function buildHeadless({ root = repositoryRoot, target } = {}) {
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true, mode: 0o700 });
   try {
-    run("cargo", ["build", "-p", "teamarness-headless", "--bin", "teamarness-headless", "--release", "--locked", "--target", target]);
-    run("npm", ["--workspace", "@teamarness/package-ui-sdk", "run", "build"]);
-    const executable = join(staging, "teamarness-headless");
-    await copyFile(join(cargoTargetDirectory(root), target, "release/teamarness-headless"), executable);
+    run("cargo", ["build", "-p", "cloudless-headless", "--bin", "cloudless-headless", "--release", "--locked", "--target", target]);
+    run("npm", ["--workspace", "@cloudless/package-ui-sdk", "run", "build"]);
+    const executable = join(staging, "cloudless-headless");
+    await copyFile(join(cargoTargetDirectory(root), target, "release/cloudless-headless"), executable);
     await chmod(executable, 0o700);
     if (target === "aarch64-apple-darwin") await adhocSignBackend(executable);
     await buildApplicationPackages({ repositoryRoot: root, target, outputRoot: join(staging, "packages"), release: true });
@@ -33,8 +33,8 @@ export async function buildHeadless({ root = repositoryRoot, target } = {}) {
     await rm(output, { recursive: true, force: true });
     await rename(staging, output);
     // The answers-file setup ships beside the distribution; the verified distribution root stays unchanged.
-    const setup = join(output, "..", "teamarness-headless-setup");
-    await copyFile(join(root, "scripts/headless/teamarness-headless-setup"), setup);
+    const setup = join(output, "..", "cloudless-headless-setup");
+    await copyFile(join(root, "scripts/headless/cloudless-headless-setup"), setup);
     await chmod(setup, 0o755);
     console.log(`Headless distribution: ${output}\n${JSON.stringify(verified)}`);
     return { directory: output, ...verified };

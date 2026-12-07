@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 import { repositoryRoot } from "../bundled-packages.mjs";
 
 export const VERSION_FILES = [
-  "apps/teamarness-desktop/src-tauri/tauri.conf.json",
-  "apps/teamarness-desktop/src-tauri/Cargo.toml",
-  "apps/teamarness-desktop/package.json",
+  "apps/cloudless-desktop/src-tauri/tauri.conf.json",
+  "apps/cloudless-desktop/src-tauri/Cargo.toml",
+  "apps/cloudless-desktop/package.json",
   "Cargo.lock",
   "package-lock.json",
 ];
@@ -62,18 +62,18 @@ function versionEntry(file, text) {
     block = /^\[package\]\r?\n([\s\S]*?)(?=^\[|$(?![\s\S]))/m.exec(text);
   }
   else if (file === "Cargo.lock") {
-    const blocks = [...text.matchAll(/^\[\[package\]\]\r?\nname = "teamarness-desktop"\r?\n[\s\S]*?(?=^\[\[package\]\]|$(?![\s\S]))/gm)];
+    const blocks = [...text.matchAll(/^\[\[package\]\]\r?\nname = "cloudless-desktop"\r?\n[\s\S]*?(?=^\[\[package\]\]|$(?![\s\S]))/gm)];
     if (blocks.length !== 1) throw new Error(`${file}: expected one desktop version table`);
     [block] = blocks;
   } else if (file === "package-lock.json") {
     // npm v3's workspace entry is authoritative; its node_modules entry is a link.
     const document = JSON.parse(text);
-    if (document.lockfileVersion !== 3 || document.packages?.["node_modules/teamarness-desktop"]?.link !== true
-      || document.packages["node_modules/teamarness-desktop"].resolved !== "apps/teamarness-desktop") throw new Error("Unsupported npm lockfile desktop version layout");
-    return jsonVersionEntry(file, text, ["packages", "apps/teamarness-desktop", "version"]);
+    if (document.lockfileVersion !== 3 || document.packages?.["node_modules/cloudless-desktop"]?.link !== true
+      || document.packages["node_modules/cloudless-desktop"].resolved !== "apps/cloudless-desktop") throw new Error("Unsupported npm lockfile desktop version layout");
+    return jsonVersionEntry(file, text, ["packages", "apps/cloudless-desktop", "version"]);
   } else {
     const document = JSON.parse(text);
-    if (file.endsWith("package.json") && document.name !== "teamarness-desktop") throw new Error(`${file}: unexpected desktop identity`);
+    if (file.endsWith("package.json") && document.name !== "cloudless-desktop") throw new Error(`${file}: unexpected desktop identity`);
     return jsonVersionEntry(file, text, ["version"]);
   }
   if (!block) throw new Error(`${file}: missing desktop version block`);

@@ -12,7 +12,7 @@
   },
   "jobs": {
     "checks": {
-      "if": "github.event_name == 'push' && github.repository == 'learn-ai-engineering/teamarness' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
+      "if": "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
       "runs-on": "macos-15",
       "permissions": {
         "contents": "read"
@@ -63,7 +63,7 @@
         },
         {
           "name": "Build pinned native qualification tools",
-          "run": "cargo build --locked -p teamarness-desktop --example qualify-update\ncargo build --locked -p teamarness-package-contract --bin teamarness-package-validate"
+          "run": "cargo build --locked -p cloudless-desktop --example qualify-update\ncargo build --locked -p cloudless-package-contract --bin cloudless-package-validate"
         },
         {
           "name": "Disposable signed artifact qualification (no production secrets)",
@@ -72,7 +72,7 @@
       ]
     },
     "signed-build": {
-      "if": "github.event_name == 'push' && github.repository == 'learn-ai-engineering/teamarness' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
+      "if": "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
       "needs": [
         "checks"
       ],
@@ -108,7 +108,7 @@
           "id": "inputs",
           "run": "node scripts/release/ci.mjs",
           "env": {
-            "TEAMARNESS_UPDATER_PUBLIC_KEY": "${{ vars.TEAMARNESS_UPDATER_PUBLIC_KEY }}"
+            "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}"
           }
         },
         {
@@ -126,18 +126,18 @@
           "name": "Build and sign only (private inputs confined to this step)",
           "run": "node scripts/release/build.mjs --production",
           "env": {
-            "TEAMARNESS_UPDATER_PUBLIC_KEY": "${{ vars.TEAMARNESS_UPDATER_PUBLIC_KEY }}",
+            "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}",
             "TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
             "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
           }
         },
         {
           "name": "Build pinned native qualification tools",
-          "run": "cargo build --locked -p teamarness-desktop --example qualify-update\ncargo build --locked -p teamarness-package-contract --bin teamarness-package-validate"
+          "run": "cargo build --locked -p cloudless-desktop --example qualify-update\ncargo build --locked -p cloudless-package-contract --bin cloudless-package-validate"
         },
         {
           "name": "Qualify complete signed build",
-          "run": "npm run verify:release-artifacts -- --directory target/release/distribution --tag \"$TAG\" --public-key \"$RUNNER_TEMP/teamarness-public-key.txt\" --collect",
+          "run": "npm run verify:release-artifacts -- --directory target/release/distribution --tag \"$TAG\" --public-key \"$RUNNER_TEMP/cloudless-public-key.txt\" --collect",
           "env": {
             "TAG": "${{ steps.inputs.outputs.tag }}"
           }
@@ -154,7 +154,7 @@
       ]
     },
     "publish": {
-      "if": "github.event_name == 'push' && github.repository == 'learn-ai-engineering/teamarness' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
+      "if": "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
       "needs": [
         "checks",
         "signed-build"
@@ -165,7 +165,7 @@
         "contents": "write"
       },
       "concurrency": {
-        "group": "teamarness-stable-publication",
+        "group": "cloudless-stable-publication",
         "cancel-in-progress": false
       },
       "env": {
@@ -195,7 +195,7 @@
           "id": "inputs",
           "run": "node scripts/release/ci.mjs",
           "env": {
-            "TEAMARNESS_UPDATER_PUBLIC_KEY": "${{ vars.TEAMARNESS_UPDATER_PUBLIC_KEY }}"
+            "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}"
           }
         },
         {
@@ -208,7 +208,7 @@
         },
         {
           "name": "Rebuild pinned native validators from the same trusted revision",
-          "run": "npm ci\nnpm run build\ncargo build --locked -p teamarness-desktop --example qualify-update\ncargo build --locked -p teamarness-package-contract --bin teamarness-package-validate"
+          "run": "npm ci\nnpm run build\ncargo build --locked -p cloudless-desktop --example qualify-update\ncargo build --locked -p cloudless-package-contract --bin cloudless-package-validate"
         },
         {
           "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
@@ -219,7 +219,7 @@
         },
         {
           "name": "Authenticated readback qualification and final publication",
-          "run": "npm run release:publish -- --tag \"$TAG\" --public-key \"$RUNNER_TEMP/teamarness-public-key.txt\"",
+          "run": "npm run release:publish -- --tag \"$TAG\" --public-key \"$RUNNER_TEMP/cloudless-public-key.txt\"",
           "env": {
             "TAG": "${{ steps.inputs.outputs.tag }}",
             "GITHUB_TOKEN": "${{ github.token }}"

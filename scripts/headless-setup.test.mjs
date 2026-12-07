@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { repositoryRoot } from "./bundled-packages.mjs";
 
-const setup = join(repositoryRoot, "scripts/headless/teamarness-headless-setup");
+const setup = join(repositoryRoot, "scripts/headless/cloudless-headless-setup");
 
 // Fake Host binary: answers operator commands from a JSON state file and logs argv.
 const fakeHost = String.raw`#!/usr/bin/env python3
@@ -15,7 +15,7 @@ state_path = os.environ["FAKE_STATE"]
 state = json.load(open(state_path))
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("teamarness-headless 0.1.0"); sys.exit(0)
+    print("cloudless-headless 0.1.0"); sys.exit(0)
 args = args[2:]  # drop --data-dir DATA
 state.setdefault("calls", []).append(args)
 def done(body, code=0):
@@ -67,13 +67,13 @@ json.dump(state, open(state_path, "w"))
 `;
 
 async function fixture(initialState = {}) {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-setup-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-setup-"));
   const home = join(root, "home"), bin = join(root, "bin"), dist = join(root, "dist");
   await mkdir(home, { mode: 0o700 });
   await mkdir(bin);
   await mkdir(join(dist, "packages"), { recursive: true });
   await writeFile(join(dist, "packages/application-packages.v1.json"), "{}");
-  for (const [path, body] of [[join(dist, "teamarness-headless"), fakeHost], [join(bin, "systemctl"), fakeSystemctl], [join(bin, "loginctl"), fakeLoginctl]]) {
+  for (const [path, body] of [[join(dist, "cloudless-headless"), fakeHost], [join(bin, "systemctl"), fakeSystemctl], [join(bin, "loginctl"), fakeLoginctl]]) {
     await writeFile(path, body, { mode: 0o755 });
   }
   const state = join(root, "state.json");
@@ -127,10 +127,10 @@ test("a fresh run installs everything and a rerun changes nothing", async () => 
     for (const item of ["install", "unit", "service enabled and started", "linger enabled", "installation name box", "helpers"]) {
       assert.ok(lines(first.out, "changed:").some((line) => line.includes(item)), `${item} changed\n${first.out}`);
     }
-    const unit = await readFile(join(f.home, ".config/systemd/user/teamarness-headless.service"), "utf8");
+    const unit = await readFile(join(f.home, ".config/systemd/user/cloudless-headless.service"), "utf8");
     // Default paths render exactly as the documented example unit.
-    assert.equal(unit, await readFile(join(repositoryRoot, "docs/headless/teamarness-headless.service.example"), "utf8"));
-    assert.equal((await stat(join(f.home, ".config/teamarness-headless/helpers.sh"))).mode & 0o777, 0o600);
+    assert.equal(unit, await readFile(join(repositoryRoot, "docs/headless/cloudless-headless.service.example"), "utf8"));
+    assert.equal((await stat(join(f.home, ".config/cloudless-headless/helpers.sh"))).mode & 0o777, 0o600);
 
     const second = f.run("--answers", f.answers);
     assert.equal(second.code, 0, second.out);
@@ -151,7 +151,7 @@ test("a changed distribution is applied as an update around a service stop", asy
     assert.match(update.out, /changed: install .* \(updated\)/);
     const commands = (await f.readState()).systemctl.map((call) => call[0]);
     assert.ok(commands.lastIndexOf("stop") < commands.lastIndexOf("start"));
-    assert.equal(await readFile(join(f.home, ".local/lib/teamarness-headless/packages/application-packages.v1.json"), "utf8"), '{"v":2}');
+    assert.equal(await readFile(join(f.home, ".local/lib/cloudless-headless/packages/application-packages.v1.json"), "utf8"), '{"v":2}');
   } finally { await f.cleanup(); }
 });
 
@@ -173,7 +173,7 @@ test("a complete invitation joins once and its file is deleted", async () => {
     const invitation = join(f.root, "invite.txt");
     const token = "00".repeat(4), ticket = Buffer.from("ticket").toString("hex");
     const payload = "02" + "0004" + token + "11".repeat(32) + "0006" + ticket;
-    await writeFile(invitation, `teamarness-workspace-v1.${payload}\n`, { mode: 0o600 });
+    await writeFile(invitation, `cloudless-workspace-v1.${payload}\n`, { mode: 0o600 });
     await f.writeAnswers(`[join]\ninvitation_file = "${invitation}"\n`);
     const first = f.run("--answers", f.answers);
     assert.equal(first.code, 0, first.out);
@@ -189,7 +189,7 @@ test("a truncated invitation stops before joining", async () => {
   const f = await fixture();
   try {
     const invitation = join(f.root, "invite.txt");
-    await writeFile(invitation, `teamarness-workspace-v1.02${"ab".repeat(115)}`, { mode: 0o600 });
+    await writeFile(invitation, `cloudless-workspace-v1.02${"ab".repeat(115)}`, { mode: 0o600 });
     await f.writeAnswers(`[join]\ninvitation_file = "${invitation}"\n`);
     const result = f.run("--answers", f.answers);
     assert.equal(result.code, 2);
@@ -205,7 +205,7 @@ test("a committed join whose Packages fail to start deletes the spent file and s
   try {
     const invitation = join(f.root, "invite.txt");
     const payload = "02" + "0004" + "00".repeat(4) + "11".repeat(32) + "0002" + "6869";
-    await writeFile(invitation, `teamarness-workspace-v1.${payload}`, { mode: 0o600 });
+    await writeFile(invitation, `cloudless-workspace-v1.${payload}`, { mode: 0o600 });
     await f.writeAnswers(`[join]\ninvitation_file = "${invitation}"\n`);
     const first = f.run("--answers", f.answers);
     assert.equal(first.code, 1);
@@ -222,7 +222,7 @@ test("an uncertain join stops without retry and keeps the file", async () => {
   try {
     const invitation = join(f.root, "invite.txt");
     const payload = "02" + "0004" + "00".repeat(4) + "11".repeat(32) + "0002" + "6869";
-    await writeFile(invitation, `teamarness-workspace-v1.${payload}`, { mode: 0o600 });
+    await writeFile(invitation, `cloudless-workspace-v1.${payload}`, { mode: 0o600 });
     await f.writeAnswers(`[join]\ninvitation_file = "${invitation}"\n`);
     const result = f.run("--answers", f.answers);
     assert.equal(result.code, 1);

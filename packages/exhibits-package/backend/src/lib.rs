@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
 //! The Exhibits Package: Agent-authored, multi-page interactive Exhibits that a Person views
-//! inside Teamarness.
+//! inside Cloudless.
 //!
-//! An Agent (or the local Person) writes a Draft through the `dev.teamarness.exhibits` Port
+//! An Agent (or the local Person) writes a Draft through the `team.cloudless.exhibits` Port
 //! Contract: it uploads files in chunks into a content store keyed by SHA-256, then names them
-//! in `draft.update`. The Exhibits UI opens a Draft through `teamarness.content-views`, so the
+//! in `draft.update`. The Exhibits UI opens a Draft through `cloudless.content-views`, so the
 //! Host serves its verified bytes in a nested, sandboxed content frame. Drafts are local to this
 //! Installation; they are never replicated.
 

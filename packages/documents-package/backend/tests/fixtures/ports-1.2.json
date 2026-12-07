@@ -25,7 +25,7 @@
     } }
   },
   "contracts": [{
-    "identity": "dev.teamarness.documents", "major": 1, "minor": 2,
+    "identity": "team.cloudless.documents", "major": 1, "minor": 2,
     "description": "Documents as Canonical Markdown with opaque version tokens: list, read, create (1.2) and base-versioned revise by the local Installation Person or a locally bound Workspace Agent (1.1), live change invalidation, and runtime guidance (1.2).",
     "ports": [
       { "name": "runtime.guide", "kind": "query", "description": "Read bounded guidance for listing and reading Documents, creating then revising, base versions and merges, Host-derived authorship, errors and uncertain outcomes (1.2).",

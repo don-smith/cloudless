@@ -3,9 +3,9 @@ import {
   createFakePackageClient,
   createPackageRequestError,
   createTestMountContext,
-} from "@teamarness/package-ui-sdk/testing";
+} from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
-import type { PackageValue } from "@teamarness/package-ui-sdk";
+import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 
 import type { PackageContract, UiState } from "./contract.generated";
@@ -45,7 +45,7 @@ function setup(client: ReturnType<typeof fakeClient>) {
   const root = document.createElement("div").attachShadow({ mode: "open" });
   const sheetsBefore = root.adoptedStyleSheets.length;
   const unmount = mount(createTestMountContext({ root, client: client.client, displayName: __PACKAGE_DISPLAY_NAME_JSON__ }));
-  const panel = () => root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="items"]')!;
+  const panel = () => root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="items"]')!;
   return { root, unmount, panel, sheetsBefore };
 }
 
@@ -61,7 +61,7 @@ describe("generated Package UI", () => {
     const article = root.querySelector("article")!;
     expect(article.querySelector("h1")?.textContent).toBe(__PACKAGE_DISPLAY_NAME_JSON__);
     expect(article.textContent).toContain("Loading…");
-    expect(article.classList.contains("teamarness-panels__main")).toBe(true);
+    expect(article.classList.contains("cloudless-panels__main")).toBe(true);
     expect(panel().querySelector("h2")?.textContent).toBe("Items");
     expect(root.querySelector('[role="separator"]')?.getAttribute("aria-label")).toBe("Resize Items");
     // The SDK kit and this Package's own sheet.
@@ -82,7 +82,7 @@ describe("generated Package UI", () => {
     await settle();
 
     expect(panel().dataset.collapsed).toBe("true");
-    expect(panel().style.getPropertyValue("--teamarness-panel-width")).toBe("300px");
+    expect(panel().style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
 
     await unmount();
   });
@@ -93,7 +93,7 @@ describe("generated Package UI", () => {
     const { unmount, panel } = setup(client);
     await settle();
 
-    panel().querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click();
+    panel().querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     await unmount();
 
     expect(saved).toEqual([{ layout: { items: { width: 240, collapsed: true } } }]);

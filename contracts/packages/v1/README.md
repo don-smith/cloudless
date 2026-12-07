@@ -2,7 +2,7 @@
 
 This directory defines the JSON documents consumed during Package Admission.
 
-- `teamarness.package.json` is UTF-8 JSON limited to 256 KiB. It declares Package-owned identity, compatibility, artifacts, and UI contracts. It cannot declare source, trust, registration scope, override policy, or data paths.
+- `cloudless.package.json` is UTF-8 JSON limited to 256 KiB. It declares Package-owned identity, compatibility, artifacts, and UI contracts. It cannot declare source, trust, registration scope, override policy, or data paths.
 - `application-packages.v1.json` is a build-generated list of normalized Package Directory paths relative to the application resource root.
 - `<app-data>/packages/registrations.v1.json` is an owner-only installation file. Local directories are absolute. Trust requires the exact `trusted_native_code_v1` risk set. `overrideApplication` must be true to replace an application registration. The Host's registration store can write this file: it refuses to rewrite a file that breaks this policy or does not parse, keeps every other entry, and writes atomically (a `0600` temporary file in the `0700` `packages/` directory, synced and renamed). It writes an entry only after a preflight admission, which records nothing in the Host store or UI cache, admits the candidate. The Shell's **Add Personal Package** flow uses this store; [`docs/local-package-registration.md`](../../../docs/local-package-registration.md) describes the flow and the hand-written format.
 

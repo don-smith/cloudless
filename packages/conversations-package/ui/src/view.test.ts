@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import Ajv from "ajv";
-import { typedPackageClient, type CurrentResource, type PackageValue } from "@teamarness/package-ui-sdk";
-import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import { typedPackageClient, type CurrentResource, type PackageValue } from "@cloudless/package-ui-sdk";
+import { createFakePackageClient } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import { describe, expect, it, vi } from "vitest";
 import { ConversationsController } from "./controller";
@@ -44,16 +44,16 @@ describe("Message link presentation", () => {
     await controller.navigate({ segments: ["channels", channel, "messages", id] }, new AbortController().signal);
     await vi.waitFor(() => expect(controller.state.loading).toBe(false));
     const line = root.querySelector(".message-author-line")!;
-    expect([...line.children].map(child => child.className)).toEqual(["message-author", "teamarness-inline-copy-link message-copy-link", "message-agent-attribution"]);
+    expect([...line.children].map(child => child.className)).toEqual(["message-author", "cloudless-inline-copy-link message-copy-link", "message-agent-attribution"]);
     const copy = line.querySelector<HTMLButtonElement>(".message-copy-link")!;
     expect(copy.getAttribute("aria-label")).toBe("Copy message link");
     expect(copy.type).toBe("button");
     copy.focus(); copy.click();
     // The request is unchanged by the SDK inline copy link, which asks one microtask after the click.
     await vi.waitFor(() => expect(copied).toEqual([{ target: { segments: ["channels", channel, "messages", id] }, label: "Message by Helper in #general" }]));
-    expect(copy.classList.contains("teamarness-inline-copy-link")).toBe(true);
+    expect(copy.classList.contains("cloudless-inline-copy-link")).toBe(true);
     expect(copy.title).toBe("Copy link");
-    expect(copy.closest(".message")?.classList.contains("teamarness-inline-copy-host")).toBe(true);
+    expect(copy.closest(".message")?.classList.contains("cloudless-inline-copy-host")).toBe(true);
     expect(controller.currentResource?.target.segments).toEqual(["channels", channel]);
     controller.dispose(); view.dispose(); root.remove();
   });

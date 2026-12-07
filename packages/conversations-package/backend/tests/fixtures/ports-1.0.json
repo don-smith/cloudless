@@ -19,7 +19,7 @@
     } }
   },
   "contracts": [{
-    "identity": "dev.teamarness.conversations", "major": 1, "minor": 0,
+    "identity": "team.cloudless.conversations", "major": 1, "minor": 0,
     "description": "Person-authorized Conversations messages and live Workspace projection invalidation.",
     "ports": [
       { "name": "message.post", "kind": "command", "description": "Post a Message signed by the local Installation Person; Agent authority is not supported. An uncertain command must not be retried automatically.",

@@ -7,7 +7,7 @@
 // replacements, refusals and timer advances in random orders. After the run heals, every local
 // edit must be durable on the Backend or have been reported through `onLost`, and the session and
 // the Backend must converge. `SEEDS` sets the number of seeds; `SEED` runs one seed.
-import { createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import { createPackageRequestError } from "@cloudless/package-ui-sdk/testing";
 import { LoroDoc } from "loro-crdt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestStatus, SessionEvent } from "../contract.generated";

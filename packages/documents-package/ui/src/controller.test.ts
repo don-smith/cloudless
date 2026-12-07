@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import { describe, expect, it } from "vitest";
 import { DocumentsController, MARKDOWN_READ_ATTEMPTS, readChunkedMarkdown } from "./controller";

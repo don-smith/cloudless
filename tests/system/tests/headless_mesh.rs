@@ -1,9 +1,9 @@
 //! Real loopback mesh, not production Iroh or a desktop GUI observation.
 #[path = "support/headless.rs"]
 mod headless;
+use cloudless_package_host::{PackageHostCommand, ReconcileWorkspaces};
 use headless::*;
 use serde_json::json;
-use teamarness_package_host::{PackageHostCommand, ReconcileWorkspaces};
 
 // Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10, TEAM.SYS.CONV-R03.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

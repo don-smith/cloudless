@@ -96,5 +96,5 @@ it("reads the exact encoded internal destination through the Rust-to-editor bind
   const node = createNodeFromLoroObj(schema, doc.getMap("doc") as never, new Map());
   const hrefs: unknown[] = [];
   node.descendants((child) => { for (const mark of child.marks) if (mark.type.name === "link") hrefs.push(mark.attrs.href); });
-  expect(hrefs).toEqual(["teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9%25%28one%29"]);
+  expect(hrefs).toEqual(["cloudless://team.cloudless.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9%25%28one%29"]);
 });

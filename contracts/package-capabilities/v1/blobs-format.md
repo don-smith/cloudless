@@ -8,7 +8,7 @@ The header is exactly 98 bytes:
 
 | Offset | Width | Value |
 |---|---|---|
-| 0 | 5 | ASCII `TBLOB` |
+| 0 | 5 | ASCII `CBLOB` |
 | 5 | 1 | Version `1` |
 | 6 | 32 | Existing record scope digest |
 | 38 | 32 | Content Key ID: BLAKE3 of the Content Key |
@@ -20,8 +20,8 @@ The header is exactly 98 bytes:
 
 For each derived key, the BLAKE3 key is the existing 32-byte Content Key. The input is `label || scopeDigest || contentKeyId` with no lengths or separators beyond the label's final NUL:
 
-- Sealing label: UTF-8 `teamarness.blobs/sealing/v1` followed by byte `00`.
-- Private reuse label: UTF-8 `teamarness.blobs/reuse/v1` followed by byte `00`.
+- Sealing label: UTF-8 `cloudless.blobs/sealing/v1` followed by byte `00`.
+- Private reuse label: UTF-8 `cloudless.blobs/reuse/v1` followed by byte `00`.
 
 The reuse index is keyed BLAKE3 of the complete plaintext under the derived reuse key. It is Installation-local bookkeeping, not a replicated plaintext identity.
 
@@ -33,4 +33,4 @@ Opening verifies the complete envelope hash against the expected Blob ID, exact 
 
 ## Independent vectors
 
-[`blobs.golden.json`](blobs.golden.json) contains public test keys and expectations for empty, exact-boundary, boundary-plus-one and maximum-sized content. The standalone reference encoder in `crates/teamarness-core/examples/blob_vectors.rs` constructs its own header, KDF input, binding and segments without calling production blob code. Regenerate its output with `cargo run --locked -p teamarness-core --example blob_vectors`. Compare the output before replacing the fixture; production format tests compare their results to the frozen fixture.
+[`blobs.golden.json`](blobs.golden.json) contains public test keys and expectations for empty, exact-boundary, boundary-plus-one and maximum-sized content. The standalone reference encoder in `crates/cloudless-core/examples/blob_vectors.rs` constructs its own header, KDF input, binding and segments without calling production blob code. Regenerate its output with `cargo run --locked -p cloudless-core --example blob_vectors`. Compare the output before replacing the fixture; production format tests compare their results to the frozen fixture.

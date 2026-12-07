@@ -58,7 +58,7 @@ async function caret(h, view, index, where = "end") {
 /** Dispatches a real paste event, as the browser does, carrying `data` on its clipboard. */
 async function paste(h, view, data) {
   await h.rawFrame(view).evaluate((items) => {
-    const body = document.getElementById("teamarness-package-host").shadowRoot.querySelector(".ProseMirror");
+    const body = document.getElementById("cloudless-package-host").shadowRoot.querySelector(".ProseMirror");
     const transfer = new DataTransfer();
     for (const [type, value] of Object.entries(items)) transfer.setData(type, value);
     body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -92,7 +92,7 @@ async function noticeMatches(h, view, pattern) {
 /** Hides the editor notice of `view`, so the next refusal is seen afresh. */
 async function clearNotice(h, view) {
   await h.rawFrame(view).evaluate(() => {
-    const notice = document.getElementById("teamarness-package-host").shadowRoot.querySelector(".editor-notice");
+    const notice = document.getElementById("cloudless-package-host").shadowRoot.querySelector(".editor-notice");
     if (notice) { notice.hidden = true; notice.textContent = ""; }
   });
 }
@@ -106,7 +106,7 @@ async function assertNoMarkdown(h, view) {
     const match = pattern.exec(visible);
     assert.equal(match, null, `${view} shows Markdown ${pattern}: ${JSON.stringify(visible.slice(Math.max(0, (match?.index ?? 0) - 80), (match?.index ?? 0) + 80))}`);
   }
-  const fields = await h.rawFrame(view).evaluate(() => [...document.getElementById("teamarness-package-host").shadowRoot.querySelectorAll("textarea, input")]
+  const fields = await h.rawFrame(view).evaluate(() => [...document.getElementById("cloudless-package-host").shadowRoot.querySelectorAll("textarea, input")]
     .filter((field) => field.offsetParent !== null).map((field) => field.value));
   for (const value of fields) assert.equal(value, "", `${view} shows text in a visible field`);
 }
@@ -200,7 +200,7 @@ export const SCENARIOS = [
     async run(h) {
       await h.addView("A1", "A");
       await h.addView("B1", "B");
-      const href = `teamarness://dev.teamarness.documents.team/documents/${DOCUMENT}#caf%C3%A9-plan`;
+      const href = `cloudless://team.cloudless.documents.team/documents/${DOCUMENT}#caf%C3%A9-plan`;
       h.workspace.installation("A").revise(`[Go](${href})\n\n${paragraphsMarkdown(30, 120)}\n\n## Café\t\u001b\u0085plan\n\n${paragraphsMarkdown(15, 120, "Tail")}\n`);
       const before = await h.converge(["A1", "B1"]);
       const records = h.workspace.records.length;
@@ -226,7 +226,7 @@ export const SCENARIOS = [
       };
       await navigate("café-plan");
       const position = () => h.rawFrame("A1").evaluate(() => {
-        const root = document.getElementById("teamarness-package-host").shadowRoot;
+        const root = document.getElementById("cloudless-package-host").shadowRoot;
         const surface = root.querySelector(".editor-surface");
         const target = root.querySelector(".ProseMirror h2");
         return { top: surface.scrollTop, delta: target.getBoundingClientRect().top - surface.getBoundingClientRect().top,
@@ -861,7 +861,7 @@ export const SCENARIOS = [
       h.workspace.installation("A").revise(`${paragraphsMarkdown(80, 400)}\n`);
       await h.converge(["A1"]);
       const scroll = (view, top) => h.rawFrame(view).evaluate((value) => {
-        const surface = document.getElementById("teamarness-package-host").shadowRoot.querySelector(".editor-surface");
+        const surface = document.getElementById("cloudless-package-host").shadowRoot.querySelector(".editor-surface");
         if (value !== null) surface.scrollTop = value;
         return { top: surface.scrollTop, max: surface.scrollHeight - surface.clientHeight };
       }, top ?? null);
@@ -875,7 +875,7 @@ export const SCENARIOS = [
       h.views.delete("A1");
       await h.addView("A2", "A");
       await h.waitFor(async () => Math.abs((await scroll("A2")).top - saved) <= 1, "the restored scroll position", 5_000);
-      const current = await h.rawFrame("A2").evaluate(() => document.getElementById("teamarness-package-host").shadowRoot
+      const current = await h.rawFrame("A2").evaluate(() => document.getElementById("cloudless-package-host").shadowRoot
         .querySelector('.document-title[aria-current="true"]')?.textContent ?? null);
       assert.equal(current, "Scenario document");
       return `restored ${saved} of ${max} px`;

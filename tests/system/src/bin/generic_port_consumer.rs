@@ -2,12 +2,12 @@
 //! Test-only scripted client. Provider names and operation shapes come from Host metadata.
 use std::process::ExitCode;
 
-use serde_json::{Value, json};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     Activation, BackendError, CapabilitySubscription, Router,
     capabilities::agent_binding::AgentBinding,
     ports::{PortAccess, PortClient},
 };
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 struct Client {
@@ -150,7 +150,7 @@ impl Client {
 async fn main() -> ExitCode {
     Router::new(|activation: Activation| async move {
         let initialization = activation.initialization();
-        let grant = initialization.capability("teamarness.package-ports").ok_or_else(invalid)?.grant.clone();
+        let grant = initialization.capability("cloudless.package-ports").ok_or_else(invalid)?.grant.clone();
         Ok(Client {
             ports: PortClient::new(activation.capabilities().clone(), grant),
             binding: AgentBinding::from_initialization(initialization, activation.capabilities().clone())?,

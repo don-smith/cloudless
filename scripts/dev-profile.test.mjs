@@ -13,7 +13,7 @@ import {
   resolveDevelopmentDataDir,
 } from "./dev-profile.mjs";
 
-const repositoryRoot = "/repo/teamarness";
+const repositoryRoot = "/repo/cloudless";
 
 test("accepts one supported launcher mode and one profile argument", () => {
   assert.deepEqual(parseLauncherArguments(["dev", "alice"]), {
@@ -32,18 +32,18 @@ test("accepts one supported launcher mode and one profile argument", () => {
 test("resolves a safe profile beneath the repository development-data root", () => {
   assert.equal(
     resolveDevelopmentDataDir("alice", repositoryRoot),
-    join(repositoryRoot, ".teamarness-dev", "alice"),
+    join(repositoryRoot, ".cloudless-dev", "alice"),
   );
   assert.equal(
     resolveDevelopmentDataDir("team_2-local", repositoryRoot),
-    join(repositoryRoot, ".teamarness-dev", "team_2-local"),
+    join(repositoryRoot, ".cloudless-dev", "team_2-local"),
   );
 });
 
 test("accepts an absolute path as an expert override", () => {
   assert.equal(
-    resolveDevelopmentDataDir("/private/tmp/teamarness alice", repositoryRoot),
-    "/private/tmp/teamarness alice",
+    resolveDevelopmentDataDir("/private/tmp/cloudless alice", repositoryRoot),
+    "/private/tmp/cloudless alice",
   );
 });
 
@@ -69,7 +69,7 @@ test("rejects missing, traversal, separators, and unsafe profile names", () => {
 });
 
 test("creates the selected data directory with private permissions", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-dev-profile-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-dev-profile-"));
   const dataDir = join(root, "profiles", "alice");
   try {
     await ensurePrivateDirectory(dataDir);
@@ -88,7 +88,7 @@ test("constructs the Tauri development command with runner and app separators", 
     command: "npm",
     args: [
       "--workspace",
-      "teamarness-desktop",
+      "cloudless-desktop",
       "run",
       "tauri",
       "--",
@@ -104,20 +104,20 @@ test("constructs the Tauri development command with runner and app separators", 
 
 test("constructs the platform debug executable command without a shell", () => {
   assert.deepEqual(buildInstanceCommand("/data/bob", repositoryRoot, "darwin"), {
-    command: join(repositoryRoot, "target", "debug", "teamarness-desktop"),
+    command: join(repositoryRoot, "target", "debug", "cloudless-desktop"),
     args: ["--data-dir", "/data/bob"],
   });
   assert.equal(
     buildInstanceCommand("C:\\data\\bob", repositoryRoot, "win32").command,
-    join(repositoryRoot, "target", "debug", "teamarness-desktop.exe"),
+    join(repositoryRoot, "target", "debug", "cloudless-desktop.exe"),
   );
 });
 
 test("explains how to build a missing debug executable", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-missing-binary-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-missing-binary-"));
   try {
     await assert.rejects(
-      requireDebugExecutable(join(root, "teamarness-desktop")),
+      requireDebugExecutable(join(root, "cloudless-desktop")),
       /Run "npm run dev -- <profile>" once to build it/,
     );
   } finally {

@@ -1,4 +1,4 @@
-import type { LinkTarget } from "@teamarness/package-ui-sdk";
+import type { LinkTarget } from "@cloudless/package-ui-sdk";
 
 /** Shared Snapshot Record IDs, never local Exhibit names or revision numbers. */
 export function snapshotIdFromTarget(target: LinkTarget): string | null {

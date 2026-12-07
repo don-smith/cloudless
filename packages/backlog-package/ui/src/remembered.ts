@@ -3,7 +3,7 @@
  * lose selection, filters, the panel layout or an unsaved draft. The whole state is one blob
  * (`backlog.draft.put`); a saved or cancelled draft is also removed at once with `backlog.draft.clear`.
  */
-import type { TypedPackageClient } from "@teamarness/package-ui-sdk";
+import type { TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";
 import type { EditState, TicketFields } from "./controller";
 

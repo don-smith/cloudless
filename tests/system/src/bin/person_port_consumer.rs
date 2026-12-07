@@ -2,12 +2,12 @@
 //! Test-only paged client. Scripts supply observed metadata, never an actor or Provider.
 use std::process::ExitCode;
 
-use serde_json::{Value, json};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     Activation, BackendError, Router,
     ports::{PortAccess, PortClient},
     ports_v3::{PortAccessV3, PortClientV3, PortContractRef},
 };
+use serde_json::{Value, json};
 
 enum Client {
     Legacy(PortClient),
@@ -105,7 +105,7 @@ fn legacy(access: PortAccessV3) -> Result<PortAccess, BackendError> {
 async fn main() -> ExitCode {
     Router::new(|activation: Activation| async move {
         let initialization = activation.initialization();
-        let grant = initialization.capability("teamarness.package-ports").ok_or_else(invalid)?;
+        let grant = initialization.capability("cloudless.package-ports").ok_or_else(invalid)?;
         match grant.major {
             2 => Ok(Client::Legacy(PortClient::new(activation.capabilities().clone(), grant.grant.clone()))),
             3 => Ok(Client::Person(PortClientV3::from_initialization(initialization, activation.capabilities().clone())?)),

@@ -3,12 +3,12 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     Activation, BackendError, CapabilityClient, Router, ports::PortClient,
 };
+use serde_json::{Value, json};
 
-const CONTRACT: &str = "dev.teamarness.conversations";
+const CONTRACT: &str = "team.cloudless.conversations";
 const GENERAL: &str = "00000000000000000000000000000000";
 
 #[tokio::main]
@@ -16,7 +16,7 @@ async fn main() -> ExitCode {
     Router::new(|activation: Activation| async move {
         let grant = activation
             .initialization()
-            .capability("teamarness.package-ports")
+            .capability("cloudless.package-ports")
             .ok_or_else(|| BackendError::new("proof.no_grant", false, json!({})))?
             .grant
             .clone();
@@ -48,7 +48,7 @@ async fn main() -> ExitCode {
             }
             let after_exit = client
                 .query(
-                    teamarness_package_sdk::ports::PortAccess::Declared,
+                    cloudless_package_sdk::ports::PortAccess::Declared,
                     CONTRACT,
                     1,
                     "message.page",
@@ -81,7 +81,7 @@ async fn scenario(
     grant: &str,
 ) -> Result<Value, String> {
     let available = client
-        .available(teamarness_package_sdk::ports::PortAccess::Declared, None)
+        .available(cloudless_package_sdk::ports::PortAccess::Declared, None)
         .await
         .map_err(code)?;
     let summaries = client.declared_contracts().await.map_err(code)?;
@@ -92,7 +92,7 @@ async fn scenario(
         .ok_or("proof.no_metadata")?;
     let document = client
         .describe(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             digest,
         )
@@ -101,7 +101,7 @@ async fn scenario(
     let metadata = json!({"identity":document.contracts[0].identity,"ports":document.contracts[0].ports.len(),"definitions":document.definitions.keys().collect::<Vec<_>>()});
     let mut events = client
         .subscribe_event(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "messages.changed",
@@ -117,7 +117,7 @@ async fn scenario(
     }
     let first = client
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.post",
@@ -132,7 +132,7 @@ async fn scenario(
         .map_err(code)?;
     let page = client
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.page",
@@ -143,7 +143,7 @@ async fn scenario(
     events.close().await;
     let second = client
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.post",
@@ -156,7 +156,7 @@ async fn scenario(
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut late = client
         .subscribe_event(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "messages.changed",
@@ -169,7 +169,7 @@ async fn scenario(
     late.close().await;
     let recovered = client
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.page",
@@ -179,7 +179,7 @@ async fn scenario(
         .map_err(code)?;
     let hidden = client
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.post",
@@ -203,7 +203,7 @@ async fn scenario(
         .map(|err| err.code().to_owned());
     let denied = client
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "not.granted",
@@ -214,7 +214,7 @@ async fn scenario(
         .map(|err| err.code().to_owned());
     let undeclared_changes = client
         .query(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.changes",
@@ -225,7 +225,7 @@ async fn scenario(
         .map(|err| err.code().to_owned());
     let malformed = client
         .command(
-            teamarness_package_sdk::ports::PortAccess::Declared,
+            cloudless_package_sdk::ports::PortAccess::Declared,
             CONTRACT,
             1,
             "message.post",

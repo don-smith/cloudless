@@ -15,8 +15,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use teamarness_core::{CoreRuntime, CoreRuntimeConfig};
-use teamarness_package_host::{PackageIdentity, PackageInstanceKey, WorkspaceId};
+use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+use cloudless_package_host::{PackageIdentity, PackageInstanceKey, WorkspaceId};
 
 const EXIT_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -36,7 +36,7 @@ fn conversations_children() -> Vec<u32> {
             let command = fields.collect::<Vec<_>>().join(" ");
             (ppid == parent
                 && !stat.starts_with('Z')
-                && command.contains("teamarness-conversations-package"))
+                && command.contains("cloudless-conversations-package"))
             .then_some(pid)
         })
         .collect()

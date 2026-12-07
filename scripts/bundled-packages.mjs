@@ -9,9 +9,9 @@ export const repositoryRoot = resolve(dirname(scriptPath), "..");
 // The one list of bundled Application Packages. Everything else is derived from it.
 export const BUNDLED_PACKAGES_PATH = "packages/bundled-packages.json";
 export const APPLICATION_INDEX_PATH = "packages/application-packages.v1.json";
-export const TAURI_CONFIG_PATH = "apps/teamarness-desktop/src-tauri/tauri.conf.json";
+export const TAURI_CONFIG_PATH = "apps/cloudless-desktop/src-tauri/tauri.conf.json";
 // Staging stays inside the repository because tauri.conf.json paths are relative to it.
-export const STAGING_ROOT = "target/teamarness-packages";
+export const STAGING_ROOT = "target/cloudless-packages";
 const TAURI_TO_REPOSITORY = "../../..";
 
 export async function readBundledPackages(root = repositoryRoot) {
@@ -30,7 +30,7 @@ export async function readBundledPackages(root = repositoryRoot) {
     if (posix.normalize(sourceDirectory) !== sourceDirectory || !sourceDirectory.startsWith("packages/")) {
       throw new Error(`Bundled Package sourceDirectory must be a normalized packages/ path: ${sourceDirectory}`);
     }
-    const manifest = JSON.parse(await readFile(join(root, sourceDirectory, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(root, sourceDirectory, "cloudless.package.json"), "utf8"));
     const { identity } = manifest;
     for (const key of [sourceDirectory, cargoPackage, identity]) {
       if (seen.has(key)) throw new Error(`Duplicate bundled Package entry: ${key}`);

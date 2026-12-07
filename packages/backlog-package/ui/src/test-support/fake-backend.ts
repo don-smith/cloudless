@@ -3,9 +3,9 @@
  * `client.subscribe` calls the real Backend does, with the Phase 2 payloads and error codes, and
  * publishes a full `backlog.changes` snapshot after every change.
  */
-import { createFakePackageClient, createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient, createPackageRequestError } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../../ui-contract.json";
-import type { PackageValue } from "@teamarness/package-ui-sdk";
+import type { PackageValue } from "@cloudless/package-ui-sdk";
 import type { Epic, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary } from "../contract.generated";
 
 type Payload = { readonly [key: string]: PackageValue };

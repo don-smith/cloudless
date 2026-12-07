@@ -8,7 +8,7 @@ export const MAX_IN_FLIGHT_EACH_DIRECTION = 32;
 export const MAX_WRITER_FRAMES = 64;
 export const MAX_WRITER_BYTES = 8_388_608;
 export const INITIAL_STREAM_CREDIT = 32;
-const immutableCapability = `teamarness.synchro${"nization"}.immutable-record-log`;
+const immutableCapability = `cloudless.synchro${"nization"}.immutable-record-log`;
 const KNOWN_KINDS = new Set([
   "initialize", "initialized", "request", "response", "error", "cancel", "stream_open",
   "stream_ready", "event", "credit", "stream_close", "ping", "pong", "shutdown", "shutdown_ack",
@@ -427,8 +427,8 @@ async function serve() {
             // Health and framing remain responsive; this is not a readiness condition.
             setTimeout(() => send(answer), 5_000);
           } else send(answer);
-          if (operation === "activate" && capabilityGrants.has("teamarness.workspace-context")) {
-            send({ kind: "request", id: "p:fixture-cap", operation: "capability.call", grant: capabilityGrants.get("teamarness.workspace-context"), deadlineUnixMs: frame.deadlineUnixMs, payload: { method: "get" } });
+          if (operation === "activate" && capabilityGrants.has("cloudless.workspace-context")) {
+            send({ kind: "request", id: "p:fixture-cap", operation: "capability.call", grant: capabilityGrants.get("cloudless.workspace-context"), deadlineUnixMs: frame.deadlineUnixMs, payload: { method: "get" } });
           }
         }
       } else if ((frame.kind === "response" || frame.kind === "error") && pendingCapabilityCalls.has(frame.id)) {
@@ -472,7 +472,7 @@ async function serve() {
         portEventStream = undefined;
       } else if (frame.kind === "stream_open") {
         uiStreams.set(frame.id, { topic: frame.topic, sequence: 0 });
-        if (frame.topic === "teamarness.port.event.v1") {
+        if (frame.topic === "cloudless.port.event.v1") {
           if (frame.requireReady && packageIdentity.endsWith(".held-provider")) {
             heldEventOpens.set(frame.id, frame);
             continue;
@@ -485,20 +485,20 @@ async function serve() {
           providerEventOpens += 1;
           providerEventStreams.set(frame.id, { sequence: 0, credit: frame.initialCredit });
           if (frame.requireReady) send({ kind: "stream_ready", streamId: frame.id });
-        } else if (frame.topic === "teamarness.port.query.v1") {
+        } else if (frame.topic === "cloudless.port.query.v1") {
           if (frame.requireReady) send({ kind: "stream_ready", streamId: frame.id });
           if (frame.payload.port === "message.idle_watch") {
             // Kept open until explicit close or process lifecycle loss.
           } else if (frame.payload.port === "message.title_watch") {
             for (let sequence = 1; sequence <= (frame.payload.request.count ?? 1); sequence += 1) {
-              send({ kind: "event", streamId: frame.id, sequence: String(sequence), payload: { $teamarnessPortEnvelope: 1, $teamarnessPortValue: [1, 2] } });
+              send({ kind: "event", streamId: frame.id, sequence: String(sequence), payload: { $cloudlessPortEnvelope: 1, $cloudlessPortValue: [1, 2] } });
             }
           } else if (frame.payload.port === "message.marker_watch") {
-            send({ kind: "event", streamId: frame.id, sequence: "1", payload: { $teamarnessPortEnvelope: 1,
-              $teamarnessPortValue: { $teamarnessPortEnvelope: 1, $teamarnessPortValue: "literal" } } });
+            send({ kind: "event", streamId: frame.id, sequence: "1", payload: { $cloudlessPortEnvelope: 1,
+              $cloudlessPortValue: { $cloudlessPortEnvelope: 1, $cloudlessPortValue: "literal" } } });
           } else if (frame.payload.port === "message.large_watch") {
-            send({ kind: "event", streamId: frame.id, sequence: "1", payload: { $teamarnessPortEnvelope: 1,
-              $teamarnessPortValue: "x".repeat(262142) } });
+            send({ kind: "event", streamId: frame.id, sequence: "1", payload: { $cloudlessPortEnvelope: 1,
+              $cloudlessPortValue: "x".repeat(262142) } });
           } else if (frame.payload.port === "message.actor_watch") {
             send({ kind: "event", streamId: frame.id, sequence: "1", payload: { actor: frame.payload.actor } });
           } else {
@@ -544,7 +544,7 @@ async function serve() {
         }
       } else if (frame.kind === "credit" && uiStreams.has(frame.streamId)) {
         const stream = uiStreams.get(frame.streamId);
-        if (stream.topic === "teamarness.port.event.v1") {
+        if (stream.topic === "cloudless.port.event.v1") {
           const providerStream = providerEventStreams.get(frame.streamId);
           if (providerStream) providerStream.credit += frame.amount;
         }
@@ -587,7 +587,7 @@ async function serve() {
         capabilitySequence += 1;
         principalStream = `p:principals-${capabilitySequence}`;
         send({ kind: "stream_open", id: principalStream, topic: "capability.stream", initialCredit: 32,
-          payload: { grant: capabilityGrants.get("teamarness.principals"), method: "subscribe", afterCursor: frame.payload.afterCursor } });
+          payload: { grant: capabilityGrants.get("cloudless.principals"), method: "subscribe", afterCursor: frame.payload.afterCursor } });
         send({ kind: "response", id: frame.id, payload: { streamId: principalStream } });
       } else if (frame.kind === "request" && frame.operation === "fixture.principals_close") {
         if (principalStream) send({ kind: "stream_close", streamId: principalStream, code: "closed" });
@@ -607,7 +607,7 @@ async function serve() {
           topic: "capability.stream",
           initialCredit: 32,
           payload: {
-            grant: capabilityGrants.get("teamarness.membership"),
+            grant: capabilityGrants.get("cloudless.membership"),
             method: "subscribe",
             afterEpoch: frame.payload.afterEpoch,
           },
@@ -690,8 +690,8 @@ async function serve() {
         if (immutableStream) send({ kind: "stream_close", streamId: immutableStream, code: "closed" });
         immutableStream = undefined;
         send({ kind: "response", id: frame.id, payload: { closed: true } });
-      } else if (frame.kind === "request" && ["teamarness.port.command.v1", "teamarness.port.query.v1"].includes(frame.operation)) {
-        if (frame.operation === "teamarness.port.command.v1") { lastCommandActor = frame.payload.actor; portCommands += 1; }
+      } else if (frame.kind === "request" && ["cloudless.port.command.v1", "cloudless.port.query.v1"].includes(frame.operation)) {
+        if (frame.operation === "cloudless.port.command.v1") { lastCommandActor = frame.payload.actor; portCommands += 1; }
         if (frame.payload.request.text === "hold") {
           heldPortCommands.push(frame.id);
         } else if (frame.payload.request.text === "stall") {
@@ -700,10 +700,10 @@ async function serve() {
           await import("node:fs/promises").then((fs) => fs.appendFile("port-command-attempts", "1\n"));
           process.abort();
         } else if (frame.payload.port === "message.title") {
-          send({ kind: "response", id: frame.id, payload: { $teamarnessPortEnvelope: 1, $teamarnessPortValue: "hello" } });
+          send({ kind: "response", id: frame.id, payload: { $cloudlessPortEnvelope: 1, $cloudlessPortValue: "hello" } });
         } else if (frame.payload.port === "message.marker") {
-          send({ kind: "response", id: frame.id, payload: { $teamarnessPortEnvelope: 1,
-            $teamarnessPortValue: { $teamarnessPortEnvelope: 1, $teamarnessPortValue: "literal" } } });
+          send({ kind: "response", id: frame.id, payload: { $cloudlessPortEnvelope: 1,
+            $cloudlessPortValue: { $cloudlessPortEnvelope: 1, $cloudlessPortValue: "literal" } } });
         } else if (frame.payload.request.text === "bad_response") {
           send({ kind: "response", id: frame.id, payload: { accepted: "not a boolean" } });
         } else if (frame.payload.request.text === "provider_error") {
@@ -712,14 +712,14 @@ async function serve() {
           send({ kind: "error", id: frame.id, code: "fixture.committed", retryable: false,
             outcomeUncertain: true, details: { reason: "post_commit_projection" } });
         } else {
-          send({ kind: "response", id: frame.id, payload: frame.operation === "teamarness.port.query.v1"
+          send({ kind: "response", id: frame.id, payload: frame.operation === "cloudless.port.query.v1"
             ? { accepted: true, actor: frame.payload.actor } : { accepted: true } });
         }
       } else if (frame.kind === "request" && frame.operation === "fixture.port_cancel") {
         capabilitySequence += 1;
         const id = `p:port-cancel-${capabilitySequence}`;
         send({ kind: "request", id, operation: "capability.call",
-          grant: capabilityGrants.get("teamarness.package-ports"), deadlineUnixMs: frame.deadlineUnixMs,
+          grant: capabilityGrants.get("cloudless.package-ports"), deadlineUnixMs: frame.deadlineUnixMs,
           payload: { method: "invoke", access: frame.payload.access ?? "declared", major: 1, contract: "com.example.messages", port: "message.post",
             kind: "command", request: { text: "stall" } } });
         send({ kind: "cancel", id: `p:cancel-port-${capabilitySequence}`, targetId: id });
@@ -731,12 +731,12 @@ async function serve() {
         portEvents.length = 0;
         if (frame.payload.confirmed) pendingConfirmed.set(portQueryStream, frame.id);
         send({ ...(frame.payload.confirmed ? { requireReady: true } : {}), kind: "stream_open", id: portQueryStream, topic: "capability.stream", initialCredit: 32,
-          payload: { grant: capabilityGrants.get("teamarness.package-ports"),
+          payload: { grant: capabilityGrants.get("cloudless.package-ports"),
             access: frame.payload.access ?? "declared", major: frame.payload.major ?? 1, contract: frame.payload.contract ?? "com.example.messages", port: frame.payload.port ?? "message.watch", kind: "query", request: frame.payload.request ?? {} } });
         if (!frame.payload.confirmed) send({ kind: "response", id: frame.id, payload: { opened: true } });
       } else if (frame.kind === "request" && frame.operation === "fixture.port_query_emit") {
         for (const [streamId, stream] of uiStreams) {
-          if (stream.topic !== "teamarness.port.query.v1") continue;
+          if (stream.topic !== "cloudless.port.query.v1") continue;
           stream.sequence += 1;
           send({ kind: "event", streamId, sequence: String(stream.sequence), payload: { order: frame.payload.order } });
         }
@@ -754,10 +754,10 @@ async function serve() {
       } else if (frame.kind === "request" && frame.operation === "fixture.port_last_actor") {
         send({ kind: "response", id: frame.id, payload: { actor: lastCommandActor ?? null, commands: portCommands } });
       } else if (frame.kind === "request" && frame.operation === "fixture.port_query_stats") {
-        send({ kind: "response", id: frame.id, payload: { active: [...uiStreams.values()].filter(s => s.topic === "teamarness.port.query.v1").length } });
+        send({ kind: "response", id: frame.id, payload: { active: [...uiStreams.values()].filter(s => s.topic === "cloudless.port.query.v1").length } });
       } else if (frame.kind === "request" && frame.operation === "fixture.port_events") {
         send({ kind: "response", id: frame.id, payload: frame.payload.summary
-          ? { count: portEvents.length, firstLength: portEvents[0]?.$teamarnessPortValue?.length ?? null, closeCode: portCloseCode }
+          ? { count: portEvents.length, firstLength: portEvents[0]?.$cloudlessPortValue?.length ?? null, closeCode: portCloseCode }
           : { events: portEvents, closeCode: portCloseCode } });
       } else if (frame.kind === "request" && frame.operation === "fixture.port_event_open") {
         capabilitySequence += 1;
@@ -766,7 +766,7 @@ async function serve() {
         portEventClose = null;
         if (frame.payload.confirmed) pendingConfirmed.set(portEventStream, frame.id);
         send({ ...(frame.payload.confirmed ? { requireReady: true } : {}), kind: "stream_open", id: portEventStream, topic: "capability.stream", initialCredit: 32,
-          payload: { grant: frame.payload.grant ?? capabilityGrants.get("teamarness.package-ports"),
+          payload: { grant: frame.payload.grant ?? capabilityGrants.get("cloudless.package-ports"),
             access: frame.payload.access ?? "declared", major: frame.payload.major ?? 1, contract: frame.payload.contract ?? "com.example.messages", port: frame.payload.port ?? "message.created", kind: "event",
             ...(frame.payload.extra ?? {}) } });
         if (!frame.payload.confirmed) send({ kind: "response", id: frame.id, payload: { opened: true } });

@@ -115,11 +115,11 @@ function initializeFixture(send) {
   const digest = "a".repeat(64);
   send({
     kind: "initialize", nonce: "bGF1bmNoX25vbmNl",
-    package: { identity: "dev.teamarness.fixture", version: "1.0.0", manifestDigest: digest, backendDigest: "b".repeat(64) },
+    package: { identity: "team.cloudless.fixture", version: "1.0.0", manifestDigest: digest, backendDigest: "b".repeat(64) },
     uiContractDigest: "c".repeat(64), processGeneration: "1",
     workspace: { id: "w", name: "Workspace" }, installation: { identity: "i", displayName: "Installation" },
     dataDirectory: { path: "/tmp/fixture", continuityId: "Y29udGludWl0eQ" }, protocol: { major: 1, minor: 0 },
-    capabilities: [{ grant: "Z3JhbnQx", identity: "teamarness.synchro" + "nization.immutable-record-log", major: 1, minor: 0 }],
+    capabilities: [{ grant: "Z3JhbnQx", identity: "cloudless.synchro" + "nization.immutable-record-log", major: 1, minor: 0 }],
     limits: { maxFrameBytes: 1048576, maxInFlightEachDirection: 32, maxWriterFrames: 64, maxWriterBytes: 8388608, initialStreamCredit: 32 },
   });
 }
@@ -259,7 +259,7 @@ test("direct Node stdio process completes the v1 control and data flow", async (
     : new Promise((resolve) => waiting.push(resolve));
   const send = (frame) => child.stdin.write(encodeFrame(frame));
   const digest = "a".repeat(64);
-  const packageValue = { identity: "dev.teamarness.fixture", version: "1.0.0", manifestDigest: digest, backendDigest: "b".repeat(64) };
+  const packageValue = { identity: "team.cloudless.fixture", version: "1.0.0", manifestDigest: digest, backendDigest: "b".repeat(64) };
   const deadlineUnixMs = "9007199254740993";
 
   send({
@@ -267,7 +267,7 @@ test("direct Node stdio process completes the v1 control and data flow", async (
     processGeneration: "1", workspace: { id: "w", name: "Workspace" },
     installation: { identity: "i", displayName: "Installation" },
     dataDirectory: { path: "/tmp/fixture", continuityId: "Y29udGludWl0eQ" },
-    protocol: { major: 1, minor: 0 }, capabilities: [{ grant: "Z3JhbnQx", identity: "teamarness.workspace-context", major: 1, minor: 0 }],
+    protocol: { major: 1, minor: 0 }, capabilities: [{ grant: "Z3JhbnQx", identity: "cloudless.workspace-context", major: 1, minor: 0 }],
     limits: { maxFrameBytes: 1048576, maxInFlightEachDirection: 32, maxWriterFrames: 64, maxWriterBytes: 8388608, initialStreamCredit: 32 },
   });
   assert.equal((await receive()).kind, "initialized");

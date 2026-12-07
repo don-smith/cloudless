@@ -1,4 +1,4 @@
-//! Documents Port Contract 1.4 (`dev.teamarness.documents`, `ports.json`): another Package lists
+//! Documents Port Contract 1.4 (`team.cloudless.documents`, `ports.json`): another Package lists
 //! Documents, reads one as Canonical Markdown with a version token, creates one (1.2) and
 //! revises it against a base version as the Host-derived actor, observes changes, and reads the
 //! `runtime.guide` (1.2). It also reads the Workspace-wide Comment feed and a Comment's thread,
@@ -14,11 +14,11 @@
 use std::collections::BTreeSet;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cloudless_package_sdk::ports::PortActor;
+use cloudless_package_sdk::{BackendError, Context, EventSubscription, event_channel};
 use loro::{Frontiers, ID};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::ports::PortActor;
-use teamarness_package_sdk::{BackendError, Context, EventSubscription, event_channel};
 use tokio::sync::broadcast;
 
 use super::{
@@ -30,7 +30,7 @@ use crate::domain::DomainRecord;
 use crate::markdown;
 use crate::store::{CommentChanges, CommentView};
 
-pub(super) const CONTRACT: &str = "dev.teamarness.documents";
+pub(super) const CONTRACT: &str = "team.cloudless.documents";
 
 /// The most frontier IDs one version token carries: 1 024 base64url characters.
 pub(crate) const MAX_VERSION_IDS: usize = 64;
@@ -958,8 +958,7 @@ mod tests {
     fn the_port_payload_bound_is_the_hosts() {
         const {
             assert!(
-                PORT_PAYLOAD_BYTES
-                    == teamarness_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES
+                PORT_PAYLOAD_BYTES == cloudless_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES
             )
         };
     }

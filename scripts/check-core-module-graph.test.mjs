@@ -22,17 +22,17 @@ test-hooks = []
 serde = "=1.0.0"
 
 [dev-dependencies]
-teamarness-core = { path = "../teamarness-core", features = ["test-hooks"] }
+cloudless-core = { path = "../cloudless-core", features = ["test-hooks"] }
 `;
   assert.deepEqual(findTestHooksMisuse("Cargo.toml", manifest), []);
 });
 
 test("a normal or build dependency may not enable test-hooks", () => {
   const manifest = `[dependencies]
-teamarness-core = { path = "../teamarness-core", features = ["test-hooks"] }
+cloudless-core = { path = "../cloudless-core", features = ["test-hooks"] }
 
 [build-dependencies]
-teamarness-core = { path = "../teamarness-core", features = ["test-hooks"] }
+cloudless-core = { path = "../cloudless-core", features = ["test-hooks"] }
 `;
   const problems = findTestHooksMisuse("Cargo.toml", manifest);
   assert.equal(problems.length, 2);
@@ -42,7 +42,7 @@ teamarness-core = { path = "../teamarness-core", features = ["test-hooks"] }
 
 test("a platform dev-dependency table is still a dev-dependency table", () => {
   const manifest = `[target.'cfg(unix)'.dev-dependencies]
-teamarness-core = { path = "../teamarness-core", features = ["test-hooks"] }
+cloudless-core = { path = "../cloudless-core", features = ["test-hooks"] }
 `;
   assert.deepEqual(findTestHooksMisuse("Cargo.toml", manifest), []);
 });
@@ -106,22 +106,22 @@ mod tests {
 
 test("a Package manifest may not depend on Core or the Package Host", () => {
   const manifest = `[dependencies]
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk" }
 
 [dev-dependencies]
-teamarness-core = { path = "../../../crates/teamarness-core" }
-teamarness-package-host = { path = "../../../crates/teamarness-package-host" }
+cloudless-core = { path = "../../../crates/cloudless-core" }
+cloudless-package-host = { path = "../../../crates/cloudless-package-host" }
 `;
   const problems = findPackageHostDependencies("packages/x/backend/Cargo.toml", manifest);
   assert.equal(problems.length, 2);
-  assert.match(problems[0], /Cargo\.toml:5 .*teamarness-core/);
-  assert.match(problems[1], /Cargo\.toml:6 .*teamarness-package-host/);
+  assert.match(problems[0], /Cargo\.toml:5 .*cloudless-core/);
+  assert.match(problems[1], /Cargo\.toml:6 .*cloudless-package-host/);
 });
 
 test("the SDK and the protocol are not the forbidden crates", () => {
   const manifest = `[dependencies]
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk" }
-teamarness-package-protocol = { path = "../../../crates/teamarness-package-protocol" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk" }
+cloudless-package-protocol = { path = "../../../crates/cloudless-package-protocol" }
 `;
   assert.deepEqual(findPackageHostDependencies("packages/x/backend/Cargo.toml", manifest), []);
 });

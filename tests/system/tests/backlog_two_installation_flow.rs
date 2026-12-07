@@ -16,19 +16,19 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cloudless_core::CoreRuntime;
+use cloudless_package_host::{
+    OpenUiSubscription, PackageHost, PackageHostCommand, PackageHostNotification,
+    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue, UiMountId,
+    UiSubscriptionId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use support::harness::{
     Addressing, ConversationClient, assert_no_plaintext_sentinel, create_invitation, introduce,
     open_core, open_host, open_mount, poll_until, shutdown, stage_backlog,
 };
-use teamarness_core::CoreRuntime;
-use teamarness_package_host::{
-    OpenUiSubscription, PackageHost, PackageHostCommand, PackageHostNotification,
-    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue, UiMountId,
-    UiSubscriptionId, WorkspaceId,
-};
 
-const BACKLOG: &str = "dev.teamarness.backlog";
+const BACKLOG: &str = "team.cloudless.backlog";
 const CONVERGENCE: Duration = Duration::from_secs(30);
 
 /// One Installation's private paths, so it can be stopped and reopened.

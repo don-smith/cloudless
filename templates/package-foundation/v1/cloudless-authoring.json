@@ -1,0 +1,16 @@
+{
+  "templateVersion": 2,
+  "packageProcessProtocol": "1.1",
+  "uiHostVersion": 4,
+  "sdkSource": "vendored-from-cloudless-checkout",
+  "sdkUpgrade": "unsupported-in-place",
+  "sdkRevision": "__SDK_REVISION__",
+  "sdkRevisionDirty": false,
+  "vendorDigests": {
+    "package-contract": "",
+    "package-protocol": "",
+    "package-sdk": "",
+    "package-ui-sdk": ""
+  },
+  "requestNamespace": "__REQUEST_NAMESPACE__"
+}

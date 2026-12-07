@@ -9,19 +9,19 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
-use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::capabilities::principals::{
+use cloudless_package_sdk::capabilities::principals::{
     PrincipalKind, PrincipalSnapshot, Principals,
 };
-use teamarness_package_sdk::capabilities::record_log::{
+use cloudless_package_sdk::capabilities::record_log::{
     Availability, Cursor, OpenResult, RecordEvent, RecordLog, RecordLogSink, SessionOptions,
     SyncState, SyncWarning, run_session,
 };
-use teamarness_package_sdk::ports::PortActor;
-use teamarness_package_sdk::{
+use cloudless_package_sdk::ports::PortActor;
+use cloudless_package_sdk::{
     BackendError, CancellationToken, Context, Empty, Router, event_channel,
 };
+use serde::Deserialize;
+use serde_json::{Value as JsonValue, json};
 use tokio::sync::watch;
 
 use crate::domain::{
@@ -399,7 +399,7 @@ pub fn router() -> Router<BacklogActive> {
                 .data_directory()
                 .path()
                 .join("backlog.sqlite3");
-            let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
+            let store = cloudless_package_sdk::blocking(&cancellation, move |_| {
                 BacklogStore::open(path).map_err(storage_failed)
             })
             .await?;
@@ -1019,7 +1019,7 @@ async fn rehydrate(
     cancellation: &CancellationToken,
 ) -> Result<(), BackendError> {
     let reader = store.clone();
-    let rows = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let rows = cloudless_package_sdk::blocking(cancellation, move |_| {
         reader.sealed_rows().map_err(storage_failed)
     })
     .await?;
@@ -1047,7 +1047,7 @@ async fn rehydrate(
             })
             .collect();
         let writer = store.clone();
-        teamarness_package_sdk::blocking(cancellation, move |_| {
+        cloudless_package_sdk::blocking(cancellation, move |_| {
             for (row, canonical) in &opened {
                 writer.reapply(row, canonical).map_err(storage_failed)?;
             }
@@ -1068,7 +1068,7 @@ async fn reevaluate(
     cancellation: &CancellationToken,
 ) -> Result<(), BackendError> {
     let reader = store.clone();
-    let rows = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let rows = cloudless_package_sdk::blocking(cancellation, move |_| {
         if reader.codec_generation().map_err(storage_failed)? >= CODEC_GENERATION {
             return Ok(Vec::new());
         }
@@ -1097,7 +1097,7 @@ async fn reevaluate(
             }
         }
         let writer = store.clone();
-        teamarness_package_sdk::blocking(cancellation, move |_| {
+        cloudless_package_sdk::blocking(cancellation, move |_| {
             for (row, canonical) in &opened {
                 writer.reevaluate(row, canonical).map_err(storage_failed)?;
             }
@@ -1107,7 +1107,7 @@ async fn reevaluate(
     }
     if every_opened {
         let writer = store.clone();
-        teamarness_package_sdk::blocking(cancellation, move |_| {
+        cloudless_package_sdk::blocking(cancellation, move |_| {
             writer
                 .set_codec_generation(CODEC_GENERATION)
                 .map_err(storage_failed)
@@ -1241,14 +1241,14 @@ mod tests {
     use std::time::Duration;
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use teamarness_package_sdk::capabilities::principals::Principal;
-    use teamarness_package_sdk::testing::{
+    use cloudless_package_sdk::capabilities::principals::Principal;
+    use cloudless_package_sdk::testing::{
         Harness, HarnessBuilder, ScriptedCapability, assert_router_matches_contract,
     };
 
     use super::*;
 
-    const RECORD_LOG: &str = "teamarness.synchronization.immutable-record-log";
+    const RECORD_LOG: &str = "cloudless.synchronization.immutable-record-log";
     pub(super) const ALICE: &str = "alice";
     const BOB: &str = "bob";
     const SENTINEL: &str = "backlog-plaintext-sentinel";
@@ -1354,11 +1354,11 @@ mod tests {
         let log = scripted_log(ledger);
         let mut harness = HarnessBuilder::new(router().into_backend())
             .process_minor(1)
-            .package_identity("dev.teamarness.backlog")
+            .package_identity("team.cloudless.backlog")
             .installation(ALICE, "Alice")
             .data_directory(directory)
             .capability_minor(RECORD_LOG, log.clone(), 1)
-            .capability("teamarness.principals", scripted_principals())
+            .capability("cloudless.principals", scripted_principals())
             .start()
             .await;
         harness.activate().await.unwrap();
@@ -1912,7 +1912,7 @@ mod tests {
     }
 
     pub(super) async fn next_snapshot(
-        changes: &mut teamarness_package_sdk::testing::HarnessSubscription,
+        changes: &mut cloudless_package_sdk::testing::HarnessSubscription,
         ready: impl Fn(&JsonValue) -> bool,
     ) -> JsonValue {
         tokio::time::timeout(Duration::from_secs(5), async {

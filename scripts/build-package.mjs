@@ -26,7 +26,7 @@ export async function buildPackage({
   if (!skipBuilds) requireNativeBackendTarget(target);
   if (!sourceDirectory) throw new Error("Package sourceDirectory is required");
   const source = join(root, sourceDirectory);
-  const manifestPath = join(source, "teamarness.package.json");
+  const manifestPath = join(source, "cloudless.package.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const identity = expectedIdentity ?? manifest.identity;
   if (manifest.identity !== identity) {

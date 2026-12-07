@@ -14,17 +14,17 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cloudless_core::CoreRuntime;
+use cloudless_package_host::{
+    OpenUiSubscription, PackageHostCommand, PackageHostNotification,
+    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
+    UiSubscriptionId, WorkspaceId,
+};
 use support::harness::{
     self, Addressing, ConversationClient, GENERAL_ID, PACKAGE_ID, assert_no_plaintext_sentinel,
     assert_projection_is_duplicate_free, channel_id, channel_is_hidden, channel_projection,
     create_invitation, has_channel, has_message_on_page, introduce, message_projection, object,
     open_core, open_host, open_mount, poll_short, poll_until, shutdown, snapshot_has_warning,
-};
-use teamarness_core::CoreRuntime;
-use teamarness_package_host::{
-    OpenUiSubscription, PackageHostCommand, PackageHostNotification,
-    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
-    UiSubscriptionId, WorkspaceId,
 };
 
 /// Verifies: TEAM.SYS.CONV-R17 — two independent Core/Host/Backend profiles.
@@ -758,8 +758,8 @@ async fn reopen_profile(
     key: &PackageInstanceKey,
 ) -> (
     Arc<CoreRuntime>,
-    teamarness_package_host::PackageHost,
-    teamarness_package_host::UiMountId,
+    cloudless_package_host::PackageHost,
+    cloudless_package_host::UiMountId,
 ) {
     let core = open_core(addressing, core_path).await;
     let host = open_host(application, private_path.to_owned(), core.clone()).await;

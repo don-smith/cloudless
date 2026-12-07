@@ -3,6 +3,10 @@
 #[allow(dead_code)]
 mod support;
 
+use cloudless_package_host::{
+    InstallPersonal, PackageHost, PackageHostCommand, PackageHostOutcome, PackageInstanceKey,
+    PackageTier, PortObservations, PortStage, UiMountId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
@@ -10,12 +14,8 @@ use support::harness::{
     self, Addressing, ConversationClient, GENERAL_ID, PACKAGE_ID, QUALIFICATION, object, open_core,
     open_host, open_mount, shutdown, write_qualification_provider,
 };
-use teamarness_package_host::{
-    InstallPersonal, PackageHost, PackageHostCommand, PackageHostOutcome, PackageInstanceKey,
-    PackageTier, PortObservations, PortStage, UiMountId, WorkspaceId,
-};
 
-const CLIENT: &str = "dev.teamarness.generic-port-proof";
+const CLIENT: &str = "team.cloudless.generic-port-proof";
 
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -38,7 +38,7 @@ fn stage_client(application: &Path) {
 
 /// Exercise real Conversations with opt-in lazy activation, not a replacement Provider.
 fn on_demand_conversations(application: &Path) {
-    let path = application.join(PACKAGE_ID).join("teamarness.package.json");
+    let path = application.join(PACKAGE_ID).join("cloudless.package.json");
     let mut provider: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     provider["activation"] = json!("on_demand");
     fs::write(path, serde_json::to_vec(&provider).unwrap()).unwrap();
@@ -65,15 +65,15 @@ fn write_client(root: &Path) {
     let manifest = json!({
         "schemaVersion":1,"identity":CLIENT,"version":"1.0.0","presentation":{"displayName":"Generic Port proof"},
         "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],
             "contract":{"path":"ui-contract.json","sha256":digest(&contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":2,"minMinor":0,"maxMinor":0},
-            {"identity":"teamarness.agent-binding","major":1,"minMinor":0,"maxMinor":0}]
+        "capabilities":[{"identity":"cloudless.package-ports","major":2,"minMinor":0,"maxMinor":0},
+            {"identity":"cloudless.agent-binding","major":1,"minMinor":0,"maxMinor":0}]
     });
     assert!(manifest.get("consumedPorts").is_none());
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();

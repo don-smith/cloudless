@@ -18,20 +18,20 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
+use cloudless_package_host::{
+    ContentViewToken, OpenUiMount, OpenUiSubscription, PackageHost, PackageHostCommand,
+    PackageHostNotification, PackageHostOutcome, PackageHostSubscriptionSelector, PackageIdentity,
+    PackageInstanceKey, PackageValue, ReadContent, UiMountId, UiSubscriptionId, WorkspaceId,
+};
+use cloudless_system_tests::exhibit_fixtures;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::harness::{
     self, Addressing, ConversationClient, open_core, open_host, shutdown, workspace_root,
 };
-use teamarness_package_host::{
-    ContentViewToken, OpenUiMount, OpenUiSubscription, PackageHost, PackageHostCommand,
-    PackageHostNotification, PackageHostOutcome, PackageHostSubscriptionSelector, PackageIdentity,
-    PackageInstanceKey, PackageValue, ReadContent, UiMountId, UiSubscriptionId, WorkspaceId,
-};
-use teamarness_system_tests::exhibit_fixtures;
 
-const EXHIBITS: &str = "dev.teamarness.exhibits";
-const CONSUMER: &str = "dev.teamarness.exhibits-fixture-consumer";
+const EXHIBITS: &str = "team.cloudless.exhibits";
+const CONSUMER: &str = "team.cloudless.exhibits-fixture-consumer";
 
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -51,9 +51,9 @@ fn stage_consumer(application: &Path) {
     let source = workspace_root().join("tests/system/exhibits-consumer");
     let root = application.join(CONSUMER);
     let mut manifest: Value =
-        serde_json::from_slice(&fs::read(source.join("teamarness.package.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(source.join("cloudless.package.json")).unwrap()).unwrap();
     let backend = fs::read(env!("CARGO_BIN_EXE_exhibits-port-consumer-under-test")).unwrap();
-    manifest["backends"][0]["target"] = json!(teamarness_package_host::NATIVE_BACKEND_TARGET);
+    manifest["backends"][0]["target"] = json!(cloudless_package_host::NATIVE_BACKEND_TARGET);
     write_executable(
         &root.join(manifest["backends"][0]["path"].as_str().unwrap()),
         &backend,
@@ -69,7 +69,7 @@ fn stage_consumer(application: &Path) {
     fs::write(root.join("ui-contract.json"), &contract).unwrap();
     manifest["ui"]["contract"]["sha256"] = json!(digest(&contract));
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -257,7 +257,7 @@ async fn prove(host: &PackageHost, workspace: &str, prefix: &str, expected_autho
     assert_eq!(opened["revision"], 2);
     let url = opened["url"].as_str().unwrap();
     let rest = url
-        .strip_prefix("teamarness-content://localhost/")
+        .strip_prefix("cloudless-content://localhost/")
         .expect("a content view URL");
     let (token, entry) = rest.split_once('/').unwrap();
     assert_eq!(entry, "index.html");
@@ -460,7 +460,7 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
     for ended in [&opened, &old] {
         let url = ended["url"].as_str().unwrap();
         let (token, entry) = url
-            .strip_prefix("teamarness-content://localhost/")
+            .strip_prefix("cloudless-content://localhost/")
             .unwrap()
             .split_once('/')
             .unwrap();
@@ -500,7 +500,7 @@ async fn person_authors_exhibits_and_bound_agent_is_default_denied() {
     let framed = ui(&consumer, "frame.probe", json!({})).await;
     let url = framed["url"].as_str().unwrap();
     let (token, entry) = url
-        .strip_prefix("teamarness-content://localhost/")
+        .strip_prefix("cloudless-content://localhost/")
         .and_then(|rest| rest.split_once('/'))
         .expect("a content view URL");
     assert_eq!(entry, "index.html");
@@ -530,7 +530,7 @@ fn shared_snapshot_bytes(
         out.extend((text.len() as u16).to_be_bytes());
         out.extend(text.as_bytes());
     }
-    let mut bytes = b"TEXHB\x01\x01".to_vec();
+    let mut bytes = b"CEXHB\x01\x01".to_vec();
     hash(&mut bytes, author);
     bytes.extend([nonce; 16]);
     if let Some(base) = base {
@@ -554,11 +554,11 @@ fn shared_snapshot_bytes(
     bytes
 }
 async fn wait_for_eager_blob(
-    core: &teamarness_core::CoreRuntime,
-    workspace: teamarness_core::WorkspaceId,
+    core: &cloudless_core::CoreRuntime,
+    workspace: cloudless_core::WorkspaceId,
     id: u64,
 ) {
-    let descriptor = teamarness_core::BlobDescriptor {
+    let descriptor = cloudless_core::BlobDescriptor {
         id: format!("{id:064x}").parse().unwrap(),
         sha256: [0x44; 32],
         size: 0,
@@ -571,7 +571,7 @@ async fn wait_for_eager_blob(
                 .await
                 .unwrap()[0]
                 .state;
-            if state != teamarness_core::BlobState::Absent {
+            if state != cloudless_core::BlobState::Absent {
                 return;
             }
             changed.changed().await.unwrap();
@@ -621,7 +621,7 @@ async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_
             Some(agent),
         )
         .unwrap();
-    let mut archive = b"TEXHB\x01\x02".to_vec();
+    let mut archive = b"CEXHB\x01\x02".to_vec();
     for hash in [&agent_key, &largest.record_id().to_string()] {
         for pair in hash.as_bytes().as_chunks::<2>().0 {
             archive.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
@@ -644,7 +644,7 @@ async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_
         core.blob_status(
             workspace,
             EXHIBITS,
-            vec![teamarness_core::BlobDescriptor {
+            vec![cloudless_core::BlobDescriptor {
                 id: format!("{:064x}", 6000).parse().unwrap(),
                 sha256: [0x44; 32],
                 size: 0
@@ -653,7 +653,7 @@ async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_
         .await
         .unwrap()[0]
             .state,
-        teamarness_core::BlobState::Absent
+        cloudless_core::BlobState::Absent
     );
     // A second real Installation supplies a Person-authored record under normal admission.
     let peer = open_core(Addressing::Loopback, &root.path().join("peer")).await;
@@ -669,7 +669,7 @@ async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_
                 .blob_status(
                     workspace,
                     EXHIBITS,
-                    vec![teamarness_core::BlobDescriptor {
+                    vec![cloudless_core::BlobDescriptor {
                         id: format!("{:064x}", 7000).parse().unwrap(),
                         sha256: [0x44; 32],
                         size: 0,
@@ -678,7 +678,7 @@ async fn eager_projection_accepts_maximum_real_envelopes_and_former_authors_not_
                 .await
                 .unwrap()[0]
                 .state
-                != teamarness_core::BlobState::WaitingForKey
+                != cloudless_core::BlobState::WaitingForKey
             {
                 break;
             }
@@ -794,7 +794,7 @@ async fn eager_empty_member_startup_demands_history_without_minting_a_competing_
     })
     .await
     .expect("eager active member without UI");
-    let descriptor = teamarness_core::BlobDescriptor {
+    let descriptor = cloudless_core::BlobDescriptor {
         id: format!("{:064x}", 99).parse().unwrap(),
         sha256: [0x44; 32],
         size: 0,
@@ -805,7 +805,7 @@ async fn eager_empty_member_startup_demands_history_without_minting_a_competing_
             .await
             .unwrap()[0]
             .state,
-        teamarness_core::BlobState::WaitingForKey
+        cloudless_core::BlobState::WaitingForKey
     );
     shutdown(host).await;
     member.shutdown().await.unwrap();

@@ -6,13 +6,13 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "typecheck": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name PackageContract --check && tsc --noEmit",
+    "typecheck": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name PackageContract --check && tsc --noEmit",
     "lint": "eslint src vite.config.ts",
     "test": "vitest run",
-    "contract-types": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name PackageContract"
+    "contract-types": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name PackageContract"
   },
   "dependencies": {
-    "@teamarness/package-ui-sdk": "file:../../vendor/teamarness/package-ui-sdk"
+    "@cloudless/package-ui-sdk": "file:../../vendor/cloudless/package-ui-sdk"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

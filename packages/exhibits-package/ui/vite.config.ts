@@ -4,7 +4,7 @@ export default defineConfig({
   base: "./",
   test: {
     css: true,
-    // The viewer's frame points at `teamarness-content:`, which only the Shell serves.
+    // The viewer's frame points at `cloudless-content:`, which only the Shell serves.
     environmentOptions: { happyDOM: { settings: { disableIframePageLoading: true } } },
   },
   build: {

@@ -1,6 +1,12 @@
 use super::projection::Opened;
 use super::{DomainRecord, ProjectedSnapshot, Projection};
 use crate::{domain::ExhibitsError, store::ExhibitStore};
+use cloudless_package_sdk::capabilities::{
+    blobs::{BlobDescriptor, Blobs},
+    principals::{AuthorResolution, PrincipalKind, Principals},
+    record_log::{self, Cursor, RecordEvent, RecordLog, RecordLogSink, SyncState},
+};
+use cloudless_package_sdk::{BackendError, CapabilityClient, Initialization};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,12 +16,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use teamarness_package_sdk::capabilities::{
-    blobs::{BlobDescriptor, Blobs},
-    principals::{AuthorResolution, PrincipalKind, Principals},
-    record_log::{self, Cursor, RecordEvent, RecordLog, RecordLogSink, SyncState},
-};
-use teamarness_package_sdk::{BackendError, CapabilityClient, Initialization};
 use tokio::sync::{Notify, broadcast};
 
 pub(crate) struct Shared {
@@ -116,7 +116,7 @@ impl Shared {
         let session = tokio::spawn(record_log::run_session_from_start(
             self.log.clone(),
             state.clone(),
-            teamarness_package_sdk::CancellationToken::new(),
+            cloudless_package_sdk::CancellationToken::new(),
             record_log::SessionOptions::default(),
         ));
         let work = tokio::spawn(work_loop(

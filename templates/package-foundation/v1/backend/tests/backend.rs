@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use teamarness_generated_package_backend::{
+use cloudless_generated_package_backend::{
     MAX_LAYOUT_PANELS, READ, UI_STATE_GET, UI_STATE_PUT, UI_STATE_TOO_LARGE, router,
 };
-use teamarness_package_sdk::testing::{Harness, HarnessBuilder, assert_router_matches_contract};
+use cloudless_package_sdk::testing::{Harness, HarnessBuilder, assert_router_matches_contract};
 
 // Token substitution changes the literal width, so rustfmt must leave this declaration stable.
 #[rustfmt::skip]

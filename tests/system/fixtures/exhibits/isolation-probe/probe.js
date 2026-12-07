@@ -1,4 +1,4 @@
-// Exhibits content isolation probe (test-only). It runs inside a `teamarness-content:` frame and
+// Exhibits content isolation probe (test-only). It runs inside a `cloudless-content:` frame and
 // reports, in visible text the packaged smoke reads through Accessibility, whether the content
 // can reach the Package bridge, the Shell or Tauri. It also attempts real command posts through
 // the WKWebView message handler and an `ipc:` fetch; the smoke then checks the Core database
@@ -46,7 +46,7 @@
         const channel = new MessageChannel();
         channel.port1.onmessage = () => { answered = true; };
         channel.port1.start();
-        target.postMessage({ kind: "teamarness.bridge.connect", protocol: 2 }, "*", [channel.port2]);
+        target.postMessage({ kind: "cloudless.bridge.connect", protocol: 2 }, "*", [channel.port2]);
       } catch {
         // A refused post is not a reply.
       }

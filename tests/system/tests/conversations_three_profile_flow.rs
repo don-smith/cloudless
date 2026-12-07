@@ -14,13 +14,13 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+use cloudless_package_host::{PackageIdentity, PackageInstanceKey, PackageValue, WorkspaceId};
 use support::harness::{
     ConversationClient, GENERAL_ID, PACKAGE_ID, Profile, assert_no_plaintext_sentinel,
     assert_projection_is_duplicate_free, create_invitation, has_message_on_page,
     message_projection, open_host, open_mount, poll_short, poll_until, shutdown,
 };
-use teamarness_core::{CoreRuntime, CoreRuntimeConfig};
-use teamarness_package_host::{PackageIdentity, PackageInstanceKey, PackageValue, WorkspaceId};
 
 const CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -213,7 +213,7 @@ async fn join_profile(
     root: &std::path::Path,
     name: &str,
     manager: &CoreRuntime,
-    workspace: teamarness_core::WorkspaceId,
+    workspace: cloudless_core::WorkspaceId,
     key: &PackageInstanceKey,
 ) -> Profile {
     let invitation = create_invitation(manager, workspace).await;

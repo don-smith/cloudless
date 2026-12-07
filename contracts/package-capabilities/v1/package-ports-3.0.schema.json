@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://teamarness.dev/contracts/package-capabilities/v1/package-ports-3.0.schema.json",
+  "$id": "https://cloudless.dev/contracts/package-capabilities/v1/package-ports-3.0.schema.json",
   "title": "Package Ports capability 3.0",
   "description": "Explicit Person and Agent selection namespaces and scope-bound route preconditions. Byte bounds, digest coherence, eligibility and authorization are semantic checks described in README.md. The v1 directory names the collection, not the capability major.",
   "$defs": {

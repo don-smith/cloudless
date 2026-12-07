@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // TEAM.SYS.PKG-R22, TEAM.SYS.PKG-R23, TEAM.SYS.PKG-R24: mounted Person workflows.
-import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
-import type { PackageUnmount, PackageValue, PackageLinks, LinkTarget, CurrentResource } from "@teamarness/package-ui-sdk";
+import type { PackageUnmount, PackageValue, PackageLinks, LinkTarget, CurrentResource } from "@cloudless/package-ui-sdk";
 import { afterEach, expect, it } from "vitest";
 import { mount } from "./index";
 import type { HistoryPage, SnapshotManifest, SnapshotSummary } from "./contract.generated";
@@ -26,15 +26,15 @@ type Handler = (payload: PackageValue) => PackageValue | Promise<PackageValue>;
 async function setup(overrides: Record<string, Handler> = {}, snapshots = [snapshot], links?: PackageLinks) {
   const fake = createFakePackageClient({ contract: uiContract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
+    "exhibit.open": () => ({ revision: 4, url: "cloudless-content://localhost/head/index.html" }),
     "draft.history": () => history,
-    "draft.revision.open": (p) => ({ revision: (p as { revision: number }).revision, url: "teamarness-content://localhost/old/index.html" }),
+    "draft.revision.open": (p) => ({ revision: (p as { revision: number }).revision, url: "cloudless-content://localhost/old/index.html" }),
     "snapshot.publication.pending": () => ({ publication: null }),
     "snapshot.preferences": () => ({ showArchived: false }),
     "snapshot.list": () => ({ snapshots, highWater: HIGH_WATER, showArchived: false }),
     "snapshot.read": (p) => manifest(snapshots.find((s) => s.snapshotId === (p as { snapshotId: string }).snapshotId) ?? snapshot),
     "snapshot.status": () => ({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [] }),
-    "snapshot.open": () => ({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/shared/index.html" }),
+    "snapshot.open": () => ({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "cloudless-content://localhost/shared/index.html" }),
     ...overrides,
   }, subscriptions: { "exhibits.changed": () => undefined, "snapshots.changed": () => undefined } });
   const root = document.createElement("div").attachShadow({ mode: "open" });
@@ -137,7 +137,7 @@ it("clears the sharing notice when sharing finishes while another action is in f
   await h.click("View revision 3"); // Its open stays in flight.
   // The background work finishes while that action is busy and sends its change notice.
   finished = true; await h.fake.emit("snapshots.changed", {}); await settle();
-  opening.resolve({ revision: 3, url: "teamarness-content://localhost/old/index.html" }); await settle();
+  opening.resolve({ revision: 3, url: "cloudless-content://localhost/old/index.html" }); await settle();
   expect(h.root.textContent).not.toContain("Sharing… This continues in the background");
   expect(h.calls("snapshot.publication.status")).toEqual([]);
 });
@@ -151,7 +151,7 @@ it("keeps the owed re-read when an older action finishes during Share", async ()
     "snapshot.publish": async () => {
       // The publication finishes and notifies, then the older action replies, then Share replies.
       await hooks.emit?.();
-      older.resolve({ revision: 3, url: "teamarness-content://localhost/old/index.html" }); await settle();
+      older.resolve({ revision: 3, url: "cloudless-content://localhost/old/index.html" }); await settle();
       return { operationId, state: "captured" };
     },
   });
@@ -337,7 +337,7 @@ it("never replaces a newer selection with late historical or Snapshot replies, i
   const h = await setup({ "draft.revision.open": () => new Promise((resolve) => { release = resolve; }) });
   await h.click("Private demo"); await h.click("View revision 3");
   await h.click("Shared demo");
-  release?.({ revision: 3, url: "teamarness-content://localhost/stale/index.html" }); await settle();
+  release?.({ revision: 3, url: "cloudless-content://localhost/stale/index.html" }); await settle();
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/shared/");
   await h.cleanup();
   const count = h.fake.calls.length;
@@ -420,11 +420,11 @@ it("ignores a late Snapshot open after a new Draft selection and after disposal"
   let release: ((value: PackageValue) => void) | undefined;
   const h = await setup({ "snapshot.open": () => new Promise((resolve) => { release = resolve; }) });
   await h.click("Shared demo"); await h.click("Private demo");
-  release?.({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/late-shared/index.html" });
+  release?.({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "cloudless-content://localhost/late-shared/index.html" });
   await settle();
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head/");
   await h.click("Shared demo"); await h.cleanup();
-  release?.({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/late-shared/index.html" });
+  release?.({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "cloudless-content://localhost/late-shared/index.html" });
   await settle(); expect(h.root.childElementCount).toBe(0);
 });
 
@@ -485,7 +485,7 @@ for (const fifoHistory of [false, true]) {
       const h = await setup({
         "draft.history": () => histories++ === 0 ? history : fifoHistory ? headHistory(head) : reads[histories - 2]!.promise,
         "snapshot.publication.pending": () => publications++ === 0 ? { publication: null } : pending[publications - 2]!.promise,
-        "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+        "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
         "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
         "draft.restore": () => { throw { code: "revision_conflict" }; },
       });
@@ -582,7 +582,7 @@ for (const action of ["publish", "status", "cancel"] as const) {
       const terminal = action === "cancel" ? "cancelled" : action === "status" ? "complete" : "captured";
       const h = await setup({
         "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-        "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+        "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
         "draft.history": () => reads++ === 0 ? history : current.promise,
         "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "captured" }),
         "snapshot.publication.status": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
@@ -628,7 +628,7 @@ for (const delayed of ["history", "pending"] as const) for (const latestFirst of
     const initial = deferred(); const five = deferred(); const six = deferred(); let reads = 0; let pendingReads = 0; let head = 4;
     const h = await setup({
       "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-      "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+      "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
       "draft.history": () => ++reads === 1 ? delayed === "history" ? initial.promise : history : reads === 2 ? five.promise : six.promise,
       "snapshot.publication.pending": () => ++pendingReads === 1 && delayed === "pending" ? initial.promise : { publication: null },
       "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "captured" }),
@@ -686,14 +686,14 @@ for (const delayed of ["history", "viewer"] as const) {
     const response = deferred(); let head = 4; let reads = 0; let opens = 0;
     const h = await setup({
       "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-      "exhibit.open": () => ++opens === 1 || delayed !== "viewer" ? { revision: head, url: `teamarness-content://localhost/head${head}/index.html` } : response.promise,
+      "exhibit.open": () => ++opens === 1 || delayed !== "viewer" ? { revision: head, url: `cloudless-content://localhost/head${head}/index.html` } : response.promise,
       "draft.history": () => ++reads === 1 ? history : delayed === "history" ? response.promise : headHistory(head),
       "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
     });
     await h.click("Private demo"); head = 5;
     await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: head, deleted: false }); await settle();
     expect(control(h.root, "Share this revision").disabled).toBe(true);
-    response.resolve(delayed === "history" ? headHistory(5) : { revision: 5, url: "teamarness-content://localhost/head5/index.html" }); await settle();
+    response.resolve(delayed === "history" ? headHistory(5) : { revision: 5, url: "cloudless-content://localhost/head5/index.html" }); await settle();
     expect(control(h.root, "Share this revision").disabled).toBe(false);
     expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head5/");
     expect(heading(h.root)).toContain("Revision 5 · "); await h.click("Share this revision");
@@ -704,7 +704,7 @@ for (const delayed of ["history", "viewer"] as const) {
 it("reconciles a newer initial viewer even without a second Draft notification", async () => {
   const initial = deferred(); let reads = 0;
   const h = await setup({
-    "exhibit.open": () => ({ revision: 5, url: "teamarness-content://localhost/head5/index.html" }),
+    "exhibit.open": () => ({ revision: 5, url: "cloudless-content://localhost/head5/index.html" }),
     "draft.history": () => ++reads === 1 ? initial.promise : headHistory(5),
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
   });
@@ -734,7 +734,7 @@ it("does not let paging admitted during a current-head read retire that read", a
   const current = deferred(); const page = deferred(); let head = 4; let reads = 0;
   const h = await setup({
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+    "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
     "draft.history": (p) => (p as { before?: string }).before ? page.promise : ++reads === 1 ? { ...history, nextBefore: "cursor" } : current.promise,
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
   });
@@ -752,7 +752,7 @@ it("keeps valid head history when its independent pending-publication query fail
   const pending = deferred(); let head = 4; let reads = 0;
   const h = await setup({
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+    "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
     "draft.history": () => headHistory(head),
     "snapshot.publication.pending": () => ++reads === 2 ? pending.promise : { publication: null },
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
@@ -771,7 +771,7 @@ it("retains the highest established head across later lower notifications and re
   let head = 4; let reads = 0;
   const h = await setup({
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+    "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
     "draft.history": () => ++reads === 1 ? history : reads === 2 ? headHistory(7) : headHistory(6),
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
   });
@@ -793,7 +793,7 @@ for (const newer of [false, true]) {
     const restored = deferred(); const current = deferred(); let head = 4; let reads = 0;
     const h = await setup({
       "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-      "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+      "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
       "draft.history": () => ++reads === 1 ? history : reads === 2 ? restored.promise : current.promise,
       "draft.restore": () => ({ revision: 5 }),
       "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
@@ -821,13 +821,13 @@ for (const newer of [false, true]) {
 it("reopens current content when history observes a newer commit than the in-flight viewer", async () => {
   const oldView = deferred(); const currentHistory = deferred(); let opens = 0; let reads = 0;
   const h = await setup({
-    "exhibit.open": () => ++opens === 1 ? { revision: 4, url: "teamarness-content://localhost/head4/index.html" } : opens === 2 ? oldView.promise : { revision: 6, url: "teamarness-content://localhost/head6/index.html" },
+    "exhibit.open": () => ++opens === 1 ? { revision: 4, url: "cloudless-content://localhost/head4/index.html" } : opens === 2 ? oldView.promise : { revision: 6, url: "cloudless-content://localhost/head6/index.html" },
     "draft.history": () => ++reads === 1 ? history : currentHistory.promise,
     "snapshot.publish": (p) => ({ operationId: (p as { operationId: string }).operationId, state: "complete" }),
   });
   await h.click("Private demo"); await h.fake.emit("exhibits.changed", { exhibitId: "demo", revision: 5, deleted: false }); await settle();
   currentHistory.resolve(headHistory(6)); await settle();
-  oldView.resolve({ revision: 5, url: "teamarness-content://localhost/head5/index.html" }); await settle();
+  oldView.resolve({ revision: 5, url: "cloudless-content://localhost/head5/index.html" }); await settle();
   expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head6/");
   expect(heading(h.root)).toContain("Revision 6 · "); expect(control(h.root, "Share this revision").disabled).toBe(false);
   await h.click("Share this revision"); expect(h.calls("snapshot.publish")[0]).toMatchObject({ revision: 6 });
@@ -837,7 +837,7 @@ it("does not retire a valid pending-publication observation when an unrelated hi
   const pending = deferred(); let head = 4; let pendingReads = 0; let pages = 0;
   const h = await setup({
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: head, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: head, url: `teamarness-content://localhost/head${head}/index.html` }),
+    "exhibit.open": () => ({ revision: head, url: `cloudless-content://localhost/head${head}/index.html` }),
     "draft.history": (p) => {
       if ((p as { before?: string }).before) { if (++pages === 1) throw { code: "history_changed" }; return history; }
       return { ...headHistory(head), nextBefore: "cursor" };
@@ -943,7 +943,7 @@ it("restores the expanded Exhibits and the pinned selection after a remount, and
     selection: { kind: "snapshot", snapshotId: snapshot.snapshotId } });
 });
 
-const panel = (root: ShadowRoot) => root.querySelector<HTMLElement>('.teamarness-panel-side[data-panel-id="exhibits"]')!;
+const panel = (root: ShadowRoot) => root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="exhibits"]')!;
 const savedStates = (h: { calls: (name: string) => unknown[] }) =>
   h.calls("view.state").filter((c) => (c as { set?: unknown }).set).map((c) => (c as { set: Record<string, unknown> }).set);
 
@@ -952,18 +952,18 @@ it("keeps the Exhibits panel layout across a remount and saves it with the list 
   const remembered = { "view.state": (p: PackageValue) => { const set = (p as { set?: PackageValue }).set; if (set) stored = set; return stored; } };
   const first = await setup(remembered);
   expect(panel(first.root).dataset.collapsed).toBe("false");
-  const handle = first.root.querySelector<HTMLElement>('.teamarness-panel-handle[data-panel-id="exhibits"]')!;
+  const handle = first.root.querySelector<HTMLElement>('.cloudless-panel-handle[data-panel-id="exhibits"]')!;
   handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); await settle();
-  first.root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  first.root.querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click(); await settle();
   await first.click("Expand Exhibits"); await first.click("Private demo");
-  first.root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  first.root.querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click(); await settle();
   expect(savedStates(first).at(-1)).toEqual({ expanded: ["demo"], layout: { exhibits: { width: 312, collapsed: true } },
     selection: { kind: "draft", exhibitId: "demo" } });
   await first.cleanup(); cleanups.splice(cleanups.indexOf(first.cleanup), 1);
 
   const second = await setup(remembered);
   expect(panel(second.root).dataset.collapsed).toBe("true");
-  expect(panel(second.root).style.getPropertyValue("--teamarness-panel-width")).toBe("312px");
+  expect(panel(second.root).style.getPropertyValue("--cloudless-panel-width")).toBe("312px");
   expect(second.calls("exhibit.open")).toEqual([{ exhibitId: "demo" }]);
 });
 
@@ -972,7 +972,7 @@ it("restores the remembered layout but not the selection when the mount opens a 
   const h = await setup({ "view.state": (p) => (p as { set?: PackageValue }).set
     ?? { expanded: ["demo"], layout: { exhibits: { width: 240, collapsed: true } }, selection: { kind: "draft", exhibitId: "demo" } } }, [snapshot], link.links);
   expect(panel(h.root).dataset.collapsed).toBe("true");
-  expect(panel(h.root).style.getPropertyValue("--teamarness-panel-width")).toBe("240px");
+  expect(panel(h.root).style.getPropertyValue("--cloudless-panel-width")).toBe("240px");
   expect(h.calls("exhibit.open")).toEqual([]);
   expect(h.calls("draft.history")).toEqual([]);
 });
@@ -987,7 +987,7 @@ it("keeps a layout change made before the remembered layout arrives", async () =
   const root = document.createElement("div").attachShadow({ mode: "open" });
   const mounting = mount(createTestMountContext({ client: fake.client, root }));
   await settle();
-  root.querySelector<HTMLButtonElement>(".teamarness-panel-chevron")!.click(); await settle();
+  root.querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click(); await settle();
   saved.resolve({ expanded: [], layout: { exhibits: { width: 400, collapsed: false } } });
   cleanups.push(await mounting); await settle();
   expect(panel(root).dataset.collapsed).toBe("true");
@@ -1070,7 +1070,7 @@ it("clears copy on replacement and ignores stale manifest/open replies and an ab
   await link.navigate(snapshotTarget());
   await link.navigate(snapshotTarget(second));
   expect(link.reports.at(-1)).toBeNull();
-  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/stale/index.html" });
+  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "cloudless-content://localhost/stale/index.html" });
   const abort = new AbortController();
   await link.navigate({ segments: ["snapshots", "3".repeat(64)] }, abort.signal);
   abort.abort();
@@ -1168,16 +1168,16 @@ it("retires a linked content open when the Person selects a Draft", async () => 
   const opened = deferred(); const link = linking();
   const h = await setup({ "snapshot.open": () => opened.promise }, [], link.links);
   await link.navigate(snapshotTarget()); await h.click("Private demo");
-  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "teamarness-content://localhost/stale/index.html" });
+  opened.resolve({ snapshotId: snapshot.snapshotId, ready: true, locallyRemoved: false, states: [], url: "cloudless-content://localhost/stale/index.html" });
   await settle(); expect(h.root.querySelector("iframe")?.getAttribute("src")).toContain("/head/");
   expect(link.reports.at(-1)).toBeNull();
 });
 
 it("accepts the Provider guide's literal full-ID Snapshot example through the adapter", async () => {
   const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
-  const href = source.match(/teamarness:\/\/dev\.teamarness\.exhibits\.team\/snapshots\/[0-9a-f]{64}/)?.[0];
+  const href = source.match(/cloudless:\/\/team\.cloudless\.exhibits\.team\/snapshots\/[0-9a-f]{64}/)?.[0];
   expect(href).toBeDefined();
-  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const { parseInternalLink } = await import("@cloudless/package-ui-sdk");
   const parsed = parseInternalLink(href!);
   const link = linking(); const h = await setup({}, [], link.links);
   expect(parsed).not.toBeNull();

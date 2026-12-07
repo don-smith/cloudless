@@ -24,7 +24,7 @@ pub(crate) fn snapshot() -> Snapshot {
 fn canonical_snapshot_and_archive_match_independent_vectors() {
     // Independently assembled wire fields, not the production encoder.
     let expected = concat!(
-        "54455848420101",
+        "43455848420101",
         "1111111111111111111111111111111111111111111111111111111111111111",
         "22222222222222222222222222222222",
         "00",
@@ -55,7 +55,7 @@ fn canonical_snapshot_and_archive_match_independent_vectors() {
         operation_id: [0x55; 16],
     };
     let expected = format!(
-        "54455848420102{}{}01{}",
+        "43455848420102{}{}01{}",
         "11".repeat(32),
         "33".repeat(32),
         "55".repeat(16)
@@ -130,7 +130,7 @@ fn a_snapshot_with_an_edit_time_is_kind_3_and_legacy_kind_1_still_decodes() {
     s.edited_at = Some(1_793_000_000_123);
     // Kind 3 is kind 1 with the u64 edit time right after the nonce.
     let expected = concat!(
-        "54455848420103",
+        "43455848420103",
         "1111111111111111111111111111111111111111111111111111111111111111",
         "22222222222222222222222222222222",
         "000001a17720ca7b",

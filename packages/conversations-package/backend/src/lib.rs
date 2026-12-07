@@ -217,7 +217,7 @@ mod tests {
                 .any(|w| w == b"ciphertext")
         );
         assert!(!bytes.windows(b"private".len()).any(|w| w == b"private"));
-        assert!(!bytes.windows(b"TCONV".len()).any(|w| w == b"TCONV"));
+        assert!(!bytes.windows(b"CCONV".len()).any(|w| w == b"CCONV"));
         let reopened = ConversationStore::open(&path).unwrap();
         assert_eq!(reopened.cursor().unwrap().as_deref(), Some("cursor"));
         assert_eq!(

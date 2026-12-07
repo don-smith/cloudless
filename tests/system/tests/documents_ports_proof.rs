@@ -16,20 +16,20 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
+use cloudless_package_host::{
+    CloseUiSubscription, OpenUiSubscription, PackageHostCommand, PackageHostNotification,
+    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
+    UiSubscriptionId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::harness::{
     self, Addressing, ConversationClient, PackageStage, open_core, open_host, open_mount,
     poll_short, shutdown, workspace_root,
 };
-use teamarness_package_host::{
-    CloseUiSubscription, OpenUiSubscription, PackageHostCommand, PackageHostNotification,
-    PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue,
-    UiSubscriptionId, WorkspaceId,
-};
 
-const DOCUMENTS: &str = "dev.teamarness.documents";
-const CONSUMER: &str = "dev.teamarness.documents-port-proof";
+const DOCUMENTS: &str = "team.cloudless.documents";
+const CONSUMER: &str = "team.cloudless.documents-port-proof";
 /// A canonical token for `(peer 12345, counter 0)`, which no Document here has seen.
 const UNKNOWN_BASE: &str = "AAAAAAAAMDkAAAAA";
 /// A Record ID no Collection here has.
@@ -69,14 +69,14 @@ fn stage_consumer(application: &Path, min_minor: u16, max_minor: u16) {
         "schemaVersion":1,"identity":CONSUMER,"version":"1.0.0",
         "presentation":{"displayName":"Documents port proof"},
         "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],
             "contract":{"path":"ui-contract.json","sha256":digest(contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":2,"minMinor":0,"maxMinor":0}],
+        "capabilities":[{"identity":"cloudless.package-ports","major":2,"minMinor":0,"maxMinor":0}],
         "consumedPorts":[{"identity":DOCUMENTS,"major":1,"minMinor":min_minor,"maxMinor":max_minor,"ports":ports}]
     });
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();

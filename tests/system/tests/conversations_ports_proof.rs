@@ -7,14 +7,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use cloudless_package_host::{
+    DisposePackage, PackageHostCommand, PackageIdentity, PackageInstanceKey, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::harness::{
     self, Addressing, ConversationClient, GENERAL_ID, PACKAGE_ID, create_invitation,
     has_message_on_page, introduce, open_core, open_host, open_mount, poll_short, shutdown,
-};
-use teamarness_package_host::{
-    DisposePackage, PackageHostCommand, PackageIdentity, PackageInstanceKey, WorkspaceId,
 };
 
 fn digest(bytes: &[u8]) -> String {
@@ -25,7 +25,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn stage_consumer(application: &Path) {
-    let id = "dev.teamarness.conversations-port-proof";
+    let id = "team.cloudless.conversations-port-proof";
     let root = application.join(id);
     fs::create_dir_all(root.join("backend")).unwrap();
     fs::create_dir_all(root.join("ui")).unwrap();
@@ -40,16 +40,16 @@ fn stage_consumer(application: &Path) {
     let manifest = json!({
         "schemaVersion":1,"identity":id,"version":"1.0.0","presentation":{"displayName":"Port proof"},
         "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":backend,"size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],
             "contract":{"path":"ui-contract.json","sha256":digest(contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":2,"minMinor":0,"maxMinor":0}],
+        "capabilities":[{"identity":"cloudless.package-ports","major":2,"minMinor":0,"maxMinor":0}],
         "consumedPorts":[{"identity":PACKAGE_ID,"major":1,"minMinor":0,"maxMinor":0,"ports":[
             {"name":"message.post","kind":"command"},{"name":"message.page","kind":"query"},
             {"name":"messages.changed","kind":"event"}]}]
     });
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -104,7 +104,7 @@ fn find_file(root: &Path, filename: &str) -> Option<PathBuf> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
-    if std::env::var_os("TEAMARNESS_PORT_PROOF_CHILD").is_none() {
+    if std::env::var_os("CLOUDLESS_PORT_PROOF_CHILD").is_none() {
         // Set the Provider diagnostic opt-in for this process only. Mutating a multi-threaded
         // test runner's environment would affect unrelated tests and is not safe.
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -113,8 +113,8 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
                 "real_sdk_consumer_posts_invalidates_recovers_and_converges",
                 "--nocapture",
             ])
-            .env("TEAMARNESS_PORT_PROOF_CHILD", "1")
-            .env("TEAMARNESS_CONVERSATIONS_PORT_DIAGNOSTICS", "1")
+            .env("CLOUDLESS_PORT_PROOF_CHILD", "1")
+            .env("CLOUDLESS_CONVERSATIONS_PORT_DIAGNOSTICS", "1")
             .output()
             .unwrap();
         assert!(
@@ -191,7 +191,7 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
         .iter()
         .find(|event| {
             event.kind == "command"
-                && event.stage == teamarness_package_host::PortStage::Dispatched
+                && event.stage == cloudless_package_host::PortStage::Dispatched
                 && event.port.as_deref() == Some("message.post")
         })
         .expect("post dispatch observation");
@@ -215,11 +215,11 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
             .any(|event| event.consumer_id == post.consumer_id
                 && event.consumer_package == post.consumer_package
                 && event.provider_id == post.provider_id
-                && event.stage == teamarness_package_host::PortStage::Completed)
+                && event.stage == cloudless_package_host::PortStage::Completed)
     );
     assert!(trace.iter().any(|event| {
         event.kind == "event"
-            && event.stage == teamarness_package_host::PortStage::Subscribed
+            && event.stage == cloudless_package_host::PortStage::Subscribed
             && event
                 .provider_id
                 .as_deref()
@@ -228,10 +228,10 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
     }));
     assert!(
         trace.iter().any(|event| event.kind == "event"
-            && event.stage == teamarness_package_host::PortStage::Event)
+            && event.stage == cloudless_package_host::PortStage::Event)
     );
     assert!(trace.iter().any(
-        |event| event.stage == teamarness_package_host::PortStage::Rejected
+        |event| event.stage == cloudless_package_host::PortStage::Rejected
             && event.provider_id.is_none()
     ));
     assert!(!format!("{trace:?}").contains("port-proof-first"));
@@ -262,7 +262,7 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
         .find(|event| {
             event.kind == "command"
                 && event.port.as_deref() == Some("message.post")
-                && event.stage == teamarness_package_host::PortStage::Failed
+                && event.stage == cloudless_package_host::PortStage::Failed
                 && event.provider_id.is_some()
         })
         .expect("real Provider refusal must retain the p: to h: join");
@@ -373,7 +373,7 @@ async fn real_sdk_consumer_posts_invalidates_recovers_and_converges() {
     );
     let failed_trace: Vec<_> = std::iter::from_fn(|| observations.try_recv().ok()).collect();
     assert!(failed_trace.iter().any(|event| event.stage
-        == teamarness_package_host::PortStage::Rejected
+        == cloudless_package_host::PortStage::Rejected
         && event.provider_id.is_none()));
     shutdown(bob_host).await;
     shutdown(alice_host).await;

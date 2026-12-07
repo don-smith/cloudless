@@ -9,7 +9,7 @@ npm run check
 cargo build --workspace --locked
 ```
 
-Stop on failure and retain the result. Do not treat a later focused pass as a full-check pass. The unresolved Host deadline failure is tracked in DELTA-022 (Context Collection in Teamarness Documents).
+Stop on failure and retain the result. Do not treat a later focused pass as a full-check pass. The unresolved Host deadline failure is tracked in DELTA-022 (Context Collection in Cloudless Documents).
 
 ## 2. Preview the consent and recovery screens locally
 
@@ -24,8 +24,8 @@ CI=true npm run tauri build -- --features ui-isolation-probe --config src-tauri/
 Launch it with a new data directory:
 
 ```sh
-probe_data="$(mktemp -d "${TMPDIR:-/tmp}/teamarness-update-preview.XXXXXX")"
-target/release/bundle/macos/Teamarness.app/Contents/MacOS/teamarness-desktop --data-dir "$probe_data"
+probe_data="$(mktemp -d "${TMPDIR:-/tmp}/cloudless-update-preview.XXXXXX")"
+target/release/bundle/macos/Cloudless.app/Contents/MacOS/cloudless-desktop --data-dir "$probe_data"
 ```
 
 Check the visible behavior:
@@ -33,7 +33,7 @@ Check the visible behavior:
 1. Find **Restart now** and **Later**. The candidate notes identify a disposable isolation probe.
 2. Choose **Later**. Use the Workspace and Package controls. Confirm that **Update ready** remains available.
 3. Open **Update ready**. Use the keyboard to reach the consent controls.
-4. Choose **Restart now**. Package frames must disappear as the Shell shows **Updating Teamarness**. The probe then deliberately enters recovery instead of installing or restarting. The Updating screen may be brief.
+4. Choose **Restart now**. Package frames must disappear as the Shell shows **Updating Cloudless**. The probe then deliberately enters recovery instead of installing or restarting. The Updating screen may be brief.
 5. Check that recovery offers guidance and **Quit**, not normal Workspace controls or another installation attempt. Choose **Quit**.
 
 The probe starts with a small, genuinely signature-verified fixture. It does not download a new application. Its native adapter refuses installation, so **recovery here is expected**, not an updater failure. See [the probe's boundaries](../README.md#application-update-consent-and-frame-isolation-probe).

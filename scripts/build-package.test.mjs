@@ -14,10 +14,10 @@ const bundledPackages = await readBundledPackages(repositoryRoot);
 async function packageFixture(root, { sourceDirectory }) {
   const source = join(root, sourceDirectory);
   await mkdir(join(source, "ui/dist"), { recursive: true });
-  await copyFile(join(repositoryRoot, sourceDirectory, "teamarness.package.json"), join(source, "teamarness.package.json"));
+  await copyFile(join(repositoryRoot, sourceDirectory, "cloudless.package.json"), join(source, "cloudless.package.json"));
   await copyFile(join(repositoryRoot, sourceDirectory, "ui/package.json"), join(source, "ui/package.json"));
   await writeFile(join(source, "ui-contract.json"), '{"schemaVersion":1,"$defs":{},"requests":{},"subscriptions":{}}');
-  const manifest = JSON.parse(await readFile(join(source, "teamarness.package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(source, "cloudless.package.json"), "utf8"));
   if (manifest.portContract) await copyFile(join(repositoryRoot, sourceDirectory, manifest.portContract.path), join(source, manifest.portContract.path));
   await writeFile(join(source, "ui/dist/index.js"), "export const mount = () => () => {};\n");
   for (const { path } of manifest.ui.assets) {
@@ -42,7 +42,7 @@ async function withRoot(prefix, callback) {
 
 for (const entry of bundledPackages) {
   test(`builder stages the ${entry.identity} Package Directory without editing application metadata`, async () => {
-    await withRoot("teamarness-package-build-", async (root) => {
+    await withRoot("cloudless-package-build-", async (root) => {
       const { manifest: source, backend } = await packageFixture(root, entry);
       const output = await buildPackage({
         repositoryRoot: root,
@@ -54,9 +54,9 @@ for (const entry of bundledPackages) {
         skipUiBuild: true,
       });
 
-      assert.equal(output, join(root, "target/teamarness-packages", entry.identity));
+      assert.equal(output, join(root, "target/cloudless-packages", entry.identity));
       assert.equal(await readFile(join(root, "packages/application-packages.v1.json"), "utf8"), '{"untouched":true}\n');
-      const manifest = JSON.parse(await readFile(join(output, "teamarness.package.json"), "utf8"));
+      const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json"), "utf8"));
       assert.equal(manifest.identity, entry.identity);
       assert.equal(manifest.backends[0].size, "backend bytes".length);
       assert.match(manifest.backends[0].sha256, /^[0-9a-f]{64}$/);
@@ -79,13 +79,13 @@ for (const entry of bundledPackages) {
 test("builder stages a declared nested Port document path", async () => {
   const entry = bundledPackages.find(({ manifest }) => manifest.portContract);
   assert.ok(entry, "a bundled Package provides a Port document");
-  await withRoot("teamarness-package-build-nested-port-", async (root) => {
+  await withRoot("cloudless-package-build-nested-port-", async (root) => {
     const { manifest, backend } = await packageFixture(root, entry);
     const source = join(root, entry.sourceDirectory);
     await mkdir(join(source, "contracts"), { recursive: true });
     await rename(join(source, manifest.portContract.path), join(source, "contracts/ports.json"));
     manifest.portContract.path = "contracts/ports.json";
-    await writeFile(join(source, "teamarness.package.json"), JSON.stringify(manifest));
+    await writeFile(join(source, "cloudless.package.json"), JSON.stringify(manifest));
     const output = await buildPackage({
       repositoryRoot: root, sourceDirectory: entry.sourceDirectory, backendPath: backend,
       skipBuilds: true, skipUiBuild: true,
@@ -98,7 +98,7 @@ test("builder stages a declared nested Port document path", async () => {
 });
 
 test("builder declares signed Backend bytes without mutating Cargo output", async () => {
-  await withRoot("teamarness-package-build-sign-", async (root) => {
+  await withRoot("cloudless-package-build-sign-", async (root) => {
     const [entry] = bundledPackages;
     const { backend } = await packageFixture(root, entry);
     const original = await readFile(backend);
@@ -108,7 +108,7 @@ test("builder declares signed Backend bytes without mutating Cargo output", asyn
       target: "aarch64-apple-darwin",
       backendSigner: async (path) => { await writeFile(path, Buffer.concat([original, Buffer.from("signed")])); },
     });
-    const manifest = JSON.parse(await readFile(join(output, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json"), "utf8"));
     assert.equal(manifest.backends[0].size, original.length + 6);
     assert.equal(await readFile(join(output, manifest.backends[0].path), "utf8"), `${original}signed`);
     assert.deepEqual(await readFile(backend), original);
@@ -116,7 +116,7 @@ test("builder declares signed Backend bytes without mutating Cargo output", asyn
 });
 
 test("builder applies an explicit Package version", async () => {
-  await withRoot("teamarness-package-build-version-", async (root) => {
+  await withRoot("cloudless-package-build-version-", async (root) => {
     const [entry] = bundledPackages;
     const { backend } = await packageFixture(root, entry);
     const output = await buildPackage({
@@ -127,19 +127,19 @@ test("builder applies an explicit Package version", async () => {
       skipUiBuild: true,
       version: "9.8.7",
     });
-    assert.equal(JSON.parse(await readFile(join(output, "teamarness.package.json"), "utf8")).version, "9.8.7");
+    assert.equal(JSON.parse(await readFile(join(output, "cloudless.package.json"), "utf8")).version, "9.8.7");
   });
 });
 
 test("builder rejects a manifest with an unexpected Package Identity", async () => {
-  await withRoot("teamarness-package-build-identity-", async (root) => {
+  await withRoot("cloudless-package-build-identity-", async (root) => {
     const [entry] = bundledPackages;
     const { backend } = await packageFixture(root, entry);
     await assert.rejects(
       buildPackage({
         repositoryRoot: root,
         sourceDirectory: entry.sourceDirectory,
-        expectedIdentity: "dev.teamarness.not-this-package",
+        expectedIdentity: "team.cloudless.not-this-package",
         backendPath: backend,
         outputDirectory: join(root, "out"),
         skipBuilds: true,
@@ -153,7 +153,7 @@ test("builder rejects a manifest with an unexpected Package Identity", async () 
 test("builder rejects a declared UI asset without a build output", async () => {
   const entry = bundledPackages.find(({ manifest }) => manifest.ui.assets.length > 0);
   assert.ok(entry, "at least one bundled Package declares a UI asset");
-  await withRoot("teamarness-package-build-asset-", async (root) => {
+  await withRoot("cloudless-package-build-asset-", async (root) => {
     const { manifest, backend } = await packageFixture(root, entry);
     await rm(join(root, entry.sourceDirectory, "ui/dist", manifest.ui.assets[0].path.slice("ui/".length)));
     await assert.rejects(
@@ -175,11 +175,11 @@ test("command line resolves bundled Packages by identity or source directory", a
     assert.equal((await resolveBundledPackage(entry.identity)).sourceDirectory, entry.sourceDirectory);
     assert.equal((await resolveBundledPackage(`${entry.sourceDirectory}/`)).identity, entry.identity);
   }
-  await assert.rejects(resolveBundledPackage("dev.teamarness.unknown"), /Unknown bundled Package/);
+  await assert.rejects(resolveBundledPackage("team.cloudless.unknown"), /Unknown bundled Package/);
 });
 
 test("Backend lookup follows a custom CARGO_TARGET_DIR", async () => {
-  const targetDirectory = await mkdtemp(join(tmpdir(), "teamarness-cargo-target-"));
+  const targetDirectory = await mkdtemp(join(tmpdir(), "cloudless-cargo-target-"));
   try {
     assert.equal(cargoTargetDirectory(repositoryRoot, { ...process.env, CARGO_TARGET_DIR: targetDirectory }), targetDirectory);
     const { CARGO_TARGET_DIR: _ignored, ...defaultEnv } = process.env;
@@ -190,22 +190,22 @@ test("Backend lookup follows a custom CARGO_TARGET_DIR", async () => {
 });
 
 test("builder writes only the selected native Backend target without editing its source template", async () => {
-  await withRoot("teamarness-package-native-", async (root) => {
+  await withRoot("cloudless-package-native-", async (root) => {
     const [entry] = bundledPackages;
     const { manifest: source, backend } = await packageFixture(root, entry);
     const output = await buildPackage({ repositoryRoot: root, sourceDirectory: entry.sourceDirectory,
       backendPath: backend, skipBuilds: true, skipUiBuild: true, target: "x86_64-unknown-linux-gnu" });
-    const staged = JSON.parse(await readFile(join(output, "teamarness.package.json")));
+    const staged = JSON.parse(await readFile(join(output, "cloudless.package.json")));
     assert.equal(staged.backends.length, 1);
     assert.equal(staged.backends[0].target, "x86_64-unknown-linux-gnu");
     assert.equal(staged.backends[0].path, `backend/${entry.cargoPackage}-x86_64-unknown-linux-gnu`);
     assert.deepEqual(await readFile(join(output, staged.backends[0].path)), await readFile(backend));
-    assert.deepEqual(JSON.parse(await readFile(join(root, entry.sourceDirectory, "teamarness.package.json"))), source);
+    assert.deepEqual(JSON.parse(await readFile(join(root, entry.sourceDirectory, "cloudless.package.json"))), source);
   });
 });
 
 test("unsupported target and missing Backend refuse before replacing existing output", async () => {
-  await withRoot("teamarness-package-refuse-", async (root) => {
+  await withRoot("cloudless-package-refuse-", async (root) => {
     const [entry] = bundledPackages;
     const { backend } = await packageFixture(root, entry);
     const outputDirectory = join(root, "preserved");
@@ -221,7 +221,7 @@ test("unsupported target and missing Backend refuse before replacing existing ou
 
 
 test("non-native build refuses before touching source or existing output", async () => {
-  await withRoot("teamarness-package-nonnative-", async (root) => {
+  await withRoot("cloudless-package-nonnative-", async (root) => {
     const outputDirectory = join(root, "preserved");
     await mkdir(outputDirectory);
     await writeFile(join(outputDirectory, "sentinel"), "preserved");

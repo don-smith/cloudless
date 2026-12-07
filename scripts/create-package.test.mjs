@@ -21,7 +21,7 @@ const run = promisify(execFile);
 const templateRoot = join(repositoryRoot, "templates/package-foundation/v1");
 
 async function temporaryDirectory() {
-  return mkdtemp(join(tmpdir(), "teamarness-create-package-test-"));
+  return mkdtemp(join(tmpdir(), "cloudless-create-package-test-"));
 }
 
 async function relativeFiles(root, prefix = "") {
@@ -100,13 +100,13 @@ test("creates an absent and an empty destination, but never overwrites files", a
   const parent = await temporaryDirectory();
   try {
     const absent = join(parent, "absent");
-    await createPackageProject({ output: absent, identity: "dev.teamarness.emojart", displayName: "Emojart" });
-    assert.equal(JSON.parse(await readFile(join(absent, "teamarness.package.json"))).identity, "dev.teamarness.emojart");
+    await createPackageProject({ output: absent, identity: "team.cloudless.emojart", displayName: "Emojart" });
+    assert.equal(JSON.parse(await readFile(join(absent, "cloudless.package.json"))).identity, "team.cloudless.emojart");
 
     const empty = join(parent, "empty");
     await import("node:fs/promises").then(({ mkdir }) => mkdir(empty));
     await createPackageProject({ output: empty, identity: "org.example.local", displayName: "Local" });
-    assert.equal(JSON.parse(await readFile(join(empty, "teamarness.package.json"))).identity, "org.example.local");
+    assert.equal(JSON.parse(await readFile(join(empty, "cloudless.package.json"))).identity, "org.example.local");
 
     const nonEmpty = join(parent, "non-empty");
     await import("node:fs/promises").then(({ mkdir }) => mkdir(nonEmpty));
@@ -136,18 +136,18 @@ test("copies canonical SDK production trees and records exact provenance", async
   const parent = await temporaryDirectory();
   try {
     const output = join(parent, "package");
-    await createPackageProject({ output, identity: "dev.teamarness.emojart", displayName: "Emojart" });
-    const provenance = JSON.parse(await readFile(join(output, "teamarness-authoring.json"), "utf8"));
+    await createPackageProject({ output, identity: "team.cloudless.emojart", displayName: "Emojart" });
+    const provenance = JSON.parse(await readFile(join(output, "cloudless-authoring.json"), "utf8"));
     assert.equal(provenance.templateVersion, FOUNDATION_TEMPLATE_VERSION);
     assert.equal(provenance.templateVersion, 2);
     assert.equal(provenance.packageProcessProtocol, "1.1");
     assert.equal(provenance.uiHostVersion, 4);
-    const sdkIndex = await readFile(join(output, "vendor/teamarness/package-ui-sdk/src/index.ts"), "utf8");
+    const sdkIndex = await readFile(join(output, "vendor/cloudless/package-ui-sdk/src/index.ts"), "utf8");
     assert.match(sdkIndex, /PACKAGE_UI_HOST_VERSION = 4/);
     assert.match(sdkIndex, /export \* from "\.\/links"/);
-    assert.equal(await readFile(join(output, "vendor/teamarness/package-ui-sdk/src/links.ts"), "utf8"),
-      await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/src/links.ts"), "utf8"));
-    assert.equal(provenance.sdkSource, "vendored-from-teamarness-checkout");
+    assert.equal(await readFile(join(output, "vendor/cloudless/package-ui-sdk/src/links.ts"), "utf8"),
+      await readFile(join(repositoryRoot, "packages/cloudless-package-ui-sdk/src/links.ts"), "utf8"));
+    assert.equal(provenance.sdkSource, "vendored-from-cloudless-checkout");
     assert.equal(provenance.sdkUpgrade, "unsupported-in-place");
     assert.equal(provenance.requestNamespace, "emojart");
     assert.match(provenance.sdkRevision, /^([0-9a-f]{40}|unknown)$/);
@@ -156,20 +156,20 @@ test("copies canonical SDK production trees and records exact provenance", async
     for (const tree of VENDOR_TREES) {
       assert.equal(
         provenance.vendorDigests[tree],
-        await vendorTreeDigest(join(output, "vendor/teamarness", tree)),
+        await vendorTreeDigest(join(output, "vendor/cloudless", tree)),
         `${tree} digest does not describe the vendored tree`,
       );
     }
-    const manifest = JSON.parse(await readFile(join(output, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json"), "utf8"));
     assert.equal(manifest.presentation.displayName, "Emojart");
     assert.equal(manifest.capabilities.length, 0);
     assert.deepEqual(manifest.protocol, { major: 1, minMinor: 0, maxMinor: 1 });
     const agentGuide = await readFile(join(output, "AGENTS.md"), "utf8");
     for (const phrase of [
       "Emojart",
-      "dev.teamarness.emojart",
+      "team.cloudless.emojart",
       "emojart.read",
-      "Teamarness Core Runtime",
+      "Cloudless Core Runtime",
       "Package Host",
       "PackageClient",
       "Package Data Directory",
@@ -183,7 +183,7 @@ test("copies canonical SDK production trees and records exact provenance", async
       "cancellation",
       "package.unknown_operation",
       "typedPackageClient",
-      "teamarness-authoring.json",
+      "cloudless-authoring.json",
     ]) assert.ok(agentGuide.includes(phrase), `AGENTS.md must include ${phrase}`);
     assert.equal(agentGuide.includes("__PACKAGE_"), false);
     assert.equal(agentGuide.includes("__REQUEST_NAMESPACE__"), false);
@@ -192,11 +192,11 @@ test("copies canonical SDK production trees and records exact provenance", async
     assert.match(await readFile(join(output, "package-lock.json"), "utf8"), /"lockfileVersion": 3/);
 
     for (const [canonical, generated] of [
-      ["crates/teamarness-package-protocol/src", "vendor/teamarness/package-protocol/src"],
-      ["crates/teamarness-package-sdk/src", "vendor/teamarness/package-sdk/src"],
-      ["crates/teamarness-package-contract/src", "vendor/teamarness/package-contract/src"],
-      ["packages/teamarness-package-ui-sdk/src", "vendor/teamarness/package-ui-sdk/src"],
-      ["packages/teamarness-package-ui-sdk/bin", "vendor/teamarness/package-ui-sdk/bin"],
+      ["crates/cloudless-package-protocol/src", "vendor/cloudless/package-protocol/src"],
+      ["crates/cloudless-package-sdk/src", "vendor/cloudless/package-sdk/src"],
+      ["crates/cloudless-package-contract/src", "vendor/cloudless/package-contract/src"],
+      ["packages/cloudless-package-ui-sdk/src", "vendor/cloudless/package-ui-sdk/src"],
+      ["packages/cloudless-package-ui-sdk/bin", "vendor/cloudless/package-ui-sdk/bin"],
     ]) {
       const canonicalRoot = join(repositoryRoot, canonical);
       const generatedRoot = join(output, generated);
@@ -222,26 +222,26 @@ test("copies canonical SDK production trees and records exact provenance", async
       );
     }
 
-    const canonicalProtocol = await readFile(join(repositoryRoot, "crates/teamarness-package-protocol/Cargo.toml"), "utf8");
-    const generatedProtocol = await readFile(join(output, "vendor/teamarness/package-protocol/Cargo.toml"), "utf8");
+    const canonicalProtocol = await readFile(join(repositoryRoot, "crates/cloudless-package-protocol/Cargo.toml"), "utf8");
+    const generatedProtocol = await readFile(join(output, "vendor/cloudless/package-protocol/Cargo.toml"), "utf8");
     assert.deepEqual(productionDependencyNames(generatedProtocol), productionDependencyNames(canonicalProtocol));
-    await stat(join(output, "vendor/teamarness/package-ui-sdk/bin/contract-types.mjs"));
-    const canonicalContract = await readFile(join(repositoryRoot, "crates/teamarness-package-contract/Cargo.toml"), "utf8");
-    const generatedContract = await readFile(join(output, "vendor/teamarness/package-contract/Cargo.toml"), "utf8");
+    await stat(join(output, "vendor/cloudless/package-ui-sdk/bin/contract-types.mjs"));
+    const canonicalContract = await readFile(join(repositoryRoot, "crates/cloudless-package-contract/Cargo.toml"), "utf8");
+    const generatedContract = await readFile(join(output, "vendor/cloudless/package-contract/Cargo.toml"), "utf8");
     assert.deepEqual(productionDependencyNames(generatedContract), productionDependencyNames(canonicalContract));
-    assert.match(generatedContract, /teamarness-package-protocol = \{ path = "\.\.\/package-protocol" \}/);
-    const canonicalBackendSdk = await readFile(join(repositoryRoot, "crates/teamarness-package-sdk/Cargo.toml"), "utf8");
-    const generatedBackendSdk = await readFile(join(output, "vendor/teamarness/package-sdk/Cargo.toml"), "utf8");
+    assert.match(generatedContract, /cloudless-package-protocol = \{ path = "\.\.\/package-protocol" \}/);
+    const canonicalBackendSdk = await readFile(join(repositoryRoot, "crates/cloudless-package-sdk/Cargo.toml"), "utf8");
+    const generatedBackendSdk = await readFile(join(output, "vendor/cloudless/package-sdk/Cargo.toml"), "utf8");
     assert.deepEqual(productionDependencyNames(generatedBackendSdk), productionDependencyNames(canonicalBackendSdk));
-    assert.match(generatedBackendSdk, /teamarness-package-protocol = \{ path = "\.\.\/package-protocol" \}/);
+    assert.match(generatedBackendSdk, /cloudless-package-protocol = \{ path = "\.\.\/package-protocol" \}/);
 
-    const canonicalUiSdk = JSON.parse(await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/package.json"), "utf8"));
-    const generatedUiSdk = JSON.parse(await readFile(join(output, "vendor/teamarness/package-ui-sdk/package.json"), "utf8"));
+    const canonicalUiSdk = JSON.parse(await readFile(join(repositoryRoot, "packages/cloudless-package-ui-sdk/package.json"), "utf8"));
+    const generatedUiSdk = JSON.parse(await readFile(join(output, "vendor/cloudless/package-ui-sdk/package.json"), "utf8"));
     assert.deepEqual(generatedUiSdk.dependencies, canonicalUiSdk.dependencies);
     assert.equal(generatedUiSdk.version, canonicalUiSdk.version, "the vendored UI SDK manifest names the SDK version");
-    const canonicalUiGuide = await readFile(join(repositoryRoot, "packages/teamarness-package-ui-sdk/README.md"), "utf8");
-    const generatedUiGuide = await readFile(join(output, "vendor/teamarness/package-ui-sdk/README.md"), "utf8");
-    assert.match(generatedUiGuide, /generated from the Teamarness checkout/);
+    const canonicalUiGuide = await readFile(join(repositoryRoot, "packages/cloudless-package-ui-sdk/README.md"), "utf8");
+    const generatedUiGuide = await readFile(join(output, "vendor/cloudless/package-ui-sdk/README.md"), "utf8");
+    assert.match(generatedUiGuide, /generated from the Cloudless checkout/);
     assert.match(generatedUiGuide, /vendored so the project remains buildable/);
     assert.ok(
       generatedUiGuide.endsWith(canonicalUiGuide.slice(canonicalUiGuide.indexOf("\n") + 1).trimStart()),
@@ -283,7 +283,7 @@ test("generated UI starts with SDK panels and remembers its layout through its o
   const parent = await temporaryDirectory();
   try {
     const output = join(parent, "package");
-    await createPackageProject({ output, identity: "dev.teamarness.emojart", displayName: "Emojart" });
+    await createPackageProject({ output, identity: "team.cloudless.emojart", displayName: "Emojart" });
     const ui = await readFile(join(output, "ui/src/index.ts"), "utf8");
     for (const usage of ["installPackageUiKit(", "createPanelLayout(", "createRememberedState<UiState>(", "layout.restore(",
       "layout.dispose()", "remembered.close()"]) {
@@ -312,7 +312,7 @@ test("generated UI starts with SDK panels and remembers its layout through its o
     assert.equal(uiManifest.devDependencies["happy-dom"], "20.8.3");
     const lock = JSON.parse(await readFile(join(output, "package-lock.json"), "utf8"));
     assert.equal(lock.packages["node_modules/happy-dom"].version, "20.8.3");
-    assert.equal(lock.packages["vendor/teamarness/package-ui-sdk"].version, "0.2.0");
+    assert.equal(lock.packages["vendor/cloudless/package-ui-sdk"].version, "0.2.0");
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
@@ -351,13 +351,13 @@ test("verify-vendor detects an edited vendored file", async () => {
   const parent = await temporaryDirectory();
   try {
     const output = join(parent, "package");
-    await createPackageProject({ output, identity: "dev.teamarness.emojart", displayName: "Emojart" });
+    await createPackageProject({ output, identity: "team.cloudless.emojart", displayName: "Emojart" });
     const verify = ["scripts/verify-vendor.mjs"];
 
     const clean = await run(process.execPath, verify, { cwd: output });
     assert.match(clean.stdout, /vendored SDK trees match provenance/);
 
-    await appendFile(join(output, "vendor/teamarness/package-sdk/src/lib.rs"), "\n// edited\n");
+    await appendFile(join(output, "vendor/cloudless/package-sdk/src/lib.rs"), "\n// edited\n");
     const edited = await run(process.execPath, verify, { cwd: output }).then(() => null, (error) => error);
     assert.ok(edited !== null, "an edited vendored file must fail the check");
     assert.equal(edited.code, 1);
@@ -371,11 +371,11 @@ test("vendor report compares a project with the current checkout without writing
   const parent = await temporaryDirectory();
   try {
     const output = join(parent, "package");
-    await createPackageProject({ output, identity: "dev.teamarness.emojart", displayName: "Emojart" });
-    const edited = join(output, "vendor/teamarness/package-sdk/src/lib.rs");
+    await createPackageProject({ output, identity: "team.cloudless.emojart", displayName: "Emojart" });
+    const edited = join(output, "vendor/cloudless/package-sdk/src/lib.rs");
     await appendFile(edited, "\n// edited\n");
     const before = await Promise.all(VENDOR_TREES.map((tree) =>
-      stat(join(output, "vendor/teamarness", tree)).then((info) => info.mtimeMs)));
+      stat(join(output, "vendor/cloudless", tree)).then((info) => info.mtimeMs)));
 
     const report = await vendorReport(output);
 
@@ -385,7 +385,7 @@ test("vendor report compares a project with the current checkout without writing
     }
     assert.match(report.sdkRevision, /^([0-9a-f]{40}|unknown)$/);
     const after = await Promise.all(VENDOR_TREES.map((tree) =>
-      stat(join(output, "vendor/teamarness", tree)).then((info) => info.mtimeMs)));
+      stat(join(output, "vendor/cloudless", tree)).then((info) => info.mtimeMs)));
     assert.deepEqual(after, before, "the report must not write to the project");
     assert.match(await readFile(edited, "utf8"), /\/\/ edited/);
     assert.deepEqual(
@@ -403,8 +403,8 @@ test("generated SDK bundled-path guidance uses a portable canonical reference", 
   try {
     const output = join(parent, "package");
     await createPackageProject({ output, identity: "org.example.links", displayName: "Links" });
-    const readme = await readFile(join(output, "vendor/teamarness/package-ui-sdk/README.md"), "utf8");
-    assert.match(readme, /https:\/\/github.com\/learn-ai-engineering\/teamarness\/blob\/main\/docs\/package-author-guide.md#internal-link-author-contract/);
+    const readme = await readFile(join(output, "vendor/cloudless/package-ui-sdk/README.md"), "utf8");
+    assert.match(readme, /https:\/\/github.com\/don-smith\/cloudless\/blob\/main\/docs\/package-author-guide.md#internal-link-author-contract/);
     assert.doesNotMatch(readme, /\]\(\.\.\/\.\.\/docs\/package-author-guide.md/);
   } finally {
     await rm(parent, { recursive: true, force: true });

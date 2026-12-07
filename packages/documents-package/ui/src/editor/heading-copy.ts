@@ -1,5 +1,5 @@
-import { INLINE_COPY_HOST_CLASS, createInlineCopyLink } from "@teamarness/package-ui-sdk";
-import type { CopySuccessIndicator, InlineCopyResult } from "@teamarness/package-ui-sdk";
+import { INLINE_COPY_HOST_CLASS, createInlineCopyLink } from "@cloudless/package-ui-sdk";
+import type { CopySuccessIndicator, InlineCopyResult } from "@cloudless/package-ui-sdk";
 import type { Node } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import type { EditorState } from "prosemirror-state";

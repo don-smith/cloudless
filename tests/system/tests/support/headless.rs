@@ -2,6 +2,16 @@
 #![allow(dead_code)] // Each named target uses a different subset of these shared helpers.
 #[path = "../../../support/temp_dir.rs"]
 mod tempfile;
+use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+use cloudless_headless::{
+    application::{Application, ApplicationConfig},
+    control::{self, Operation, Request},
+};
+use cloudless_package_host::{
+    CloseUiMount, InstallationPublicIdentity, OpenUiMount, PackageHost, PackageHostCommand,
+    PackageHostConfig, PackageHostOutcome, PackageInstanceKey, ShutdownHost, UiRequest,
+    UiRequestId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,20 +21,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use teamarness_core::{CoreRuntime, CoreRuntimeConfig};
-use teamarness_headless::{
-    application::{Application, ApplicationConfig},
-    control::{self, Operation, Request},
-};
-use teamarness_package_host::{
-    CloseUiMount, InstallationPublicIdentity, OpenUiMount, PackageHost, PackageHostCommand,
-    PackageHostConfig, PackageHostOutcome, PackageInstanceKey, ShutdownHost, UiRequest,
-    UiRequestId,
-};
 
-pub const DOCUMENTS: &str = "dev.teamarness.documents";
-pub const BACKLOG: &str = "dev.teamarness.backlog";
-pub const CONVERSATIONS: &str = "dev.teamarness.conversations";
+pub const DOCUMENTS: &str = "team.cloudless.documents";
+pub const BACKLOG: &str = "team.cloudless.backlog";
+pub const CONVERSATIONS: &str = "team.cloudless.conversations";
 pub const DRIVER: &str = "org.independent.mesh-driver";
 pub const GENERAL: &str = "00000000000000000000000000000000";
 pub const TEAM: [&str; 3] = [DOCUMENTS, BACKLOG, CONVERSATIONS];
@@ -88,11 +88,11 @@ pub fn stage(root: &Path) -> PathBuf {
         ),
     ] {
         let source = source.join(format!("packages/{name}-package"));
-        let identity = format!("dev.teamarness.{name}");
+        let identity = format!("team.cloudless.{name}");
         let destination = packages.join(&identity);
         fs::create_dir_all(destination.join("backend")).unwrap();
         let mut manifest: Value =
-            serde_json::from_slice(&fs::read(source.join("teamarness.package.json")).unwrap())
+            serde_json::from_slice(&fs::read(source.join("cloudless.package.json")).unwrap())
                 .unwrap();
         let bytes = fs::read(backend).unwrap();
         private_file(&destination.join("backend/native"), &bytes);
@@ -101,7 +101,7 @@ pub fn stage(root: &Path) -> PathBuf {
             fs::Permissions::from_mode(0o700),
         )
         .unwrap();
-        manifest["backends"] = json!([{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/native","size":bytes.len(),"sha256":digest(&bytes)}]);
+        manifest["backends"] = json!([{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/native","size":bytes.len(),"sha256":digest(&bytes)}]);
         {
             let entry = &mut manifest["ui"]["entrypoint"];
             let path = destination.join(entry["path"].as_str().unwrap());
@@ -130,7 +130,7 @@ pub fn stage(root: &Path) -> PathBuf {
             entry["sha256"] = digest(&bytes).into();
         }
         fs::write(
-            destination.join("teamarness.package.json"),
+            destination.join("cloudless.package.json"),
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
@@ -143,8 +143,8 @@ pub fn no_external_configuration() {
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy();
         assert!(
-            !name.starts_with("TEAMARNESS_AGENT_")
-                && !name.starts_with("TEAMARNESS_EXTERNAL_GATEWAY_"),
+            !name.starts_with("CLOUDLESS_AGENT_")
+                && !name.starts_with("CLOUDLESS_EXTERNAL_GATEWAY_"),
             "external Package configuration is forbidden: {name}"
         );
     }
@@ -244,7 +244,7 @@ impl Desktop {
 pub fn key(workspace: &str, package: &str) -> PackageInstanceKey {
     PackageInstanceKey::new(
         package.parse().unwrap(),
-        teamarness_package_host::WorkspaceId::new(workspace).unwrap(),
+        cloudless_package_host::WorkspaceId::new(workspace).unwrap(),
     )
 }
 
@@ -347,7 +347,7 @@ impl Headless {
     pub async fn join(
         &self,
         desktop: &CoreRuntime,
-        workspace: teamarness_core::WorkspaceId,
+        workspace: cloudless_core::WorkspaceId,
         name: &str,
     ) {
         let invitation = desktop
@@ -419,7 +419,7 @@ impl Headless {
         package: &str,
         operation: &str,
         payload: Value,
-    ) -> Result<Value, teamarness_headless::ControlError> {
+    ) -> Result<Value, cloudless_headless::ControlError> {
         let schema = self
             .call(Operation::PackageSchema {
                 workspace: workspace.into(),

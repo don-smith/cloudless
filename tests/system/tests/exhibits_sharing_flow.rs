@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[allow(dead_code)]
 mod support;
+use cloudless_package_host::{
+    ContentViewToken, OpenUiMount, PackageHost, PackageHostCommand, PackageHostOutcome,
+    PackageIdentity, PackageInstanceKey, PackageValue, ReadContent, UiMountId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,12 +19,8 @@ use support::harness::{
     self, Addressing, ConversationClient, open_core, open_host, shutdown, workspace_root,
 };
 use support::tempfile;
-use teamarness_package_host::{
-    ContentViewToken, OpenUiMount, PackageHost, PackageHostCommand, PackageHostOutcome,
-    PackageIdentity, PackageInstanceKey, PackageValue, ReadContent, UiMountId, WorkspaceId,
-};
-const EXHIBITS: &str = "dev.teamarness.exhibits";
-const CONSUMER: &str = "dev.teamarness.exhibits-fixture-consumer";
+const EXHIBITS: &str = "team.cloudless.exhibits";
+const CONSUMER: &str = "team.cloudless.exhibits-fixture-consumer";
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -39,7 +39,7 @@ fn stage_consumer(application: &Path) {
     let source = workspace_root().join("tests/system/exhibits-consumer");
     let root = application.join(CONSUMER);
     let mut manifest: Value =
-        serde_json::from_slice(&fs::read(source.join("teamarness.package.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(source.join("cloudless.package.json")).unwrap()).unwrap();
     manifest["consumedPorts"][0]["minMinor"] = json!(3);
     manifest["consumedPorts"][0]["maxMinor"] = json!(3);
     let ports = manifest["consumedPorts"][0]["ports"]
@@ -59,7 +59,7 @@ fn stage_consumer(application: &Path) {
         ports.push(json!({"name":name,"kind":kind}));
     }
     let backend = fs::read(env!("CARGO_BIN_EXE_exhibits-port-consumer-under-test")).unwrap();
-    manifest["backends"][0]["target"] = json!(teamarness_package_host::NATIVE_BACKEND_TARGET);
+    manifest["backends"][0]["target"] = json!(cloudless_package_host::NATIVE_BACKEND_TARGET);
     write_executable(
         &root.join(manifest["backends"][0]["path"].as_str().unwrap()),
         &backend,
@@ -75,7 +75,7 @@ fn stage_consumer(application: &Path) {
     fs::write(root.join("ui-contract.json"), &contract).unwrap();
     manifest["ui"]["contract"]["sha256"] = json!(digest(&contract));
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -214,7 +214,7 @@ fn token(open: &Value) -> &str {
     open["url"]
         .as_str()
         .unwrap()
-        .strip_prefix("teamarness-content://localhost/")
+        .strip_prefix("cloudless-content://localhost/")
         .unwrap()
         .split_once('/')
         .unwrap()
@@ -289,7 +289,7 @@ async fn selected_revision_is_private_until_person_ui_share_then_immutable_and_c
     assert_eq!(id, same);
     wait_snapshot(&cb, &id).await;
     let remote = opened(&cb, &id).await;
-    let fixture = teamarness_system_tests::exhibit_fixtures::fixture("revision-1").unwrap();
+    let fixture = cloudless_system_tests::exhibit_fixtures::fixture("revision-1").unwrap();
     for (path, bytes) in &fixture {
         assert_eq!(read_content(&hb, token(&remote), path).await.0, *bytes);
     }
@@ -455,9 +455,9 @@ async fn selected_revision_is_private_until_person_ui_share_then_immutable_and_c
 }
 
 fn records(
-    core: &teamarness_core::CoreRuntime,
-    workspace: teamarness_core::WorkspaceId,
-) -> Vec<teamarness_core::RecordEvent> {
+    core: &cloudless_core::CoreRuntime,
+    workspace: cloudless_core::WorkspaceId,
+) -> Vec<cloudless_core::RecordEvent> {
     core.subscribe_records(workspace, EXHIBITS, None)
         .unwrap()
         .next_page(256)
@@ -467,8 +467,8 @@ fn records(
 
 async fn wait_status(
     c: &ConversationClient<'_>,
-    core: &teamarness_core::CoreRuntime,
-    w: teamarness_core::WorkspaceId,
+    core: &cloudless_core::CoreRuntime,
+    w: cloudless_core::WorkspaceId,
     id: &str,
     state: &str,
 ) -> Value {
@@ -565,7 +565,7 @@ async fn large_projection_is_passive_removed_demand_stays_released_and_later_hol
         ui(&cb, "snapshot.status", json!({"snapshotId":id})).await["states"][0]["state"],
         "absent"
     );
-    let descriptor = teamarness_core::BlobDescriptor {
+    let descriptor = cloudless_core::BlobDescriptor {
         id: blob.parse().unwrap(),
         sha256: Sha256::digest(&bytes).into(),
         size: bytes.len() as u64,
@@ -581,7 +581,7 @@ async fn large_projection_is_passive_removed_demand_stays_released_and_later_hol
             .await
             .unwrap()[0]
             .state,
-        teamarness_core::BlobState::Absent
+        cloudless_core::BlobState::Absent
     );
     let immediate = good(
         &peer,

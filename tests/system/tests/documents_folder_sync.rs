@@ -15,24 +15,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
-use support::harness::{
-    self, Addressing, PackageStage, create_invitation, introduce, open_core, open_host, open_mount,
-    shutdown,
-};
-use teamarness_core::CoreRuntime;
-use teamarness_documents_package::{
+use cloudless_core::CoreRuntime;
+use cloudless_documents_package::{
     DocumentStore,
     markdown::{export, merge},
 };
-use teamarness_package_host::{
+use cloudless_package_host::{
     CloseUiSubscription, OpenUiSubscription, PackageHost, PackageHostCommand,
     PackageHostNotification, PackageHostOutcome, PackageHostSubscription,
     PackageHostSubscriptionSelector, PackageIdentity, PackageInstanceKey, PackageValue, UiMountId,
     UiRequest, UiRequestId, UiSubscriptionId, WorkspaceId,
 };
+use serde_json::{Value, json};
+use support::harness::{
+    self, Addressing, PackageStage, create_invitation, introduce, open_core, open_host, open_mount,
+    shutdown,
+};
 
-const DOCUMENTS: &str = "dev.teamarness.documents";
+const DOCUMENTS: &str = "team.cloudless.documents";
 const DEADLINE: Duration = Duration::from_secs(90);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -274,7 +274,7 @@ fn document_folder<'a>(snapshot: &'a Value, id: &str) -> Option<&'a str> {
         .as_str()
 }
 
-fn record_count(core: &CoreRuntime, workspace: teamarness_core::WorkspaceId) -> usize {
+fn record_count(core: &CoreRuntime, workspace: cloudless_core::WorkspaceId) -> usize {
     let mut records = core.subscribe_records(workspace, DOCUMENTS, None).unwrap();
     let mut count = 0;
     loop {
@@ -365,7 +365,7 @@ fn read(path: &Path) -> String {
 
 /// Verifies: TEAM.SYS.DOCS-R14, TEAM.SYS.DOCS-R15 — recursive sync and local consent end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "flaky on macOS (DELTA-024); run with cargo test -p teamarness-system-tests --test documents_folder_sync -- --ignored"]
+#[ignore = "flaky on macOS (DELTA-024); run with cargo test -p cloudless-system-tests --test documents_folder_sync -- --ignored"]
 async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
     let application = harness::StagedApplication::with(&PackageStage::documents());
     let app = application.application_path.clone();

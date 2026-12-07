@@ -35,12 +35,12 @@ export async function smokeHeadless(directory) {
     await mkdir(cwd, { mode: 0o700 });
     const artifact = await verifyHeadlessDistribution({ directory: installed, target, packages });
     // A symlink also proves that default resources follow the canonical executable, not argv[0].
-    const executable = join(cwd, "teamarness-headless");
-    await symlink(join(installed, "teamarness-headless"), executable);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DISPLAY|WAYLAND_DISPLAY|MIR_SOCKET|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|DESKTOP_SESSION|QT_.*|QML_.*|GTK_.*|GDK_.*|TEAMARNESS_.*)$/.test(key)));
+    const executable = join(cwd, "cloudless-headless");
+    await symlink(join(installed, "cloudless-headless"), executable);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DISPLAY|WAYLAND_DISPLAY|MIR_SOCKET|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|DESKTOP_SESSION|QT_.*|QML_.*|GTK_.*|GDK_.*|CLOUDLESS_.*)$/.test(key)));
     const run = (args) => exec(executable, args, { cwd, env, timeout: 100_000, maxBuffer: 2 * 1024 * 1024 });
     assert.match((await run(["--help"])).stdout, /Usage:/);
-    assert.match((await run(["--version"])).stdout, /^teamarness-headless \d+\.\d+\.\d+/);
+    assert.match((await run(["--version"])).stdout, /^cloudless-headless \d+\.\d+\.\d+/);
     await assert.rejects(lstat(data), /ENOENT/);
     let identity;
     for (const signal of ["SIGTERM", "SIGINT"]) {

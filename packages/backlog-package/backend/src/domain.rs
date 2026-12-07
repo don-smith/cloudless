@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-const MAGIC: &[u8] = b"TBLOG\x01";
+const MAGIC: &[u8] = b"CBLOG\x01";
 /// The codec generation: 2 adds `Status::Cancelled` (ADR 0048). A store last re-evaluated by an
 /// older generation re-decodes its `malformed_record` quarantine once.
 pub(crate) const CODEC_GENERATION: u8 = 2;
@@ -845,7 +845,7 @@ mod tests {
 
     /// The header every golden shares: magic, kind byte, author, `at`.
     fn header(kind: u8) -> String {
-        format!("54424c4f4701{kind:02x}{}{AT:016x}", text(AUTHOR))
+        format!("43424c4f4701{kind:02x}{}{AT:016x}", text(AUTHOR))
     }
 
     fn every_kind() -> Vec<(DomainRecord, String)> {
@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(
             bytes,
             [
-                b"TBLOG\x01".as_slice(),
+                b"CBLOG\x01".as_slice(),
                 &[1],
                 &[0, 0, 0, 1, b'a'],
                 &[0, 0, 0, 0, 0, 0, 1, 2],
@@ -1150,11 +1150,11 @@ mod tests {
     #[test]
     fn malformed_bytes_are_refused() {
         assert_eq!(
-            DomainRecord::decode(b"TDOCS\x01\x01").unwrap_err(),
+            DomainRecord::decode(b"CDOCS\x01\x01").unwrap_err(),
             DomainError::InvalidKind
         );
         assert_eq!(
-            DomainRecord::decode(b"TBLOG\x01").unwrap_err(),
+            DomainRecord::decode(b"CBLOG\x01").unwrap_err(),
             DomainError::InvalidKind
         );
         for kind in [0u8, 5, 9, 16, 255] {
