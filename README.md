@@ -2,6 +2,8 @@
 
 Cloudless is a local-first, peer-to-peer team workspace. The desktop combines a Rust Core Runtime, a Tauri Shell, and supervised Package Backends. It can create a Workspace, admit another Installation through an opaque copied invitation, and run the same Package Directory from the application bundle or as a Personal Package installed from the Shell.
 
+Homepage: [cloudless.team](https://cloudless.team)
+
 ## Copy and follow Internal Links
 
 1. Open a Ticket, Document, Channel, or exact shared Snapshot, then select **Copy link** in the Shell toolbar, to the right of the address bar.
@@ -371,7 +373,7 @@ The runtime exclusively owns one private `core.sqlite3`. Uncertain commit outcom
 
 ## Repository intent
 
-- The canonical requirements, ontology, roadmap, decisions (ADRs) and deltas live in the **Context** Collection of Cloudless Documents in the Default Workspace, not in this repository. Manage them there (ADR 0053 in the Context Collection).
+- The canonical requirements, ontology, roadmap, decisions (ADRs) and deltas live in the **Context** Collection of Cloudless Documents in the Cloudless Workspace, not in this repository. Manage them there (ADR 0053 in the Context Collection).
 - `crates/cloudless-core/` contains the Core Runtime library, API documentation, and tests.
 - `crates/cloudless-package-host/`, `crates/cloudless-package-protocol/`, and `crates/cloudless-package-sdk/` contain the Package runtime and supported Rust tooling.
 - `packages/conversations-package/`, `packages/documents-package/`, `packages/exhibits-package/`, and `packages/backlog-package/` are the bundled Packages, and `packages/cloudless-package-ui-sdk/` is the TypeScript UI SDK.
@@ -411,3 +413,7 @@ npm run verify:packaged-app
 ```
 
 `CI=true` skips only Finder disk-image cosmetics; it supplies no GUI evidence.
+
+## History
+
+Cloudless was named Teamarness up to v0.2.0. See ADR 0057 in the Context Collection.
