@@ -26,69 +26,15 @@ async function sourceFiles(directory) {
   }));
 }
 
-test("Package authoring guidance follows the local Package development path", async () => {
-  const guide = await read("docs/build-your-first-package.md");
+test("Package authoring guidance points to the tutorial and the author guide", async () => {
+  // The tutorial lives in its own repository, which checks its steps by building Emojart.
   const readme = await read("README.md");
-  for (const phrase of [
-    "Checked-in Backlog source",
-    "`packages/backlog-package/`",
-    "`packages/team.cloudless.backlog/`",
-    "`team.cloudless.backlog`",
-    "Package Source values `bundled` and `local`",
-    "Shell presents bundled Backlog as `Team` and registered local Emojart as `Personal`",
-    "Team` and `Personal` are UI aliases, not trust verdicts",
-    "registration scope, Workspace enablement, synchronization, sharing, networking, or collaboration",
-    "Cloudless Core Runtime",
-    "Package Host",
-    "Package UI",
-    "Package Backend",
-    "Package Data Directory",
-    "Click between the Tickets you created",
-    "The canonical recipe includes",
-    "Changing only the seed must change the cells",
-    "A changed seed field with identical cells does not pass",
-    "horizontal and vertical sine waves",
-    "radial distance from the grid center",
-    "polar angle with normalized distance",
-    "five seed-stable control points",
-    "Do not add independent random noise to each cell",
-    "palette dropdown first",
-    "no visible labels",
-    "$HOME/Projects/cloudless/local-packages",
-    "separate project directory",
-    "registration entry is the only connection",
-    "cloudless.package.json",
-    "team.cloudless.emojart",
-    "npm run create:package --",
-    "--output",
-    "--identity team.cloudless.emojart",
-    "--display-name Emojart",
-    "cloudless-authoring.json",
-    "vendor/cloudless/",
-    "Cargo.lock",
-    "package-lock.json",
-    "aarch64-apple-darwin",
-    "registrations.v1.json",
-    "restart",
-    "trusted_native_code_v1",
-    "not a sandbox",
-    "sandboxed frame",
-    "There is no hot reload",
-    "npm run validate",
-    "typedPackageClient",
-    "Workspace enablement",
-    "synchronization",
-    "sharing",
-    "collaboration",
-  ]) assert.ok(guide.includes(phrase), `guide must include ${phrase}`);
+  assert.ok(readme.includes("https://github.com/don-smith/cloudless-emojart-tutorial"));
+  assert.ok(readme.includes("npm run create:package --"));
   const authorGuide = await read("docs/package-author-guide.md");
   for (const phrase of ["cloudless-package-validate", "npm run validate", "typedPackageClient"]) {
     assert.ok(authorGuide.includes(phrase), `author guide must include ${phrase}`);
   }
-  assert.ok(readme.includes("npm run create:package --"));
-  assert.equal((guide.match(/Agent brief/g) ?? []).length, 5);
-  assert.equal((guide.match(/### Human checkpoint/g) ?? []).length, 5);
-  assert.equal((guide.match(/```mermaid/g) ?? []).length, 2);
 });
 
 test("Package UI guidance publishes every theme token and opt-in kit class", async () => {
