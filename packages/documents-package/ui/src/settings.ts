@@ -5,7 +5,7 @@ import {
   type PackageSubscription,
   type PackageUnmount,
   type TypedPackageClient,
-} from "@teamarness/package-ui-sdk";
+} from "@cloudless/package-ui-sdk";
 import type { DocumentsContract, FolderMapping, MappingDraft, MappingRefusal, MappingReport } from "./contract.generated";
 import { icon } from "./view";
 
@@ -16,12 +16,12 @@ type SetRequest = DocumentsContract["requests"]["documents.mapping.set"]["reques
 export const DRAFT_SAVE_DELAY_MS = 150;
 
 const KIT = {
-  primary: "teamarness-control teamarness-control--primary",
-  secondary: "teamarness-control teamarness-control--secondary",
-  field: "teamarness-field",
-  input: "teamarness-input",
-  notice: "teamarness-notice",
-  noticeDanger: "teamarness-notice teamarness-notice--danger",
+  primary: "cloudless-control cloudless-control--primary",
+  secondary: "cloudless-control cloudless-control--secondary",
+  field: "cloudless-field",
+  input: "cloudless-input",
+  notice: "cloudless-notice",
+  noticeDanger: "cloudless-notice cloudless-notice--danger",
 } as const;
 
 /** Why `documents.mapping.set` refused a folder, as the Member reads it. */
@@ -31,8 +31,8 @@ export const MAPPING_REFUSAL_TEXT: Readonly<Record<string, string>> = {
   not_absolute: "Enter an absolute path that starts with /.",
   not_found: "No folder exists at this path.",
   not_a_directory: "This path is a file, not a folder.",
-  unreadable: "Teamarness cannot read this folder.",
-  inside_data_directory: "This folder is inside the Teamarness data folder. Choose another folder.",
+  unreadable: "Cloudless cannot read this folder.",
+  inside_data_directory: "This folder is inside the Cloudless data folder. Choose another folder.",
   overlapping_mapping: "This folder is mapped already, or it contains or is inside a mapped folder.",
   not_empty: "The folder and the Collection both have content. Map an empty folder, or create a new Collection from this folder.",
   git_working_tree: "This folder is inside a git working tree. Confirm the warning to map it.",
@@ -96,7 +96,7 @@ function refusalList(refused: readonly MappingRefusal[], total: number): HTMLEle
     if (file.detail) item.append(element("span", "mapping-detail", ` (${file.detail})`));
     list.append(item);
   }
-  if (total > refused.length) list.append(element("li", "teamarness-help", `and ${total - refused.length} more`));
+  if (total > refused.length) list.append(element("li", "cloudless-help", `and ${total - refused.length} more`));
   return list;
 }
 
@@ -107,12 +107,12 @@ function nameList(className: string, names: readonly string[], total: number): H
     item.append(element("code", undefined, name));
     list.append(item);
   }
-  if (total > names.length) list.append(element("li", "teamarness-help", `and ${total - names.length} more`));
+  if (total > names.length) list.append(element("li", "cloudless-help", `and ${total - names.length} more`));
   return list;
 }
 
 function appendReport(container: HTMLElement, report: MappingReport, summary: string): void {
-  container.append(element("h3", "teamarness-section-title", "Preview"), element("p", "mapping-summary", summary));
+  container.append(element("h3", "cloudless-section-title", "Preview"), element("p", "mapping-summary", summary));
   if (report.files.length > 0) container.append(nameList("mapping-files", report.files.map((file) => file.name), report.counts.files));
   if (report.counts.refused > 0) {
     container.append(element("h4", undefined, `${plural(report.counts.refused, "file")} will not be imported`), refusalList(report.refused, report.counts.refused));
@@ -120,7 +120,7 @@ function appendReport(container: HTMLElement, report: MappingReport, summary: st
   if (report.counts.reformatted > 0) {
     container.append(
       element("h4", undefined, `${plural(report.counts.reformatted, "file")} will be reformatted`),
-      element("p", "teamarness-help", "Teamarness writes these files in its canonical Markdown the first time it writes back an edit. Their text does not change."),
+      element("p", "cloudless-help", "Cloudless writes these files in its canonical Markdown the first time it writes back an edit. Their text does not change."),
       nameList("mapping-reformatted", report.reformatted, report.counts.reformatted),
     );
   }
@@ -160,9 +160,9 @@ function group(id: string, title: string, intro: string, ...body: Node[]): HTMLE
  */
 class MappingSettings {
   private readonly client: TypedPackageClient<DocumentsContract>;
-  readonly article = element("article", "teamarness-page teamarness-page--readable documents-settings");
+  readonly article = element("article", "cloudless-page cloudless-page--readable documents-settings");
   private readonly list = element("ul", "mapping-collections");
-  private readonly listStatus = element("p", "teamarness-help");
+  private readonly listStatus = element("p", "cloudless-help");
   private readonly path = element("input", KIT.input);
   private readonly target = element("select", KIT.input);
   private readonly nameField = element("label", KIT.field);
@@ -170,7 +170,7 @@ class MappingSettings {
   private readonly preview = button("Preview", KIT.primary, () => void this.runPreview());
   private readonly map = button("Map folder", KIT.secondary, () => void this.runMap());
   /** Why Map or Create is not available yet, next to the buttons. */
-  private readonly hint = element("p", "teamarness-help mapping-hint");
+  private readonly hint = element("p", "cloudless-help mapping-hint");
   private readonly report = element("section", "mapping-report");
   private readonly gitField = element("label", "mapping-git-confirm");
   private readonly gitConfirm = element("input");
@@ -196,7 +196,7 @@ class MappingSettings {
     this.client = client;
     // The Shell's page header and Configuration tab already name the Package and the view.
     const description = element("p", "settings-description",
-      "Map a Collection to a folder of Markdown files on this computer. Teamarness keeps the files and the Documents in sync. Mappings are not shared with the Workspace.");
+      "Map a Collection to a folder of Markdown files on this computer. Cloudless keeps the files and the Documents in sync. Mappings are not shared with the Workspace.");
 
     const collections = group("collections", "Collections", "Each Collection and the folder it is mapped to.", this.listStatus, this.list, this.recursivePanel);
 
@@ -216,14 +216,14 @@ class MappingSettings {
     this.nameField.append(this.name);
     this.gitConfirm.type = "checkbox";
     this.gitField.append(this.gitConfirm, this.gitText);
-    const actions = element("div", "teamarness-inline mapping-actions");
+    const actions = element("div", "cloudless-inline mapping-actions");
     actions.append(this.preview, this.map);
     this.hint.id = "mapping-hint";
     this.map.setAttribute("aria-describedby", this.hint.id);
     this.error.setAttribute("role", "alert");
     this.status.setAttribute("role", "status");
     const form = group("map", "Map a folder",
-      "Preview the folder first. Teamarness lists the files it will import, the files it will refuse and why, and the files it will reformat when it first writes them back. New mappings include subfolders. Imported files are shared with the Workspace.",
+      "Preview the folder first. Cloudless lists the files it will import, the files it will refuse and why, and the files it will reformat when it first writes them back. New mappings include subfolders. Imported files are shared with the Workspace.",
       pathField, targetField, this.nameField, actions, this.hint, this.error, this.status, this.report, this.gitField);
     form.classList.add("mapping-form");
 
@@ -290,7 +290,7 @@ class MappingSettings {
     const shown = this.collections.filter((collection) => !collection.archived || collection.mapping !== null);
     this.list.replaceChildren();
     if (shown.length === 0) {
-      this.list.append(element("li", "teamarness-help", "No Collections yet. Create one from a folder below."));
+      this.list.append(element("li", "cloudless-help", "No Collections yet. Create one from a folder below."));
       return;
     }
     for (const collection of shown) this.list.append(this.collectionItem(collection));
@@ -317,16 +317,16 @@ class MappingSettings {
       `${mapping.counts.refused} refused`,
       ...(!mapping.recursive && mapping.counts.subfolders > 0 ? [`${plural(mapping.counts.subfolders, "subfolder")} not synced yet`] : []),
     ];
-    item.append(element("p", "mapping-counts teamarness-help", counts.join(" · ")));
+    item.append(element("p", "mapping-counts cloudless-help", counts.join(" · ")));
     item.append(element("p", "mapping-mode", mapping.recursive ? "Subfolders synced" : "Subfolders not synced"));
     if (!mapping.recursive) {
-      if (mapping.pendingFolderChanges > 0) item.append(element("p", "teamarness-help", `${plural(mapping.pendingFolderChanges, "folder change")} waiting for confirmation.`));
+      if (mapping.pendingFolderChanges > 0) item.append(element("p", "cloudless-help", `${plural(mapping.pendingFolderChanges, "folder change")} waiting for confirmation.`));
       const enable = button("Enable subfolders", KIT.secondary, () => void this.previewRecursive(collection));
       enable.disabled = this.busy;
       item.append(enable);
     }
     if (mapping.gitRoot !== null) {
-      item.append(element("p", "mapping-git teamarness-help", `Inside the git working tree ${mapping.gitRoot}.`));
+      item.append(element("p", "mapping-git cloudless-help", `Inside the git working tree ${mapping.gitRoot}.`));
     }
     if (mapping.counts.refused > 0) {
       const details = element("details", "mapping-refused");
@@ -364,7 +364,7 @@ class MappingSettings {
     confirm.disabled = this.busy || report.blocked || (report.gitRoot !== null && !this.recursiveGitConfirmed);
     const cancel = button("Cancel", KIT.secondary, () => { this.recursivePreview = null; this.renderRecursivePreview(); });
     cancel.disabled = this.busy;
-    const actions = element("div", "teamarness-inline mapping-actions");
+    const actions = element("div", "cloudless-inline mapping-actions");
     actions.append(confirm, cancel);
     this.recursivePanel.append(actions);
   }

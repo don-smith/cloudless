@@ -24,7 +24,7 @@ pub(crate) const EXTENSION: &str = ".md";
 
 /// The suffix of the temporary file [`write_atomic`] renames into place. The temporary file
 /// starts with `.`, so a scan never syncs it.
-pub(crate) const TEMP_SUFFIX: &str = ".teamarness-tmp";
+pub(crate) const TEMP_SUFFIX: &str = ".cloudless-tmp";
 
 /// Characters no file name keeps, on any common file system.
 const RESERVED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -155,7 +155,7 @@ impl From<io::Error> for WriteRefused {
 ///
 /// `expected` is the hash of the file the caller last saw, or `None` when the caller expects
 /// no file. The file is read again first; if it is not what the caller expected, nothing is
-/// written. The text goes to `.<name>.teamarness-tmp` in the same folder, is synced, and is
+/// written. The text goes to `.<name>.cloudless-tmp` in the same folder, is synced, and is
 /// renamed over the file. A path that would leave `root`, or pass through a symbolic link below
 /// it, is refused. The root itself may be reached through links.
 pub(crate) fn write_atomic(
@@ -363,7 +363,7 @@ fn folder_path(root: &Path, logical: &str, create: bool) -> Result<String, Write
     Ok(actual.join("/"))
 }
 
-/// Removes only empty ancestors of a file Teamarness just moved or removed. No recursive
+/// Removes only empty ancestors of a file Cloudless just moved or removed. No recursive
 /// removal, no symlinks, and no root removal, including when unmanaged hidden entries remain.
 pub(crate) fn remove_empty_parents(root: &Path, rel: &str) {
     let mut parent = Path::new(rel).parent();

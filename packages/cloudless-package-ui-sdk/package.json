@@ -1,0 +1,29 @@
+{
+  "name": "@cloudless/package-ui-sdk",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "bin": {
+    "cloudless-contract-types": "./bin/contract-types.mjs"
+  },
+  "dependencies": {
+    "ajv": "6.15.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src bin",
+    "test": "vitest run src"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.10.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.70.0",
+    "vitest": "5.0.0"
+  }
+}

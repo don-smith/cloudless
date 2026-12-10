@@ -14,7 +14,7 @@ Links resolve only in the current Workspace and grant no access. These examples 
 
 Use `/channels/<channel-id>` with `id` from `channel.list`, including general's actual ID. Use `/channels/<channel-id>/messages/<message-id>` with the Message's `id` from `message.page` or `message.changes`. Both IDs are 32 lowercase hexadecimal characters, never slugs, Order Keys, or continuation cursors. Fragments are not supported. A Message opens a bounded surrounding window; a missing Message leaves its known Channel open with a notice. Shell Copy link names the Channel; Copy message link names the exact Message.
 
-Examples for illustrative full IDs: [Channel](teamarness://dev.teamarness.conversations.team/channels/11111111111111111111111111111111) and [Message](teamarness://dev.teamarness.conversations.team/channels/11111111111111111111111111111111/messages/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa).
+Examples for illustrative full IDs: [Channel](cloudless://team.cloudless.conversations.team/channels/11111111111111111111111111111111) and [Message](cloudless://team.cloudless.conversations.team/channels/11111111111111111111111111111111/messages/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa).
 
 ## Discover and read Channels
 
@@ -54,7 +54,7 @@ mod internal_link_tests {
     #[test]
     fn guide_documents_full_id_links_and_actual_admission() {
         let markdown = response(64)["markdown"].as_str().unwrap().to_owned();
-        assert!(markdown.contains("teamarness://dev.teamarness.conversations.team/"));
+        assert!(markdown.contains("cloudless://team.cloudless.conversations.team/"));
         assert!(markdown.contains("actual admission tier"));
         assert!(markdown.contains("current Workspace"));
         assert!(markdown.contains("/_/about"));

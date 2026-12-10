@@ -2,7 +2,7 @@
 
 All integers are unsigned big endian. Text is exact UTF-8, prefixed with a u16
 byte length. Hashes and signer keys are raw 32 bytes, not hexadecimal text.
-Every record begins `TEXHB`, byte `1` (version), then one kind byte.
+Every record begins `CEXHB`, byte `1` (version), then one kind byte.
 
 - **Kind 1**, purpose `exhibit.snapshot`: author key, 16-byte nonce, ancestry
   flag (0: neither reference; 1: root then base Record IDs), Exhibit ID, title,

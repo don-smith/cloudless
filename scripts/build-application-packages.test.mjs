@@ -10,7 +10,7 @@ import { BUNDLED_PACKAGES_PATH, readBundledPackages, repositoryRoot } from "./bu
 async function packageFixture(root, { sourceDirectory, manifest }) {
   const source = join(root, sourceDirectory);
   await mkdir(join(source, "ui/dist"), { recursive: true });
-  await copyFile(join(repositoryRoot, sourceDirectory, "teamarness.package.json"), join(source, "teamarness.package.json"));
+  await copyFile(join(repositoryRoot, sourceDirectory, "cloudless.package.json"), join(source, "cloudless.package.json"));
   await writeFile(join(source, "ui-contract.json"), '{"schemaVersion":1,"requests":{},"subscriptions":{}}');
   if (manifest.portContract) {
     await copyFile(join(repositoryRoot, sourceDirectory, manifest.portContract.path), join(source, manifest.portContract.path));
@@ -25,7 +25,7 @@ async function packageFixture(root, { sourceDirectory, manifest }) {
 }
 
 test("application builder stages every bundled Package and writes one complete index", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-application-packages-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-application-packages-"));
   try {
     const bundled = await readBundledPackages(repositoryRoot);
     await mkdir(join(root, "packages"), { recursive: true });
@@ -41,8 +41,8 @@ test("application builder stages every bundled Package and writes one complete i
     );
     assert.deepEqual(result.directories.map((directory) => directory.split("/").at(-1)), bundled.map(({ identity }) => identity));
     for (const [index, { identity }] of bundled.entries()) {
-      assert.equal(JSON.parse(await readFile(join(result.directories[index], "teamarness.package.json"))).identity, identity);
-      assert.equal(JSON.parse(await readFile(join(root, "target/debug/packages", identity, "teamarness.package.json"))).identity, identity);
+      assert.equal(JSON.parse(await readFile(join(result.directories[index], "cloudless.package.json"))).identity, identity);
+      assert.equal(JSON.parse(await readFile(join(root, "target/debug/packages", identity, "cloudless.package.json"))).identity, identity);
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -50,7 +50,7 @@ test("application builder stages every bundled Package and writes one complete i
 });
 
 test("explicit resource roots isolate target output and Linux release never codesigns", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-application-native-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-application-native-"));
   try {
     const bundled = await readBundledPackages(repositoryRoot);
     await mkdir(join(root, "packages"), { recursive: true });
@@ -59,15 +59,15 @@ test("explicit resource roots isolate target output and Linux release never code
     const backendPaths = {};
     for (const entry of bundled) backendPaths[entry.identity] = await packageFixture(root, entry);
     const desktop = await buildApplicationPackages({ repositoryRoot: root, target: "aarch64-apple-darwin", skipBuilds: true, skipUiBuild: true, backendPaths });
-    const original = await readFile(join(desktop.directories[0], "teamarness.package.json"));
+    const original = await readFile(join(desktop.directories[0], "cloudless.package.json"));
     const outputRoot = join(root, "headless/linux/packages");
     const result = await buildApplicationPackages({ repositoryRoot: root, outputRoot, target: "x86_64-unknown-linux-gnu",
       skipBuilds: true, skipUiBuild: true, backendPaths, release: true });
     assert.equal(result.indexPath, join(outputRoot, "application-packages.v1.json"));
     assert.equal(result.directories[0], join(outputRoot, bundled[0].identity));
-    assert.equal(JSON.parse(await readFile(join(result.directories[0], "teamarness.package.json"))).backends[0].target, "x86_64-unknown-linux-gnu");
-    assert.deepEqual(await readFile(join(desktop.directories[0], "teamarness.package.json")), original);
-    assert.deepEqual(await readFile(join(root, "target/debug/packages", bundled[0].identity, "teamarness.package.json")), original);
+    assert.equal(JSON.parse(await readFile(join(result.directories[0], "cloudless.package.json"))).backends[0].target, "x86_64-unknown-linux-gnu");
+    assert.deepEqual(await readFile(join(desktop.directories[0], "cloudless.package.json")), original);
+    assert.deepEqual(await readFile(join(root, "target/debug/packages", bundled[0].identity, "cloudless.package.json")), original);
     await assert.rejects(buildApplicationPackages({ repositoryRoot: root, outputRoot, target: "unsupported", skipBuilds: true }), /Unsupported Backend target/);
     assert.equal(JSON.parse(await readFile(result.indexPath)).packages.length, bundled.length);
   } finally { await rm(root, { recursive: true, force: true }); }

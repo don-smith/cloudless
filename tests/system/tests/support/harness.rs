@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
-use teamarness_core::{CoreRuntime, OnboardingError, WorkspaceInvitation};
-use teamarness_package_host::{
+use cloudless_core::{CoreRuntime, OnboardingError, WorkspaceInvitation};
+use cloudless_package_host::{
     InstallationPublicIdentity, OpenUiMount, PackageHost, PackageHostCommand, PackageHostConfig,
     PackageHostOutcome, PackageInstanceKey, PackageValue, ShutdownHost, UiRequest, UiRequestId,
 };
+use sha2::{Digest, Sha256};
 
-pub const PACKAGE_ID: &str = "dev.teamarness.conversations";
+pub const PACKAGE_ID: &str = "team.cloudless.conversations";
 pub const GENERAL_ID: &str = "00000000000000000000000000000000";
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
@@ -24,7 +24,7 @@ static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 pub struct Profile {
     pub core: Arc<CoreRuntime>,
     pub host: PackageHost,
-    pub mount: teamarness_package_host::UiMountId,
+    pub mount: cloudless_package_host::UiMountId,
     pub core_path: PathBuf,
     pub private_path: PathBuf,
 }
@@ -49,7 +49,7 @@ pub struct PackageStage {
     pub backend_file: &'static str,
     /// Relative to the repository root; holds `ui-contract.json` and `ports.json`.
     pub source: &'static str,
-    /// The `teamarness.synchronization.immutable-record-log` 1.x minor the Package requires.
+    /// The `cloudless.synchronization.immutable-record-log` 1.x minor the Package requires.
     pub record_log_minor: u16,
 }
 
@@ -60,7 +60,7 @@ impl PackageStage {
             identity: PACKAGE_ID,
             display_name: "Conversations",
             backend: backend_executable(),
-            backend_file: "backend/teamarness-conversations-package",
+            backend_file: "backend/cloudless-conversations-package",
             source: "packages/conversations-package",
             record_log_minor: 1,
         }
@@ -70,10 +70,10 @@ impl PackageStage {
     #[allow(dead_code)] // Only the Documents and Agent qualification targets use it.
     pub fn documents() -> Self {
         Self {
-            identity: "dev.teamarness.documents",
+            identity: "team.cloudless.documents",
             display_name: "Documents",
             backend: PathBuf::from(env!("CARGO_BIN_EXE_documents-backend-under-test")),
-            backend_file: "backend/teamarness-documents-package",
+            backend_file: "backend/cloudless-documents-package",
             source: "packages/documents-package",
             record_log_minor: 1,
         }
@@ -107,7 +107,7 @@ impl StagedApplication {
 /// Typed request/response client for a mounted Conversations Package.
 pub struct ConversationClient<'a> {
     pub host: &'a PackageHost,
-    pub mount: &'a teamarness_package_host::UiMountId,
+    pub mount: &'a cloudless_package_host::UiMountId,
 }
 
 impl ConversationClient<'_> {
@@ -280,7 +280,7 @@ where
 /// every page.
 pub async fn message_projection(
     host: &PackageHost,
-    mount: &teamarness_package_host::UiMountId,
+    mount: &cloudless_package_host::UiMountId,
 ) -> Vec<(String, String)> {
     let client = ConversationClient { host, mount };
     let mut before: Option<String> = None;
@@ -487,7 +487,7 @@ pub enum Addressing {
 
 /// Opens one Installation on `path` under the scenario's addressing.
 pub async fn open_core(addressing: Addressing, path: &Path) -> Arc<CoreRuntime> {
-    let config = teamarness_core::CoreRuntimeConfig::new(path);
+    let config = cloudless_core::CoreRuntimeConfig::new(path);
     let core = match addressing {
         Addressing::Loopback => CoreRuntime::open_loopback_for_tests(config).await,
         // production-addressing: the one seam that binds public relays, for
@@ -518,7 +518,7 @@ pub fn introduce(addressing: Addressing, peers: &[&CoreRuntime]) {
 
 pub async fn create_invitation(
     core: &CoreRuntime,
-    workspace: teamarness_core::WorkspaceId,
+    workspace: cloudless_core::WorkspaceId,
 ) -> WorkspaceInvitation {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -552,7 +552,7 @@ pub async fn open_host(
 pub async fn open_mount(
     host: &PackageHost,
     key: &PackageInstanceKey,
-) -> teamarness_package_host::UiMountId {
+) -> cloudless_package_host::UiMountId {
     match host
         .execute(PackageHostCommand::OpenUiMount(OpenUiMount::main(
             key.clone(),
@@ -608,14 +608,14 @@ pub fn stage_package_with(root: &Path, stage: &PackageStage) -> PathBuf {
     fs::write(package.join("ports.json"), &ports).unwrap();
     let minor = stage.record_log_minor;
     fs::write(
-        package.join("teamarness.package.json"),
+        package.join("cloudless.package.json"),
         serde_json::to_vec(&serde_json::json!({
             "schemaVersion":1,
             "identity":stage.identity,
             "version":"1.0.0",
             "presentation":{"displayName":stage.display_name},
             "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-            "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":backend_file,"size":backend.len(),"sha256":digest(&backend)}],
+            "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":backend_file,"size":backend.len(),"sha256":digest(&backend)}],
             "ui":{
                 "entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},
                 "assets":[{"path":"ui/style.css","mediaType":"text/css","size":css.len(),"sha256":digest(css)}],
@@ -623,14 +623,14 @@ pub fn stage_package_with(root: &Path, stage: &PackageStage) -> PathBuf {
             },
             "portContract":{"path":"ports.json","sha256":digest(&ports)},
             "capabilities":[
-                {"identity":"teamarness.workspace-context","major":1,"minMinor":0,"maxMinor":0},
-                {"identity":"teamarness.membership","major":1,"minMinor":0,"maxMinor":0},
-                {"identity":"teamarness.principals","major":1,"minMinor":0,"maxMinor":0},
-                {"identity":"teamarness.signing","major":1,"minMinor":0,"maxMinor":0},
-                {"identity":"teamarness.synchronization.immutable-record-log","major":1,"minMinor":minor,"maxMinor":minor}
+                {"identity":"cloudless.workspace-context","major":1,"minMinor":0,"maxMinor":0},
+                {"identity":"cloudless.membership","major":1,"minMinor":0,"maxMinor":0},
+                {"identity":"cloudless.principals","major":1,"minMinor":0,"maxMinor":0},
+                {"identity":"cloudless.signing","major":1,"minMinor":0,"maxMinor":0},
+                {"identity":"cloudless.synchronization.immutable-record-log","major":1,"minMinor":minor,"maxMinor":minor}
             ],
             "extensions":{
-                "dev.teamarness.build":{
+                "team.cloudless.build":{
                     "generatedFields":[
                         "backends.0.size","backends.0.sha256",
                         "ui.entrypoint.size","ui.entrypoint.sha256",
@@ -659,18 +659,18 @@ pub fn stage_package_with(root: &Path, stage: &PackageStage) -> PathBuf {
 /// UI, as the application's only Package, and returns the application directory.
 #[allow(dead_code)] // Only the Backlog targets use it.
 pub fn stage_backlog(root: &Path) -> PathBuf {
-    const BACKLOG: &str = "dev.teamarness.backlog";
+    const BACKLOG: &str = "team.cloudless.backlog";
     let application = root.join("application");
     let source = workspace_root().join("packages/backlog-package");
     let package = application.join(BACKLOG);
     let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(source.join("teamarness.package.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(source.join("cloudless.package.json")).unwrap()).unwrap();
     let backend = fs::read(env!("CARGO_BIN_EXE_backlog-backend-under-test")).unwrap();
     manifest["backends"][0]["target"] =
-        serde_json::json!(teamarness_package_host::NATIVE_BACKEND_TARGET);
+        serde_json::json!(cloudless_package_host::NATIVE_BACKEND_TARGET);
     manifest["backends"][0]["path"] = serde_json::json!(format!(
-        "backend/teamarness-backlog-package-{}",
-        teamarness_package_host::NATIVE_BACKEND_TARGET
+        "backend/cloudless-backlog-package-{}",
+        cloudless_package_host::NATIVE_BACKEND_TARGET
     ));
     let backend_path = package.join(manifest["backends"][0]["path"].as_str().unwrap());
     fs::create_dir_all(backend_path.parent().unwrap()).unwrap();
@@ -694,7 +694,7 @@ pub fn stage_backlog(root: &Path) -> PathBuf {
     fs::write(package.join("ports.json"), &ports).unwrap();
     manifest["portContract"]["sha256"] = serde_json::json!(digest(&ports));
     fs::write(
-        package.join("teamarness.package.json"),
+        package.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -715,14 +715,14 @@ pub fn stage_backlog(root: &Path) -> PathBuf {
 pub fn stage_exhibits(application: &Path) {
     use serde_json::json;
     let source = workspace_root().join("packages/exhibits-package");
-    let root = application.join("dev.teamarness.exhibits");
+    let root = application.join("team.cloudless.exhibits");
     let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(source.join("teamarness.package.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(source.join("cloudless.package.json")).unwrap()).unwrap();
     let backend = fs::read(env!("CARGO_BIN_EXE_exhibits-backend-under-test")).unwrap();
-    manifest["backends"][0]["target"] = json!(teamarness_package_host::NATIVE_BACKEND_TARGET);
+    manifest["backends"][0]["target"] = json!(cloudless_package_host::NATIVE_BACKEND_TARGET);
     manifest["backends"][0]["path"] = json!(format!(
-        "backend/teamarness-exhibits-package-{}",
-        teamarness_package_host::NATIVE_BACKEND_TARGET
+        "backend/cloudless-exhibits-package-{}",
+        cloudless_package_host::NATIVE_BACKEND_TARGET
     ));
     let backend_path = root.join(manifest["backends"][0]["path"].as_str().unwrap());
     fs::create_dir_all(backend_path.parent().unwrap()).unwrap();
@@ -750,7 +750,7 @@ pub fn stage_exhibits(application: &Path) {
         target["sha256"] = json!(digest(&bytes));
     }
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -764,7 +764,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 #[allow(dead_code)] // Only the Agent qualification targets use it.
-pub const QUALIFICATION: &str = "dev.teamarness.qualification";
+pub const QUALIFICATION: &str = "team.cloudless.qualification";
 
 /// Writes the test-only qualification Provider Package Directory at `root`, a guide-bearing
 /// contract with an identity absent from every bundled catalog. Returns the Backend and Port
@@ -804,11 +804,11 @@ pub fn write_qualification_provider(root: &Path) -> (String, String) {
     fs::write(root.join("ports.json"), &ports).unwrap();
     let manifest = serde_json::json!({"schemaVersion":1,"identity":QUALIFICATION,"version":"1.0.0",
         "presentation":{"displayName":"Qualification"},"protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/provider","size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/provider","size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],"contract":{"path":"ui-contract.json","sha256":digest(&ui_contract)}},
         "portContract":{"path":"ports.json","sha256":digest(&ports)},"capabilities":[]});
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();

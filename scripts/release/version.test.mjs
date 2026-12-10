@@ -34,7 +34,7 @@ test("setter changes only the five desktop version entries, preserving all other
   assert.equal(await checkVersion({ root, tag: "v9.8.7" }), "9.8.7");
   for (const [index, file] of VERSION_FILES.entries()) {
     const after = await readFile(join(root, file), "utf8");
-    const first = before[index].indexOf(current, file === "Cargo.lock" ? before[index].indexOf('name = "teamarness-desktop"') : file === "package-lock.json" ? before[index].indexOf('"apps/teamarness-desktop"') : 0);
+    const first = before[index].indexOf(current, file === "Cargo.lock" ? before[index].indexOf('name = "cloudless-desktop"') : file === "package-lock.json" ? before[index].indexOf('"apps/cloudless-desktop"') : 0);
     assert.equal(after, before[index].slice(0, first) + "9.8.7" + before[index].slice(first + current.length));
   }
   await setVersion(current, { root });
@@ -43,7 +43,7 @@ test("setter changes only the five desktop version entries, preserving all other
 
 for (const file of VERSION_FILES) test(`version drift rejected in ${file}`, async () => fixture(async (root) => {
   const before = await readFile(join(root, file), "utf8");
-  const start = file === "Cargo.lock" ? before.indexOf('name = "teamarness-desktop"') : file === "package-lock.json" ? before.indexOf('"apps/teamarness-desktop"') : 0;
+  const start = file === "Cargo.lock" ? before.indexOf('name = "cloudless-desktop"') : file === "package-lock.json" ? before.indexOf('"apps/cloudless-desktop"') : 0;
   const version = await checkVersion({ root });
   await writeFile(join(root, file), before.slice(0, start) + before.slice(start).replace(version, "9.8.7"));
   await assert.rejects(checkVersion({ root }), /version/);
@@ -55,10 +55,10 @@ for (const file of VERSION_FILES) test(`duplicate version declarations rejected 
   const version = await checkVersion({ root });
   let after;
   if (file.endsWith(".json")) {
-    if (file === "package-lock.json") after = before.replace('"apps/teamarness-desktop": {', `"apps/teamarness-desktop": {"version":"${version}",`);
+    if (file === "package-lock.json") after = before.replace('"apps/cloudless-desktop": {', `"apps/cloudless-desktop": {"version":"${version}",`);
     else after = before.replace(/}\s*$/, `,"version":"${version}"}`);
   } else {
-    const start = file === "Cargo.lock" ? before.indexOf('name = "teamarness-desktop"') : 0;
+    const start = file === "Cargo.lock" ? before.indexOf('name = "cloudless-desktop"') : 0;
     after = before.slice(0, start) + before.slice(start).replace(`version = "${version}"`, `version = "${version}"\nversion = "${version}"`);
   }
   await writeFile(path, after);
@@ -69,7 +69,7 @@ for (const file of VERSION_FILES) test(`duplicate version declarations rejected 
 
 test("tag disagreement and absent version declarations fail closed before writes", async () => fixture(async (root) => {
   await assert.rejects(checkVersion({ root, tag: "v99.0.0" }), /version/);
-  const file = join(root, "apps/teamarness-desktop/src-tauri/Cargo.toml");
+  const file = join(root, "apps/cloudless-desktop/src-tauri/Cargo.toml");
   const before = await readFile(file, "utf8");
   await writeFile(file, before.replace('version = ', 'missing = '));
   await assert.rejects(setVersion("9.8.7", { root }), /version/);

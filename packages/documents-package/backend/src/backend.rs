@@ -6,19 +6,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use cloudless_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
+use cloudless_package_sdk::capabilities::record_log::{
+    Availability, Cursor, OpenResult, RecordEvent, RecordLog, RecordLogSink, ReplayEnd,
+    SessionOptions, SyncState, SyncWarning, run_session_from_start,
+};
+use cloudless_package_sdk::{
+    BackendError, CancellationToken, Context, Empty, EventSubscription, Router, event_channel,
+    ports::PortActor,
+};
 use loro::Frontiers;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
-use teamarness_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
-use teamarness_package_sdk::capabilities::record_log::{
-    Availability, Cursor, OpenResult, RecordEvent, RecordLog, RecordLogSink, ReplayEnd,
-    SessionOptions, SyncState, SyncWarning, run_session_from_start,
-};
-use teamarness_package_sdk::{
-    BackendError, CancellationToken, Context, Empty, EventSubscription, Router, event_channel,
-    ports::PortActor,
-};
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::body::{BodyError, DocumentBody, FORMAT_GENERATION};
@@ -1230,13 +1230,13 @@ pub(crate) fn router_configured(
         async move {
             let directory = initialization.data_directory().path().to_owned();
             let data_directory = directory.clone();
-            let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
+            let store = cloudless_package_sdk::blocking(&cancellation, move |_| {
                 DocumentStore::open(directory.join("documents.sqlite3"))
                     .map_err(|_| storage_failed())
             })
             .await?;
             let replay_store = store.clone();
-            teamarness_package_sdk::blocking(&cancellation, move |_| {
+            cloudless_package_sdk::blocking(&cancellation, move |_| {
                 replay_store
                     .begin_replay_qualification()
                     .map_err(|_| storage_failed())
@@ -2131,7 +2131,7 @@ async fn reopen_document(
     }
     let store = hub.store.clone();
     let id = document.to_owned();
-    let rows = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let rows = cloudless_package_sdk::blocking(cancellation, move |_| {
         store.body_records(Some(&id)).map_err(|_| storage_failed())
     })
     .await?;
@@ -2449,7 +2449,7 @@ async fn append_domain_record(
     let hub = hub.clone();
     let changes = changes.clone();
     let id = appended.record_id.as_str().to_owned();
-    let ingested = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let ingested = cloudless_package_sdk::blocking(cancellation, move |_| {
         hub.ingest_record(
             appended.record_id.as_str(),
             appended.order_key.as_str(),
@@ -2490,7 +2490,7 @@ async fn reopen_metadata(
     }
     for deferred in [false, true] {
         let reader = store.clone();
-        let rows = teamarness_package_sdk::blocking(cancellation, move |_| {
+        let rows = cloudless_package_sdk::blocking(cancellation, move |_| {
             (if deferred {
                 reader.deferred_records()
             } else {
@@ -2584,7 +2584,7 @@ async fn reevaluate_after_upgrade(
     cancellation: &CancellationToken,
 ) -> Result<(), BackendError> {
     let reader = store.clone();
-    let rows = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let rows = cloudless_package_sdk::blocking(cancellation, move |_| {
         if reader.format_generation().map_err(|_| storage_failed())? >= FORMAT_GENERATION {
             return Ok(None);
         }
@@ -2625,7 +2625,7 @@ async fn reevaluate_after_upgrade(
         }
     }
     let writer = store.clone();
-    let outcome = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let outcome = cloudless_package_sdk::blocking(cancellation, move |_| {
         writer
             .reevaluate_after_upgrade(FORMAT_GENERATION, &opened, undecided)
             .map_err(|_| storage_failed())
@@ -2657,7 +2657,7 @@ async fn rehydrate(
     // Index *all* authenticated applied and deferred edits before any body can be imported
     // or a deferred target retried. Neither arrival order nor v4 row order picks a winner.
     let reader = store.clone();
-    let candidates = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let candidates = cloudless_package_sdk::blocking(cancellation, move |_| {
         reader.identity_candidates().map_err(|_| storage_failed())
     })
     .await?;
@@ -2694,7 +2694,7 @@ async fn rehydrate(
     // Rebuild every body from its genesis and edit records; a Document whose records cannot be
     // opened yet stays pending until `documents.document.open` retries it.
     let reader = store.clone();
-    let edits = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let edits = cloudless_package_sdk::blocking(cancellation, move |_| {
         reader.body_records(None).map_err(|_| storage_failed())
     })
     .await?;
@@ -3633,8 +3633,8 @@ impl RecordLogSink for DocumentsSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use teamarness_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES;
-    use teamarness_package_sdk::testing::assert_router_matches_contract;
+    use cloudless_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES;
+    use cloudless_package_sdk::testing::assert_router_matches_contract;
 
     #[test]
     fn all_replay_paths_partition_seventeen_large_sealed_records() {
@@ -3695,8 +3695,8 @@ mod tests {
         }
     }
 
-    fn ui_contract() -> teamarness_package_contract::ui_contract::CompiledUiContract {
-        teamarness_package_contract::ui_contract::compile_ui_contract(include_bytes!(
+    fn ui_contract() -> cloudless_package_contract::ui_contract::CompiledUiContract {
+        cloudless_package_contract::ui_contract::compile_ui_contract(include_bytes!(
             "../../ui-contract.json"
         ))
         .unwrap()
@@ -3864,9 +3864,9 @@ mod tests {
     use std::time::Duration;
 
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use teamarness_package_sdk::testing::{Harness, HarnessBuilder, ScriptedCapability};
+    use cloudless_package_sdk::testing::{Harness, HarnessBuilder, ScriptedCapability};
 
-    const RECORD_LOG: &str = "teamarness.synchronization.immutable-record-log";
+    const RECORD_LOG: &str = "cloudless.synchronization.immutable-record-log";
     pub(super) const ALICE: &str = "alice";
     /// A Workspace Agent's Principal ID and signing key, as the Host derives them.
     const AGENT_PRINCIPAL: &str =
@@ -4075,11 +4075,11 @@ mod tests {
             router_configured(Some(observer.clone()), folder_sync).into_backend(),
         )
         .process_minor(1)
-        .package_identity("dev.teamarness.documents")
+        .package_identity("team.cloudless.documents")
         .installation(installation, installation)
         .data_directory(directory)
         .capability_minor(RECORD_LOG, scripted.clone(), 1)
-        .capability("teamarness.principals", ScriptedCapability::new())
+        .capability("cloudless.principals", ScriptedCapability::new())
         .start()
         .await;
         harness.activate().await.unwrap();
@@ -8060,11 +8060,11 @@ mod tests {
         });
         let observer: ActivationObserver = Arc::new(Mutex::new(None));
         let mut harness = HarnessBuilder::new(router_observing(Some(observer)).into_backend())
-            .package_identity("dev.teamarness.documents")
+            .package_identity("team.cloudless.documents")
             .installation(ALICE, "Alice")
             .data_directory(directory.path())
             .capability(RECORD_LOG, scripted_log())
-            .capability("teamarness.principals", names.clone())
+            .capability("cloudless.principals", names.clone())
             .start()
             .await;
         harness.activate().await.unwrap();
@@ -8116,11 +8116,11 @@ mod tests {
     ) -> Result<JsonValue, BackendError> {
         harness
             .request(
-                &format!("teamarness.port.{kind}.v1"),
+                &format!("cloudless.port.{kind}.v1"),
                 port_envelope(port, actor, request),
             )
             .await
-            .map(|value| value["$teamarnessPortValue"].clone())
+            .map(|value| value["$cloudlessPortValue"].clone())
     }
 
     async fn query(
@@ -8358,7 +8358,7 @@ mod tests {
 
     #[test]
     fn public_port_contract_has_exact_closed_bounded_shapes() {
-        let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
@@ -8777,7 +8777,7 @@ mod tests {
         let mut documents = session
             .harness
             .subscribe_confirmed(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 port_envelope("documents.changed", alice(), json!({})),
             )
             .await
@@ -8790,11 +8790,11 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(event["$teamarnessPortValue"], json!({}));
+        assert_eq!(event["$cloudlessPortValue"], json!({}));
         let mut comments = session
             .harness
             .subscribe_confirmed(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 port_envelope("comments.changed", alice(), json!({})),
             )
             .await
@@ -8823,7 +8823,7 @@ mod tests {
         let mut events = session
             .harness
             .subscribe(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 port_envelope("documents.changed", alice(), json!({})),
             )
             .await
@@ -8968,7 +8968,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            event["$teamarnessPortValue"],
+            event["$cloudlessPortValue"],
             json!({"documentIds":[document]})
         );
         let read = query(
@@ -9008,7 +9008,7 @@ mod tests {
         let relisted = async {
             loop {
                 let event = events.next_event().await.unwrap().unwrap();
-                if event["$teamarnessPortValue"] == json!({}) {
+                if event["$cloudlessPortValue"] == json!({}) {
                     return;
                 }
             }
@@ -9027,7 +9027,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let event = events.next_event().await.unwrap().unwrap();
-                if event["$teamarnessPortValue"] == json!({}) {
+                if event["$cloudlessPortValue"] == json!({}) {
                     break;
                 }
             }
@@ -9041,7 +9041,7 @@ mod tests {
     /// Asserts that `new` is an additive minor over `old`: every earlier Port keeps its kind and
     /// schemas, and `added` Ports are new.
     fn assert_additive(old: &[u8], new: &[u8], minors: (u16, u16), added: usize) {
-        use teamarness_package_contract::port_contract::{
+        use cloudless_package_contract::port_contract::{
             check_additive_minor_documents, compile_port_contracts,
         };
         let old = compile_port_contracts(old).unwrap();
@@ -9100,7 +9100,7 @@ mod tests {
     // Verifies: TEAM.SYS.DOCS-R12 — only listing folder and optional create folder change in 1.4.
     #[test]
     fn port_contract_14_only_adds_declared_folder_fields() {
-        use teamarness_package_contract::port_contract::{
+        use cloudless_package_contract::port_contract::{
             check_additive_minor_documents, compile_port_contracts,
         };
         let old =
@@ -9164,7 +9164,7 @@ mod tests {
         json!({"kind":"agent","principal":AGENT_PRINCIPAL,"identity":AGENT_KEY})
     }
 
-    fn append_calls(session: &Session) -> Vec<teamarness_package_sdk::testing::RecordedCall> {
+    fn append_calls(session: &Session) -> Vec<cloudless_package_sdk::testing::RecordedCall> {
         session
             .scripted
             .recorded_calls()
@@ -9173,7 +9173,7 @@ mod tests {
             .collect()
     }
 
-    fn appended_record(call: &teamarness_package_sdk::testing::RecordedCall) -> DomainRecord {
+    fn appended_record(call: &cloudless_package_sdk::testing::RecordedCall) -> DomainRecord {
         DomainRecord::decode(
             &URL_SAFE_NO_PAD
                 .decode(call.payload["canonical"].as_str().unwrap())
@@ -9193,7 +9193,7 @@ mod tests {
         let mut events = session
             .harness
             .subscribe(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 port_envelope("documents.changed", alice(), json!({})),
             )
             .await
@@ -9240,7 +9240,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            event["$teamarnessPortValue"],
+            event["$cloudlessPortValue"],
             json!({"documentIds":[document]})
         );
         let read = query(
@@ -9457,7 +9457,7 @@ mod tests {
         .unwrap();
         assert_eq!(page["documents"].as_array().unwrap().len(), ports::MAX_PAGE);
         assert!(serde_json::to_vec(&page).unwrap().len() <= ports::PORT_PAYLOAD_BYTES);
-        let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
@@ -10004,13 +10004,13 @@ mod tests {
         let response = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 port_envelope("runtime.guide", agent(), json!({})),
             )
             .await
             .expect("the actual public Port router serves runtime.guide");
-        let guide = &response["$teamarnessPortValue"];
-        let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let guide = &response["$cloudlessPortValue"];
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
@@ -10063,7 +10063,7 @@ mod tests {
         let refused = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 port_envelope("runtime.guide", alice(), json!({"verbose":true})),
             )
             .await
@@ -10201,7 +10201,7 @@ mod tests {
     /// One editor session as a UI holds it: the subscription, the Loro doc loaded from its
     /// snapshot, and its peer.
     struct UiSession {
-        events: teamarness_package_sdk::testing::HarnessSubscription,
+        events: cloudless_package_sdk::testing::HarnessSubscription,
         doc: loro::LoroDoc,
         peer: u64,
         begin: JsonValue,
@@ -10326,7 +10326,7 @@ mod tests {
     }
 
     async fn next_session_event(
-        events: &mut teamarness_package_sdk::testing::HarnessSubscription,
+        events: &mut cloudless_package_sdk::testing::HarnessSubscription,
     ) -> JsonValue {
         tokio::time::timeout(Duration::from_secs(5), events.next_event())
             .await
@@ -10361,8 +10361,8 @@ mod tests {
 
     // ------------------------------------------------------------ Comment Ports 1.3
 
-    fn comment_contract() -> teamarness_package_contract::port_contract::CompiledPortContracts {
-        teamarness_package_contract::port_contract::compile_port_contracts(include_bytes!(
+    fn comment_contract() -> cloudless_package_contract::port_contract::CompiledPortContracts {
+        cloudless_package_contract::port_contract::compile_port_contracts(include_bytes!(
             "../../ports.json"
         ))
         .unwrap()
@@ -10392,14 +10392,14 @@ mod tests {
         port_as(harness, "command", "comment.add", actor, request).await
     }
 
-    async fn next_comment_event(events: &mut teamarness_package_sdk::testing::HarnessSubscription) {
+    async fn next_comment_event(events: &mut cloudless_package_sdk::testing::HarnessSubscription) {
         let event = tokio::time::timeout(Duration::from_secs(2), events.next_event())
             .await
             .expect("comments.changed in time")
             .unwrap()
             .unwrap();
-        assert_eq!(event["$teamarnessPortValue"], json!({}));
-        assert_port_value("comments.changed", "event", &event["$teamarnessPortValue"]);
+        assert_eq!(event["$cloudlessPortValue"], json!({}));
+        assert_port_value("comments.changed", "event", &event["$cloudlessPortValue"]);
     }
 
     // Verifies: TEAM.SYS.DOCS-R07, TEAM.SYS.DOCS-R12 — a bound Agent baselines the Workspace
@@ -10413,7 +10413,7 @@ mod tests {
         let mut events = session
             .harness
             .subscribe(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 port_envelope("comments.changed", agent(), json!({})),
             )
             .await

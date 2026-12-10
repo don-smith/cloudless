@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use cloudless_package_sdk::capabilities::agent_binding::{AgentBinding, BoundAgent};
+use cloudless_package_sdk::{Activation, BackendError, Context, Empty, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use teamarness_package_sdk::capabilities::agent_binding::{AgentBinding, BoundAgent};
-use teamarness_package_sdk::{Activation, BackendError, Context, Empty, Router};
 use tokio::sync::Mutex;
 
 struct State {

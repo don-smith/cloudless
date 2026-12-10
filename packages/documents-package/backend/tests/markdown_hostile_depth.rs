@@ -5,10 +5,10 @@
 //!
 //! The Rust core is the only Markdown authority, so these cases go through its public interface.
 
-use loro::LoroDoc;
-use teamarness_documents_package::markdown::{
+use cloudless_documents_package::markdown::{
     Block, Inline, Marks, PreservedKind, canonical, export, merge, read_tree, write_tree,
 };
+use loro::LoroDoc;
 
 /// Tokio's default stack for a blocking thread.
 const BLOCKING_STACK: usize = 2 * 1024 * 1024;

@@ -14,7 +14,7 @@ const checks = [
     [
       "test",
       "-p",
-      "teamarness-system-tests",
+      "cloudless-system-tests",
       "--test",
       "conversations_two_profile_flow",
       "--locked",
@@ -30,7 +30,7 @@ const checks = [
     [
       "test",
       "-p",
-      "teamarness-system-tests",
+      "cloudless-system-tests",
       "--test",
       "conversations_two_profile_flow",
       "--locked",
@@ -46,7 +46,7 @@ const checks = [
     [
       "test",
       "-p",
-      "teamarness-system-tests",
+      "cloudless-system-tests",
       "--test",
       "conversations_three_profile_flow",
       "--locked",
@@ -57,8 +57,8 @@ const checks = [
       "--nocapture",
     ],
   ],
-  ["cargo", ["test", "-p", "teamarness-conversations-package", "--lib", "--locked"]],
-  ["cargo", ["test", "-p", "teamarness-core", "--test", "immutable_record_recovery", "--locked"]],
+  ["cargo", ["test", "-p", "cloudless-conversations-package", "--lib", "--locked"]],
+  ["cargo", ["test", "-p", "cloudless-core", "--test", "immutable_record_recovery", "--locked"]],
   [
     process.execPath,
     [
@@ -67,7 +67,7 @@ const checks = [
       "scripts/package-foundation-qualification.test.mjs",
     ],
   ],
-  ["npm", ["test", "--workspace", "@teamarness/conversations-package-ui"]],
+  ["npm", ["test", "--workspace", "@cloudless/conversations-package-ui"]],
 ];
 
 console.log(

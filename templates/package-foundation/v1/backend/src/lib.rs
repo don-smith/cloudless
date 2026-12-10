@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use cloudless_package_sdk::storage::JsonDocumentStore;
+use cloudless_package_sdk::{BackendError, Context, Empty, Router};
 use serde::{Deserialize, Serialize};
-use teamarness_package_sdk::storage::JsonDocumentStore;
-use teamarness_package_sdk::{BackendError, Context, Empty, Router};
 
 const NAMESPACE: &str = "__REQUEST_NAMESPACE__";
 // Token substitution changes the literal width, so rustfmt must leave this declaration stable.
@@ -110,7 +110,7 @@ pub fn router() -> Router<State> {
         let cancellation = activation.cancellation().clone();
         async move {
             // Opening a file blocks, so it runs off the async runtime.
-            let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
+            let store = cloudless_package_sdk::blocking(&cancellation, move |_| {
                 JsonDocumentStore::open_or_create(path, Document::default)
                     .map_err(|_| storage_failed())
             })

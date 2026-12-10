@@ -1,17 +1,17 @@
 # Build and dependency output
 /target/
 node_modules/
-/apps/teamarness-desktop/dist/
-/apps/teamarness-desktop/frame-dist/
+/apps/cloudless-desktop/dist/
+/apps/cloudless-desktop/frame-dist/
 /packages/conversations-package/ui/dist/
 /packages/agent-package/ui/dist/
 /packages/documents-package/ui/dist/
 /packages/exhibits-package/ui/dist/
 /packages/backlog-package/ui/dist/
-/apps/teamarness-desktop/src-tauri/gen/
-/.teamarness-dev/
+/apps/cloudless-desktop/src-tauri/gen/
+/.cloudless-dev/
 # Temporary typecheck trees the contract-types generator test builds
-/packages/teamarness-package-ui-sdk/.contract-types-check-*/
+/packages/cloudless-package-ui-sdk/.contract-types-check-*/
 
 # Local MyFlow planning and implementation artifacts
 /.myflow/

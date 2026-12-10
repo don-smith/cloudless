@@ -1,5 +1,5 @@
-import { isPackageRequestError } from "@teamarness/package-ui-sdk";
-import type { TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { isPackageRequestError } from "@cloudless/package-ui-sdk";
+import type { TypedPackageClient } from "@cloudless/package-ui-sdk";
 import { LoroDoc, VersionVector } from "loro-crdt";
 import type { PeerID } from "loro-crdt";
 import type { BodyReason, DocumentsContract, RequestStatus, SessionEvent } from "../contract.generated";

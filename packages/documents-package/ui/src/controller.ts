@@ -1,5 +1,5 @@
-import { describePackageError, isAbortError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { LinkTarget, PanelLayoutState, TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { describePackageError, isAbortError, packageErrorCode } from "@cloudless/package-ui-sdk";
+import type { LinkTarget, PanelLayoutState, TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type { Collection, Comment, Document, DocumentsContract, Names, Snapshot } from "./contract.generated";
 import { EditorSession, clientBridge } from "./editor/session";
 import type { LostNotice, SessionState } from "./editor/session";

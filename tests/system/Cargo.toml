@@ -1,5 +1,5 @@
 [package]
-name = "teamarness-system-tests"
+name = "cloudless-system-tests"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -69,21 +69,21 @@ name = "gateway-qualification-provider-under-test"
 path = "src/bin/gateway_qualification_provider.rs"
 
 # The optional standalone Agent is qualified through an explicitly supplied Package Directory;
-# it is not a source dependency or prerequisite of the default Teamarness suite.
+# it is not a source dependency or prerequisite of the default Cloudless suite.
 
 # Source-current production CLI, built with every system test target.
 [[bin]]
 name = "headless-cli-under-test"
-path = "../../apps/teamarness-headless/src/main.rs"
+path = "../../apps/cloudless-headless/src/main.rs"
 
 [dependencies]
-teamarness-headless = { path = "../../apps/teamarness-headless" }
+cloudless-headless = { path = "../../apps/cloudless-headless" }
 base64.workspace = true
-teamarness-backlog-package = { path = "../../packages/backlog-package/backend" }
-teamarness-conversations-package = { path = "../../packages/conversations-package/backend" }
-teamarness-documents-package = { path = "../../packages/documents-package/backend" }
-teamarness-exhibits-package = { path = "../../packages/exhibits-package/backend" }
-teamarness-package-sdk = { path = "../../crates/teamarness-package-sdk" }
+cloudless-backlog-package = { path = "../../packages/backlog-package/backend" }
+cloudless-conversations-package = { path = "../../packages/conversations-package/backend" }
+cloudless-documents-package = { path = "../../packages/documents-package/backend" }
+cloudless-exhibits-package = { path = "../../packages/exhibits-package/backend" }
+cloudless-package-sdk = { path = "../../crates/cloudless-package-sdk" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -94,9 +94,9 @@ loro.workspace = true
 # `test-hooks` is what binds an Installation's Iroh endpoint to loopback, so
 # the default suite reaches no public relay. It is a dev-dependency: the
 # feature never ships in the application.
-teamarness-core = { path = "../../crates/teamarness-core", features = ["test-hooks"] }
-teamarness-package-host = { path = "../../crates/teamarness-package-host", features = ["test-hooks"] }
-teamarness-package-protocol = { path = "../../crates/teamarness-package-protocol" }
+cloudless-core = { path = "../../crates/cloudless-core", features = ["test-hooks"] }
+cloudless-package-host = { path = "../../crates/cloudless-package-host", features = ["test-hooks"] }
+cloudless-package-protocol = { path = "../../crates/cloudless-package-protocol" }
 tempfile.workspace = true
 # `net` is for the stub completion endpoint the Agent reply flow binds on loopback.
 tokio = { workspace = true, features = ["net"] }

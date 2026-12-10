@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { typedPackageClient, type CurrentResource, type LinkTarget, type PackageLinks } from "@teamarness/package-ui-sdk";
-import { createTestMountContext, createFakePackageClient, createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import { typedPackageClient, type CurrentResource, type LinkTarget, type PackageLinks } from "@cloudless/package-ui-sdk";
+import { createTestMountContext, createFakePackageClient, createPackageRequestError } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import { describe, expect, it, vi } from "vitest";
 import type { BacklogContract, Ticket } from "./contract.generated";
@@ -16,7 +16,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function setup() {
   const backend = createFakeBacklog({
     epics: [{ epicId, title: "Epic", archived: false, createdOrder: order(1) }],
-    tickets: [{ ticketId, epicId, title: "Ticket", body: "[go](teamarness:bad)" },
+    tickets: [{ ticketId, epicId, title: "Ticket", body: "[go](cloudless:bad)" },
       { ticketId: otherId, epicId, title: "Archived", archived: true }],
   });
   const controller = new BacklogController(typedPackageClient<BacklogContract>(backend.client), () => undefined);
@@ -181,7 +181,7 @@ describe("Backlog Ticket links", () => {
     const click = new MouseEvent("click", { cancelable: true });
     anchor.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
-    expect(follow).toHaveBeenCalledExactlyOnceWith("teamarness:bad");
+    expect(follow).toHaveBeenCalledExactlyOnceWith("cloudless:bad");
     await handler!({ segments: ["tickets", recordId(99)] }, new AbortController().signal);
     expect(resources.at(-1)).toBeNull();
     await tick();
@@ -200,9 +200,9 @@ describe("Backlog Ticket links", () => {
 
 it("opens the Provider guide's literal Ticket example using a full existing Port ID", async () => {
   const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
-  const href = source.match(/teamarness:\/\/dev\.teamarness\.backlog\.team\/tickets\/[0-9a-f]{64}/)?.[0];
+  const href = source.match(/cloudless:\/\/team\.cloudless\.backlog\.team\/tickets\/[0-9a-f]{64}/)?.[0];
   expect(href).toBeDefined();
-  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const { parseInternalLink } = await import("@cloudless/package-ui-sdk");
   const { controller } = setup(); controller.navigate(parseInternalLink(href!)!, new AbortController().signal);
   await tick(); expect(controller.currentResource?.target).toEqual(target);
 });

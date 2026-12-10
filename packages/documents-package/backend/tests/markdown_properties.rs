@@ -2,13 +2,13 @@
 //! store, and base-versioned merge (P4–P7). `CASES` sets the scale (default 3 000; merge
 //! properties run a third of it).
 
-use loro::{Container, ContainerTrait, ExportMode, Frontiers, LoroDoc, ValueOrContainer};
-use proptest::prelude::*;
-use teamarness_documents_package::markdown::testing::{canonicalize, parse};
-use teamarness_documents_package::markdown::{
+use cloudless_documents_package::markdown::testing::{canonicalize, parse};
+use cloudless_documents_package::markdown::{
     Block, Inline, Link, MAX_NESTING, Marks, MergeError, Merged, PreservedKind, SchemaViolation,
     export, lost_tokens, merge, read_tree, write_tree,
 };
+use loro::{Container, ContainerTrait, ExportMode, Frontiers, LoroDoc, ValueOrContainer};
+use proptest::prelude::*;
 
 mod common;
 use common::*;
@@ -68,7 +68,7 @@ proptest! {
         prop_assert_eq!(squash(plain_text(&parse(&md))), squash(plain_text(&body)), "markdown was:\n{}", md);
     }
 
-    /// The loss check passes Canonical Markdown: a file Teamarness wrote is never refused.
+    /// The loss check passes Canonical Markdown: a file Cloudless wrote is never refused.
     #[test]
     fn the_loss_check_passes_canonical_markdown(body in document(word_text().boxed(), false)) {
         let md = to_markdown(&body);

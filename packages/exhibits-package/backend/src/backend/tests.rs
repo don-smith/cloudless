@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use sha2::{Digest, Sha256};
-use teamarness_package_contract::port_contract::{CompiledPortContracts, compile_port_contracts};
-use teamarness_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES;
-use teamarness_package_sdk::testing::{
+use cloudless_package_contract::port_contract::{CompiledPortContracts, compile_port_contracts};
+use cloudless_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES;
+use cloudless_package_sdk::testing::{
     Harness, HarnessBuilder, ScriptedCapability, assert_router_matches_contract,
 };
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::domain::{
@@ -50,7 +50,7 @@ async fn start() -> Session {
     let views = ScriptedCapability::new().calls(|method, payload| match method {
         "open" => Ok(json!({
             "view": VIEW,
-            "url": format!("teamarness-content://localhost/{VIEW}/{}", payload["entry"].as_str().unwrap()),
+            "url": format!("cloudless-content://localhost/{VIEW}/{}", payload["entry"].as_str().unwrap()),
         })),
         "close" => Ok(json!({"closed": true})),
         _ => Err(BackendError::new("capability_unavailable", false, json!({}))),
@@ -66,15 +66,15 @@ async fn start_with_views(directory: tempfile::TempDir, views: ScriptedCapabilit
     .package_identity(CONTRACT)
     .installation(ALICE, "Alice")
     .data_directory(directory.path())
-    .capability_minor("teamarness.content-views", views.clone(), 1)
+    .capability_minor("cloudless.content-views", views.clone(), 1)
     .capability_minor(
-        "teamarness.synchronization.immutable-record-log",
+        "cloudless.synchronization.immutable-record-log",
         ScriptedCapability::new(),
         1,
     )
-    .capability_minor("teamarness.principals", ScriptedCapability::new(), 1)
+    .capability_minor("cloudless.principals", ScriptedCapability::new(), 1)
     .capability_minor(
-        "teamarness.synchronization.blobs",
+        "cloudless.synchronization.blobs",
         ScriptedCapability::new(),
         1,
     )
@@ -105,8 +105,8 @@ impl Session {
             .unwrap()
             .kind;
         let operation = match serde_json::to_value(kind).unwrap().as_str().unwrap() {
-            "command" => "teamarness.port.command.v1",
-            _ => "teamarness.port.query.v1",
+            "command" => "cloudless.port.command.v1",
+            _ => "cloudless.port.query.v1",
         };
         contract
             .validate(CONTRACT, port, "request", &request)
@@ -115,8 +115,8 @@ impl Session {
             .harness
             .request(operation, envelope(port, actor, request))
             .await?;
-        assert_eq!(answer["$teamarnessPortEnvelope"], 1);
-        let value = answer["$teamarnessPortValue"].clone();
+        assert_eq!(answer["$cloudlessPortEnvelope"], 1);
+        let value = answer["$cloudlessPortValue"].clone();
         contract
             .validate(CONTRACT, port, "response", &value)
             .unwrap_or_else(|_| panic!("{port} response must match ports.json: {value}"));
@@ -153,7 +153,7 @@ fn router_matches_the_ui_contract() {
         &router().operations(),
         include_str!("../../../ui-contract.json"),
     );
-    teamarness_package_contract::ui_contract::compile_ui_contract(include_bytes!(
+    cloudless_package_contract::ui_contract::compile_ui_contract(include_bytes!(
         "../../../ui-contract.json"
     ))
     .unwrap();
@@ -509,7 +509,7 @@ async fn refusals_carry_their_exhibits_codes() {
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     envelope(
                         "draft.update",
                         &actor,
@@ -691,7 +691,7 @@ async fn the_ui_lists_opens_a_view_and_hears_changes() {
         .unwrap();
     assert_eq!(
         opened,
-        json!({"url":format!("teamarness-content://localhost/{VIEW}/index.html"),"revision":1})
+        json!({"url":format!("cloudless-content://localhost/{VIEW}/index.html"),"revision":1})
     );
     let calls = session.views.recorded_calls();
     assert_eq!(calls.len(), 1);
@@ -819,7 +819,7 @@ async fn exhibits_changed_carries_one_event_per_update_and_delete() {
 /// Asserts that `new` is an additive minor over `old`: every earlier Port keeps its kind and
 /// schemas, `added` Ports are new, and only the `amended` Ports change their description.
 fn assert_additive(old: &[u8], new: &[u8], minors: (u16, u16), added: usize, amended: &[&str]) {
-    use teamarness_package_contract::port_contract::check_additive_minor_documents;
+    use cloudless_package_contract::port_contract::check_additive_minor_documents;
     let old = compile_port_contracts(old).unwrap();
     let new = compile_port_contracts(new).unwrap();
     assert_eq!(
@@ -1332,7 +1332,7 @@ async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handl
     let (release, blocked) = std::sync::mpsc::channel();
     let blocked = Mutex::new(blocked);
     let views=ScriptedCapability::new().calls(move |method,_|match method {
-        "open"=>{signal.notify_one();blocked.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();Ok(json!({"view":VIEW,"url":format!("teamarness-content://localhost/{VIEW}/index.html")}))},
+        "open"=>{signal.notify_one();blocked.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();Ok(json!({"view":VIEW,"url":format!("cloudless-content://localhost/{VIEW}/index.html")}))},
         "close"=>Ok(json!({"closed":true})),
         _=>unreachable!(),
     });
@@ -1350,7 +1350,7 @@ async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handl
     let delete = s
         .harness
         .start_request(
-            "teamarness.port.command.v1",
+            "cloudless.port.command.v1",
             envelope("draft.delete", &person(), json!({"exhibitId":"race"})),
         )
         .await;
@@ -1360,7 +1360,7 @@ async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handl
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result["$teamarnessPortValue"]["deleted"], true);
+    assert_eq!(result["$cloudlessPortValue"]["deleted"], true);
     assert_eq!(
         s.views
             .recorded_calls()
@@ -1384,13 +1384,13 @@ async fn cancelled_open_admission_is_owned_until_delete_can_close_the_late_handl
 #[test]
 fn sharing_manifest_requires_eager_projection_and_explicit_blob_minor() {
     let manifest: JsonValue =
-        serde_json::from_str(include_str!("../../../teamarness.package.json")).unwrap();
+        serde_json::from_str(include_str!("../../../cloudless.package.json")).unwrap();
     assert_eq!(manifest["activation"], "eager");
     for identity in [
-        "teamarness.synchronization.blobs",
-        "teamarness.content-views",
-        "teamarness.principals",
-        "teamarness.synchronization.immutable-record-log",
+        "cloudless.synchronization.blobs",
+        "cloudless.content-views",
+        "cloudless.principals",
+        "cloudless.synchronization.immutable-record-log",
     ] {
         let cap = manifest["capabilities"]
             .as_array()
@@ -1605,7 +1605,7 @@ async fn continue_title_is_ui_only_and_validated_before_any_copy() {
         code(
             s.harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     envelope("snapshot.continue", &agent(), request("Copy"))
                 )
                 .await

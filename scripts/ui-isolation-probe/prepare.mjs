@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(here, "../..");
 
-export const UI_ISOLATION_PROBE_IDENTITY = "dev.teamarness.ui-isolation-probe";
+export const UI_ISOLATION_PROBE_IDENTITY = "team.cloudless.ui-isolation-probe";
 export const UI_ISOLATION_PROBE_DISPLAY_NAME = "UI isolation probe";
 
 /**
@@ -27,7 +27,7 @@ export async function prepareUiIsolationProbe(dataDirectory) {
   await chmod(join(packageDirectory, "backend/package.mjs"), 0o700);
   await writeFile(join(packageDirectory, "ui/index.js"), entrypoint, { mode: 0o600 });
   await writeFile(join(packageDirectory, "ui/contract.json"), contract, { mode: 0o600 });
-  await writeFile(join(packageDirectory, "teamarness.package.json"), JSON.stringify({
+  await writeFile(join(packageDirectory, "cloudless.package.json"), JSON.stringify({
     schemaVersion: 1,
     identity: UI_ISOLATION_PROBE_IDENTITY,
     version: "1.0.0",
@@ -44,7 +44,7 @@ export async function prepareUiIsolationProbe(dataDirectory) {
       assets: [],
       contract: { path: "ui/contract.json", sha256: digest(contract) },
     },
-    capabilities: [{ identity: "teamarness.workspace-context", major: 1, minMinor: 0, maxMinor: 0 }],
+    capabilities: [{ identity: "cloudless.workspace-context", major: 1, minMinor: 0, maxMinor: 0 }],
   }), { mode: 0o600 });
 
   const registration = join(dataDirectory, "packages/registrations.v1.json");

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "teamarness.synchronization.immutable-record-log/1.1",
+  "$id": "cloudless.synchronization.immutable-record-log/1.1",
   "title": "Immutable Record Log capability",
   "type": "object",
   "additionalProperties": false,
@@ -10,7 +10,7 @@
   ],
   "properties": {
     "capability": {
-      "const": "teamarness.synchronization.immutable-record-log",
+      "const": "cloudless.synchronization.immutable-record-log",
       "type": "string"
     },
     "methods": {

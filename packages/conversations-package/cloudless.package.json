@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "identity": "team.cloudless.conversations",
+  "version": "1.0.0",
+  "presentation": {
+    "displayName": "Conversations",
+    "description": "Shared Conversations for a Workspace: post messages, follow replies, and provide conversation Ports to other Packages.",
+    "author": "Cloudless",
+    "homepage": "https://github.com/don-smith/cloudless/tree/main/packages/conversations-package"
+  },
+  "protocol": {
+    "major": 1,
+    "minMinor": 0,
+    "maxMinor": 1
+  },
+  "backends": [
+    {
+      "target": "aarch64-apple-darwin",
+      "path": "backend/cloudless-conversations-package-aarch64-apple-darwin",
+      "size": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "ui": {
+    "entrypoint": {
+      "path": "ui/index.js",
+      "size": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "assets": [
+      {
+        "path": "ui/style.css",
+        "mediaType": "text/css",
+        "size": 0,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "contract": {
+      "path": "ui-contract.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "portContract": {
+    "path": "ports.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "capabilities": [
+    {
+      "identity": "cloudless.workspace-context",
+      "major": 1,
+      "minMinor": 0,
+      "maxMinor": 0
+    },
+    {
+      "identity": "cloudless.membership",
+      "major": 1,
+      "minMinor": 0,
+      "maxMinor": 0
+    },
+    {
+      "identity": "cloudless.principals",
+      "major": 1,
+      "minMinor": 0,
+      "maxMinor": 0
+    },
+    {
+      "identity": "cloudless.signing",
+      "major": 1,
+      "minMinor": 0,
+      "maxMinor": 0
+    },
+    {
+      "identity": "cloudless.synchronization.immutable-record-log",
+      "major": 1,
+      "minMinor": 1,
+      "maxMinor": 1
+    }
+  ],
+  "extensions": {
+    "team.cloudless.build": {
+      "generatedFields": [
+        "backends.0.size",
+        "backends.0.sha256",
+        "ui.entrypoint.size",
+        "ui.entrypoint.sha256",
+        "ui.assets.0.size",
+        "ui.assets.0.sha256",
+        "ui.contract.sha256",
+        "portContract.sha256"
+      ]
+    }
+  }
+}

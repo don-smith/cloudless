@@ -4,7 +4,7 @@ Conversations owns Channels, immutable Markdown Messages, and their durable loca
 
 ## Public Port Contract 1.3
 
-[`ports.json`](ports.json) declares `dev.teamarness.conversations` 1.3. It adds the ordinary read-only `runtime.guide` query to the five existing operations without changing their kinds or schemas:
+[`ports.json`](ports.json) declares `team.cloudless.conversations` 1.3. It adds the ordinary read-only `runtime.guide` query to the five existing operations without changing their kinds or schemas:
 
 - `runtime.guide`: closed empty request `{}`; closed response `{markdown: string}` with a 32,768-character schema bound. The actual encoded response, including its process envelope, is tested below 32 KiB.
 - `channel.list`: at most 64 visible Channels, with `#general` first. Hidden Channels are excluded. There is no continuation.
@@ -35,8 +35,8 @@ From the repository root:
 
 ```sh
 npm run build:conversations
-cargo test -p teamarness-conversations-package --locked
-cargo test -p teamarness-package-host --all-features --locked --test package_ports_metadata
+cargo test -p cloudless-conversations-package --locked
+cargo test -p cloudless-package-host --all-features --locked --test package_ports_metadata
 ```
 
 The normal build generates the staged Package Manifest's sizes and digests. Source manifest placeholders are not edited by hand. Backend tests invoke the actual public Port router, validate the guide against its admitted schema, pin recovery advice and limits, and compare the existing five operation shapes with their pre-guide structural fingerprint. Existing historical characterization tests remain in place.

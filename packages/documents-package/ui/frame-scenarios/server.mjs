@@ -2,7 +2,7 @@
 //
 // It serves the Shell-owned frame document, its stylesheet and its Content Security Policy as
 // the desktop app does, read from the Shell's own source (`package_protocol.rs`), never copied.
-// The only change is the origin: the desktop serves frames from `teamarness-package:`, and this
+// The only change is the origin: the desktop serves frames from `cloudless-package:`, and this
 // server is `http://127.0.0.1:<port>`, so that scheme source becomes this origin.
 import http from "node:http";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ui = path.resolve(here, "..");
 const repository = path.resolve(ui, "../../..");
-export const PACKAGE_PROTOCOL = path.join(repository, "apps/teamarness-desktop/src-tauri/src/package_protocol.rs");
+export const PACKAGE_PROTOCOL = path.join(repository, "apps/cloudless-desktop/src-tauri/src/package_protocol.rs");
 
 /** One `const NAME: &str = "...";` or raw `r#"..."#` string out of the Rust source. */
 export function rustString(source, name) {
@@ -35,8 +35,8 @@ export function shellFrame() {
 
 /** The frame policy with the Package scheme source replaced by `origin`. */
 export function framePolicy(csp, origin) {
-  if (!csp.includes("teamarness-package:")) throw new Error("FRAME_DOCUMENT_CSP no longer names teamarness-package:");
-  return csp.replaceAll("teamarness-package:", origin);
+  if (!csp.includes("cloudless-package:")) throw new Error("FRAME_DOCUMENT_CSP no longer names cloudless-package:");
+  return csp.replaceAll("cloudless-package:", origin);
 }
 
 export function startServer({ port = 0 } = {}) {

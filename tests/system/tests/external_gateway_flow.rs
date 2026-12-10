@@ -7,6 +7,9 @@
 mod support;
 use support::tempfile;
 
+use cloudless_package_host::{
+    InstallPersonal, PackageHost, PackageHostCommand, PackageInstanceKey, UiMountId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,24 +21,21 @@ use std::{
 use support::harness::{
     Addressing, ConversationClient, open_core, open_host, open_mount, shutdown, stage_backlog,
 };
-use teamarness_package_host::{
-    InstallPersonal, PackageHost, PackageHostCommand, PackageInstanceKey, UiMountId, WorkspaceId,
-};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
 };
 
-const GATEWAY: &str = "dev.teamarness.external-gateway";
-const BACKLOG: &str = "dev.teamarness.backlog";
+const GATEWAY: &str = "team.cloudless.external-gateway";
+const BACKLOG: &str = "team.cloudless.backlog";
 
 fn gateway_directory() -> PathBuf {
     let path = PathBuf::from(
-        std::env::var_os("TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR")
-            .expect("explicit qualification requires TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR"),
+        std::env::var_os("CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR")
+            .expect("explicit qualification requires CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR"),
     );
     let root = PathBuf::from(
-        std::env::var_os("TEAMARNESS_FIXTURE_ROOT").expect("private fixture root required"),
+        std::env::var_os("CLOUDLESS_FIXTURE_ROOT").expect("private fixture root required"),
     );
     assert_eq!(root.canonicalize().unwrap(), root);
     assert_eq!(
@@ -45,26 +45,26 @@ fn gateway_directory() -> PathBuf {
     assert_ne!(
         path,
         PathBuf::from(
-            std::env::var_os("TEAMARNESS_EXTERNAL_GATEWAY_PRODUCTION_DIR")
+            std::env::var_os("CLOUDLESS_EXTERNAL_GATEWAY_PRODUCTION_DIR")
                 .expect("production artifact evidence required")
         )
     );
     assert!(
-        path.join("teamarness.package.json").is_file(),
+        path.join("cloudless.package.json").is_file(),
         "missing assembled gateway manifest"
     );
     let production =
-        PathBuf::from(std::env::var_os("TEAMARNESS_EXTERNAL_GATEWAY_PRODUCTION_DIR").unwrap());
+        PathBuf::from(std::env::var_os("CLOUDLESS_EXTERNAL_GATEWAY_PRODUCTION_DIR").unwrap());
     assert_ne!(
         path.canonicalize().unwrap(),
         production.canonicalize().unwrap()
     );
     let manifest: Value =
-        serde_json::from_slice(&fs::read(path.join("teamarness.package.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(path.join("cloudless.package.json")).unwrap()).unwrap();
     let original: Value =
-        serde_json::from_slice(&fs::read(production.join("teamarness.package.json")).unwrap())
+        serde_json::from_slice(&fs::read(production.join("cloudless.package.json")).unwrap())
             .unwrap();
-    let fixture_hash = std::env::var("TEAMARNESS_EXTERNAL_GATEWAY_BACKEND_FIXTURE_HASH")
+    let fixture_hash = std::env::var("CLOUDLESS_EXTERNAL_GATEWAY_BACKEND_FIXTURE_HASH")
         .expect("built fixture digest required before activation");
     assert_eq!(manifest["backends"][0]["sha256"], fixture_hash);
     assert_ne!(
@@ -195,7 +195,7 @@ fn call(contract: &str, major: u16, port: &str, request: Value) -> Value {
 
 // Verifies: TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R09, TEAM.SYS.PKG-R12, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14, TEAM.SYS.PKG-R19
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn real_gateway_reads_backlog_without_agent_or_model_configuration() {
     let directory = gateway_directory();
     let root = tempfile::tempdir().unwrap();
@@ -219,7 +219,7 @@ async fn real_gateway_reads_backlog_without_agent_or_model_configuration() {
         !host
             .authoring_catalog()
             .iter()
-            .any(|entry| entry.package.identity.as_str() == "dev.teamarness.agent")
+            .any(|entry| entry.package.identity.as_str() == "team.cloudless.agent")
     );
     let initial = ui(&host, &gateway, "external-gateway.status.get", json!({})).await;
     assert_eq!(initial["running"], false);
@@ -440,7 +440,7 @@ fn provider(root: &Path) {
         "proof.release":{"request":{"type":"object","additionalProperties":false},"response":{"type":"object"}}
     },"subscriptions":{}})).unwrap();
     fs::write(root.join("ui-contract.json"), &contract).unwrap();
-    let path = root.join("teamarness.package.json");
+    let path = root.join("cloudless.package.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     manifest["backends"][0]["size"] = binary.len().into();
     manifest["backends"][0]["sha256"] = digest(&binary).into();
@@ -458,7 +458,7 @@ fn provider(root: &Path) {
         for identity in [
             "dev.example.second",
             "dev.example.guide-less",
-            "dev.teamarness.conversations",
+            "team.cloudless.conversations",
         ] {
             let mut extra = ports["contracts"][0].clone();
             extra["identity"] = identity.into();
@@ -475,7 +475,7 @@ fn update_ports(root: &Path, change: impl FnOnce(&mut Value)) {
     change(&mut ports);
     let bytes = serde_json::to_vec(&ports).unwrap();
     fs::write(path, &bytes).unwrap();
-    let path = root.join("teamarness.package.json");
+    let path = root.join("cloudless.package.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     manifest["portContract"]["sha256"] = digest(&bytes).into();
     fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -504,7 +504,7 @@ async fn endpoint(host: &PackageHost, mount: &UiMountId) -> (u16, String) {
 }
 async fn reload(host: &PackageHost, identity: &str) {
     host.execute(PackageHostCommand::ReloadPersonal(
-        teamarness_package_host::ReloadPersonal {
+        cloudless_package_host::ReloadPersonal {
             identity: identity.parse().unwrap(),
         },
     ))
@@ -513,7 +513,7 @@ async fn reload(host: &PackageHost, identity: &str) {
 }
 async fn remove(host: &PackageHost, identity: &str) {
     host.execute(PackageHostCommand::RemovePersonal(
-        teamarness_package_host::RemovePersonal {
+        cloudless_package_host::RemovePersonal {
             identity: identity.parse().unwrap(),
         },
     ))
@@ -536,14 +536,14 @@ fn consumer(root: &Path, identity: &str, major: u16, declared: bool) {
     fs::write(root.join("ui/index.js"), script).unwrap();
     fs::write(root.join("ui-contract.json"), &contract).unwrap();
     let mut manifest = json!({"schemaVersion":1,"identity":identity,"version":"1.0.0","presentation":{"displayName":"Compatibility control"},"protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":script.len(),"sha256":digest(script)},"assets":[],"contract":{"path":"ui-contract.json","sha256":digest(&contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":major,"minMinor":0,"maxMinor":0}]});
+        "capabilities":[{"identity":"cloudless.package-ports","major":major,"minMinor":0,"maxMinor":0}]});
     if declared {
         manifest["consumedPorts"] = json!([{"identity":BACKLOG,"major":1,"minMinor":0,"maxMinor":0,"ports":[{"name":"runtime.guide","kind":"query"}]}]);
     }
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -551,12 +551,12 @@ fn consumer(root: &Path, identity: &str, major: u16, declared: bool) {
 
 // Verifies: TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R12, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn http_catalog_follows_exact_cursors_past_empty_page_without_gateway_rebuild() {
     const SELECTED: &str = support::harness::QUALIFICATION;
     const FILLER: &str = "dev.example.pagination-provider";
     let directory = gateway_directory();
-    let manifest_before = fs::read(directory.join("teamarness.package.json")).unwrap();
+    let manifest_before = fs::read(directory.join("cloudless.package.json")).unwrap();
     let manifest: Value = serde_json::from_slice(&manifest_before).unwrap();
     let artifact_paths = [
         manifest["backends"][0]["path"].as_str().unwrap(),
@@ -605,7 +605,7 @@ async fn http_catalog_follows_exact_cursors_past_empty_page_without_gateway_rebu
             .collect::<Vec<_>>()
             .into();
     });
-    let path = filler.join("teamarness.package.json");
+    let path = filler.join("cloudless.package.json");
     let mut filler_manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     filler_manifest["identity"] = FILLER.into();
     fs::write(path, serde_json::to_vec(&filler_manifest).unwrap()).unwrap();
@@ -689,7 +689,7 @@ async fn http_catalog_follows_exact_cursors_past_empty_page_without_gateway_rebu
         )
     );
     assert_eq!(
-        fs::read(directory.join("teamarness.package.json")).unwrap(),
+        fs::read(directory.join("cloudless.package.json")).unwrap(),
         manifest_before
     );
     for (path, expected) in artifact_paths.iter().zip(before) {
@@ -701,11 +701,11 @@ async fn http_catalog_follows_exact_cursors_past_empty_page_without_gateway_rebu
 
 // Verifies: TEAM.SYS.PKG-R02, TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R09, TEAM.SYS.PKG-R12, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
     const UNKNOWN: &str = support::harness::QUALIFICATION;
     let directory = gateway_directory();
-    let manifest_before = fs::read(directory.join("teamarness.package.json")).unwrap();
+    let manifest_before = fs::read(directory.join("cloudless.package.json")).unwrap();
     let manifest: Value = serde_json::from_slice(&manifest_before).unwrap();
     let backend_before = digest(
         &fs::read(directory.join(manifest["backends"][0]["path"].as_str().unwrap())).unwrap(),
@@ -795,7 +795,7 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
         .find(|r| r["contract"] == "dev.example.guide-less")
         .unwrap();
     assert_eq!(row["guideEligibility"], "missing");
-    for contract in ["dev.example.guide-less", "dev.teamarness.conversations"] {
+    for contract in ["dev.example.guide-less", "team.cloudless.conversations"] {
         assert_eq!(
             http(
                 port,
@@ -812,7 +812,7 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
     select(
         &host,
         &gateway,
-        "dev.teamarness.conversations",
+        "team.cloudless.conversations",
         "sample.read",
     )
     .await;
@@ -822,7 +822,7 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
             &bearer,
             "/v1/call",
             Some(call(
-                "dev.teamarness.conversations",
+                "team.cloudless.conversations",
                 3,
                 "sample.read",
                 json!({"offset":7})
@@ -988,7 +988,7 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
     )
     .await;
     provider(&path);
-    let manifest_path = path.join("teamarness.package.json");
+    let manifest_path = path.join("cloudless.package.json");
     let mut replacement: Value =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     replacement["identity"] = "dev.example.replacement".into();
@@ -1029,13 +1029,13 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
     provider(&path);
     let mut conversations_provider: Value =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    conversations_provider["identity"] = "dev.teamarness.conversations".into();
+    conversations_provider["identity"] = "team.cloudless.conversations".into();
     fs::write(
         &manifest_path,
         serde_json::to_vec(&conversations_provider).unwrap(),
     )
     .unwrap();
-    install(&host, path.clone(), "dev.teamarness.conversations").await;
+    install(&host, path.clone(), "team.cloudless.conversations").await;
     let conversations = ui(&host, &gateway, "external-gateway.catalog.page", json!({})).await;
     assert_eq!(
         conversations["contracts"]
@@ -1075,7 +1075,7 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
         true
     );
     assert_eq!(
-        fs::read(directory.join("teamarness.package.json")).unwrap(),
+        fs::read(directory.join("cloudless.package.json")).unwrap(),
         manifest_before
     );
     assert_eq!(
@@ -1097,9 +1097,9 @@ async fn live_discovery_freshness_and_legacy_controls_do_not_rebuild_gateway() {
 
 // Verifies: TEAM.SYS.PKG-R02, TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R05, TEAM.SYS.PKG-R09, TEAM.SYS.PKG-R13
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn real_host_lifecycle_retains_only_committed_workspace_setup() {
-    use teamarness_package_host::{CloseUiMount, RecoverPackage, RestartPersonal, SuspendPackage};
+    use cloudless_package_host::{CloseUiMount, RecoverPackage, RestartPersonal, SuspendPackage};
     let directory = gateway_directory();
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().canonicalize().unwrap();
@@ -1107,7 +1107,7 @@ async fn real_host_lifecycle_retains_only_committed_workspace_setup() {
     let core = open_core(Addressing::Loopback, &profile.join("core")).await;
     let first = core.create_workspace("First").unwrap().id();
     let second = core.create_workspace("Second").unwrap().id();
-    let key = |workspace: teamarness_core::WorkspaceId| {
+    let key = |workspace: cloudless_core::WorkspaceId| {
         PackageInstanceKey::new(
             GATEWAY.parse().unwrap(),
             WorkspaceId::new(workspace.to_string()).unwrap(),
@@ -1287,10 +1287,10 @@ async fn real_host_lifecycle_retains_only_committed_workspace_setup() {
 
 // Verifies: TEAM.SYS.PKG-R02, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn host_overflow_and_earlier_sdk_terminals_release_local_capacity_without_replay() {
+    use cloudless_package_host::{RecoverPackage, SuspendPackage};
     use support::harness::{QUALIFICATION, poll_short};
-    use teamarness_package_host::{RecoverPackage, SuspendPackage};
     let directory = gateway_directory();
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().canonicalize().unwrap();
@@ -1423,7 +1423,7 @@ async fn host_overflow_and_earlier_sdk_terminals_release_local_capacity_without_
 
 // Verifies: TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn bound_gateway_refuses_person_dispatch_without_actor_fallback() {
     use support::harness::QUALIFICATION;
     let root = tempfile::tempdir().unwrap();
@@ -1468,13 +1468,13 @@ async fn bound_gateway_refuses_person_dispatch_without_actor_fallback() {
 
 // Verifies: TEAM.SYS.PKG-R02, TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R05, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn canonical_membership_loss_stops_idle_routes_and_connections_and_retained_restart() {
-    use support::harness::{QUALIFICATION, create_invitation, introduce};
-    use teamarness_package_host::{
+    use cloudless_package_host::{
         OpenUiSubscription, PackageHostNotification, PackageHostSubscriptionSelector, PackageValue,
         RestartPersonal, UiSubscriptionId,
     };
+    use support::harness::{QUALIFICATION, create_invitation, introduce};
     let directory = gateway_directory();
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().canonicalize().unwrap();
@@ -1682,8 +1682,8 @@ fn assert_schema_references(document: &Value, node: &Value) {
 struct GatewayProof {
     _root: tempfile::TempDir,
     profile: PathBuf,
-    core: std::sync::Arc<teamarness_core::CoreRuntime>,
-    workspace: teamarness_core::WorkspaceId,
+    core: std::sync::Arc<cloudless_core::CoreRuntime>,
+    workspace: cloudless_core::WorkspaceId,
     host: PackageHost,
     gateway: UiMountId,
     port: u16,
@@ -1766,7 +1766,7 @@ impl GatewayProof {
         body["result"].clone()
     }
     fn home(&self) -> PathBuf {
-        PathBuf::from(std::env::var_os("TEAMARNESS_FIXTURE_ROOT").unwrap()).join(digest(
+        PathBuf::from(std::env::var_os("CLOUDLESS_FIXTURE_ROOT").unwrap()).join(digest(
             self.core
                 .public_identity()
                 .to_string()
@@ -1776,7 +1776,7 @@ impl GatewayProof {
     }
     fn connection_path(&self) -> PathBuf {
         self.home()
-            .join(".local/share/teamarness/external-gateway")
+            .join(".local/share/cloudless/external-gateway")
             .join(format!(
                 "{}.json",
                 digest(self.workspace.to_string().as_bytes())
@@ -1788,17 +1788,17 @@ impl GatewayProof {
     }
     fn cli_command(&self, installed: bool) -> tokio::process::Command {
         let executable = if installed {
-            self.home().join(".local/bin/tmx")
+            self.home().join(".local/bin/cdls")
         } else {
             PathBuf::from(
-                std::env::var_os("TEAMARNESS_EXTERNAL_GATEWAY_CLI_FIXTURE")
+                std::env::var_os("CLOUDLESS_EXTERNAL_GATEWAY_CLI_FIXTURE")
                     .expect("built CLI fixture required"),
             )
         };
         let mut command = tokio::process::Command::new(executable);
         command
-            .env("TEAMARNESS_FIXTURE_HOME", self.home())
-            .env_remove("TEAMARNESS_FIXTURE_ROOT")
+            .env("CLOUDLESS_FIXTURE_HOME", self.home())
+            .env_remove("CLOUDLESS_FIXTURE_ROOT")
             .arg("--workspace")
             .arg(self.workspace.to_string())
             .stdin(std::process::Stdio::null())
@@ -1906,11 +1906,11 @@ async fn proof_request_error(
     mount: &UiMountId,
     operation: &str,
     payload: Value,
-) -> teamarness_package_host::PackageErrorEnvelope {
+) -> cloudless_package_host::PackageErrorEnvelope {
     host.execute(PackageHostCommand::UiRequest(
-        teamarness_package_host::UiRequest {
+        cloudless_package_host::UiRequest {
             mount: mount.clone(),
-            request: teamarness_package_host::UiRequestId::new("expected-refusal").unwrap(),
+            request: cloudless_package_host::UiRequestId::new("expected-refusal").unwrap(),
             operation: operation.into(),
             payload: serde_json::from_value(payload).unwrap(),
         },
@@ -2098,7 +2098,7 @@ impl Ndjson {
 
 // Verifies: TEAM.SYS.PKG-R09, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn unknown_provider_confirmed_setup_is_held_until_listener_registration() {
     use support::harness::{QUALIFICATION, poll_short};
     let proof = GatewayProof::new().await;
@@ -2148,7 +2148,7 @@ async fn unknown_provider_confirmed_setup_is_held_until_listener_registration() 
 
 // Verifies: TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14, TEAM.SYS.BACKLOG-R09
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn real_ticket_writes_conflicts_and_backlog_event_follow_confirmed_ready() {
     ticket_write_assertions(GatewayProof::new().await).await;
 }
@@ -2342,14 +2342,14 @@ async fn assert_stream_closed(stream: &mut Ndjson) {
 
 // Verifies: TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn real_document_create_then_revise_preserves_opaque_versions_and_person_records() {
     document_write_assertions(GatewayProof::new().await).await;
 }
 
 async fn document_write_assertions(proof: GatewayProof) {
     use support::harness::{PackageStage, stage_package_with};
-    const DOCUMENTS: &str = "dev.teamarness.documents";
+    const DOCUMENTS: &str = "team.cloudless.documents";
     let app = stage_package_with(&proof.profile.join("documents"), &PackageStage::documents());
     install(&proof.host, app.join(DOCUMENTS), DOCUMENTS).await;
     let native = open_mount(&proof.host, &proof.key(DOCUMENTS)).await;
@@ -2436,14 +2436,14 @@ async fn document_write_assertions(proof: GatewayProof) {
 
 // Verifies: TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14, TEAM.SYS.PKG-R18
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn real_draft_text_and_128kib_binary_updates_preserve_revision_conflict_details() {
     draft_write_assertions(GatewayProof::new().await).await;
 }
 
 async fn draft_write_assertions(proof: GatewayProof) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    const EXHIBITS: &str = "dev.teamarness.exhibits";
+    const EXHIBITS: &str = "team.cloudless.exhibits";
     support::harness::stage_exhibits(&proof.profile.join("application"));
     install(
         &proof.host,
@@ -2577,10 +2577,10 @@ async fn draft_write_assertions(proof: GatewayProof) {
 fn gateway_artifacts() -> Vec<(String, String)> {
     let directory = gateway_directory();
     let manifest: Value =
-        serde_json::from_slice(&fs::read(directory.join("teamarness.package.json")).unwrap())
+        serde_json::from_slice(&fs::read(directory.join("cloudless.package.json")).unwrap())
             .unwrap();
     [
-        "teamarness.package.json",
+        "cloudless.package.json",
         manifest["backends"][0]["path"].as_str().unwrap(),
         manifest["ui"]["entrypoint"]["path"].as_str().unwrap(),
         manifest["ui"]["contract"]["path"].as_str().unwrap(),
@@ -2592,7 +2592,7 @@ fn gateway_artifacts() -> Vec<(String, String)> {
 
 // Verifies: TEAM.SYS.PKG-R03, TEAM.SYS.PKG-R09, TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn unknown_live_provider_four_shapes_values_terminals_generation_and_legacy_refusal() {
     use support::harness::QUALIFICATION;
     let before = gateway_artifacts();
@@ -2710,7 +2710,7 @@ async fn unknown_live_provider_four_shapes_values_terminals_generation_and_legac
     reload(&proof.host, QUALIFICATION).await;
     assert_stream_closed(&mut stream).await;
     // An actual selected 1.0 Provider still serves reads, but cannot confirm a stream.
-    let manifest_path = path.join("teamarness.package.json");
+    let manifest_path = path.join("cloudless.package.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     manifest["protocol"] = json!({"major":1,"minMinor":0,"maxMinor":0});
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -2780,7 +2780,7 @@ async fn unknown_live_provider_four_shapes_values_terminals_generation_and_legac
 
 // Verifies: TEAM.SYS.PKG-R13, TEAM.SYS.PKG-R14
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "requires freshly built TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
+#[ignore = "requires freshly built CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR; run scripts/verify-external-gateway.mjs"]
 async fn held_command_observer_loss_and_policy_change_execute_once_with_host_person() {
     use support::harness::{QUALIFICATION, poll_short};
     let proof = GatewayProof::new().await;
@@ -2854,7 +2854,7 @@ async fn held_command_observer_loss_and_policy_change_execute_once_with_host_per
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 #[ignore = "requires freshly built isolated fixtures; run scripts/verify-external-gateway.mjs"]
 async fn cli_setup_round_trip_and_rotation_recover_through_real_host() {
-    use teamarness_package_host::RestartPersonal;
+    use cloudless_package_host::RestartPersonal;
     let mut proof = GatewayProof::managed().await;
     assert!(
         proof
@@ -2879,16 +2879,16 @@ async fn cli_setup_round_trip_and_rotation_recover_through_real_host() {
         0o600
     );
     let admitted: Value = serde_json::from_slice(
-        &fs::read(gateway_directory().join("teamarness.package.json")).unwrap(),
+        &fs::read(gateway_directory().join("cloudless.package.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
-        digest(&fs::read(proof.home().join(".local/bin/tmx")).unwrap()),
+        digest(&fs::read(proof.home().join(".local/bin/cdls")).unwrap()),
         admitted["backends"][0]["sha256"]
     );
-    let output = tokio::process::Command::new(proof.home().join(".local/bin/tmx"))
-        .env("TEAMARNESS_FIXTURE_HOME", proof.home())
-        .env_remove("TEAMARNESS_FIXTURE_ROOT")
+    let output = tokio::process::Command::new(proof.home().join(".local/bin/cdls"))
+        .env("CLOUDLESS_FIXTURE_HOME", proof.home())
+        .env_remove("CLOUDLESS_FIXTURE_ROOT")
         .arg("workspaces")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -3037,7 +3037,7 @@ async fn cli_discovers_unknown_provider_and_all_four_shapes() {
             .collect::<Vec<_>>()
             .into();
     });
-    let manifest = filler.join("teamarness.package.json");
+    let manifest = filler.join("cloudless.package.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     value["identity"] = "dev.example.pagination-provider".into();
     fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
@@ -3318,7 +3318,7 @@ async fn cli_preserves_real_provider_results_errors_and_versions() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 #[ignore = "requires freshly built isolated fixtures; run scripts/verify-external-gateway.mjs"]
 async fn cli_stream_lifecycle_and_idle_revocation() {
-    use teamarness_package_host::{RecoverPackage, SuspendPackage};
+    use cloudless_package_host::{RecoverPackage, SuspendPackage};
     let mut proof = GatewayProof::managed().await;
     proof
         .select(BACKLOG, &["ticket.list", "backlog.changed"])
@@ -3331,7 +3331,7 @@ async fn cli_stream_lifecycle_and_idle_revocation() {
     proof
         .host
         .execute(PackageHostCommand::ReconcileWorkspaces(
-            teamarness_package_host::ReconcileWorkspaces {},
+            cloudless_package_host::ReconcileWorkspaces {},
         ))
         .await
         .unwrap();
@@ -3345,12 +3345,12 @@ async fn cli_stream_lifecycle_and_idle_revocation() {
     assert!(
         proof
             .home()
-            .join(".local/share/teamarness/external-gateway")
+            .join(".local/share/cloudless/external-gateway")
             .join(format!("{}.json", digest(second.to_string().as_bytes())))
             .is_file(),
         "Workspaces of one Installation share the same private client home"
     );
-    let command_hash = digest(&fs::read(proof.home().join(".local/bin/tmx")).unwrap());
+    let command_hash = digest(&fs::read(proof.home().join(".local/bin/cdls")).unwrap());
     let mut finite = proof
         .subscribe(
             BACKLOG,
@@ -3503,7 +3503,7 @@ async fn cli_stream_lifecycle_and_idle_revocation() {
             proof.select(BACKLOG, &["backlog.changed"]).await;
         }
         assert_eq!(
-            digest(&fs::read(proof.home().join(".local/bin/tmx")).unwrap()),
+            digest(&fs::read(proof.home().join(".local/bin/cdls")).unwrap()),
             command_hash
         );
     }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "teamarness.synchronization.blobs/1.0",
+  "$id": "cloudless.synchronization.blobs/1.0",
   "title": "Scoped retained blobs 1.0",
   "$defs": {
     "owner": {

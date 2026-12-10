@@ -1,5 +1,5 @@
-import { boundedLinkLabel, describePackageError, isAbortError, isPackageRequestError, packageErrorCode } from "@teamarness/package-ui-sdk";
-import type { CurrentResource, LinkTarget, PanelLayoutState, TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, describePackageError, isAbortError, isPackageRequestError, packageErrorCode } from "@cloudless/package-ui-sdk";
+import type { CurrentResource, LinkTarget, PanelLayoutState, TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { createFakePackageClient, createPackageRequestError, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient, createPackageRequestError, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
-import type { PackageValue } from "@teamarness/package-ui-sdk";
+import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { DocumentsContract } from "./contract.generated";
 import { mount } from "./index";
@@ -200,7 +200,7 @@ describe("Documents settings view", () => {
     expect(root.querySelector(".settings-description")?.textContent).toContain("keeps the files and the Documents in sync.");
     expect(texts(root, ".settings-group h2")).toEqual(["Collections", "Map a folder"]);
     // No panels: the groups are not kit sections.
-    expect(root.querySelector(".teamarness-section")).toBeNull();
+    expect(root.querySelector(".cloudless-section")).toBeNull();
     expect(root.querySelector(".collection-rail")).toBeNull();
     expect(texts(root, ".mapping-collection-name")).toEqual(["Planning", "Empty"]);
     expect(texts(root, ".mapping-state")).toEqual(["Synced", "Not mapped"]);
@@ -261,15 +261,15 @@ describe("Documents settings view", () => {
     type(input(root, "Folder path"), " /Users/me/notes ");
     expect(preview.disabled).toBe(false);
     // Until a preview exists, Preview is the primary action and Create waits, saying why.
-    expect(preview.classList.contains("teamarness-control--primary")).toBe(true);
-    expect(map.classList.contains("teamarness-control--secondary")).toBe(true);
+    expect(preview.classList.contains("cloudless-control--primary")).toBe(true);
+    expect(map.classList.contains("cloudless-control--secondary")).toBe(true);
     expect(map.disabled).toBe(true);
     expect(map.getAttribute("aria-describedby")).toBe(hint.id);
     expect(hint.textContent).toBe("Preview the folder to enable Create Collection from folder.");
     preview.click();
     await settle(() => root.querySelector(".mapping-summary") !== null);
-    expect(preview.classList.contains("teamarness-control--secondary")).toBe(true);
-    expect(map.classList.contains("teamarness-control--primary")).toBe(true);
+    expect(preview.classList.contains("cloudless-control--secondary")).toBe(true);
+    expect(map.classList.contains("cloudless-control--primary")).toBe(true);
     expect(calls(fake, "documents.mapping.set")).toEqual([{ newCollectionName: "Untitled", path: "/Users/me/notes", dryRun: true }]);
     expect(root.querySelector(".mapping-summary")?.textContent).toBe("2 files will be imported.");
     expect(texts(root, ".mapping-files li")).toEqual(["Plan.md", "Wrapped.md"]);

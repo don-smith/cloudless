@@ -1,6 +1,6 @@
 # Core blob transfer 1
 
-`teamarness/blobs/1` is a Core-private protocol on the existing authenticated Iroh Endpoint/Router, not a Package capability operation. No keys, paths or raw transport handles cross the Package boundary. The [envelope format](blobs-format.md) is unchanged.
+`cloudless/blobs/1` is a Core-private protocol on the existing authenticated Iroh Endpoint/Router, not a Package capability operation. No keys, paths or raw transport handles cross the Package boundary. The [envelope format](blobs-format.md) is unchanged.
 
 All integers below are unsigned big-endian. A packet is a u32 length followed by exactly that many bytes. Zero lengths and lengths above the current phase bound are refused before allocation. A session carries one requested encoded range.
 

@@ -1,4 +1,4 @@
-import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import { describe, expect, it } from "vitest";
 import { DocumentsController } from "./controller";
@@ -135,9 +135,9 @@ describe("Document link navigation", () => {
 
 it("opens the Provider guide's literal Document and heading examples using a full existing Port ID", async () => {
   const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
-  const hrefs = [...source.matchAll(/teamarness:\/\/dev\.teamarness\.documents\.team\/documents\/[0-9a-f]{64}(?:#[a-z-]+)?/g)].map(m => m[0]);
+  const hrefs = [...source.matchAll(/cloudless:\/\/team\.cloudless\.documents\.team\/documents\/[0-9a-f]{64}(?:#[a-z-]+)?/g)].map(m => m[0]);
   expect(hrefs).toHaveLength(2);
-  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const { parseInternalLink } = await import("@cloudless/package-ui-sdk");
   const { controller } = setup(); await controller.initialize(true);
   for (const href of hrefs) { await controller.navigate(parseInternalLink(href)!, new AbortController().signal); expect(controller.state.openDocumentId).toBe(id); }
   expect(controller.takeLinkLocation(id)).toEqual({ fragment: "release-notes" }); controller.dispose();

@@ -15,7 +15,7 @@ test("exact native matrix describes one application before execution", () => {
   for (const target of [mac, linux]) {
     assert.deepEqual(describeBuild(select("headless", target), target), {
       app: "headless", target, command: "node", args: ["scripts/build-headless.mjs", "--target", target],
-      outputDirectory: `target/teamarness-applications/headless/${target}`,
+      outputDirectory: `target/cloudless-applications/headless/${target}`,
     });
   }
   for (const args of [[], ["--app", "headless"], ["--target", mac], select("desktop", linux), select("both", mac), select("headless", "aarch64-unknown-linux-gnu"), [...select("headless", mac), "--target", mac], [...select("headless", mac), "--all"]]) {
@@ -42,8 +42,8 @@ test("native preflight is the only command before a mismatch, with no output mut
 });
 
 test("manual user-service example preserves shutdown and private-path policy", async () => {
-  const service = await readFile(new URL("../docs/headless/teamarness-headless.service.example", import.meta.url), "utf8");
-  for (const line of ["ExecStart=%h/.local/lib/teamarness-headless/teamarness-headless serve --data-dir %h/.local/share/teamarness-headless", "UMask=0077", "Restart=on-failure", "TimeoutStopSec=150s", "KillMode=mixed", "WantedBy=default.target"]) assert.ok(service.split("\n").includes(line), line);
+  const service = await readFile(new URL("../docs/headless/cloudless-headless.service.example", import.meta.url), "utf8");
+  for (const line of ["ExecStart=%h/.local/lib/cloudless-headless/cloudless-headless serve --data-dir %h/.local/share/cloudless-headless", "UMask=0077", "Restart=on-failure", "TimeoutStopSec=150s", "KillMode=mixed", "WantedBy=default.target"]) assert.ok(service.split("\n").includes(line), line);
   assert.doesNotMatch(service, /User=|DISPLAY=|EnvironmentFile=|ExecStartPre=|sudo/);
   const guide = await readFile(new URL("../docs/headless/README.md", import.meta.url), "utf8");
   for (const instruction of ["loginctl enable-linger", "systemd-analyze --user verify", "journalctl --user", "120 seconds", "150s", "outcomeUncertain", "retryable", "details", "pending native qualification", "No launchd"]) assert.ok(guide.includes(instruction), instruction);
@@ -52,7 +52,7 @@ test("manual user-service example preserves shutdown and private-path policy", a
 test("legacy desktop and release command ownership remain unchanged", async () => {
   const { scripts } = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
   assert.equal(scripts["build:app"], "node scripts/build-application.mjs");
-  assert.equal(scripts.build, "npm --workspace @teamarness/package-ui-sdk run build && npm run build:application-packages && npm --workspace teamarness-desktop run build");
+  assert.equal(scripts.build, "npm --workspace @cloudless/package-ui-sdk run build && npm run build:application-packages && npm --workspace cloudless-desktop run build");
   const release = await readFile(new URL("./release/build.mjs", import.meta.url), "utf8");
   assert.match(release, /await run\(\["run", "tauri", "build"/);
   assert.doesNotMatch(release, /build:app|build-headless/);

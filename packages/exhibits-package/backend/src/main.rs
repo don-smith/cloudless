@@ -4,5 +4,5 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    teamarness_exhibits_package::router().run().await
+    cloudless_exhibits_package::router().run().await
 }

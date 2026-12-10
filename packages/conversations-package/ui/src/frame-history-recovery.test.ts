@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
-import type { PackageValue, PackageClient, LinkTarget, CurrentResource } from '@teamarness/package-ui-sdk';
+import type { PackageValue, PackageClient, LinkTarget, CurrentResource } from '@cloudless/package-ui-sdk';
 import type { Snapshot, Change } from './contract.generated';
-import type { FrameToShellMessage } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
+import type { FrameToShellMessage } from '../../../../apps/cloudless-desktop/src/package-frame/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
 import contract from '../../ui-contract.json';
 import { mount } from './index';
-import { FrameLinks } from '../../../../apps/teamarness-desktop/src/package-frame/links';
-import { parseLinkTarget, parseFrameMessage, parseShellMessage } from '../../../../apps/teamarness-desktop/src/package-frame/protocol';
-import { LinkHost } from '../../../../apps/teamarness-desktop/src/package-frame/link-host';
-import { createFakePackageClient, createTestMountContext, createPackageRequestError } from '../../../teamarness-package-ui-sdk/src/testing';
-import { parseInternalLink } from '../../../teamarness-package-ui-sdk/src/index';
+import { FrameLinks } from '../../../../apps/cloudless-desktop/src/package-frame/links';
+import { parseLinkTarget, parseFrameMessage, parseShellMessage } from '../../../../apps/cloudless-desktop/src/package-frame/protocol';
+import { LinkHost } from '../../../../apps/cloudless-desktop/src/package-frame/link-host';
+import { createFakePackageClient, createTestMountContext, createPackageRequestError } from '../../../cloudless-package-ui-sdk/src/testing';
+import { parseInternalLink } from '../../../cloudless-package-ui-sdk/src/index';
 import type { WindowPage, Page, Message } from './contract.generated';
 
 const ajv = new Ajv({ allErrors: true });
@@ -34,8 +34,8 @@ function decodedTarget(href: string) {
   const target = parseLinkTarget({ segments: link.segments });
   expect(target).not.toBeNull(); return target!;
 }
-const channelTarget = decodedTarget(`teamarness://dev.teamarness.conversations.team/channels/${channel}`);
-const messageTarget = decodedTarget(`teamarness://dev.teamarness.conversations.team/channels/${channel}/messages/${targetId}`);
+const channelTarget = decodedTarget(`cloudless://team.cloudless.conversations.team/channels/${channel}`);
+const messageTarget = decodedTarget(`cloudless://team.cloudless.conversations.team/channels/${channel}/messages/${targetId}`);
 const storageFailure = () => createPackageRequestError({ stage: 'ui', retryable: true, packageError: { code: 'conversations.storage_failed', retryable: true } });
 const emptyWindow = (): WindowPage => ({ messages: [], pending: [], epoch, revision: '0', target: 'missing' });
 const cursor = (direction: string, n: number) => btoa(JSON.stringify({ version: 1, channel, epoch, direction, position: position(n) })).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');

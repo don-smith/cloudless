@@ -2,16 +2,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
-use teamarness_package_sdk::capabilities::record_log::{
+use cloudless_package_sdk::capabilities::principals::{PrincipalSnapshot, Principals};
+use cloudless_package_sdk::capabilities::record_log::{
     Availability, Cursor, OpenResult, RecordEvent, RecordLog, RecordLogSink, SessionOptions,
     SyncState, SyncWarning, run_session,
 };
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     BackendError, CancellationToken, Context, Empty, Router, event_channel, ports::PortActor,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
 use tokio::sync::watch;
 
 use crate::domain::{DomainRecord, PAGE_SIZE, decode_id, hex_id};
@@ -278,7 +278,7 @@ pub(crate) fn router_observing(
         let cancellation = activation.cancellation().clone();
         async move {
             let directory = initialization.data_directory().path().to_owned();
-            let store = teamarness_package_sdk::blocking(&cancellation, move |_| {
+            let store = cloudless_package_sdk::blocking(&cancellation, move |_| {
                 ConversationStore::open(directory.join("conversations.sqlite3"))
                     .map_err(|_| storage_failed())
             })
@@ -488,39 +488,39 @@ pub(crate) fn router_observing(
         },
     )
     .port_request(
-        "dev.teamarness.conversations", "message.post", "command",
+        "team.cloudless.conversations", "message.post", "command",
         |context: Context<ConversationsActive>, actor: PortActor, request: PostRequest| async move {
             let author = authorize_actor(&context, actor)?;
             post(&context, author, request).await
         },
     )
     .port_request(
-        "dev.teamarness.conversations", "message.page", "query",
+        "team.cloudless.conversations", "message.page", "query",
         |context: Context<ConversationsActive>, _actor: PortActor, request: PageRequest| async move {
             page(&context, request).await
         },
     )
     .port_request(
-        "dev.teamarness.conversations", "message.changes", "query",
+        "team.cloudless.conversations", "message.changes", "query",
         |context: Context<ConversationsActive>, _actor: PortActor, request: ChangesRequest| async move {
             changes(&context, request).await
         },
     )
     .port_request(
-        "dev.teamarness.conversations", "channel.list", "query",
+        "team.cloudless.conversations", "channel.list", "query",
         |context: Context<ConversationsActive>, _actor: PortActor, _: Empty| async move {
             let state = context.state().clone();
             context.blocking(move |_| state.channel_list_value()).await
         },
     )
     .port_request(
-        "dev.teamarness.conversations", "runtime.guide", "query",
+        "team.cloudless.conversations", "runtime.guide", "query",
         |_context: Context<ConversationsActive>, _actor: PortActor, _: Empty| async move {
             Ok(crate::guide::response(CHANNEL_LIST_LIMIT))
         },
     )
     .port_event(
-        "dev.teamarness.conversations", "messages.changed",
+        "team.cloudless.conversations", "messages.changed",
         |context: Context<ConversationsActive>, _actor: PortActor| async move {
             let (sender, subscription) = event_channel(1);
             let mut revisions = context.state().changes.subscribe();
@@ -643,8 +643,8 @@ fn principal_snapshots(snapshot: PrincipalSnapshot) -> Vec<JsonValue> {
             json!({
                 "identity": principal.keys[0], "principalId": principal.principal_id,
                 "kind": match principal.kind {
-                    teamarness_package_sdk::capabilities::principals::PrincipalKind::Person => "person",
-                    teamarness_package_sdk::capabilities::principals::PrincipalKind::Agent => "agent",
+                    cloudless_package_sdk::capabilities::principals::PrincipalKind::Person => "person",
+                    cloudless_package_sdk::capabilities::principals::PrincipalKind::Agent => "agent",
                 },
                 "stewardPrincipalId": principal.steward_principal_id,
                 "name": principal.name, "fingerprint": principal.fingerprint,
@@ -1227,7 +1227,7 @@ async fn rehydrate(
     cancellation: &CancellationToken,
 ) -> Result<(), BackendError> {
     let reader = store.clone();
-    let control = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let control = cloudless_package_sdk::blocking(cancellation, move |_| {
         reader.control_records().map_err(|_| storage_failed())
     })
     .await?;
@@ -1245,7 +1245,7 @@ async fn rehydrate(
     }
 
     let reader = store.clone();
-    let deferred = teamarness_package_sdk::blocking(cancellation, move |_| {
+    let deferred = cloudless_package_sdk::blocking(cancellation, move |_| {
         reader.deferred_records().map_err(|_| storage_failed())
     })
     .await?;
@@ -1392,15 +1392,15 @@ impl RecordLogSink for ConversationsSink {
 mod session_tests {
     use std::time::Duration;
 
-    use serde_json::json;
-    use teamarness_package_sdk::testing::{
+    use cloudless_package_sdk::testing::{
         Harness, HarnessBuilder, ScriptedCapability, assert_router_matches_contract,
     };
+    use serde_json::json;
 
     use super::*;
     use crate::domain::{GENERAL_ID, hex_id};
 
-    const RECORD_LOG: &str = "teamarness.synchronization.immutable-record-log";
+    const RECORD_LOG: &str = "cloudless.synchronization.immutable-record-log";
     const CHANNEL: [u8; 16] = [1; 16];
     const ALICE: &str = "alice";
     /// A Workspace Agent Alice stewards: its Principal ID and its current signing key.
@@ -1483,11 +1483,11 @@ mod session_tests {
         let mut harness =
             HarnessBuilder::new(router_observing(Some(observer.clone())).into_backend())
                 .process_minor(1)
-                .package_identity("dev.teamarness.conversations")
+                .package_identity("team.cloudless.conversations")
                 .installation(ALICE, "Alice")
                 .data_directory(directory)
                 .capability_minor(RECORD_LOG, scripted.clone(), 1)
-                .capability("teamarness.principals", ScriptedCapability::new())
+                .capability("cloudless.principals", ScriptedCapability::new())
                 .start()
                 .await;
         harness.activate().await.unwrap();
@@ -1511,25 +1511,25 @@ mod session_tests {
         let response = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 json!({
-                    "contract":"dev.teamarness.conversations", "major":1, "minor":3,
+                    "contract":"team.cloudless.conversations", "major":1, "minor":3,
                     "port":"runtime.guide", "actor":{"kind":"person","identity":ALICE},
                     "request":{}
                 }),
             )
             .await
             .expect("the actual public Port router serves runtime.guide");
-        let guide = &response["$teamarnessPortValue"];
-        let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let guide = &response["$cloudlessPortValue"];
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
-        assert!(contract.has_guide("dev.teamarness.conversations"));
+        assert!(contract.has_guide("team.cloudless.conversations"));
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "runtime.guide",
                     "response",
                     guide
@@ -1596,7 +1596,7 @@ mod session_tests {
             assert!(
                 contract
                     .validate(
-                        "dev.teamarness.conversations",
+                        "team.cloudless.conversations",
                         "runtime.guide",
                         "response",
                         &invalid
@@ -1607,7 +1607,7 @@ mod session_tests {
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "runtime.guide",
                     "request",
                     &json!({"extra":0})
@@ -1619,7 +1619,7 @@ mod session_tests {
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "message.post",
                     "request",
                     &oversized
@@ -1629,9 +1629,9 @@ mod session_tests {
         let refused = session
             .harness
             .request(
-                "teamarness.port.command.v1",
+                "cloudless.port.command.v1",
                 json!({
-                    "contract":"dev.teamarness.conversations", "major":1, "minor":3,
+                    "contract":"team.cloudless.conversations", "major":1, "minor":3,
                     "port":"message.post", "actor":{"kind":"person","identity":ALICE},
                     "request":oversized
                 }),
@@ -1648,7 +1648,7 @@ mod session_tests {
     #[test]
     fn runtime_guide_preserves_the_five_existing_operation_shapes() {
         use std::collections::BTreeSet;
-        let mut contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let mut contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
@@ -1672,28 +1672,28 @@ mod session_tests {
             port.description = "Operation shape snapshot".into();
         }
         let metadata = contract
-            .project_metadata("dev.teamarness.conversations", Some(&names))
+            .project_metadata("team.cloudless.conversations", Some(&names))
             .unwrap();
         assert_eq!(
             metadata.sha256,
-            "3afcd9a8669e41a6d601d9f0b2f9133ee75e8318cee2c6b80eab854bc96c81be"
+            "8f30a84052031fe6f4de4eb98fcede48025cf866cab483a2d985f91f625c1f00"
         );
     }
 
     #[test]
     fn public_port_contract_has_exact_closed_bounded_shapes() {
-        let contract = teamarness_package_contract::port_contract::compile_port_contracts(
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
             include_bytes!("../../ports.json"),
         )
         .unwrap();
         assert_eq!(contract.contracts.len(), 1);
         let provided = &contract.contracts[0];
-        assert_eq!(provided.identity, "dev.teamarness.conversations");
+        assert_eq!(provided.identity, "team.cloudless.conversations");
         assert_eq!((provided.major, provided.minor), (1, 3));
         assert_eq!(provided.ports.len(), 6);
         let list = |direction: &str, value: &JsonValue| {
             contract.validate(
-                "dev.teamarness.conversations",
+                "team.cloudless.conversations",
                 "channel.list",
                 direction,
                 value,
@@ -1724,7 +1724,7 @@ mod session_tests {
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "message.post",
                     "request",
                     &json!({"channelId":hex_id(GENERAL_ID),"markdown":"hello"})
@@ -1739,7 +1739,7 @@ mod session_tests {
             assert!(
                 contract
                     .validate(
-                        "dev.teamarness.conversations",
+                        "team.cloudless.conversations",
                         "message.post",
                         "request",
                         &invalid
@@ -1750,7 +1750,7 @@ mod session_tests {
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "messages.changed",
                     "event",
                     &json!({})
@@ -1760,14 +1760,14 @@ mod session_tests {
         assert!(
             contract
                 .validate(
-                    "dev.teamarness.conversations",
+                    "team.cloudless.conversations",
                     "messages.changed",
                     "event",
                     &json!({"markdown":"secret"})
                 )
                 .is_err()
         );
-        const { assert!(HISTORY_REPLY_BUDGET < teamarness_package_protocol::MAX_FRAME_BYTES) };
+        const { assert!(HISTORY_REPLY_BUDGET < cloudless_package_protocol::MAX_FRAME_BYTES) };
     }
 
     #[tokio::test]
@@ -1776,7 +1776,7 @@ mod session_tests {
         let mut session = start(directory.path(), scripted_log()).await;
         let envelope = |port: &str, actor: JsonValue, request: JsonValue| {
             json!({
-                "contract": "dev.teamarness.conversations", "major": 1, "minor": 0,
+                "contract": "team.cloudless.conversations", "major": 1, "minor": 0,
                 "port": port, "actor": actor, "request": request
             })
         };
@@ -1785,16 +1785,16 @@ mod session_tests {
         let initial = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 envelope("message.page", person.clone(), page_request.clone()),
             )
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         let mut events = session
             .harness
             .subscribe_confirmed(
-                "teamarness.port.event.v1",
+                "cloudless.port.event.v1",
                 envelope("messages.changed", person.clone(), json!({})),
             )
             .await
@@ -1808,7 +1808,7 @@ mod session_tests {
         let forbidden = session
             .harness
             .request(
-                "teamarness.port.command.v1",
+                "cloudless.port.command.v1",
                 envelope(
                     "message.post",
                     json!({"kind":"person","identity":"stranger"}),
@@ -1822,7 +1822,7 @@ mod session_tests {
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     envelope(
                         "message.post",
                         json!({"kind":"agent","identity":ALICE}),
@@ -1836,7 +1836,7 @@ mod session_tests {
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     envelope(
                         "message.post",
                         person.clone(),
@@ -1845,7 +1845,7 @@ mod session_tests {
                 )
                 .await
                 .unwrap(),
-            json!({"$teamarnessPortEnvelope":1,"$teamarnessPortValue":{"ok":true}})
+            json!({"$cloudlessPortEnvelope":1,"$cloudlessPortValue":{"ok":true}})
         );
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), events.next_event())
@@ -1853,7 +1853,7 @@ mod session_tests {
                 .unwrap()
                 .unwrap()
                 .unwrap(),
-            json!({"$teamarnessPortEnvelope":1,"$teamarnessPortValue":{}})
+            json!({"$cloudlessPortEnvelope":1,"$cloudlessPortValue":{}})
         );
         assert_eq!(
             session.store().read_ordinal(&hex_id(GENERAL_ID)).unwrap(),
@@ -1862,11 +1862,11 @@ mod session_tests {
         let page = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 envelope("message.page", person.clone(), page_request.clone()),
             )
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         assert_eq!(page["pending"].as_array().unwrap().len(), 1);
         assert_ne!(page["revision"], initial["revision"]);
@@ -1915,7 +1915,7 @@ mod session_tests {
         let next_id = commit_history_row(&store, 3);
         let envelope = |request: JsonValue| {
             json!({
-                "contract": "dev.teamarness.conversations", "major": 1, "minor": 2,
+                "contract": "team.cloudless.conversations", "major": 1, "minor": 2,
                 "port": "message.changes", "actor": {"kind":"person", "identity": ALICE},
                 "request": request,
             })
@@ -1932,30 +1932,30 @@ mod session_tests {
         assert_eq!(ui["events"][0]["message"]["markdown"], "row 2");
         let port = session
             .harness
-            .request("teamarness.port.query.v1", envelope(request))
+            .request("cloudless.port.query.v1", envelope(request))
             .await
             .unwrap();
-        assert_eq!(port["$teamarnessPortValue"], ui);
-        let second = session.harness.request("teamarness.port.query.v1", envelope(json!({
+        assert_eq!(port["$cloudlessPortValue"], ui);
+        let second = session.harness.request("cloudless.port.query.v1", envelope(json!({
             "channelId": hex_id(GENERAL_ID), "epoch": epoch, "after": ui["continuation"], "limit": 1,
-        }))).await.unwrap()["$teamarnessPortValue"].clone();
+        }))).await.unwrap()["$cloudlessPortValue"].clone();
         assert_eq!(second["events"][0]["id"], next_id);
         assert_eq!(second["continuation"], "3");
-        let terminal = session.harness.request("teamarness.port.query.v1", envelope(json!({
+        let terminal = session.harness.request("cloudless.port.query.v1", envelope(json!({
             "channelId": hex_id(GENERAL_ID), "epoch": epoch, "after": second["continuation"],
-        }))).await.unwrap()["$teamarnessPortValue"].clone();
+        }))).await.unwrap()["$cloudlessPortValue"].clone();
         assert_eq!(terminal["events"], json!([]));
         assert_eq!(terminal["continuation"], terminal["highWater"]);
         let stale = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 envelope(json!({
                     "channelId": hex_id(GENERAL_ID), "epoch": "0".repeat(32), "after": "0",
                 })),
             )
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         assert_eq!(stale["resyncRequired"], true);
         assert_eq!(store.read_ordinal(&hex_id(GENERAL_ID)).unwrap(), 0);
@@ -1965,14 +1965,14 @@ mod session_tests {
     // Verifies: TEAM.SYS.PKG-R12, TEAM.SYS.CONV-R19
     #[test]
     fn message_changes_port_is_closed_bounded_and_additive_over_1_1() {
-        use teamarness_package_contract::port_contract::{
+        use cloudless_package_contract::port_contract::{
             check_additive_minor_documents, compile_port_contracts,
         };
         let old =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.1.json")).unwrap();
         let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
         assert_eq!(new.contracts[0].minor, 3);
-        check_additive_minor_documents(&old, &new, "dev.teamarness.conversations").unwrap();
+        check_additive_minor_documents(&old, &new, "team.cloudless.conversations").unwrap();
         for before in &old.contracts[0].ports {
             let after = new.contracts[0]
                 .ports
@@ -1986,7 +1986,7 @@ mod session_tests {
         }
         let validate = |direction, value: &JsonValue| {
             new.validate(
-                "dev.teamarness.conversations",
+                "team.cloudless.conversations",
                 "message.changes",
                 direction,
                 value,
@@ -2031,7 +2031,7 @@ mod session_tests {
     // Verifies: TEAM.SYS.PKG-R12
     #[test]
     fn current_port_contract_is_additive_over_the_shipped_1_0_document() {
-        use teamarness_package_contract::port_contract::{
+        use cloudless_package_contract::port_contract::{
             check_additive_minor_documents, compile_port_contracts,
         };
         let old =
@@ -2039,7 +2039,7 @@ mod session_tests {
         let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
         assert_eq!((old.contracts[0].major, old.contracts[0].minor), (1, 0));
         assert_eq!((new.contracts[0].major, new.contracts[0].minor), (1, 3));
-        check_additive_minor_documents(&old, &new, "dev.teamarness.conversations").unwrap();
+        check_additive_minor_documents(&old, &new, "team.cloudless.conversations").unwrap();
         for name in ["message.post", "message.page", "messages.changed"] {
             let before = old.contracts[0]
                 .ports
@@ -2065,7 +2065,7 @@ mod session_tests {
         let mut session = start(directory.path(), scripted_log()).await;
         let command = |actor: JsonValue, markdown: &str| {
             json!({
-                "contract": "dev.teamarness.conversations", "major": 1, "minor": 1,
+                "contract": "team.cloudless.conversations", "major": 1, "minor": 1,
                 "port": "message.post", "actor": actor,
                 "request": {"channelId": hex_id(GENERAL_ID), "markdown": markdown}
             })
@@ -2075,22 +2075,22 @@ mod session_tests {
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     command(agent.clone(), "as agent")
                 )
                 .await
-                .unwrap()["$teamarnessPortValue"],
+                .unwrap()["$cloudlessPortValue"],
             json!({"ok": true})
         );
         assert_eq!(
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     command(json!({"kind":"person","identity":ALICE}), "as person")
                 )
                 .await
-                .unwrap()["$teamarnessPortValue"],
+                .unwrap()["$cloudlessPortValue"],
             json!({"ok": true})
         );
         let appends: Vec<_> = session
@@ -2127,7 +2127,7 @@ mod session_tests {
         let stranger = session
             .harness
             .request(
-                "teamarness.port.command.v1",
+                "cloudless.port.command.v1",
                 command(json!({"kind":"person","identity":"stranger"}), "forbidden"),
             )
             .await
@@ -2137,7 +2137,7 @@ mod session_tests {
             session
                 .harness
                 .request(
-                    "teamarness.port.command.v1",
+                    "cloudless.port.command.v1",
                     command(json!({"kind":"agent","identity":AGENT_KEY}), "forbidden")
                 )
                 .await
@@ -2202,7 +2202,7 @@ mod session_tests {
 
         let list = |actor: JsonValue| {
             json!({
-                "contract": "dev.teamarness.conversations", "major": 1, "minor": 1,
+                "contract": "team.cloudless.conversations", "major": 1, "minor": 1,
                 "port": "channel.list", "actor": actor, "request": {}
             })
         };
@@ -2226,9 +2226,9 @@ mod session_tests {
         let person = json!({"kind":"person","identity":ALICE});
         let listed = session
             .harness
-            .request("teamarness.port.query.v1", list(person.clone()))
+            .request("cloudless.port.query.v1", list(person.clone()))
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         assert_eq!(listed, json!({"channels": expected(&snapshot, 64)}));
         assert_eq!(listed["channels"][0]["name"], "general");
@@ -2236,20 +2236,20 @@ mod session_tests {
         let as_agent = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 list(json!({"kind":"agent","principal":AGENT_PRINCIPAL,"identity":AGENT_KEY})),
             )
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         assert_eq!(as_agent, listed);
         assert!(
             session
                 .harness
                 .request(
-                    "teamarness.port.query.v1",
+                    "cloudless.port.query.v1",
                     json!({
-                        "contract": "dev.teamarness.conversations", "major": 1, "minor": 1,
+                        "contract": "team.cloudless.conversations", "major": 1, "minor": 1,
                         "port": "channel.list", "actor": person.clone(), "request": {"limit": 1}
                     }),
                 )
@@ -2275,9 +2275,9 @@ mod session_tests {
         assert_eq!(snapshot["channels"].as_array().unwrap().len(), 72);
         let listed = session
             .harness
-            .request("teamarness.port.query.v1", list(person))
+            .request("cloudless.port.query.v1", list(person))
             .await
-            .unwrap()["$teamarnessPortValue"]
+            .unwrap()["$cloudlessPortValue"]
             .clone();
         assert_eq!(listed["channels"].as_array().unwrap().len(), 64);
         assert_eq!(listed, json!({"channels": expected(&snapshot, 64)}));
@@ -2308,9 +2308,9 @@ mod session_tests {
         let failure = session
             .harness
             .request(
-                "teamarness.port.command.v1",
+                "cloudless.port.command.v1",
                 json!({
-                    "contract":"dev.teamarness.conversations", "major":1, "minor":0,
+                    "contract":"team.cloudless.conversations", "major":1, "minor":0,
                     "port":"message.post", "actor":{"kind":"person","identity":ALICE},
                     "request":{"channelId":hex_id(GENERAL_ID),"markdown":"committed once"}
                 }),
@@ -2377,7 +2377,7 @@ mod session_tests {
 
     #[test]
     fn partial_deferred_replay_notifies_after_a_later_journal_failure() {
-        use teamarness_package_sdk::capabilities::record_log::{OrderKey, RecordId};
+        use cloudless_package_sdk::capabilities::record_log::{OrderKey, RecordId};
 
         let directory = tempfile::tempdir().unwrap();
         let store = ConversationStore::open(directory.path().join("partial.sqlite")).unwrap();
@@ -3319,22 +3319,22 @@ mod session_tests {
         let port = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 json!({
-                    "contract":"dev.teamarness.conversations", "major":1, "minor":2,
+                    "contract":"team.cloudless.conversations", "major":1, "minor":2,
                     "port":"message.changes", "actor":{"kind":"person","identity":ALICE},
                     "request":{"channelId":channel_id,"epoch":head["epoch"],"after":"0","limit":2}
                 }),
             )
             .await
             .unwrap();
-        assert_eq!(port["$teamarnessPortValue"], delta);
+        assert_eq!(port["$cloudlessPortValue"], delta);
         let unavailable = session
             .harness
             .request(
-                "teamarness.port.query.v1",
+                "cloudless.port.query.v1",
                 json!({
-                    "contract":"dev.teamarness.conversations", "major":1, "minor":2,
+                    "contract":"team.cloudless.conversations", "major":1, "minor":2,
                     "port":"message.changes", "actor":{"kind":"person","identity":ALICE},
                     "request":{"channelId":channel_id,"epoch":head["epoch"],"after":"2","limit":2}
                 }),
@@ -3342,7 +3342,7 @@ mod session_tests {
             .await
             .unwrap();
         assert!(
-            unavailable["$teamarnessPortValue"]["events"]
+            unavailable["$cloudlessPortValue"]["events"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -3795,7 +3795,7 @@ mod session_tests {
 
     #[test]
     fn large_principal_snapshot_reaches_every_author_in_bounded_parts() {
-        use teamarness_package_sdk::capabilities::principals::{Principal, PrincipalKind};
+        use cloudless_package_sdk::capabilities::principals::{Principal, PrincipalKind};
         let snapshot = PrincipalSnapshot {
             workspace_id: "a".repeat(32),
             cursor: 1,
@@ -3872,11 +3872,11 @@ mod session_tests {
         let observer: ActivationObserver = Arc::new(Mutex::new(None));
         let mut harness =
             HarnessBuilder::new(router_observing(Some(observer.clone())).into_backend())
-                .package_identity("dev.teamarness.conversations")
+                .package_identity("team.cloudless.conversations")
                 .installation(ALICE, "Alice")
                 .data_directory(directory.path())
                 .capability(RECORD_LOG, scripted_log())
-                .capability("teamarness.principals", principals.clone())
+                .capability("cloudless.principals", principals.clone())
                 .start()
                 .await;
         harness.activate().await.unwrap();
@@ -3956,11 +3956,11 @@ mod session_tests {
             )),
         });
         let mut harness = HarnessBuilder::new(router().into_backend())
-            .package_identity("dev.teamarness.conversations")
+            .package_identity("team.cloudless.conversations")
             .installation(ALICE, "Alice")
             .data_directory(directory.path())
             .capability(RECORD_LOG, scripted_log())
-            .capability("teamarness.principals", principals.clone())
+            .capability("cloudless.principals", principals.clone())
             .start()
             .await;
         harness.activate().await.unwrap();
@@ -3992,7 +3992,7 @@ mod session_tests {
     #[tokio::test]
     async fn channel_drafts_round_trip_in_bounded_memory_only() {
         let directory = tempfile::tempdir().unwrap();
-        let contract = teamarness_package_contract::ui_contract::compile_ui_contract(
+        let contract = cloudless_package_contract::ui_contract::compile_ui_contract(
             include_bytes!("../../ui-contract.json"),
         )
         .unwrap();
@@ -4158,7 +4158,7 @@ mod session_tests {
     #[tokio::test]
     async fn view_state_round_trips_in_memory_only() {
         let directory = tempfile::tempdir().unwrap();
-        let contract = teamarness_package_contract::ui_contract::compile_ui_contract(
+        let contract = cloudless_package_contract::ui_contract::compile_ui_contract(
             include_bytes!("../../ui-contract.json"),
         )
         .unwrap();

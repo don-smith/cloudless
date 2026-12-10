@@ -23,11 +23,11 @@ export const MAX_UI_PAYLOAD = 256 * 1024;
 export const COLLECTION = "c".repeat(64);
 export const DOCUMENT = "d".repeat(64);
 
-const PACKAGE_ERROR = "teamarness.package-request-error";
+const PACKAGE_ERROR = "cloudless.package-request-error";
 
 function packageError(code, retryable = false) {
   return {
-    kind: PACKAGE_ERROR, version: 2, namespace: "teamarness.package-host", code: "backend_error", stage: "backend",
+    kind: PACKAGE_ERROR, version: 2, namespace: "cloudless.package-host", code: "backend_error", stage: "backend",
     retryable, recovery: "none", diagnosticId: "frame-scenarios", packageError: { code, retryable, details: {} },
   };
 }

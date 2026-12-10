@@ -686,6 +686,223 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloudless-backlog-package"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-package-contract",
+ "cloudless-package-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-conversations-package"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-package-contract",
+ "cloudless-package-protocol",
+ "cloudless-package-sdk",
+ "getrandom 0.4.3",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cloudless-core",
+ "curve25519-dalek 5.0.0",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hpke-rs",
+ "hpke-rs-crypto",
+ "hpke-rs-rust-crypto",
+ "iroh",
+ "iroh-base",
+ "iroh-tickets",
+ "nix",
+ "p2panda-auth",
+ "p2panda-core",
+ "p2panda-encryption",
+ "p2panda-store",
+ "p2panda-sync",
+ "postcard",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "unicode-general-category",
+ "unicode-segmentation",
+ "zeroize",
+]
+
+[[package]]
+name = "cloudless-desktop"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-core",
+ "cloudless-package-host",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-updater",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-documents-package"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "caseless",
+ "cloudless-package-contract",
+ "cloudless-package-sdk",
+ "comrak",
+ "getrandom 0.4.3",
+ "loro",
+ "notify",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "cloudless-exhibits-package"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-package-contract",
+ "cloudless-package-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-headless"
+version = "0.1.0"
+dependencies = [
+ "cloudless-core",
+ "cloudless-package-host",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-package-contract"
+version = "0.1.0"
+dependencies = [
+ "cloudless-package-protocol",
+ "jsonschema",
+ "mime",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+]
+
+[[package]]
+name = "cloudless-package-host"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-core",
+ "cloudless-package-contract",
+ "cloudless-package-protocol",
+ "getrandom 0.4.3",
+ "jsonschema",
+ "mime",
+ "nix",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-package-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cloudless-package-sdk"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-package-contract",
+ "cloudless-package-protocol",
+ "cloudless-package-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloudless-system-tests"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cloudless-backlog-package",
+ "cloudless-conversations-package",
+ "cloudless-core",
+ "cloudless-documents-package",
+ "cloudless-exhibits-package",
+ "cloudless-headless",
+ "cloudless-package-host",
+ "cloudless-package-protocol",
+ "cloudless-package-sdk",
+ "loro",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7461,223 +7678,6 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml 1.1.6+spec-1.1.0",
-]
-
-[[package]]
-name = "teamarness-backlog-package"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "rusqlite",
- "serde",
- "serde_json",
- "teamarness-package-contract",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-conversations-package"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "getrandom 0.4.3",
- "rusqlite",
- "serde",
- "serde_json",
- "teamarness-package-contract",
- "teamarness-package-protocol",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-core"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "curve25519-dalek 5.0.0",
- "futures-util",
- "getrandom 0.4.3",
- "hpke-rs",
- "hpke-rs-crypto",
- "hpke-rs-rust-crypto",
- "iroh",
- "iroh-base",
- "iroh-tickets",
- "nix",
- "p2panda-auth",
- "p2panda-core",
- "p2panda-encryption",
- "p2panda-store",
- "p2panda-sync",
- "postcard",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-core",
- "tempfile",
- "tokio",
- "unicode-general-category",
- "unicode-segmentation",
- "zeroize",
-]
-
-[[package]]
-name = "teamarness-desktop"
-version = "0.2.0"
-dependencies = [
- "base64 0.23.1",
- "reqwest",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-updater",
- "teamarness-core",
- "teamarness-package-host",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-documents-package"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "caseless",
- "comrak",
- "getrandom 0.4.3",
- "loro",
- "notify",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-package-contract",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
- "unicode-normalization",
-]
-
-[[package]]
-name = "teamarness-exhibits-package"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-package-contract",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-headless"
-version = "0.1.0"
-dependencies = [
- "nix",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-core",
- "teamarness-package-host",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-package-contract"
-version = "0.1.0"
-dependencies = [
- "jsonschema",
- "mime",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-package-protocol",
- "tempfile",
-]
-
-[[package]]
-name = "teamarness-package-host"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "getrandom 0.4.3",
- "jsonschema",
- "mime",
- "nix",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "sysinfo",
- "teamarness-core",
- "teamarness-package-contract",
- "teamarness-package-protocol",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-package-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "teamarness-package-sdk"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-package-contract",
- "teamarness-package-protocol",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "teamarness-system-tests"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "loro",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "teamarness-backlog-package",
- "teamarness-conversations-package",
- "teamarness-core",
- "teamarness-documents-package",
- "teamarness-exhibits-package",
- "teamarness-headless",
- "teamarness-package-host",
- "teamarness-package-protocol",
- "teamarness-package-sdk",
- "tempfile",
- "tokio",
 ]
 
 [[package]]

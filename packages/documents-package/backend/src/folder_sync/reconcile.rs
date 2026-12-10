@@ -39,9 +39,9 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cloudless_package_sdk::capabilities::record_log::RecordLog;
+use cloudless_package_sdk::{BackendError, CancellationToken};
 use sha2::{Digest, Sha256};
-use teamarness_package_sdk::capabilities::record_log::RecordLog;
-use teamarness_package_sdk::{BackendError, CancellationToken};
 use tokio::sync::watch;
 
 use super::super::ports::{BodyState, body_availability, decode_version, encode_version};
@@ -1855,16 +1855,16 @@ impl FolderSync {
         T: Send + 'static,
         F: FnOnce() -> Result<T, BackendError> + Send + 'static,
     {
-        teamarness_package_sdk::blocking(&self.cancellation, move |_| work()).await
+        cloudless_package_sdk::blocking(&self.cancellation, move |_| work()).await
     }
 }
 
 /// The request ID of the import of a file whose bytes hash to `file` into `document`, as a
 /// revision of the version `base`: the first 32 hex characters of SHA-256 over
-/// `"teamarness-folder-sync\0" ‖ document ‖ "\0" ‖ base ‖ "\0" ‖ hex(file)`.
+/// `"cloudless-folder-sync\0" ‖ document ‖ "\0" ‖ base ‖ "\0" ‖ hex(file)`.
 pub(crate) fn request_id(document: &str, base: &str, file: &FileHash) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"teamarness-folder-sync\0");
+    hasher.update(b"cloudless-folder-sync\0");
     hasher.update(document.as_bytes());
     hasher.update(b"\0");
     hasher.update(base.as_bytes());

@@ -1,18 +1,18 @@
 import {
   INLINE_COPY_HOST_CLASS, boundedLinkLabel, createCopySuccessIndicator, createInlineCopyLink, createPanelLayout,
   type CopyLinkResult, type CurrentResource, type PanelLayout, type PanelLayoutState,
-} from "@teamarness/package-ui-sdk";
+} from "@cloudless/package-ui-sdk";
 import { authorLabel, renderMarkdownInto, shortenedIdentity } from "./markdown";
 import type { ConversationsController, ControllerState } from "./controller";
 
 const KIT_CLASS = {
-  control: "teamarness-control",
-  primary: "teamarness-control teamarness-control--primary",
-  secondary: "teamarness-control teamarness-control--secondary",
-  field: "teamarness-field",
-  input: "teamarness-input",
-  notice: "teamarness-notice",
-  noticeDanger: "teamarness-notice teamarness-notice--danger",
+  control: "cloudless-control",
+  primary: "cloudless-control cloudless-control--primary",
+  secondary: "cloudless-control cloudless-control--secondary",
+  field: "cloudless-field",
+  input: "cloudless-input",
+  notice: "cloudless-notice",
+  noticeDanger: "cloudless-notice cloudless-notice--danger",
 } as const;
 
 /** The Channels panel's id in the remembered layout, and its widths in CSS pixels. */
@@ -147,11 +147,11 @@ export class ConversationsView {
 
     // --- page header ---
     const page = document.createElement("div");
-    page.className = "teamarness-page conversations-page";
+    page.className = "cloudless-page conversations-page";
     const pageHeader = document.createElement("header");
-    pageHeader.className = "teamarness-page-header";
+    pageHeader.className = "cloudless-page-header";
     const pageTitle = document.createElement("h1");
-    pageTitle.className = "teamarness-page-title";
+    pageTitle.className = "cloudless-page-title";
     pageTitle.textContent = title;
     this.status = document.createElement("p");
     this.status.className = "availability";
@@ -634,7 +634,7 @@ export class ConversationsView {
     if (selected && selected.canHide && !state.confirmingHide) {
       const hideBtn = document.createElement("button");
       hideBtn.type = "button";
-      hideBtn.className = `${KIT_CLASS.secondary} teamarness-danger`;
+      hideBtn.className = `${KIT_CLASS.secondary} cloudless-danger`;
       hideBtn.textContent = "Hide Channel…";
       hideBtn.addEventListener("click", () => {
         this.controller.showConfirmHide();
@@ -674,7 +674,7 @@ export class ConversationsView {
 
       const confirmBtn = document.createElement("button");
       confirmBtn.type = "button";
-      confirmBtn.className = `${KIT_CLASS.secondary} teamarness-danger`;
+      confirmBtn.className = `${KIT_CLASS.secondary} cloudless-danger`;
       confirmBtn.textContent = "Permanently Hide";
       confirmBtn.addEventListener("click", () => {
         void this.controller.hideChannel();

@@ -1,8 +1,8 @@
-import { adoptPackageStyles, installPackageUiKit, typedPackageClient } from "@teamarness/package-ui-sdk";
+import { adoptPackageStyles, installPackageUiKit, typedPackageClient } from "@cloudless/package-ui-sdk";
 import backlogCss from "./styles.css?raw";
 // Retain the CSS asset declared by the Package manifest; the Frame adopts the raw CSS below.
 import "./styles.css";
-import type { PackageMountContext, PackageUnmount } from "@teamarness/package-ui-sdk";
+import type { PackageMountContext, PackageUnmount } from "@cloudless/package-ui-sdk";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { RememberedStateSync, loadRemembered } from "./remembered";

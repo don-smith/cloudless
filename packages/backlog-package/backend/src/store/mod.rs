@@ -978,7 +978,7 @@ mod tests {
                 author: ALICE,
                 purpose: "ticket.archive",
                 signature: "sig",
-                canonical: b"TBLOG\x01\x0e",
+                canonical: b"CBLOG\x01\x0e",
                 sealed: b"sealed",
                 cursor: None,
             })

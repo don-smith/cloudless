@@ -14,7 +14,7 @@ import {
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function withDataDirectory(body) {
-  const directory = await mkdtemp(join(tmpdir(), "teamarness-ui-isolation-probe-"));
+  const directory = await mkdtemp(join(tmpdir(), "cloudless-ui-isolation-probe-"));
   try {
     return await body(directory);
   } finally {
@@ -29,11 +29,11 @@ test("prepares a local probe Package whose manifest sizes and digests match its 
     assert.equal(prepared.displayName, UI_ISOLATION_PROBE_DISPLAY_NAME);
 
     const packageDirectory = join(dataDirectory, "ui-isolation-probe-package");
-    const manifest = JSON.parse(await readFile(join(packageDirectory, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(packageDirectory, "cloudless.package.json"), "utf8"));
     assert.equal(manifest.identity, UI_ISOLATION_PROBE_IDENTITY);
     assert.equal(manifest.presentation.displayName, UI_ISOLATION_PROBE_DISPLAY_NAME);
     assert.deepEqual(manifest.capabilities, [
-      { identity: "teamarness.workspace-context", major: 1, minMinor: 0, maxMinor: 0 },
+      { identity: "cloudless.workspace-context", major: 1, minMinor: 0, maxMinor: 0 },
     ]);
 
     for (const declared of [manifest.backends[0], manifest.ui.entrypoint]) {

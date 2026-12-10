@@ -3,16 +3,16 @@
 #[allow(dead_code)]
 mod support;
 
+use cloudless_package_host::{
+    InstallPersonal, PackageHost, PackageHostCommand, PackageHostOutcome, PackageInstanceKey,
+    ReloadPersonal, RemovePersonal, UiMountId, WorkspaceId,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use support::harness::{
     self, Addressing, ConversationClient, PACKAGE_ID, QUALIFICATION, open_core, open_host,
     open_mount, shutdown, write_qualification_provider,
-};
-use teamarness_package_host::{
-    InstallPersonal, PackageHost, PackageHostCommand, PackageHostOutcome, PackageInstanceKey,
-    ReloadPersonal, RemovePersonal, UiMountId, WorkspaceId,
 };
 
 const PERSON: &str = "dev.example.person-consumer";
@@ -44,9 +44,9 @@ fn write_client(root: &Path, identity: &str, major: u16, declared: bool) {
     fs::write(root.join("ui-contract.json"), &contract).unwrap();
     let mut manifest = json!({"schemaVersion":1,"identity":identity,"version":"1.0.0","presentation":{"displayName":identity},
         "protocol":{"major":1,"minMinor":0,"maxMinor":0},
-        "backends":[{"target":teamarness_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
+        "backends":[{"target":cloudless_package_host::NATIVE_BACKEND_TARGET,"path":"backend/consumer","size":binary.len(),"sha256":digest(&binary)}],
         "ui":{"entrypoint":{"path":"ui/index.js","size":ui.len(),"sha256":digest(ui)},"assets":[],"contract":{"path":"ui-contract.json","sha256":digest(&contract)}},
-        "capabilities":[{"identity":"teamarness.package-ports","major":major,"minMinor":0,"maxMinor":0}]});
+        "capabilities":[{"identity":"cloudless.package-ports","major":major,"minMinor":0,"maxMinor":0}]});
     if declared {
         manifest["consumedPorts"] = json!([
             {"identity":PACKAGE_ID,"major":1,"minMinor":0,"maxMinor":99,"ports":[{"name":"runtime.guide","kind":"query"}]},
@@ -54,7 +54,7 @@ fn write_client(root: &Path, identity: &str, major: u16, declared: bool) {
         ]);
     }
     fs::write(
-        root.join("teamarness.package.json"),
+        root.join("cloudless.package.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -114,7 +114,7 @@ fn update_provider(root: &Path, identity: &str, major: u16) {
     }
     let bytes = serde_json::to_vec(&ports).unwrap();
     fs::write(root.join("ports.json"), &bytes).unwrap();
-    let path = root.join("teamarness.package.json");
+    let path = root.join("cloudless.package.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     manifest["identity"] = identity.into();
     manifest["portContract"]["sha256"] = digest(&bytes).into();

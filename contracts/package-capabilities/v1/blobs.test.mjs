@@ -12,7 +12,7 @@ const closed = (value, keys) => {
 };
 
 test('blobs 1.0 freezes implicit scope and all closed calls and results', () => {
-  assert.equal(schema.$id, 'teamarness.synchronization.blobs/1.0');
+  assert.equal(schema.$id, 'cloudless.synchronization.blobs/1.0');
   assert.deepEqual(schema.oneOf.map(x => x.$ref), ['put', 'retain', 'release', 'status', 'read', 'subscribe'].map(x => `#/$defs/${x}Call`));
   closed(defs.putCall, ['method', 'owner', 'path', 'sha256', 'size']);
   closed(defs.retainCall, ['method', 'owner', 'blobs', 'fetch']);
@@ -49,7 +49,7 @@ test('independent vectors pin header, segment bounds and plaintext SHA-256', () 
   for (const v of golden.vectors) {
     const header = Buffer.from(v.headerHex, 'hex');
     assert.equal(header.length, 98);
-    assert.equal(header.subarray(0, 6).toString('hex'), '54424c4f4201');
+    assert.equal(header.subarray(0, 6).toString('hex'), '43424c4f4201');
     assert.equal(header.subarray(6, 38).toString('hex'), golden.scopeHex);
     assert.equal(header.readBigUInt64BE(70), BigInt(v.size));
     assert.equal(header.readUInt32BE(78), 65536);

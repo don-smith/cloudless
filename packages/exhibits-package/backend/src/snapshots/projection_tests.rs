@@ -1,7 +1,7 @@
 use super::projection::{Opened, Projection};
 use super::tests::snapshot;
 use super::*;
-use teamarness_package_sdk::capabilities::principals::{AuthorResolution, PrincipalKind};
+use cloudless_package_sdk::capabilities::principals::{AuthorResolution, PrincipalKind};
 fn input(n: u8, order: u8, mut domain: DomainRecord) -> Opened {
     if let DomainRecord::Snapshot(snapshot) = &mut domain {
         snapshot.nonce = [n; 16];

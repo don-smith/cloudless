@@ -1,6 +1,6 @@
 use super::{DomainRecord, Snapshot};
+use cloudless_package_sdk::capabilities::principals::{AuthorResolution, PrincipalKind};
 use std::collections::{BTreeMap, BTreeSet};
-use teamarness_package_sdk::capabilities::principals::{AuthorResolution, PrincipalKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectedSnapshot {

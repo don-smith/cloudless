@@ -5,9 +5,9 @@ import {
   createPackageRequestError,
   createTestMountContext,
   type FakePackageClient,
-} from "@teamarness/package-ui-sdk/testing";
+} from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
-import type { PackageUnmount, PackageValue } from "@teamarness/package-ui-sdk";
+import type { PackageUnmount, PackageValue } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "./index";
 import exhibitsCss from "./styles.css?raw";
@@ -54,7 +54,7 @@ async function mountExhibits(input?: {
         const exhibitId = (payload as { exhibitId: string }).exhibitId;
         const revision = state.revisions.get(exhibitId) ?? 1;
         if (input?.open) return input.open(exhibitId, revision);
-        return { url: `teamarness-content://localhost/${exhibitId}-r${revision}/index.html`, revision };
+        return { url: `cloudless-content://localhost/${exhibitId}-r${revision}/index.html`, revision };
       },
     },
     subscriptions: { "exhibits.changed": () => undefined },
@@ -91,7 +91,7 @@ async function select(harness: Harness, title: string): Promise<void> {
 }
 
 function headerStatus(root: ShadowRoot): string | null | undefined {
-  return root.querySelector('.exhibits-page > .teamarness-page-header > [role="status"]')?.textContent;
+  return root.querySelector('.exhibits-page > .cloudless-page-header > [role="status"]')?.textContent;
 }
 
 describe("Exhibits page header", () => {
@@ -99,18 +99,18 @@ describe("Exhibits page header", () => {
     const { root } = await mountExhibits();
     const page = root.querySelector(".exhibits-page")!;
     const header = page.firstElementChild!;
-    expect(header.matches("header.teamarness-page-header")).toBe(true);
+    expect(header.matches("header.cloudless-page-header")).toBe(true);
     expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
-      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+      .toEqual(["h1.cloudless-page-title", "p.availability"]);
     expect(header.querySelector("h1")?.textContent).toBe("Exhibits");
     expect(headerStatus(root)).toBe("Up to date");
     // The panels sit below the header, in their own row.
     expect(header.nextElementSibling?.matches(".exhibits-shell")).toBe(true);
-    expect(header.nextElementSibling?.querySelector(":scope > .teamarness-panels")).not.toBeNull();
-    const rule = /\.exhibits-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(exhibitsCss)?.[1] ?? "";
+    expect(header.nextElementSibling?.querySelector(":scope > .cloudless-panels")).not.toBeNull();
+    const rule = /\.exhibits-page \.cloudless-page-header\s*\{([^}]*)\}/.exec(exhibitsCss)?.[1] ?? "";
     expect(rule).toMatch(/justify-content:\s*space-between/);
-    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
-    expect(exhibitsCss).toMatch(/\.exhibits-page\.teamarness-page\s*\{[^}]*flex-direction:\s*column/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--cloudless-color-border\)/);
+    expect(exhibitsCss).toMatch(/\.exhibits-page\.cloudless-page\s*\{[^}]*flex-direction:\s*column/);
   });
 
   it("shows Loading until the first list arrives", async () => {
@@ -158,8 +158,8 @@ describe("Exhibits page header", () => {
 describe("Exhibits list", () => {
   it("lists Drafts newest first, as the Backend orders them", async () => {
     const { root, fake } = await mountExhibits();
-    expect(root.querySelector('.teamarness-panel-side[data-panel-id="exhibits"] .teamarness-panel-side__title')?.textContent).toBe("Exhibits");
-    expect(root.querySelector(".teamarness-panel-side .exhibits-sidebar .exhibits-list")).not.toBeNull();
+    expect(root.querySelector('.cloudless-panel-side[data-panel-id="exhibits"] .cloudless-panel-side__title')?.textContent).toBe("Exhibits");
+    expect(root.querySelector(".cloudless-panel-side .exhibits-sidebar .exhibits-list")).not.toBeNull();
     expect(listedTitles(root)).toEqual(["Newer", "Older"]);
     expect(calls(fake, "exhibit.list")).toEqual([{}]);
     expect(frame(root)).toBeNull();
@@ -211,7 +211,7 @@ describe("Exhibits viewer", () => {
     expect(calls(harness.fake, "exhibit.open")).toEqual([{ exhibitId: "older" }]);
     const view = frame(harness.root);
     expect(view?.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(view?.getAttribute("src")).toBe("teamarness-content://localhost/older-r1/index.html");
+    expect(view?.getAttribute("src")).toBe("cloudless-content://localhost/older-r1/index.html");
     expect(view?.getAttribute("title")).toBe("Exhibit: Older");
     expect(itemButton(harness.root, "Older").getAttribute("aria-current")).toBe("true");
     expect(itemButton(harness.root, "Newer").hasAttribute("aria-current")).toBe(false);
@@ -234,7 +234,7 @@ describe("Exhibits viewer", () => {
     const harness = await mountExhibits({
       open: async (exhibitId, revision) => {
         if (exhibitId === "newer") await new Promise<void>((resolve) => { releaseFirst = resolve; });
-        return { url: `teamarness-content://localhost/${exhibitId}/index.html`, revision };
+        return { url: `cloudless-content://localhost/${exhibitId}/index.html`, revision };
       },
     });
     itemButton(harness.root, "Newer").click();
@@ -242,7 +242,7 @@ describe("Exhibits viewer", () => {
     await select(harness, "Older");
     releaseFirst?.();
     await settle();
-    expect(frame(harness.root)?.getAttribute("src")).toBe("teamarness-content://localhost/older/index.html");
+    expect(frame(harness.root)?.getAttribute("src")).toBe("cloudless-content://localhost/older/index.html");
   });
 
   it("re-opens the open Draft and swaps the frame source when its revision moves", async () => {
@@ -255,7 +255,7 @@ describe("Exhibits viewer", () => {
     await settle();
     expect(calls(harness.fake, "exhibit.open")).toEqual([{ exhibitId: "newer" }, { exhibitId: "newer" }]);
     expect(frame(harness.root)).toBe(view);
-    expect(view?.getAttribute("src")).toBe("teamarness-content://localhost/newer-r3/index.html");
+    expect(view?.getAttribute("src")).toBe("cloudless-content://localhost/newer-r3/index.html");
     expect(view?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
@@ -267,7 +267,7 @@ describe("Exhibits viewer", () => {
     await harness.fake.emit("exhibits.changed", { exhibitId: "added", revision: 1, deleted: false });
     await settle();
     expect(calls(harness.fake, "exhibit.open")).toEqual([{ exhibitId: "older" }]);
-    expect(frame(harness.root)?.getAttribute("src")).toBe("teamarness-content://localhost/older-r1/index.html");
+    expect(frame(harness.root)?.getAttribute("src")).toBe("cloudless-content://localhost/older-r1/index.html");
     expect(listedTitles(harness.root)).toEqual(["Added", "Newer", "Older"]);
   });
 
@@ -300,12 +300,12 @@ describe("Exhibits viewer", () => {
     await settle();
     expect(calls(harness.fake, "exhibits.changed")).toHaveLength(2);
     expect(calls(harness.fake, "exhibit.list").length).toBeGreaterThanOrEqual(2);
-    expect(frame(harness.root)?.getAttribute("src")).toBe("teamarness-content://localhost/newer-r5/index.html");
+    expect(frame(harness.root)?.getAttribute("src")).toBe("cloudless-content://localhost/newer-r5/index.html");
     // The new stream is live.
     harness.revisions.set("newer", 6);
     await harness.fake.emit("exhibits.changed", { exhibitId: "newer", revision: 6, deleted: false });
     await settle();
-    expect(frame(harness.root)?.getAttribute("src")).toBe("teamarness-content://localhost/newer-r6/index.html");
+    expect(frame(harness.root)?.getAttribute("src")).toBe("cloudless-content://localhost/newer-r6/index.html");
   });
 
   it("ignores messages from the Exhibit window", async () => {
@@ -316,7 +316,7 @@ describe("Exhibits viewer", () => {
     const callCount = harness.fake.calls.length;
     const source = view?.contentWindow ?? null;
     for (const data of [
-      { kind: "teamarness.bridge.connect", protocol: 2 },
+      { kind: "cloudless.bridge.connect", protocol: 2 },
       { kind: "request", id: 1, operation: "exhibit.open", payload: { exhibitId: "older" } },
       { exhibitId: "older", revision: 9, deleted: false },
       "select:older",
@@ -326,7 +326,7 @@ describe("Exhibits viewer", () => {
     await settle();
     expect(harness.root.innerHTML).toBe(before);
     expect(harness.fake.calls.length).toBe(callCount);
-    expect(view?.getAttribute("src")).toBe("teamarness-content://localhost/newer-r2/index.html");
+    expect(view?.getAttribute("src")).toBe("cloudless-content://localhost/newer-r2/index.html");
   });
 
   it("unmounts cleanly and stops following changes", async () => {

@@ -28,7 +28,7 @@ const hooks = registerHooks({
   },
 });
 const { mount } = await import("../packages/exhibits-package/ui/src/index.ts");
-const { createFakePackageClient, createTestMountContext } = await import("../packages/teamarness-package-ui-sdk/src/testing.ts");
+const { createFakePackageClient, createTestMountContext } = await import("../packages/cloudless-package-ui-sdk/src/testing.ts");
 const contract = JSON.parse(readFileSync(new URL("../packages/exhibits-package/ui-contract.json", import.meta.url), "utf8"));
 after(async () => { hooks.deregister(); await window.happyDOM.close(); });
 
@@ -60,7 +60,7 @@ async function scenario(stage, { beforeReply = false, states = ["captured", "rea
   let complete = false, operationId, statusReads = 0, clock = 0, releaseStatus, state = "captured";
   const fake = createFakePackageClient({ contract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "demo", title: "Private demo", revision: 4, kind: "draft", updatedAt: "now" }] }),
-    "exhibit.open": () => ({ revision: 4, url: "teamarness-content://localhost/head/index.html" }),
+    "exhibit.open": () => ({ revision: 4, url: "cloudless-content://localhost/head/index.html" }),
     "draft.history": () => ({ incarnation: "a".repeat(32), head: 4, highWater: 4, earliestRevision: 4, revisions: [{ revision: 4, title: "Private demo",
       operation: "update", updatedAt: "2026-11-28T00:00:00Z", updatedBy: { kind: "person", identity: "e".repeat(64) }, ...(complete ? { shared: "shared" } : {}) }] }),
     // Like the Backend, pending reports the captured operation until it completes or is cancelled.
@@ -190,7 +190,7 @@ const makeMediaCaller = new Function("spawnSync", "Date", "setTimeout", "SmokeTi
 async function mediaReadiness(mode) {
   let clock = 0, releaseOpen, observerStarted, clickUncertain = false;
   const opening = new Promise((resolve) => { releaseOpen = resolve; });
-  const opened = { revision: 4, url: "teamarness-content://localhost/media-revision-4/index.html" };
+  const opened = { revision: 4, url: "cloudless-content://localhost/media-revision-4/index.html" };
   const fake = createFakePackageClient({ contract, requests: {
     "exhibit.list": () => ({ exhibits: [{ id: "fixture-media", title: "Exhibit media fixture", revision: 4, kind: "draft", updatedAt: "now" }] }),
     "exhibit.open": () => mode === "ready" || mode.startsWith("uncertain-") ? opened : opening,

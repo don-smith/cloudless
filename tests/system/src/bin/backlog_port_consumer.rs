@@ -6,19 +6,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use teamarness_package_sdk::{
+use cloudless_package_sdk::{
     Activation, BackendError, CapabilityClient, CapabilitySubscription, Router, ports::PortClient,
 };
+use serde_json::{Value, json};
 
-const CONTRACT: &str = "dev.teamarness.backlog";
+const CONTRACT: &str = "team.cloudless.backlog";
 
 #[tokio::main]
 async fn main() -> ExitCode {
     Router::new(|activation: Activation| async move {
         let grant = activation
             .initialization()
-            .capability("teamarness.package-ports")
+            .capability("cloudless.package-ports")
             .ok_or_else(|| BackendError::new("proof.no_grant", false, json!({})))?
             .grant
             .clone();
@@ -69,9 +69,9 @@ async fn answer(
     let port = request["port"].as_str().unwrap_or_default();
     let body = request["request"].clone();
     let result = match request["op"].as_str().unwrap_or_default() {
-        "query" => client.query(teamarness_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port, body).await,
-        "command" => client.command(teamarness_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port, body).await,
-        "available" => client.available(teamarness_package_sdk::ports::PortAccess::Declared, None).await,
+        "query" => client.query(cloudless_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port, body).await,
+        "command" => client.command(cloudless_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port, body).await,
+        "available" => client.available(cloudless_package_sdk::ports::PortAccess::Declared, None).await,
         // A bound harness selects Backlog, which has a guide, before acting as its Agent.
         "enable" => client.enable(CONTRACT, 1).await.map(|()| json!({})),
         // A call that forges its own actor, which the Host must refuse.
@@ -86,7 +86,7 @@ async fn answer(
             )
             .await
         }
-        "subscribe" => match client.subscribe_event(teamarness_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port).await {
+        "subscribe" => match client.subscribe_event(cloudless_package_sdk::ports::PortAccess::Declared, CONTRACT, 1, port).await {
             Ok(subscription) => {
                 *events = Some(subscription);
                 Ok(json!({}))

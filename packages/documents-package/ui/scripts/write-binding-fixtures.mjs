@@ -10,9 +10,9 @@
 // Run it with Node 24 (it imports the TypeScript schema directly), after regenerating
 // `from-rust/`, then record the Rust exports:
 //
-//   BODY_TREES_BLESS=1 cargo test -p teamarness-documents-package --test cross_language
+//   BODY_TREES_BLESS=1 cargo test -p cloudless-documents-package --test cross_language
 //   node packages/documents-package/ui/scripts/write-binding-fixtures.mjs
-//   BODY_TREES_BLESS=1 cargo test -p teamarness-documents-package --test cross_language
+//   BODY_TREES_BLESS=1 cargo test -p cloudless-documents-package --test cross_language
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

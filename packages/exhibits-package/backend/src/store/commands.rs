@@ -1,9 +1,9 @@
 //! Private exact-byte intents, retention receipts, and local continuation transactions.
 use super::*;
 use crate::snapshots::{ArchiveRequest, ContinueRequest, DomainRecord, PublishRequest, Snapshot};
+use cloudless_package_sdk::capabilities::blobs::BlobDescriptor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use teamarness_package_sdk::capabilities::blobs::BlobDescriptor;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Capture {

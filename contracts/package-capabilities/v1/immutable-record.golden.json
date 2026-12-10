@@ -4,7 +4,7 @@
   "append": {
     "purpose": "message.post",
     "canonicalHex": "63616e6f6e6963616c",
-    "packageIdentity": "teamarness.conversations",
+    "packageIdentity": "cloudless.conversations",
     "workspaceIdHex": "03030303030303030303030303030303",
     "authorSeedHex": "0707070707070707070707070707070707070707070707070707070707070707"
   },

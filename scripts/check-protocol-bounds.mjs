@@ -22,9 +22,9 @@ export const repositoryRoot = resolve(dirname(scriptPath), "..");
 // The rule covers production source only. A test builds its own channels to
 // shape one scenario, and those depths say nothing about the contract.
 export const BOUNDED_CRATES = [
-  "crates/teamarness-package-protocol/src/",
-  "crates/teamarness-package-host/src/",
-  "crates/teamarness-package-sdk/src/",
+  "crates/cloudless-package-protocol/src/",
+  "crates/cloudless-package-host/src/",
+  "crates/cloudless-package-sdk/src/",
 ];
 
 const CONSTRUCTORS = /\b(mpsc::channel|Semaphore::new)\s*(::<[^>]*>\s*)?\(\s*([^)]*)\)/g;
@@ -73,8 +73,8 @@ function productOf(expression) {
  * published in two languages and neither may move alone.
  */
 export async function checkSharedSubscriptionBound(root = repositoryRoot) {
-  const hostPath = "crates/teamarness-package-host/src/ui.rs";
-  const shellPath = "apps/teamarness-desktop/src/package-frame/protocol.ts";
+  const hostPath = "crates/cloudless-package-host/src/ui.rs";
+  const shellPath = "apps/cloudless-desktop/src/package-frame/protocol.ts";
   const host = rustConstant(
     await readFile(join(root, hostPath), "utf8"),
     "MAX_UI_SUBSCRIPTIONS_PER_MOUNT",
@@ -104,8 +104,8 @@ export async function checkSharedSubscriptionBound(root = repositoryRoot) {
  * TypeScript and the Rust side had no name for it.
  */
 export async function checkSharedAcknowledgementGranularity(root = repositoryRoot) {
-  const hostPath = "crates/teamarness-package-host/src/protocol.rs";
-  const shellPath = "apps/teamarness-desktop/src/package-frame/protocol.ts";
+  const hostPath = "crates/cloudless-package-host/src/protocol.rs";
+  const shellPath = "apps/cloudless-desktop/src/package-frame/protocol.ts";
   const host = rustConstant(
     await readFile(join(root, hostPath), "utf8"),
     "EVENTS_PER_ACKNOWLEDGEMENT",
@@ -132,8 +132,8 @@ export async function checkSharedAcknowledgementGranularity(root = repositoryRoo
  * refuse payloads the contract permits.
  */
 export async function checkSharedPayloadBound(root = repositoryRoot) {
-  const contractPath = "crates/teamarness-package-contract/src/ui_contract.rs";
-  const shellPath = "apps/teamarness-desktop/src/package-frame/protocol.ts";
+  const contractPath = "crates/cloudless-package-contract/src/ui_contract.rs";
+  const shellPath = "apps/cloudless-desktop/src/package-frame/protocol.ts";
   const contract = rustConstant(
     await readFile(join(root, contractPath), "utf8"),
     "MAX_UI_PAYLOAD_BYTES",

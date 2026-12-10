@@ -7,7 +7,7 @@
         "kind": "initialize",
         "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "package": {
-          "identity": "dev.teamarness.fixture",
+          "identity": "team.cloudless.fixture",
           "version": "1.2.3",
           "manifestDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "backendDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -23,7 +23,7 @@
           "displayName": "Fixture Installation"
         },
         "dataDirectory": {
-          "path": "/tmp/teamarness-package-fixture",
+          "path": "/tmp/cloudless-package-fixture",
           "continuityId": "Y29udGludWl0eQ"
         },
         "protocol": {
@@ -33,7 +33,7 @@
         "capabilities": [
           {
             "grant": "Z3JhbnQx",
-            "identity": "teamarness.workspace-context",
+            "identity": "cloudless.workspace-context",
             "major": 1,
             "minor": 0
           }

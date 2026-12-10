@@ -16,12 +16,12 @@ const run = promisify(execFile);
 const foundationTarget = process.platform === "darwin" && process.arch === "arm64";
 
 test("generated foundation validates, builds, rejects an invalid contract, and runs beside Backlog", { timeout: 900_000 }, async (t) => {
-  const parent = await mkdtemp(join(tmpdir(), "teamarness-create-package-integration-"));
+  const parent = await mkdtemp(join(tmpdir(), "cloudless-create-package-integration-"));
   const displayName = 'Emojart "$&" __REQUEST_NAMESPACE__ __PACKAGE_DISPLAY_NAME_RUST__ \\ Gallery';
   try {
     const project = await createPackageProject({
       output: join(parent, "emojart project"),
-      identity: "dev.teamarness.emojart",
+      identity: "team.cloudless.emojart",
       displayName,
     });
     await run("cargo", ["test", "--workspace", "--locked"], { cwd: project });
@@ -32,9 +32,9 @@ test("generated foundation validates, builds, rejects an invalid contract, and r
     const built = await run("npm", ["run", "build"], { cwd: project });
     assert.match(built.stdout.trimEnd(), /\nok$/, "the assembled Package Directory must validate");
 
-    const directory = join(project, "dist/dev.teamarness.emojart");
-    const manifest = JSON.parse(await readFile(join(directory, "teamarness.package.json"), "utf8"));
-    assert.equal(manifest.identity, "dev.teamarness.emojart");
+    const directory = join(project, "dist/team.cloudless.emojart");
+    const manifest = JSON.parse(await readFile(join(directory, "cloudless.package.json"), "utf8"));
+    assert.equal(manifest.identity, "team.cloudless.emojart");
     assert.equal(manifest.presentation.displayName, displayName);
     assert.equal(manifest.backends[0].size > 0, true);
     assert.match(manifest.backends[0].sha256, /^[0-9a-f]{64}$/);
@@ -42,7 +42,7 @@ test("generated foundation validates, builds, rejects an invalid contract, and r
     assert.match(manifest.ui.entrypoint.sha256, /^[0-9a-f]{64}$/);
     assert.match(manifest.ui.contract.sha256, /^[0-9a-f]{64}$/);
 
-    const provenance = JSON.parse(await readFile(join(project, "teamarness-authoring.json"), "utf8"));
+    const provenance = JSON.parse(await readFile(join(project, "cloudless-authoring.json"), "utf8"));
     assert.equal(provenance.templateVersion, 2);
     assert.match(provenance.sdkRevision, /^([0-9a-f]{40}|unknown)$/);
     for (const tree of ["package-contract", "package-protocol", "package-sdk", "package-ui-sdk"]) {
@@ -75,7 +75,7 @@ test("generated foundation validates, builds, rejects an invalid contract, and r
     await t.test("runs beside Backlog in a Package Host", {
       skip: !foundationTarget && "the generated foundation targets aarch64-apple-darwin only",
     }, async () => {
-      const bundled = await resolveBundledPackage("dev.teamarness.backlog");
+      const bundled = await resolveBundledPackage("team.cloudless.backlog");
       const bundledDirectory = await buildPackage({
         sourceDirectory: bundled.sourceDirectory,
         cargoPackage: bundled.cargoPackage,
@@ -87,7 +87,7 @@ test("generated foundation validates, builds, rejects an invalid contract, and r
         [
           "test",
           "-p",
-          "teamarness-package-host",
+          "cloudless-package-host",
           "--test",
           "external_package_authoring",
           "--locked",
@@ -98,9 +98,9 @@ test("generated foundation validates, builds, rejects an invalid contract, and r
           cwd: repositoryRoot,
           env: {
             ...process.env,
-            TEAMARNESS_BUNDLED_PACKAGE_DIRECTORY: bundledDirectory,
-            TEAMARNESS_GENERATED_PACKAGE_DIRECTORY: directory,
-            TEAMARNESS_GENERATED_PACKAGE_DISPLAY_NAME: displayName,
+            CLOUDLESS_BUNDLED_PACKAGE_DIRECTORY: bundledDirectory,
+            CLOUDLESS_GENERATED_PACKAGE_DIRECTORY: directory,
+            CLOUDLESS_GENERATED_PACKAGE_DISPLAY_NAME: displayName,
           },
         },
       );

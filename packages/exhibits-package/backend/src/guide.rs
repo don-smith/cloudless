@@ -1,8 +1,8 @@
 //! The `runtime.guide` answer: what an Agent needs to know to author an Exhibit, as Markdown
 //! and as data. Every number in it is the constant the Backend enforces.
 
+use cloudless_package_contract::media_types::MEDIA_TYPES;
 use serde_json::{Map, Value as JsonValue, json};
-use teamarness_package_contract::media_types::MEDIA_TYPES;
 
 use crate::domain::{
     CHUNK_BYTES, ID_PATTERN, LIST_PAGE, MAX_CONCURRENT_PUTS, MAX_FILE_BYTES, MAX_FILES,
@@ -49,7 +49,7 @@ pub fn markdown() -> String {
         "# Authoring an Exhibit
 
 An Exhibit is a small static website: HTML pages with their CSS, JavaScript, images, fonts, \
-media and data files. A Person opens it inside Teamarness in an isolated frame. You write it as \
+media and data files. A Person opens it inside Cloudless in an isolated frame. You write it as \
 a Draft and can replace the Draft as often as you like.
 
 ## Internal Links
@@ -58,7 +58,7 @@ Links resolve only in the current Workspace and grant no access. These examples 
 
 Use `/snapshots/<snapshot-id>` with the full immutable 64-lowercase-hex `snapshotId` from `snapshot.list` or `snapshot.read`, never the Exhibit name, root default, or local revision number. Fragments are not supported. The link opens that exact Snapshot even after newer shares or independent roots appear. Copying from a Draft requires that exact revision's confirmed history `snapshotId`; a new local-only head cannot borrow an older publication. Following never publishes, continues, archives, or restores removed bytes. Pending metadata, unavailable peers, removed local bytes, and storage/integrity failures are not deletion. Exhibit content is not an Internal Link source.
 
-Example for an illustrative full ID: [Snapshot](teamarness://dev.teamarness.exhibits.team/snapshots/1111111111111111111111111111111111111111111111111111111111111111).
+Example for an illustrative full ID: [Snapshot](cloudless://team.cloudless.exhibits.team/snapshots/1111111111111111111111111111111111111111111111111111111111111111).
 
 ## Shared history
 
@@ -92,7 +92,7 @@ paths starting with `/` and links to other Exhibits do not work.
 CSS `@import`, ES modules (static and dynamic `import`), `fetch` of your own files and \
 WebAssembly all work.
 - Not supported: Web Workers, nested frames, forms that submit, browser storage, popups and \
-any access to the Teamarness window around the Exhibit.
+any access to the Cloudless window around the Exhibit.
 - Allowed extensions: {extensions}. Extensions match **lowercase only**: `photo.png` is \
 accepted and `photo.PNG` is refused with `exhibits.type_refused`.
 - Paths are relative, `/`-separated, at most {MAX_PATH_BYTES} bytes, with no `.` or `..` \
@@ -200,7 +200,7 @@ pub fn guide() -> JsonValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use teamarness_package_contract::media_types::{
+    use cloudless_package_contract::media_types::{
         MAX_CONTENT_FILE_BYTES, MAX_CONTENT_FILES, MAX_CONTENT_PATH_BYTES, MAX_CONTENT_TOTAL_BYTES,
         media_type_for_extension,
     };
@@ -278,7 +278,7 @@ mod internal_link_tests {
     #[test]
     fn guide_documents_full_id_links_and_actual_admission() {
         let markdown = markdown();
-        assert!(markdown.contains("teamarness://dev.teamarness.exhibits.team/"));
+        assert!(markdown.contains("cloudless://team.cloudless.exhibits.team/"));
         assert!(markdown.contains("actual admission tier"));
         assert!(markdown.contains("current Workspace"));
         assert!(markdown.contains("/_/about"));

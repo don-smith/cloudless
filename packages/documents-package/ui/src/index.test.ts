@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createFakePackageClient, createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { createFakePackageClient, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
-import type { CurrentResource, LinkTarget, PackageValue } from "@teamarness/package-ui-sdk";
+import type { CurrentResource, LinkTarget, PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
 import { PLACE_SAVE_DELAY_MS } from "./controller";
@@ -337,14 +337,14 @@ describe("Documents mount", () => {
     const { fake } = backend(snapshot);
     const root = document.createElement("div").attachShadow({ mode: "open" });
     const unmount = await mount(createTestMountContext({ client: fake.client, root, displayName: "Documents" }));
-    const header = root.querySelector(".documents-page > .teamarness-page-header")!;
+    const header = root.querySelector(".documents-page > .cloudless-page-header")!;
     expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
-      .toEqual(["h1.teamarness-page-title", "p.availability"]);
+      .toEqual(["h1.cloudless-page-title", "p.availability"]);
     expect(header.lastElementChild?.getAttribute("role")).toBe("status");
     expect(header.lastElementChild?.textContent).toBe("Up to date");
-    const rule = /\.documents-page \.teamarness-page-header\s*\{([^}]*)\}/.exec(documentsCss)?.[1] ?? "";
+    const rule = /\.documents-page \.cloudless-page-header\s*\{([^}]*)\}/.exec(documentsCss)?.[1] ?? "";
     expect(rule).toMatch(/justify-content:\s*space-between/);
-    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--teamarness-color-border\)/);
+    expect(rule).toMatch(/border-bottom:\s*1px solid var\(--cloudless-color-border\)/);
     await unmount();
   });
 
@@ -372,7 +372,7 @@ describe("Documents mount", () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(toggle.querySelector('path')?.getAttribute('d')).not.toBe(hiddenGraphic);
     expect(toggle.querySelector('[role=tooltip]')?.textContent).toBe('Hide archived');
-    expect(root.querySelector('[data-panel-id="collections"] .teamarness-panel-side__actions')?.lastElementChild?.getAttribute('aria-label')).toBe('Add Collection');
+    expect(root.querySelector('[data-panel-id="collections"] .cloudless-panel-side__actions')?.lastElementChild?.getAttribute('aria-label')).toBe('Add Collection');
     expect(texts(root, ".collection-button")).toEqual(["Planning", "Old"]);
     await unmount();
     expect(root.childElementCount).toBe(0);
@@ -600,10 +600,10 @@ describe("Documents mount", () => {
       await opened(fake, { snapshot: ALL_NODES });
       await tick();
       const copy = root.querySelector(".editor-copy-markdown") as HTMLButtonElement;
-      const icon = (button: Element) => button.querySelector<HTMLElement>("[data-teamarness-copy-icon]")?.dataset.teamarnessCopyIcon;
+      const icon = (button: Element) => button.querySelector<HTMLElement>("[data-cloudless-copy-icon]")?.dataset.cloudlessCopyIcon;
       // B4: the shared copy icon in front of the existing text.
       expect(copy.textContent).toBe("Copy as Markdown");
-      expect(copy.firstElementChild?.matches("[data-teamarness-copy-icon]")).toBe(true);
+      expect(copy.firstElementChild?.matches("[data-cloudless-copy-icon]")).toBe(true);
       expect(icon(copy)).toBe("copy");
       copy.click();
       await settle(() => written.length === 1);
@@ -831,7 +831,7 @@ describe("Documents mount", () => {
       "documents.comments": (payload) => ({ comments: (payload as { documentId: string }).documentId === doc
         ? [{ id: parent, documentId: doc, author: 'me', position: '01', resolved: false, isLocal: true, markdown: 'Parent' }] : [] }),
       "documents.comment.add": (payload) => { added.push(payload); if (fail) throw Object.assign(new Error('failed'),
-        { kind: 'teamarness.package-request-error', code: 'documents.invalid_markdown' });
+        { kind: 'cloudless.package-request-error', code: 'documents.invalid_markdown' });
         return { ok: true as const, id: 'd'.repeat(64) }; },
     }, subscriptions: { 'documents.changes': () => undefined, 'documents.document.session': () => undefined } });
     const root = document.createElement('div').attachShadow({ mode: 'open' });
@@ -1077,8 +1077,8 @@ describe("Documents mount", () => {
       expect(root.querySelector(gone), gone).toBeNull();
     }
     expect(root.querySelector('.editor-status')?.textContent).toBe('');
-    expect(root.querySelector('.teamarness-panels__main')).toBe(root.querySelector('.editor-pane'));
-    const section = (id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+    expect(root.querySelector('.cloudless-panels__main')).toBe(root.querySelector('.editor-pane'));
+    const section = (id: string) => root.querySelector(`.cloudless-panel-side[data-panel-id="${id}"]`) as HTMLElement;
     expect(section('collections').dataset.side).toBe('left');
     expect(section('comments').dataset.side).toBe('right');
     expect(section('comments').contains(composer)).toBe(true);
@@ -1262,7 +1262,7 @@ describe("Documents mount", () => {
       requests: {
         "documents.snapshot": () => snapshot(),
         "documents.collection.create": () => {
-          throw Object.assign(new Error("invalid"), { kind: "teamarness.package-request-error", code: "documents.invalid_name" });
+          throw Object.assign(new Error("invalid"), { kind: "cloudless.package-request-error", code: "documents.invalid_name" });
         },
       },
       subscriptions: { "documents.changes": () => undefined },
@@ -1328,8 +1328,8 @@ describe("Documents selection and remembered place", () => {
     expect(root.querySelector(".collection-button[aria-current]")).toBeNull();
     // The open Document has the Shell-nav selection style, with no bar and normal weight.
     const selected = /\.document-title:hover,\s*\.document-title\[aria-current="true"\]\s*\{([^}]*)\}/.exec(documentsCss)?.[1] ?? "";
-    expect(selected).toMatch(/color:\s*var\(--teamarness-color-accent\)/);
-    expect(selected).toMatch(/background:\s*var\(--teamarness-color-background\)/);
+    expect(selected).toMatch(/color:\s*var\(--cloudless-color-accent\)/);
+    expect(selected).toMatch(/background:\s*var\(--cloudless-color-background\)/);
     expect(documentsCss).not.toMatch(/collection-button\[aria-current/);
     expect(documentsCss).not.toMatch(/box-shadow:\s*inset 3px/);
     await unmount();
@@ -1358,7 +1358,7 @@ describe("Documents selection and remembered place", () => {
     expect(sessions(fake)).toEqual([]);
     expect(root.querySelector(".collection-button[data-selected=true]")?.textContent).toBe("Planning");
     expect(root.querySelector(".editor-title")?.textContent).toBe("Choose a Document");
-    expect((root.querySelector(".documents-page > p.teamarness-notice--danger") as HTMLElement).hidden).toBe(true);
+    expect((root.querySelector(".documents-page > p.cloudless-notice--danger") as HTMLElement).hidden).toBe(true);
     // A Collection that is gone too falls back to today's first-Collection selection.
     await unmount();
     const gone = placeBackend({ collectionId: "7".repeat(64), documentId: "6".repeat(64) });
@@ -1420,7 +1420,7 @@ describe("Document comment internal link sources", () => {
       "documents.snapshot": () => snapshot(),
       "documents.document.open": () => ({ documentId: doc, editable: true }),
       "documents.comments": () => ({ comments: [{ id: "4".repeat(64), documentId: doc,
-        author: "bob", position: "01", resolved: false, isLocal: false, markdown: "[Ticket](teamarness:bad)" }] }),
+        author: "bob", position: "01", resolved: false, isLocal: false, markdown: "[Ticket](cloudless:bad)" }] }),
     }, subscriptions: { "documents.changes": () => undefined, "documents.document.session": () => undefined } });
     const root = document.createElement("div").attachShadow({ mode: "open" });
     const follow = vi.fn();
@@ -1432,13 +1432,13 @@ describe("Document comment internal link sources", () => {
     await settle(() => root.querySelector(".comment-body a") !== null);
     const before = fake.calls.length;
     const anchor = root.querySelector<HTMLAnchorElement>(".comment-body a")!;
-    expect(anchor.getAttribute("href")).toBe("teamarness:bad");
+    expect(anchor.getAttribute("href")).toBe("cloudless:bad");
     expect(anchor.hasAttribute("target")).toBe(false);
     expect(follow).not.toHaveBeenCalled();
     const click = new MouseEvent("click", { cancelable: true, bubbles: true });
     anchor.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
-    expect(follow).toHaveBeenCalledExactlyOnceWith("teamarness:bad");
+    expect(follow).toHaveBeenCalledExactlyOnceWith("cloudless:bad");
     expect(fake.calls.length).toBe(before);
     await fake.emit("documents.changes", snapshot());
     anchor.dispatchEvent(new MouseEvent("click"));
@@ -1511,7 +1511,7 @@ describe("Documents panels and heading copy (shell-refresh)", () => {
     return { fake, saved };
   }
 
-  const section = (root: ShadowRoot, id: string) => root.querySelector(`.teamarness-panel-side[data-panel-id="${id}"]`) as HTMLElement;
+  const section = (root: ShadowRoot, id: string) => root.querySelector(`.cloudless-panel-side[data-panel-id="${id}"]`) as HTMLElement;
   const handle = (root: ShadowRoot, title: string) => root.querySelector(`[role=separator][aria-label="Resize ${title}"]`) as HTMLElement;
 
   it("remembers the layout with the place, and a remount restores it", async () => {
@@ -1581,7 +1581,7 @@ describe("Documents panels and heading copy (shell-refresh)", () => {
       const { fake, saved } = rememberingBackend();
       const root = document.createElement("div").attachShadow({ mode: "open" });
       const unmount = await mount(createTestMountContext({ client: fake.client, root }));
-      const layout = root.querySelector(".teamarness-panels") as HTMLElement;
+      const layout = root.querySelector(".cloudless-panels") as HTMLElement;
       for (const report of observers) report(1000);
       expect(layout.dataset.layout).toBe("inline");
       for (const report of observers) report(600);

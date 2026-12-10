@@ -1,8 +1,8 @@
-import { adoptPackageStyles, createPanelLayout, installPackageUiKit, typedPackageClient } from "@teamarness/package-ui-sdk";
+import { adoptPackageStyles, createPanelLayout, installPackageUiKit, typedPackageClient } from "@cloudless/package-ui-sdk";
 import exhibitsCss from "./styles.css?raw";
 // Retain the CSS asset declared by the Package manifest; the Frame adopts the raw CSS below.
 import "./styles.css";
-import type { PackageMountContext, PackageSubscription, PackageUnmount, PanelLayout, PanelLayoutState } from "@teamarness/package-ui-sdk";
+import type { PackageMountContext, PackageSubscription, PackageUnmount, PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Change, ExhibitsContract } from "./contract.generated";
 import { ExhibitsWorkflows, type DraftList } from "./workflows";
 
@@ -75,10 +75,10 @@ class ExhibitsView {
   readonly layout: PanelLayout;
 
   constructor(root: ShadowRoot, title: string, onLayoutChange: (state: PanelLayoutState) => void) {
-    const page = element("div", "teamarness-page exhibits-page");
-    const header = element("header", "teamarness-page-header");
+    const page = element("div", "cloudless-page exhibits-page");
+    const header = element("header", "cloudless-page-header");
     this.status.setAttribute("role", "status");
-    header.append(element("h1", "teamarness-page-title", title), this.status);
+    header.append(element("h1", "cloudless-page-title", title), this.status);
     const shell = element("div", "exhibits-shell");
     page.append(header, shell);
     this.sidebar.setAttribute("aria-label", "Exhibits");
@@ -125,7 +125,7 @@ class ExhibitsView {
     } else if (state.kind === "deleted") {
       this.viewer.append(element("p", "exhibits-placeholder", "This Exhibit was deleted."));
     } else {
-      const notice = element("div", "teamarness-notice teamarness-notice--danger", "This Exhibit could not be opened.");
+      const notice = element("div", "cloudless-notice cloudless-notice--danger", "This Exhibit could not be opened.");
       notice.setAttribute("role", "alert");
       this.viewer.append(notice);
     }

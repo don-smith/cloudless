@@ -2,7 +2,7 @@
 
 ## Qualified Host surface, not gateway product evidence
 
-This brief seeds an independent gateway workstream. The application can synchronize indefinitely without Agent or gateway source, artifacts, or registrations. Generic Personal fixtures qualify Host admission/configuration/lifecycle, **not actual gateway, managed `tmx`, policy/token/stream/write behavior or Linux compatibility**. Those product checks are UNRUN here. Native Ubuntu N and human M1–M5 remain mandatory before overall application acceptance.
+This brief seeds an independent gateway workstream. The application can synchronize indefinitely without Agent or gateway source, artifacts, or registrations. Generic Personal fixtures qualify Host admission/configuration/lifecycle, **not actual gateway, managed `cdls`, policy/token/stream/write behavior or Linux compatibility**. Those product checks are UNRUN here. Native Ubuntu N and human M1–M5 remain mandatory before overall application acceptance.
 
 Pin the source commit containing this brief with `git rev-parse HEAD`, both locks, and actual final artifact hashes in your workstream. The application handoff ledger records the exact qualified postcommit Host/artifact pair outside source docs, avoiding a self-referential commit hash. Recheck a changed checkout rather than inheriting an old qualification. Integrated generic Host baseline `2039693c1d077413747d19501bbe5277e0c7126f` is historical ancestry, not the final application candidate.
 
@@ -41,9 +41,9 @@ Historical gateway source `cb071a5b3506c4621a014c5f2e5bfa17a1b2a76b`, generic Ho
 1. Manifest/assembler declares only Apple Silicon. Produce actual native Linux bytes and truthful path/size/digest metadata, not renamed Mac binaries.
 2. `backend/Cargo.toml` includes `rfd`, `objc2`, and `objc2-app-kit` unconditionally; `picker_helper.rs` invokes AppKit. Gate real platform code/dependencies, preserve Mac desktop pickers, and qualify headless without GUI linkage/session.
 3. `backend/src/cli/home.rs` resolves effective-user home with `/usr/bin/dscacheutil`; Backend setup shares it. Linux needs account-based resolution, not arbitrary environment `HOME` authority.
-4. Existing listener, exact Package/tool policy, tokens, and `setup.preview/apply/status` handlers own setup. Reuse them. `tmx` remains the data client; it cannot grant itself policy or bootstrap authority.
+4. Existing listener, exact Package/tool policy, tokens, and `setup.preview/apply/status` handlers own setup. Reuse them. `cdls` remains the data client; it cannot grant itself policy or bootstrap authority.
 5. `setup.preview` permits no skill selection for ordinary connection setup. Existing `install-skill` uses a picker. Automatic headless skill-folder publication/native Linux picker support needs its own Package-owned path/preview/consent decision, not fabricated selection IDs or an unchecked Host path route.
-6. Managed CLI installation, OS-home lookup, private credential storage, partial setup/repair, policy recovery, and actual `tmx` execution need native product tests beyond compiling the listener.
+6. Managed CLI installation, OS-home lookup, private credential storage, partial setup/repair, policy recovery, and actual `cdls` execution need native product tests beyond compiling the listener.
 
 Keep one gateway identity/codebase, independent artifacts/registration, complete UI, loopback exposure, exact-tool consent, Person attribution, confirmed streams, live-only delivery/backpressure, and no automatic replay. Respect canonical SDK/vendor provenance. Send generic Host gaps upstream; do not hand-patch vendors.
 
@@ -51,9 +51,9 @@ Keep one gateway identity/codebase, independent artifacts/registration, complete
 
 1. Record current Package/SDK/vendor source, exact Host pair, locks/toolchains, native artifact hashes, and ordinary admission for each separately selected target.
 2. Use disposable injected homes/profiles, no Agent Package and no ordinary credentials/managed CLI. Configure UI-free connection through preview/apply/status with explicit listener/tool policy; test partial failure and repair.
-3. Run the installed native `tmx` for real permitted Documents/Backlog/Conversations reads and writes. Assert independent content, attribution, Provider versions/pagination, authorization refusals, stale generation, streams, errors, and uncertainty.
+3. Run the installed native `cdls` for real permitted Documents/Backlog/Conversations reads and writes. Assert independent content, attribution, Provider versions/pagination, authorization refusals, stale generation, streams, errors, and uncertainty.
 4. Reject missing/wrong/revoked tokens and unselected tools. Verify stream confirmation, live-only behavior, backpressure and no reconnect/replay.
 5. Restart Host/Package and verify retained private configuration/managed connection. Remove gateway and assert continuing Team synchronization; reinstall without rebuilding Host.
 6. Qualify actual Ubuntu 26.04 native runtime paths and Mac headless without AppKit. Preserve actual Mac desktop onboarding/pickers. Treat GUI-only skill publication as separately scoped work.
 
-Host evidence references: `apps/teamarness-headless/tests/{package_management,package_requests,control_socket}.rs`, generic `headless_personal_fixture`, `tests/system/tests/{headless_mesh,headless_personal_flow}.rs`, and `node scripts/verify-headless.mjs`. The new runner builds current native fixtures and runs every named target without silent skips. No real gateway repository, product artifact, external configuration, credential, or registration is required by these proofs.
+Host evidence references: `apps/cloudless-headless/tests/{package_management,package_requests,control_socket}.rs`, generic `headless_personal_fixture`, `tests/system/tests/{headless_mesh,headless_personal_flow}.rs`, and `node scripts/verify-headless.mjs`. The new runner builds current native fixtures and runs every named target without silent skips. No real gateway repository, product artifact, external configuration, credential, or registration is required by these proofs.

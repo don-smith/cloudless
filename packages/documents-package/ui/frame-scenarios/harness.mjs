@@ -94,7 +94,7 @@ export class Harness {
   /** The rendered body of `view` as structure and text, without ProseMirror's own bookkeeping. */
   async rendered(view) {
     return this.rawFrame(view).evaluate(() => {
-      const root = document.getElementById("teamarness-package-host").shadowRoot.querySelector(".ProseMirror");
+      const root = document.getElementById("cloudless-package-host").shadowRoot.querySelector(".ProseMirror");
       const walk = (node) => {
         if (node.nodeType === Node.TEXT_NODE) return node.data;
         if (node.nodeType !== Node.ELEMENT_NODE) return "";
@@ -109,7 +109,7 @@ export class Harness {
 
   /** The visible text of the whole mount of `view`. */
   async visibleText(view) {
-    return this.rawFrame(view).evaluate(() => document.getElementById("teamarness-package-host").shadowRoot.querySelector(".documents-page").innerText);
+    return this.rawFrame(view).evaluate(() => document.getElementById("cloudless-package-host").shadowRoot.querySelector(".documents-page").innerText);
   }
 
   markdown(installation) {

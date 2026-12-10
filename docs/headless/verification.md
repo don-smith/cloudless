@@ -42,7 +42,7 @@ npm run check
 cargo build --workspace --locked
 CI=true npm run build:app -- --app desktop --target aarch64-apple-darwin
 npm run build:app -- --app headless --target aarch64-apple-darwin
-node scripts/smoke-headless.mjs target/teamarness-applications/headless/aarch64-apple-darwin
+node scripts/smoke-headless.mjs target/cloudless-applications/headless/aarch64-apple-darwin
 ```
 
 `CI=true` skips Finder cosmetics, not bundle checks. These broad checks intentionally differ from a selected application build. The artifact smoke relocates complete resources and exercises help/version, GUI-free foreground startup, signals, and identity persistence. It does not prove Workspace synchronization.
@@ -56,10 +56,10 @@ Don supplies native access/source delivery separately. Do not install system too
 ```sh
 npm ci
 cargo fmt --all --check
-cargo clippy --workspace --exclude teamarness-desktop --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --exclude teamarness-desktop --locked
+cargo clippy --workspace --exclude cloudless-desktop --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --exclude cloudless-desktop --locked
 npm run build:app -- --app headless --target x86_64-unknown-linux-gnu
-node scripts/smoke-headless.mjs target/teamarness-applications/headless/x86_64-unknown-linux-gnu
+node scripts/smoke-headless.mjs target/cloudless-applications/headless/x86_64-unknown-linux-gnu
 node scripts/verify-headless.mjs
 npm run lint
 npm run typecheck
@@ -73,8 +73,8 @@ Validate the service syntax without installation. Set `APP_ROOT` to the absolute
 ```sh
 umask 077
 mkdir "$SERVICE_CHECK_DIR"
-sed -e "s|%h/.local/lib/teamarness-headless|$APP_ROOT|g" -e "s|%h/.local/share/teamarness-headless|$SERVICE_CHECK_DIR/data|g" docs/headless/teamarness-headless.service.example > "$SERVICE_CHECK_DIR/teamarness-headless.service"
-systemd-analyze --user verify "$SERVICE_CHECK_DIR/teamarness-headless.service"
+sed -e "s|%h/.local/lib/cloudless-headless|$APP_ROOT|g" -e "s|%h/.local/share/cloudless-headless|$SERVICE_CHECK_DIR/data|g" docs/headless/cloudless-headless.service.example > "$SERVICE_CHECK_DIR/cloudless-headless.service"
+systemd-analyze --user verify "$SERVICE_CHECK_DIR/cloudless-headless.service"
 ```
 
 Record the exit status on Linux. This is syntax evidence, not logout or reboot evidence. Follow the operator guide for actual installation only when Don authorizes it.

@@ -70,8 +70,8 @@ test("the marker excuses the one production-addressing seam", () => {
 });
 
 test("a compile-fail fixture is not a test that runs", () => {
-  assert.equal(isCompileFailFixture("crates/teamarness-core/tests/ui/sqlite_connection.rs"), true);
-  assert.equal(isCompileFailFixture("crates/teamarness-core/tests/migrations.rs"), false);
+  assert.equal(isCompileFailFixture("crates/cloudless-core/tests/ui/sqlite_connection.rs"), true);
+  assert.equal(isCompileFailFixture("crates/cloudless-core/tests/migrations.rs"), false);
 });
 
 // The twelve ways the substring scan was fooled, each one an executed evasion

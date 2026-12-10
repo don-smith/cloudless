@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createTestMountContext } from "@teamarness/package-ui-sdk/testing";
+import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import { describe, expect, it } from "vitest";
 import { mount } from "./index";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";

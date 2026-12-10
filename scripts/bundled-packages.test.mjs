@@ -22,7 +22,7 @@ async function copyInputs(root) {
   }
   for (const { sourceDirectory } of bundled) {
     await mkdir(join(root, sourceDirectory), { recursive: true });
-    await cp(join(repositoryRoot, sourceDirectory, "teamarness.package.json"), join(root, sourceDirectory, "teamarness.package.json"));
+    await cp(join(repositoryRoot, sourceDirectory, "cloudless.package.json"), join(root, sourceDirectory, "cloudless.package.json"));
   }
   return bundled;
 }
@@ -32,7 +32,7 @@ test("repository Tauri configuration and application index match the bundled Pac
 });
 
 test("check reports divergence and write regenerates only the derived blocks", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-bundled-packages-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-bundled-packages-"));
   try {
     const bundled = await copyInputs(root);
     const list = JSON.parse(await readFile(join(root, BUNDLED_PACKAGES_PATH), "utf8"));
@@ -61,13 +61,13 @@ test("check reports divergence and write regenerates only the derived blocks", a
 });
 
 test("list entries must name a Backend that matches the manifest", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-bundled-packages-backend-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-bundled-packages-backend-"));
   try {
     await copyInputs(root);
     const list = JSON.parse(await readFile(join(root, BUNDLED_PACKAGES_PATH), "utf8"));
-    list.packages[0].cargoPackage = "teamarness-wrong-package";
+    list.packages[0].cargoPackage = "cloudless-wrong-package";
     await writeFile(join(root, BUNDLED_PACKAGES_PATH), JSON.stringify(list));
-    await assert.rejects(checkBundledPackages(root), /must declare one Backend at backend\/teamarness-wrong-package-<target>/);
+    await assert.rejects(checkBundledPackages(root), /must declare one Backend at backend\/cloudless-wrong-package-<target>/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

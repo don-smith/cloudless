@@ -1,8 +1,8 @@
-import { createContractValidator, withContractValidation } from "@teamarness/package-ui-sdk/testing";
+import { createContractValidator, withContractValidation } from "@cloudless/package-ui-sdk/testing";
 import contract from "../../ui-contract.json";
-import { typedPackageClient } from "@teamarness/package-ui-sdk";
-import type { PackageClient, PackageValue } from "@teamarness/package-ui-sdk";
-import { createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import { typedPackageClient } from "@cloudless/package-ui-sdk";
+import type { PackageClient, PackageValue } from "@cloudless/package-ui-sdk";
+import { createPackageRequestError } from "@cloudless/package-ui-sdk/testing";
 import { describe, expect, it } from "vitest";
 import type { ConversationsContract } from "./contract.generated";
 import { ConversationsController, type ConversationsClient } from "./controller";

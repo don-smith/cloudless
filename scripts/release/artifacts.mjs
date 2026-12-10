@@ -21,8 +21,8 @@ export function assertArm64(architecture) {
 
 export function assertBundleIdentity(info, tag) {
   const version = tagVersion(tag);
-  if (info.CFBundleIdentifier !== "dev.teamarness.desktop" || info.CFBundleShortVersionString !== version
-    || info.CFBundleVersion !== version || info.CFBundleExecutable !== "teamarness-desktop") throw new Error("Unexpected application identifier, executable or embedded version");
+  if (info.CFBundleIdentifier !== "team.cloudless.desktop" || info.CFBundleShortVersionString !== version
+    || info.CFBundleVersion !== version || info.CFBundleExecutable !== "cloudless-desktop") throw new Error("Unexpected application identifier, executable or embedded version");
 }
 
 export async function checkAssetDirectory({ root = repositoryRoot, directory, tag }) {
@@ -49,7 +49,7 @@ export async function qualifyBundle({ root = repositoryRoot, app, tag, stagedRoo
   const contents = join(app, "Contents");
   const info = JSON.parse(native("plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { root }));
   assertBundleIdentity(info, tag);
-  const main = join(contents, "MacOS/teamarness-desktop");
+  const main = join(contents, "MacOS/cloudless-desktop");
   await executable(main, root);
   native("codesign", ["--verify", "--deep", "--strict", app], { root });
   const resources = join(contents, "Resources");
@@ -62,13 +62,13 @@ export async function qualifyBundle({ root = repositoryRoot, app, tag, stagedRoo
     const directory = join(resources, "packages", identity);
     await compareDeclaredPackageBytes(join(stagedRoot, identity), directory);
     await verifyPackageDirectory(directory);
-    const manifest = JSON.parse(await readFile(join(directory, "teamarness.package.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(directory, "cloudless.package.json"), "utf8"));
     for (const backend of manifest.backends) {
       if (backend.target !== "aarch64-apple-darwin") throw new Error("Unexpected declared Backend target");
       await executable(join(directory, backend.path), root);
     }
     // This is the existing admission validator and actual Backend handshake, not a GUI smoke.
-    const report = JSON.parse(native("cargo", ["run", "--quiet", "--locked", "-p", "teamarness-package-contract", "--bin", "teamarness-package-validate", "--", "directory", directory, "--smoke", "--json"], { root }));
+    const report = JSON.parse(native("cargo", ["run", "--quiet", "--locked", "-p", "cloudless-package-contract", "--bin", "cloudless-package-validate", "--", "directory", directory, "--smoke", "--json"], { root }));
     if (report.ok !== true) throw new Error(`Final-bundle Package admission failed: ${identity}`);
     console.log(`Qualified final-bundle Package and Backend: ${identity}`);
   }
@@ -116,7 +116,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
  for entry in archive:
   name=entry.name
   parts=pathlib.PurePosixPath(name).parts
-  if not parts or parts[0]!='Teamarness.app' or name.startswith('/') or '..' in parts or '\\\\' in name or not (entry.isfile() or entry.isdir()) or name in seen or entry.mode & 0o7000:
+  if not parts or parts[0]!='Cloudless.app' or name.startswith('/') or '..' in parts or '\\\\' in name or not (entry.isfile() or entry.isdir()) or name in seen or entry.mode & 0o7000:
    raise ValueError('unsafe archive entry')
   seen.add(name); total+=entry.size
   if total>2*1024*1024*1024 or len(seen)>10000: raise ValueError('archive expansion cap')
@@ -130,16 +130,16 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
    with archive.extractfile(entry) as src, open(out,'xb') as dst: shutil.copyfileobj(src,dst)
    os.chmod(out,entry.mode & 0o777)
 `, archive, destination]);
-  return join(destination, "Teamarness.app");
+  return join(destination, "Cloudless.app");
 }
 
 export async function withMountedDmg(dmg, body) {
-  const mount = await mkdtemp(join(tmpdir(), "teamarness-release-dmg-"));
+  const mount = await mkdtemp(join(tmpdir(), "cloudless-release-dmg-"));
   let attached = false;
   try {
     native("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg]);
     attached = true;
-    return await body(join(mount, "Teamarness.app"));
+    return await body(join(mount, "Cloudless.app"));
   } finally {
     if (attached) native("hdiutil", ["detach", mount]);
     await rm(mount, { recursive: true, force: true });

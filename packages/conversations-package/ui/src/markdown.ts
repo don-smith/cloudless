@@ -1,10 +1,10 @@
-import { activateInternalLinkAnchors, isInternalLinkHref } from "@teamarness/package-ui-sdk";
+import { activateInternalLinkAnchors, isInternalLinkHref } from "@cloudless/package-ui-sdk";
 import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it";
 import Token from "markdown-it/lib/token.mjs";
 
 const SAFE_SCHEMES = /^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i;
-const SAFE_URI = /^(?:(?:https?|mailto|tel|teamarness):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
+const SAFE_URI = /^(?:(?:https?|mailto|tel|cloudless):|[^a-z][^:]*$|#|\/|\.\.?\/)/i;
 const ALLOWED_TAGS = ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"];
 const ALLOWED_ATTR = ["href", "target", "rel"];
 

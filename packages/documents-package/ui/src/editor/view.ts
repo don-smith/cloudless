@@ -1,5 +1,5 @@
-import { createCopySuccessIndicator, isInternalLinkHref, setCopyButtonContent } from "@teamarness/package-ui-sdk";
-import type { InlineCopyResult } from "@teamarness/package-ui-sdk";
+import { createCopySuccessIndicator, isInternalLinkHref, setCopyButtonContent } from "@cloudless/package-ui-sdk";
+import type { InlineCopyResult } from "@cloudless/package-ui-sdk";
 import { baseKeymap, chainCommands, exitCode, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -56,7 +56,7 @@ export function acceptableHref(href: string): boolean {
   const value = href.trim();
   if (value.length === 0 || value.length > MAX_HREF || /[\s<>"]/.test(value)) return false;
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(value);
-  return scheme === null ? true : ["http", "https", "mailto", "teamarness"].includes(scheme[1]!.toLowerCase());
+  return scheme === null ? true : ["http", "https", "mailto", "cloudless"].includes(scheme[1]!.toLowerCase());
 }
 
 function isIn(state: EditorState, type: NodeType): boolean {
@@ -495,10 +495,10 @@ export class DocumentEditor {
     this.toolbar.append(actions);
 
     this.linkForm = document.createElement("form");
-    this.linkForm.className = "editor-link-prompt teamarness-field";
+    this.linkForm.className = "editor-link-prompt cloudless-field";
     this.linkForm.hidden = true;
     this.linkInput = document.createElement("input");
-    this.linkInput.className = "teamarness-input";
+    this.linkInput.className = "cloudless-input";
     this.linkInput.type = "text";
     this.linkInput.maxLength = MAX_HREF;
     this.linkInput.placeholder = "https://example.com";
@@ -508,16 +508,16 @@ export class DocumentEditor {
     this.linkError.setAttribute("role", "alert");
     const apply = document.createElement("button");
     apply.type = "submit";
-    apply.className = "teamarness-control teamarness-control--primary";
+    apply.className = "cloudless-control cloudless-control--primary";
     apply.textContent = "Apply";
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "teamarness-control teamarness-control--secondary editor-link-remove";
+    remove.className = "cloudless-control cloudless-control--secondary editor-link-remove";
     remove.textContent = "Remove link";
     remove.addEventListener("click", () => this.closeLink(null));
     const cancel = document.createElement("button");
     cancel.type = "button";
-    cancel.className = "teamarness-control teamarness-control--secondary";
+    cancel.className = "cloudless-control cloudless-control--secondary";
     cancel.textContent = "Cancel";
     cancel.addEventListener("click", () => this.closeLink(undefined));
     this.linkForm.append(this.linkInput, apply, remove, cancel, this.linkError);
@@ -543,7 +543,7 @@ export class DocumentEditor {
     });
 
     this.notice = document.createElement("p");
-    this.notice.className = "teamarness-notice editor-notice";
+    this.notice.className = "cloudless-notice editor-notice";
     this.notice.setAttribute("role", "alert");
     this.notice.hidden = true;
 

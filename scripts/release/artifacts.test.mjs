@@ -39,12 +39,12 @@ test("output contract rejects missing/extra/symlink assets and enforces the arch
 test("wrong architecture, identifier and embedded version fail", () => {
   assertArm64("arm64");
   for (const arch of ["x86_64", "x86_64 arm64", ""]) assert.throws(() => assertArm64(arch));
-  assertBundleIdentity({ CFBundleIdentifier: "dev.teamarness.desktop", CFBundleShortVersionString: "1.2.3", CFBundleVersion: "1.2.3", CFBundleExecutable: "teamarness-desktop" }, "v1.2.3");
-  for (const overrides of [{ CFBundleIdentifier: "other" }, { CFBundleShortVersionString: "1.2.2" }, { CFBundleVersion: "1.2.2" }, { CFBundleExecutable: "other" }]) assert.throws(() => assertBundleIdentity({ CFBundleIdentifier: "dev.teamarness.desktop", CFBundleShortVersionString: "1.2.3", CFBundleVersion: "1.2.3", CFBundleExecutable: "teamarness-desktop", ...overrides }, "v1.2.3"));
+  assertBundleIdentity({ CFBundleIdentifier: "team.cloudless.desktop", CFBundleShortVersionString: "1.2.3", CFBundleVersion: "1.2.3", CFBundleExecutable: "cloudless-desktop" }, "v1.2.3");
+  for (const overrides of [{ CFBundleIdentifier: "other" }, { CFBundleShortVersionString: "1.2.2" }, { CFBundleVersion: "1.2.2" }, { CFBundleExecutable: "other" }]) assert.throws(() => assertBundleIdentity({ CFBundleIdentifier: "team.cloudless.desktop", CFBundleShortVersionString: "1.2.3", CFBundleVersion: "1.2.3", CFBundleExecutable: "cloudless-desktop", ...overrides }, "v1.2.3"));
 });
 
 test("final bundle never skips absent staged Packages", async () => fixture(async (root) => {
-  const app = join(root, "Teamarness.app");
+  const app = join(root, "Cloudless.app");
   await mkdir(app);
   await assert.rejects(qualifyBundle({ root: repositoryRoot, app, tag: "v0.1.0", stagedRoot: join(root, "missing") }), /staged/);
 }));
@@ -58,9 +58,9 @@ test("changed Backend bytes or missing declared asset fail exact comparison", as
   await writeFile(join(source, "backend/example"), "Backend bytes");
   await writeFile(join(source, "ui/index.js"), "UI bytes");
   await writeFile(join(source, "ui/contract.json"), "{}");
-  await writeFile(join(source, "teamarness.package.json"), JSON.stringify(fixtureManifest));
+  await writeFile(join(source, "cloudless.package.json"), JSON.stringify(fixtureManifest));
   const copy = join(root, "package"); await cp(source, copy, { recursive: true });
-  const manifest = JSON.parse(await readFile(join(copy, "teamarness.package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(copy, "cloudless.package.json"), "utf8"));
   await compareDeclaredPackageBytes(source, copy);
   const backend = join(copy, manifest.backends[0].path);
   await chmod(backend, 0o700); await writeFile(backend, "altered Backend");
@@ -77,7 +77,7 @@ test("safe extraction rejects traversal, links, duplicate entries and unrelated 
     const result = spawnSync("python3", ["-c", `import tarfile,io,sys
 with tarfile.open(sys.argv[1], 'w:gz') as t:
  k=sys.argv[2]
- name='../escape' if k=='traversal' else 'Other.app/file' if k=='other' else 'Teamarness.app/file'
+ name='../escape' if k=='traversal' else 'Other.app/file' if k=='other' else 'Cloudless.app/file'
  info=tarfile.TarInfo(name); info.size=1
  if k in ('symlink','hardlink'): info.type=tarfile.SYMTYPE if k=='symlink' else tarfile.LNKTYPE; info.linkname='../outside'; info.size=0
  t.addfile(info,io.BytesIO(b'x'))

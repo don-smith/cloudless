@@ -6,11 +6,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use loro::LoroDoc;
-use teamarness_documents_package::markdown::testing::parse;
-use teamarness_documents_package::markdown::{
+use cloudless_documents_package::markdown::testing::parse;
+use cloudless_documents_package::markdown::{
     MAX_LOST_TOKENS, canonical, export, lost_tokens, merge, write_tree,
 };
+use loro::LoroDoc;
 
 mod common;
 use common::AGENT;
@@ -482,7 +482,7 @@ fn the_loss_check_passes_escaping_and_resolved_references() {
 
 #[test]
 fn internal_destinations_survive_unrelated_markdown_revisions() {
-    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let href = "cloudless://team.cloudless.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
     let original = format!("[A heading]({href})\n\nBefore.\n");
     let doc = revised_document(&original);
     for (index, text) in ["Edited on disk.", "Edited in the app."].iter().enumerate() {
@@ -505,7 +505,7 @@ fn internal_destinations_survive_unrelated_markdown_revisions() {
 
 #[test]
 fn heading_display_controls_survive_markdown_import_and_body_storage() {
-    use teamarness_documents_package::markdown::{Block, Inline, Marks, read_tree};
+    use cloudless_documents_package::markdown::{Block, Inline, Marks, read_tree};
     // NUL is replaced by the Markdown parser; CR/LF delimit lines, not heading text.
     for code in (1..=0x1f)
         .chain(0x7f..=0x9f)

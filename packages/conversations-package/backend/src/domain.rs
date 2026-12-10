@@ -6,7 +6,7 @@ use std::fmt;
 use crate::store;
 
 pub const GENERAL_ID: [u8; 16] = [0; 16];
-const MAGIC: &[u8] = b"TCONV\x01";
+const MAGIC: &[u8] = b"CCONV\x01";
 pub(crate) const MAX_MARKDOWN: usize = 32 * 1024;
 pub(crate) const MAX_SLUG_LEN: usize = 48;
 pub const PAGE_SIZE: usize = 32;

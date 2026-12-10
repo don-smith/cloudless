@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use cloudless_package_sdk::BackendError;
 use serde_json::{Value as JsonValue, json};
-use teamarness_package_sdk::BackendError;
 
 use super::super::storage_failed;
 use super::codec::{EXTENSION, file_name, git_ancestor, name_key, preview_folder, resolve};
@@ -1060,7 +1060,7 @@ mod request_tests {
         );
         assert_eq!(report["counts"]["relocations"], 205);
         assert!((1..=200).contains(&report["relocations"].as_array().unwrap().len()));
-        let contract = teamarness_package_contract::ui_contract::compile_ui_contract(
+        let contract = cloudless_package_contract::ui_contract::compile_ui_contract(
             include_bytes!("../../../ui-contract.json"),
         )
         .unwrap();

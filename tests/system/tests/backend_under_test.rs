@@ -1,7 +1,7 @@
 //! The Backend these system tests drive must be built from current sources.
 //!
 //! This is the regression guard for CR-012: the tests once read whatever
-//! `npm run build` had staged under `target/teamarness-packages`, which cargo
+//! `npm run build` had staged under `target/cloudless-packages`, which cargo
 //! has no staleness edge to, so a Backend that panicked on startup still passed
 //! them. Resolving the executable through `CARGO_BIN_EXE_*` makes that
 //! impossible; this test fails loudly if anything reintroduces a prebuilt path.
@@ -21,8 +21,8 @@ use support::harness::{backend_executable, workspace_root};
 /// itself and the two crates it is allowed to depend on (ARC-10).
 const BACKEND_SOURCES: [&str; 3] = [
     "packages/conversations-package/backend/src",
-    "crates/teamarness-package-sdk/src",
-    "crates/teamarness-package-protocol/src",
+    "crates/cloudless-package-sdk/src",
+    "crates/cloudless-package-protocol/src",
 ];
 
 #[test]
@@ -31,7 +31,7 @@ fn the_backend_under_test_is_built_from_current_sources() {
     let built = modified(&executable);
 
     assert!(
-        !executable.starts_with(workspace_root().join("target/teamarness-packages")),
+        !executable.starts_with(workspace_root().join("target/cloudless-packages")),
         "the Backend under test is a prebuilt staged artifact ({}); \
          cargo cannot rebuild it for these tests, so a Backend regression would pass them (CR-012)",
         executable.display(),

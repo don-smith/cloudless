@@ -1,7 +1,7 @@
 import Ajv from 'ajv';
 import contract from '../../ui-contract.json';
-import { typedPackageClient, type PackageValue } from "@teamarness/package-ui-sdk";
-import { createFakePackageClient } from "@teamarness/package-ui-sdk/testing";
+import { typedPackageClient, type PackageValue } from "@cloudless/package-ui-sdk";
+import { createFakePackageClient } from "@cloudless/package-ui-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { ConversationsController } from "./controller";
 import type { ConversationsContract } from "./contract.generated";
@@ -262,9 +262,9 @@ describe("Channel and Message links", () => {
 
 it("opens the Provider guide's literal Channel and Message examples with existing 32-hex Port IDs", async () => {
   const source = (await import("../../backend/src/guide.rs?raw")).default.split("#[cfg(test)]")[0]!;
-  const hrefs = [...source.matchAll(/teamarness:\/\/dev\.teamarness\.conversations\.team\/channels\/[0-9a-f]{32}(?:\/messages\/[0-9a-f]{32})?/g)].map(m => m[0]);
+  const hrefs = [...source.matchAll(/cloudless:\/\/team\.cloudless\.conversations\.team\/channels\/[0-9a-f]{32}(?:\/messages\/[0-9a-f]{32})?/g)].map(m => m[0]);
   expect(hrefs).toHaveLength(2);
-  const { parseInternalLink } = await import("@teamarness/package-ui-sdk");
+  const { parseInternalLink } = await import("@cloudless/package-ui-sdk");
   const { controller, requests } = setup(); await controller.initialize(true);
   for (const href of hrefs) await controller.navigate(parseInternalLink(href)!, signal());
   expect(requests).toEqual(["head", "jump"]); expect(controller.state.jump?.targetId).toBe(id); controller.dispose();

@@ -1,17 +1,17 @@
 {
-  "name": "@teamarness/documents-package-ui",
+  "name": "@cloudless/documents-package-ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "contract-types": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name DocumentsContract",
-    "typecheck": "teamarness-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name DocumentsContract --check && tsc --noEmit",
+    "contract-types": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name DocumentsContract",
+    "typecheck": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name DocumentsContract --check && tsc --noEmit",
     "lint": "eslint src vite.config.ts",
     "test": "vitest run"
   },
   "dependencies": {
-    "@teamarness/package-ui-sdk": "0.2.0",
+    "@cloudless/package-ui-sdk": "0.2.0",
     "dompurify": "3.2.6",
     "loro-crdt": "1.16.2",
     "loro-prosemirror": "0.4.4",

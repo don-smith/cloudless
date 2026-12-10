@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { LoroDoc } from 'loro-crdt';
 import { TextSelection } from 'prosemirror-state';
-import { typedPackageClient } from '@teamarness/package-ui-sdk';
-import { createFakePackageClient } from '@teamarness/package-ui-sdk/testing';
+import { typedPackageClient } from '@cloudless/package-ui-sdk';
+import { createFakePackageClient } from '@cloudless/package-ui-sdk/testing';
 import uiContract from '../../../ui-contract.json';
 import { DocumentsController } from '../controller';
 import { DocumentsView } from '../view';
@@ -63,7 +63,7 @@ it('CR011 mounted DocumentsView actual selection transactions reallocate unchang
     documents: [{ id, collectionId, folder: '', title: 'Q4 plan', archived: false }] };
   const fake = createFakePackageClient({ contract: uiContract, requests: { 'documents.snapshot': () => snapshot, 'documents.comments': () => ({ comments: [] }), 'documents.place.set': () => ({}) }, subscriptions: { 'documents.document.session': () => undefined } });
   const host = document.createElement('div'); document.body.append(host); const root = host.attachShadow({ mode: 'open' });
-  const reports: (import("@teamarness/package-ui-sdk").CurrentResource | null)[] = [];
+  const reports: (import("@cloudless/package-ui-sdk").CurrentResource | null)[] = [];
   const controller = new DocumentsController(typedPackageClient<DocumentsContract>(fake.client), () => view?.render());
   const view = new DocumentsView(root, controller, 'Documents', () => undefined, r => reports.push(r));
   try {

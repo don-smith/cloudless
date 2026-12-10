@@ -14,8 +14,8 @@ export const fixtureNames = ["headless-cli-under-test", "headless-personal-fixtu
 export function qualificationCommands() {
   // Use the integration-test feature graph for both fixture preparation and execution.
   // A plain `cargo build --bins` uses a different dev-dependency graph and replaces these paths.
-  return [["cargo", ["test", "-p", "teamarness-system-tests", "--test", "headless_mesh", "--test", "headless_personal_flow", "--no-run", "--locked", "--message-format=json"]],
-    ...Object.keys(targets).map(target => ["cargo", ["test", "-p", "teamarness-system-tests", "--test", target, "--locked", "--", "--nocapture"]])];
+  return [["cargo", ["test", "-p", "cloudless-system-tests", "--test", "headless_mesh", "--test", "headless_personal_flow", "--no-run", "--locked", "--message-format=json"]],
+    ...Object.keys(targets).map(target => ["cargo", ["test", "-p", "cloudless-system-tests", "--test", target, "--locked", "--", "--nocapture"]])];
 }
 export function validateNative(platform, arch, host) {
   const expected = platform === "darwin" && arch === "arm64" ? "aarch64-apple-darwin" : platform === "linux" && arch === "x64" ? "x86_64-unknown-linux-gnu" : null;
@@ -45,7 +45,7 @@ async function sourceManifest() {
   return Object.fromEntries(await Promise.all(files.map(async file => [file, hash(await readFile(join(repositoryRoot, file)))])));
 }
 export async function verifyHeadless() {
-  for (const key of Object.keys(process.env)) if (/^TEAMARNESS_(?:AGENT_|EXTERNAL_GATEWAY_)/.test(key)) throw new Error(`external Package configuration is forbidden: ${key}`);
+  for (const key of Object.keys(process.env)) if (/^CLOUDLESS_(?:AGENT_|EXTERNAL_GATEWAY_)/.test(key)) throw new Error(`external Package configuration is forbidden: ${key}`);
   const host = /^host: (.+)$/m.exec(run("rustc", ["-vV"]))?.[1];
   const target = validateNative(process.platform, process.arch, host);
   const revision = run("git", ["rev-parse", "HEAD"]).trim();

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { assetNames } from "./manifest.mjs";
 import { stableVersion, tagVersion } from "./version.mjs";
 
-export const REPOSITORY = "learn-ai-engineering/teamarness";
-export const provenance = (sha) => `Teamarness stable release\n\nSource-SHA: ${sha}\n`;
+export const REPOSITORY = "don-smith/cloudless";
+export const provenance = (sha) => `Cloudless stable release\n\nSource-SHA: ${sha}\n`;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sameNames = (actual, expected) => actual.length === expected.length && [...actual].sort().every((name, at) => name === [...expected].sort()[at]);
 
@@ -43,7 +43,7 @@ export function validateRecord({ record, files, tag, sourceSha }) {
   const names = assetNames(tag);
   if (!sameNames(Object.keys(files), names) || !sameNames(Object.keys(record.digests ?? {}), names)) throw new Error("Missing or extra qualified assets");
   if (record.schemaVersion !== 1 || record.sourceSha !== sourceSha || record.workingTreeDirty !== false || record.tag !== tag
-    || record.version !== tagVersion(tag) || record.identifier !== "dev.teamarness.desktop" || record.architecture !== "arm64" || !/^[a-f0-9]{64}$/.test(record.appDigest)) throw new Error("Untrusted qualification record/source SHA");
+    || record.version !== tagVersion(tag) || record.identifier !== "team.cloudless.desktop" || record.architecture !== "arm64" || !/^[a-f0-9]{64}$/.test(record.appDigest)) throw new Error("Untrusted qualification record/source SHA");
   for (const name of names) if (!Buffer.isBuffer(files[name]) || files[name].length === 0 || digest(files[name]) !== record.digests[name]) throw new Error(`Qualified digest mismatch: ${name}`);
   return names;
 }

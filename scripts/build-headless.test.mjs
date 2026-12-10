@@ -11,7 +11,7 @@ import { removeSmokeDirectory } from "./smoke-headless.mjs";
 const linux = "x86_64-unknown-linux-gnu", mac = "aarch64-apple-darwin";
 
 test("artifact smoke removes its read-only admitted UI cache without following external symlinks", async () => {
-  const parent = await mkdtemp(join(tmpdir(), "teamarness-smoke-cleanup-"));
+  const parent = await mkdtemp(join(tmpdir(), "cloudless-smoke-cleanup-"));
   const disposable = join(parent, "disposable"), outside = join(parent, "outside");
   await mkdir(join(disposable, "data/packages/ui-cache/v1/digest/ui"), { recursive: true });
   await mkdir(outside);
@@ -35,26 +35,26 @@ test("artifact smoke removes its read-only admitted UI cache without following e
 // Real assembler, with only the expensive compiler/npm process boundary replaced.
 // Verifies: TEAM.DEL-R07
 test("headless assembly isolates cleanup, builds only selected resources, and verifies final native bytes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "teamarness-headless-build-"));
+  const root = await mkdtemp(join(tmpdir(), "cloudless-headless-build-"));
   try {
     const packages = await readBundledPackages();
     await mkdir(join(root, "packages"));
     await copyFile(join(repositoryRoot, "packages/bundled-packages.json"), join(root, "packages/bundled-packages.json"));
     await mkdir(join(root, "scripts/headless"), { recursive: true });
-    await copyFile(join(repositoryRoot, "scripts/headless/teamarness-headless-setup"), join(root, "scripts/headless/teamarness-headless-setup"));
+    await copyFile(join(repositoryRoot, "scripts/headless/cloudless-headless-setup"), join(root, "scripts/headless/cloudless-headless-setup"));
     const sourceManifests = new Map();
     for (const { sourceDirectory, manifest } of packages) {
       const source = join(root, sourceDirectory);
       await mkdir(join(source, "ui/dist"), { recursive: true });
-      for (const file of ["teamarness.package.json", "ui-contract.json", ...(manifest.portContract ? [manifest.portContract.path] : [])]) {
+      for (const file of ["cloudless.package.json", "ui-contract.json", ...(manifest.portContract ? [manifest.portContract.path] : [])]) {
         await copyFile(join(repositoryRoot, sourceDirectory, file), join(source, file));
       }
-      sourceManifests.set(source, await readFile(join(source, "teamarness.package.json")));
+      sourceManifests.set(source, await readFile(join(source, "cloudless.package.json")));
       await writeFile(join(source, "ui/package.json"), JSON.stringify({ name: manifest.identity }));
       for (const { path } of [manifest.ui.entrypoint, ...manifest.ui.assets]) await writeFile(join(source, "ui/dist", path.slice(3)), "inert UI fixture");
     }
-    const output = join(root, "target/teamarness-applications/headless", linux);
-    const sentinels = [join(root, "target/teamarness-packages/desktop"), join(root, "target/debug/packages/debug"), join(root, "target/teamarness-applications/headless", mac, "mac"), join(output, "obsolete")];
+    const output = join(root, "target/cloudless-applications/headless", linux);
+    const sentinels = [join(root, "target/cloudless-packages/desktop"), join(root, "target/debug/packages/debug"), join(root, "target/cloudless-applications/headless", mac, "mac"), join(output, "obsolete")];
     for (const path of sentinels) { await mkdir(join(path, ".."), { recursive: true }); await writeFile(path, "preserve"); }
     const tools = join(root, "tools"); await mkdir(tools);
     const tool = `#!${process.execPath}\nimport {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';\nimport {join, basename} from 'node:path';\nconst root=${JSON.stringify(root)}, args=process.argv.slice(2), name=basename(process.argv[1]);\nappendFileSync(join(root,'commands'),JSON.stringify([name,args])+'\\n');\nif(name==='rustc') console.log('host: ${linux}');\nif(name==='cargo' && args[0]==='metadata') console.log(JSON.stringify({target_directory:join(root,'cache')}));\nif(name==='cargo' && args[0]==='build') { const dir=join(root,'cache','${linux}','release'); mkdirSync(dir,{recursive:true}); const bytes=Buffer.alloc(64); bytes.set([0x7f,0x45,0x4c,0x46,2,1]); bytes.writeUInt16LE(62,18); writeFileSync(join(dir,args[args.indexOf('-p')+1]),bytes); }\n`;
@@ -66,34 +66,34 @@ test("headless assembly isolates cleanup, builds only selected resources, and ve
     assert.equal(result.status, 0, result.stderr);
     const verified = await verifyHeadlessDistribution({ directory: output, target: linux, packages });
     assert.deepEqual(verified.identities, packages.map(({ identity }) => identity));
-    const shippedSetup = join(output, "..", "teamarness-headless-setup");
-    assert.deepEqual(await readFile(shippedSetup), await readFile(join(repositoryRoot, "scripts/headless/teamarness-headless-setup")));
+    const shippedSetup = join(output, "..", "cloudless-headless-setup");
+    assert.deepEqual(await readFile(shippedSetup), await readFile(join(repositoryRoot, "scripts/headless/cloudless-headless-setup")));
     assert.equal((await stat(shippedSetup)).mode & 0o777, 0o755);
     for (const path of sentinels.slice(0, -1)) assert.equal(await readFile(path, "utf8"), "preserve");
     await assert.rejects(readFile(sentinels.at(-1)), /ENOENT/);
-    for (const [source, bytes] of sourceManifests) assert.deepEqual(await readFile(join(source, "teamarness.package.json")), bytes);
+    for (const [source, bytes] of sourceManifests) assert.deepEqual(await readFile(join(source, "cloudless.package.json")), bytes);
     const commands = (await readFile(join(root, "commands"), "utf8")).trim().split("\n").map(JSON.parse);
     const builds = commands.filter(([name, args]) => name === "cargo" && args[0] === "build").map(([, args]) => args);
-    assert.deepEqual(builds.map((args) => args[args.indexOf("-p") + 1]), ["teamarness-headless", ...packages.map(({ cargoPackage }) => cargoPackage)]);
+    assert.deepEqual(builds.map((args) => args[args.indexOf("-p") + 1]), ["cloudless-headless", ...packages.map(({ cargoPackage }) => cargoPackage)]);
     for (const args of builds) assert.deepEqual(args.slice(-2), ["--target", linux]);
-    assert.deepEqual(commands.filter(([name]) => name === "npm").map(([, args]) => args), [["--workspace", "@teamarness/package-ui-sdk", "run", "build"], ...packages.map(({ identity }) => ["--workspace", identity, "run", "build"])]);
-    assert.doesNotMatch(JSON.stringify(commands), /tauri|desktop|codesign|external-gateway|dev.teamarness.agent/);
-    const before = await readFile(join(output, "teamarness-headless"));
+    assert.deepEqual(commands.filter(([name]) => name === "npm").map(([, args]) => args), [["--workspace", "@cloudless/package-ui-sdk", "run", "build"], ...packages.map(({ identity }) => ["--workspace", identity, "run", "build"])]);
+    assert.doesNotMatch(JSON.stringify(commands), /tauri|desktop|codesign|external-gateway|team.cloudless.agent/);
+    const before = await readFile(join(output, "cloudless-headless"));
     const mismatch = invoke(mac);
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stderr, /not native/);
-    assert.deepEqual(await readFile(join(output, "teamarness-headless")), before);
-    await writeFile(join(output, "packages", "dev.teamarness.external-gateway"), "not bundled");
+    assert.deepEqual(await readFile(join(output, "cloudless-headless")), before);
+    await writeFile(join(output, "packages", "team.cloudless.external-gateway"), "not bundled");
     await assert.rejects(verifyHeadlessDistribution({ directory: output, target: linux, packages }), /deep-equal/);
-    await rm(join(output, "packages", "dev.teamarness.external-gateway"));
-    await chmod(join(output, "teamarness-headless"), 0o755);
+    await rm(join(output, "packages", "team.cloudless.external-gateway"));
+    await chmod(join(output, "cloudless-headless"), 0o755);
     await assert.rejects(verifyHeadlessDistribution({ directory: output, target: linux, packages }), /private regular executable/);
-    await chmod(join(output, "teamarness-headless"), 0o700);
+    await chmod(join(output, "cloudless-headless"), 0o700);
     const macBytes = Buffer.alloc(64); macBytes.writeUInt32LE(0xfeedfacf); macBytes.writeUInt32LE(0x0100000c, 4);
-    await writeFile(join(output, "teamarness-headless"), macBytes);
+    await writeFile(join(output, "cloudless-headless"), macBytes);
     await assert.rejects(verifyHeadlessDistribution({ directory: output, target: linux, packages }), /do not match/);
-    await writeFile(join(output, "teamarness-headless"), before);
-    const backend = join(output, "packages", packages[0].identity, "teamarness.package.json");
+    await writeFile(join(output, "cloudless-headless"), before);
+    const backend = join(output, "packages", packages[0].identity, "cloudless.package.json");
     const manifest = JSON.parse(await readFile(backend));
     await writeFile(join(output, "packages", packages[0].identity, manifest.backends[0].path), "corrupt");
     await assert.rejects(verifyHeadlessDistribution({ directory: output, target: linux, packages }), /mismatch/);

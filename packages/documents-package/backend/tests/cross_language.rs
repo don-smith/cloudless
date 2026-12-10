@@ -10,7 +10,7 @@
 //!
 //! Regenerate after a reviewed format change, in this order:
 //!
-//! 1. `BODY_TREES_BLESS=1 cargo test -p teamarness-documents-package --test cross_language`
+//! 1. `BODY_TREES_BLESS=1 cargo test -p cloudless-documents-package --test cross_language`
 //!    writes `from-rust/`.
 //! 2. `node packages/documents-package/ui/scripts/write-binding-fixtures.mjs` writes the binding
 //!    snapshots into `from-binding/`, starting from the Rust genesis.
@@ -21,9 +21,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cloudless_documents_package::markdown::testing::parse;
+use cloudless_documents_package::markdown::{export, read_tree, write_tree};
 use loro::{ExportMode, LoroDoc};
-use teamarness_documents_package::markdown::testing::parse;
-use teamarness_documents_package::markdown::{export, read_tree, write_tree};
 
 /// Every node and mark of the schema in one body, beyond what the corpus already covers.
 const ALL_NODES: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n\
@@ -209,7 +209,7 @@ fn rust_loro_and_npm_loro_crdt_are_one_exact_version() {
 
 #[test]
 fn internal_link_fixture_retains_its_encoded_destination() {
-    let href = "teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
+    let href = "cloudless://team.cloudless.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#caf%C3%A9%25%28one%29";
     let markdown = format!("## Café\n\n[Heading]({href})\n");
     let path = fixtures().join("internal-link.loro");
     if blessing() {

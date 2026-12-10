@@ -4,11 +4,11 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if std::env::var("TEAMARNESS_CONVERSATIONS_PORT_DIAGNOSTICS").as_deref() != Ok("1") {
-        return teamarness_conversations_package::router().run().await;
+    if std::env::var("CLOUDLESS_CONVERSATIONS_PORT_DIAGNOSTICS").as_deref() != Ok("1") {
+        return cloudless_conversations_package::router().run().await;
     }
-    let (package, mut observations) = teamarness_package_sdk::Package::from_backend(
-        teamarness_conversations_package::router().into_backend(),
+    let (package, mut observations) = cloudless_package_sdk::Package::from_backend(
+        cloudless_conversations_package::router().into_backend(),
     )
     .observe_ports();
     let diagnostics = tokio::spawn(async move {

@@ -5,14 +5,14 @@ export const PACKAGE_STYLES = `
     display: block;
     height: 100vh;
     height: 100dvh;
-    color: var(--teamarness-color-text);
-    background: var(--teamarness-color-background);
-    font-family: var(--teamarness-font-body);
+    color: var(--cloudless-color-text);
+    background: var(--cloudless-color-background);
+    font-family: var(--cloudless-font-body);
   }
   .items { padding: .75rem; }
   .items p { margin: 0; }
   article { display: grid; align-content: start; gap: .7rem; padding: 1rem; }
   h1, p { margin: 0; }
-  .reads { color: var(--teamarness-color-text-muted); }
-  .error { color: var(--teamarness-color-danger); font-family: var(--teamarness-font-mono); }
+  .reads { color: var(--cloudless-color-text-muted); }
+  .error { color: var(--cloudless-color-danger); font-family: var(--cloudless-font-mono); }
 `;

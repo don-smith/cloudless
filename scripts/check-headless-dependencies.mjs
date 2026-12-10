@@ -13,7 +13,7 @@ export function forbiddenHeadlessDependencies(tree) {
 }
 
 export async function checkHeadlessDependencies(root = repositoryRoot) {
-  const { stdout } = await execFileAsync("cargo", ["tree", "-p", "teamarness-headless", "--edges", "normal,build", "--locked", "--prefix", "none"], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
+  const { stdout } = await execFileAsync("cargo", ["tree", "-p", "cloudless-headless", "--edges", "normal,build", "--locked", "--prefix", "none"], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
   return forbiddenHeadlessDependencies(stdout);
 }
 

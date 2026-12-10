@@ -13,8 +13,8 @@ import { checkVersion } from "./release/version.mjs";
 import { assetNames } from "./release/manifest.mjs";
 import { buildExhibitsFixtureConsumer, prepareExhibitsFixtureConsumer } from "./exhibits-fixture-consumer/prepare.mjs";
 
-const app = join(repositoryRoot, "target/release/bundle/macos/Teamarness.app");
-const executable = join(app, "Contents/MacOS/teamarness-desktop");
+const app = join(repositoryRoot, "target/release/bundle/macos/Cloudless.app");
+const executable = join(app, "Contents/MacOS/cloudless-desktop");
 const bundledPackages = (await readBundledPackages(repositoryRoot)).map(({ identity, manifest }) => ({
   identity,
   displayName: manifest.presentation.displayName,
@@ -25,9 +25,9 @@ const bundledPackages = (await readBundledPackages(repositoryRoot)).map(({ ident
 }));
 const version = await checkVersion();
 const dmg = join(repositoryRoot, "target/release/bundle/dmg", assetNames(`v${version}`)[0]);
-const backlogPackage = bundledPackages.find(({ identity }) => identity === "dev.teamarness.backlog");
+const backlogPackage = bundledPackages.find(({ identity }) => identity === "team.cloudless.backlog");
 assert.ok(backlogPackage, "the Backlog Package is not bundled");
-const exhibitsPackage = bundledPackages.find(({ identity }) => identity === "dev.teamarness.exhibits");
+const exhibitsPackage = bundledPackages.find(({ identity }) => identity === "team.cloudless.exhibits");
 assert.ok(exhibitsPackage, "the Exhibits Package is not bundled");
 
 // The checks the Exhibits revision 1 fixture reports, each as visible `PASS <name>` text.
@@ -60,7 +60,7 @@ for (const { staged, resources } of bundledPackages) {
 }
 await inspectDmg();
 
-const dataDirectory = await mkdtemp(join(tmpdir(), "teamarness-packaged-smoke-"));
+const dataDirectory = await mkdtemp(join(tmpdir(), "cloudless-packaged-smoke-"));
 try {
   await smokeLaunch(dataDirectory, true);
   await smokeLaunch(dataDirectory, false);
@@ -548,14 +548,14 @@ function countWorkspaces(database, predicate) {
 }
 
 async function inspectDmg() {
-  const mount = await mkdtemp(join(tmpdir(), "teamarness-dmg-smoke-"));
+  const mount = await mkdtemp(join(tmpdir(), "cloudless-dmg-smoke-"));
   try {
     const attached = spawnSync("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg], {
       encoding: "utf8",
     });
     if (attached.status !== 0) throw new Error("The DMG could not be mounted");
     const entries = await readdir(mount);
-    assert.ok(entries.includes("Teamarness.app"), "The DMG does not contain Teamarness.app");
+    assert.ok(entries.includes("Cloudless.app"), "The DMG does not contain Cloudless.app");
   } finally {
     spawnSync("hdiutil", ["detach", mount, "-quiet"], { stdio: "ignore" });
     await rm(mount, { recursive: true, force: true });
@@ -648,7 +648,7 @@ function sanitizeDiagnosticText(value, privateValues) {
     if (privateValue) safe = safe.replaceAll(privateValue, "<private-data-directory>");
   }
   return safe
-    .replace(/teamarness-workspace-v1\.[^\s"'<>]+/giu, "<redacted-workspace-invitation>")
+    .replace(/cloudless-workspace-v1\.[^\s"'<>]+/giu, "<redacted-workspace-invitation>")
     .replace(/((?:workspace[ _-]?invitation|invitation|private[ _-]?key|secret(?:[ _-]?key)?|database(?:[ _-]?(?:content|value))?)\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)/giu, "$1<redacted>")
     .replace(/\b[0-9a-f]{32,}\b/giu, "<redacted-long-value>")
     .replace(/\b[A-Za-z0-9+/_-]{48,}={0,2}\b/gu, "<redacted-long-value>");

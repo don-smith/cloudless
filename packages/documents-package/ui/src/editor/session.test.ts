@@ -1,4 +1,4 @@
-import { createPackageRequestError } from "@teamarness/package-ui-sdk/testing";
+import { createPackageRequestError } from "@cloudless/package-ui-sdk/testing";
 import { LoroDoc, decodeImportBlobMeta } from "loro-crdt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestStatus, SessionEvent } from "../contract.generated";

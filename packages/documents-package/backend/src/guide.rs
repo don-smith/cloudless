@@ -21,7 +21,7 @@ Links resolve only in the current Workspace and grant no access. These examples 
 
 Use `/documents/<document-id>` with the full 64-lowercase-hex `id` from `document.list` or `documentId` from `document.create`. A heading adds `#<slug>`; copy it from the editor when possible. Slugs use NFKC and lowercase heading text, letters/numbers/combining marks/hyphens/underscores, whitespace collapsed to hyphens, and at most 128 Unicode scalars before unique numbered suffixes. Empty bases become `section`. Duplicate headings and heading edits can change slugs. A missing slug opens the Document at the top. Renaming or moving the Document preserves its ID. Filesystem sync preserves the href, not whole-document bytes.
 
-Examples for an illustrative full ID: [Document](teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and [Release notes](teamarness://dev.teamarness.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#release-notes).
+Examples for an illustrative full ID: [Document](cloudless://team.cloudless.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and [Release notes](cloudless://team.cloudless.documents.team/documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#release-notes).
 
 ## Discover and read
 
@@ -99,7 +99,7 @@ mod internal_link_tests {
     #[test]
     fn guide_documents_full_id_links_and_actual_admission() {
         let markdown = response()["markdown"].as_str().unwrap().to_owned();
-        assert!(markdown.contains("teamarness://dev.teamarness.documents.team/"));
+        assert!(markdown.contains("cloudless://team.cloudless.documents.team/"));
         assert!(markdown.contains("actual admission tier"));
         assert!(markdown.contains("current Workspace"));
         assert!(markdown.contains("/_/about"));

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Cloudless workspace" />
+    <title>Cloudless</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#selected-content">Skip to selected content</a>
+    <aside id="application-update-notice" aria-label="Installation updates"></aside>
+    <main id="application-update-terminal" tabindex="-1" hidden></main>
+    <div id="app" class="shell-layout">
+      <header id="shell-toolbar" class="shell-toolbar" aria-label="Shell toolbar"></header>
+      <div id="shell-notifications" class="shell-notifications" role="region" aria-label="Notifications" hidden></div>
+      <main id="selected-content" class="selected-content" tabindex="-1">
+        <div id="shell-screen"></div>
+        <div id="package-mount" aria-label="Package interface" hidden></div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

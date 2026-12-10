@@ -156,7 +156,7 @@ export async function mount(context) {
   checks.push(await runCheck("eval-blocked", evalBlocked));
   checks.push(await runCheck("function-constructor-blocked", functionConstructorBlocked));
   checks.push(await runCheck("theme-delivered", () =>
-    getComputedStyle(document.documentElement).getPropertyValue("--teamarness-color-accent").trim() !== ""));
+    getComputedStyle(document.documentElement).getPropertyValue("--cloudless-color-accent").trim() !== ""));
   checks.push(await runCheck("bridge-error-envelope", async () => {
     try {
       await context.client.request("probe.undeclared", {});

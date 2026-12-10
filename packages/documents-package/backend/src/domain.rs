@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) const MAX_FOLDER_BYTES: usize = 512;
 pub(crate) const MAX_FOLDER_SEGMENTS: usize = 8;
 
-const MAGIC: &[u8] = b"TDOCS\x01";
+const MAGIC: &[u8] = b"CDOCS\x01";
 pub(crate) const MAX_NAME: usize = 128;
 pub(crate) const MAX_TITLE: usize = 256;
 /// The largest Loro update one record carries. Base64 inside a JSON event (about 214 KB) still
@@ -783,7 +783,7 @@ mod tests {
     // Verifies: TEAM.SYS.DOCS-R15 — canonical placement carries a distinct operation identity.
     #[test]
     fn placement_canonical_record_and_folder_bounds() {
-        let mut bytes = b"TDOCS\x01\x0c".to_vec();
+        let mut bytes = b"CDOCS\x01\x0c".to_vec();
         for field in ["alice", TARGET, "Plans/été"] {
             put_text(&mut bytes, field);
         }
@@ -812,7 +812,7 @@ mod tests {
             "a/b/c/d/e/f/g/h",
             &"é".repeat(256),
         ] {
-            let mut bytes = b"TDOCS\x01\x0c".to_vec();
+            let mut bytes = b"CDOCS\x01\x0c".to_vec();
             for field in ["alice", TARGET, folder] {
                 put_text(&mut bytes, field);
             }
@@ -834,7 +834,7 @@ mod tests {
             "a\nb",
             "C:/a",
         ] {
-            let mut bytes = b"TDOCS\x01\x0c".to_vec();
+            let mut bytes = b"CDOCS\x01\x0c".to_vec();
             for field in ["alice", TARGET, folder] {
                 put_text(&mut bytes, field);
             }
@@ -845,8 +845,8 @@ mod tests {
 
     #[test]
     fn old_comment_fixture_and_new_author_clock_round_trip() {
-        // Sealed TDOCS\x01 comment.add layout before creation time was appended.
-        let mut old = b"TDOCS\x01\x14".to_vec();
+        // Sealed CDOCS\x01 comment.add layout before creation time was appended.
+        let mut old = b"CDOCS\x01\x14".to_vec();
         for field in ["alice", TARGET, "", "", "Old"] {
             put_text(&mut old, field);
         }
@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn malformed_bytes_are_refused() {
         assert_eq!(
-            DomainRecord::decode(b"TCONV\x01").unwrap_err(),
+            DomainRecord::decode(b"CCONV\x01").unwrap_err(),
             DomainError::InvalidKind
         );
         let mut bytes = DomainRecord::collection_create("alice", "x")

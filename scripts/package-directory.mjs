@@ -57,7 +57,7 @@ export async function stagePackageDirectory({
   if (backendSigner && target !== "aarch64-apple-darwin") throw new Error("Backend signing is only supported for macOS");
   let backend;
   if (backendSigner) {
-    const temporary = await mkdtemp(join(tmpdir(), "teamarness-backend-sign-"));
+    const temporary = await mkdtemp(join(tmpdir(), "cloudless-backend-sign-"));
     try {
       // Never mutate Cargo output. Sign the final-named copy before declaring its bytes.
       const signed = join(temporary, basename(manifest.backends[0].path));
@@ -107,7 +107,7 @@ export async function stagePackageDirectory({
     await writeFile(destination, portContract, { mode: 0o600 });
   }
   await writeFile(
-    join(outputDirectory, "teamarness.package.json"),
+    join(outputDirectory, "cloudless.package.json"),
     `${JSON.stringify(manifest, null, 2)}\n`,
     { mode: 0o600 },
   );
@@ -115,7 +115,7 @@ export async function stagePackageDirectory({
 }
 
 export async function verifyPackageDirectory(directory) {
-  const manifestPath = join(directory, "teamarness.package.json");
+  const manifestPath = join(directory, "cloudless.package.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const declarations = [
     ...manifest.backends.map(({ path, size, sha256 }) => ({ path, size, sha256, mode: 0o700 })),
@@ -145,8 +145,8 @@ export async function copyPackageDirectory(source, destination) {
 }
 
 export async function compareDeclaredPackageBytes(leftDirectory, rightDirectory) {
-  const leftManifestBytes = await readFile(join(leftDirectory, "teamarness.package.json"));
-  const rightManifestBytes = await readFile(join(rightDirectory, "teamarness.package.json"));
+  const leftManifestBytes = await readFile(join(leftDirectory, "cloudless.package.json"));
+  const rightManifestBytes = await readFile(join(rightDirectory, "cloudless.package.json"));
   if (!leftManifestBytes.equals(rightManifestBytes)) throw new Error("manifest byte mismatch");
   const manifest = JSON.parse(leftManifestBytes.toString("utf8"));
   const declarations = [

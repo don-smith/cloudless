@@ -1,22 +1,22 @@
 /* The Frame host has min-height, not a definite height; size this Package to its viewport. */
 :host {
-  display: block; height: 100vh; height: 100dvh; color: var(--teamarness-color-text); font-family: var(--teamarness-font-body);
+  display: block; height: 100vh; height: 100dvh; color: var(--cloudless-color-text); font-family: var(--cloudless-font-body);
   --exhibits-attention: #b7791f;
-  --exhibits-hover: color-mix(in srgb, var(--teamarness-color-accent) 9%, transparent);
-  --exhibits-muted: var(--teamarness-color-text-muted);
+  --exhibits-hover: color-mix(in srgb, var(--cloudless-color-accent) 9%, transparent);
+  --exhibits-muted: var(--cloudless-color-text-muted);
 }
 * { box-sizing: border-box; }
-.exhibits-page.teamarness-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; }
-.exhibits-page.teamarness-page > * + * { margin-top: 0; }
+.exhibits-page.cloudless-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; }
+.exhibits-page.cloudless-page > * + * { margin-top: 0; }
 /* The page header matches Conversations: the title on the left, the status on the right, a separator below. */
-.exhibits-page .teamarness-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--teamarness-color-border); padding: .85rem 1.4rem; }
-.exhibits-page .teamarness-page-title { margin: 0; font-size: 1.4rem; }
-.availability { margin: 0; color: var(--teamarness-color-text-muted); font-size: .8rem; }
+.exhibits-page .cloudless-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--cloudless-color-border); padding: .85rem 1.4rem; }
+.exhibits-page .cloudless-page-title { margin: 0; font-size: 1.4rem; }
+.availability { margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
 /* The SDK panel layout fills the page below its header. */
 .exhibits-shell { display: flex; flex: 1; min-height: 0; min-width: 0; }
-.exhibits-shell > .teamarness-panels { flex: 1; min-height: 0; }
+.exhibits-shell > .cloudless-panels { flex: 1; min-height: 0; }
 button { font: inherit; color: inherit; }
-button:focus-visible, input:focus-visible { outline: 3px solid var(--teamarness-color-focus); outline-offset: -1px; }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--cloudless-color-focus); outline-offset: -1px; }
 
 /* Icons */
 .exhibits-icon { width: 16px; height: 16px; flex: none; }
@@ -25,17 +25,17 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--teamarness-
 @media (prefers-reduced-motion: reduce) { .exhibits-spin { animation: none; } }
 .exhibits-icon-button {
   display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0;
-  border: 1px solid transparent; border-radius: var(--teamarness-radius-control); background: none; cursor: pointer; color: var(--exhibits-muted);
+  border: 1px solid transparent; border-radius: var(--cloudless-radius-control); background: none; cursor: pointer; color: var(--exhibits-muted);
 }
-.exhibits-icon-button:hover:not(:disabled) { color: var(--teamarness-color-text); border-color: var(--teamarness-color-border); background: var(--exhibits-hover); }
-.exhibits-icon-button.is-primary { color: var(--teamarness-color-accent); }
-.exhibits-icon-button[aria-pressed="true"] { color: var(--teamarness-color-accent); border-color: var(--teamarness-color-accent); }
+.exhibits-icon-button:hover:not(:disabled) { color: var(--cloudless-color-text); border-color: var(--cloudless-color-border); background: var(--exhibits-hover); }
+.exhibits-icon-button.is-primary { color: var(--cloudless-color-accent); }
+.exhibits-icon-button[aria-pressed="true"] { color: var(--cloudless-color-accent); border-color: var(--cloudless-color-accent); }
 .exhibits-icon-button:disabled { opacity: .35; cursor: default; }
-.exhibits-text-button { border: 0; background: none; padding: .25rem .5rem; color: var(--teamarness-color-accent); cursor: pointer; font-size: .8rem; }
+.exhibits-text-button { border: 0; background: none; padding: .25rem .5rem; color: var(--cloudless-color-accent); cursor: pointer; font-size: .8rem; }
 .exhibits-text-button:disabled { opacity: .5; cursor: default; }
-.exhibits-button { padding: .3rem .75rem; border: 1px solid var(--teamarness-color-border); border-radius: var(--teamarness-radius-control); background: none; cursor: pointer; }
-.exhibits-button.is-primary { background: var(--teamarness-color-accent); border-color: var(--teamarness-color-accent); color: var(--teamarness-color-panel); }
-.exhibits-button.is-danger { background: var(--teamarness-color-danger); border-color: var(--teamarness-color-danger); color: var(--teamarness-color-panel); }
+.exhibits-button { padding: .3rem .75rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control); background: none; cursor: pointer; }
+.exhibits-button.is-primary { background: var(--cloudless-color-accent); border-color: var(--cloudless-color-accent); color: var(--cloudless-color-panel); }
+.exhibits-button.is-danger { background: var(--cloudless-color-danger); border-color: var(--cloudless-color-danger); color: var(--cloudless-color-panel); }
 .exhibits-button:disabled { opacity: .5; cursor: default; }
 
 /* Exhibits panel: one list (in the SDK panel layout) */
@@ -52,9 +52,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--teamarness-
 .exhibits-row-meta { color: var(--exhibits-muted); font-size: .75rem; }
 .exhibits-badges { display: flex; gap: .2rem; color: var(--exhibits-muted); }
 .exhibits-badge { display: inline-flex; }
-.exhibits-badge--shared { color: var(--teamarness-color-accent); }
+.exhibits-badge--shared { color: var(--cloudless-color-accent); }
 .exhibits-badge--warning { color: var(--exhibits-attention); }
-.exhibits-revisions { margin: 0 0 .35rem 1.35rem; border-left: 1px solid var(--teamarness-color-border); }
+.exhibits-revisions { margin: 0 0 .35rem 1.35rem; border-left: 1px solid var(--cloudless-color-border); }
 .exhibits-revisions-note { padding: .3rem .6rem; color: var(--exhibits-muted); font-size: .8rem; }
 .exhibits-version { margin: .4rem 0 .1rem .6rem; font-size: .72rem; font-weight: 600; color: var(--exhibits-muted); }
 .exhibits-revision {
@@ -62,41 +62,41 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--teamarness-
   border: 0; border-left: 2px solid transparent; background: none; text-align: left; cursor: pointer; font-size: .82rem;
 }
 .exhibits-revision:hover { background: var(--exhibits-hover); }
-.exhibits-revision[aria-current="true"] { border-left-color: var(--teamarness-color-accent); background: var(--exhibits-hover); font-weight: 600; }
+.exhibits-revision[aria-current="true"] { border-left-color: var(--cloudless-color-accent); background: var(--exhibits-hover); font-weight: 600; }
 .exhibits-revision.is-archived { opacity: .55; }
 .exhibits-revision-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exhibits-status { display: inline-flex; width: 16px; flex: none; color: var(--exhibits-muted); }
-.exhibits-status--shared { color: var(--teamarness-color-accent); }
+.exhibits-status--shared { color: var(--cloudless-color-accent); }
 .exhibits-status--pending { color: var(--exhibits-attention); }
-.exhibits-tag { padding: 0 .3rem; border: 1px solid currentColor; color: var(--teamarness-color-accent); font-size: .62rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.exhibits-tag { padding: 0 .3rem; border: 1px solid currentColor; color: var(--cloudless-color-accent); font-size: .62rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .exhibits-when { color: var(--exhibits-muted); font-size: .75rem; font-weight: 400; }
 .exhibits-empty, .exhibits-error-line { margin: 0; padding: .5rem; color: var(--exhibits-muted); font-size: .85rem; }
-.exhibits-legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; padding: .5rem .9rem; border-top: 1px solid var(--teamarness-color-border); color: var(--exhibits-muted); font-size: .7rem; }
+.exhibits-legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; padding: .5rem .9rem; border-top: 1px solid var(--cloudless-color-border); color: var(--exhibits-muted); font-size: .7rem; }
 .exhibits-legend span { display: inline-flex; align-items: center; gap: .25rem; }
 .exhibits-legend .exhibits-icon { width: 13px; height: 13px; }
 
 /* Selection header */
 .exhibits-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.exhibits-details { flex: none; border-bottom: 1px solid var(--teamarness-color-border); background: var(--teamarness-color-panel); }
+.exhibits-details { flex: none; border-bottom: 1px solid var(--cloudless-color-border); background: var(--cloudless-color-panel); }
 .exhibits-header-bar { position: relative; display: flex; align-items: center; gap: .5rem; min-height: 44px; padding: .4rem .5rem .4rem .9rem; }
 .exhibits-header-title { display: flex; flex: 1; align-items: baseline; gap: .5rem; min-width: 0; }
 .exhibits-header-title h2 { margin: 0; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exhibits-header-sub { display: inline-flex; align-items: center; gap: .3rem; color: var(--exhibits-muted); font-size: .75rem; white-space: nowrap; }
 .exhibits-header-sub .exhibits-icon { width: 13px; height: 13px; }
 .exhibits-toolbar { display: flex; align-items: center; gap: .1rem; }
-.exhibits-toolbar-separator { width: 1px; height: 18px; margin: 0 .25rem; background: var(--teamarness-color-border); }
+.exhibits-toolbar-separator { width: 1px; height: 18px; margin: 0 .25rem; background: var(--cloudless-color-border); }
 .exhibits-byline { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin: 0; padding: 0 .9rem .55rem; color: var(--exhibits-muted); font-size: .75rem; }
-.exhibits-byline b { display: inline-flex; align-items: center; gap: .25rem; color: var(--teamarness-color-text); font-weight: 500; }
+.exhibits-byline b { display: inline-flex; align-items: center; gap: .25rem; color: var(--cloudless-color-text); font-weight: 500; }
 .exhibits-byline .exhibits-icon { width: 14px; height: 14px; }
 .exhibits-byline-extra { margin-left: 1.25rem; }
 .exhibits-menu, .exhibits-popover {
   position: absolute; z-index: 30; right: .5rem; top: calc(100% - 4px);
-  background: var(--teamarness-color-panel); border: 1px solid var(--teamarness-color-border); box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+  background: var(--cloudless-color-panel); border: 1px solid var(--cloudless-color-border); box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
 }
 .exhibits-menu { min-width: 13rem; padding: .25rem 0; }
 .exhibits-menu-item { display: flex; align-items: center; gap: .55rem; width: 100%; padding: .4rem .75rem; border: 0; background: none; text-align: left; cursor: pointer; font-size: .85rem; }
 .exhibits-menu-item:hover:not(:disabled) { background: var(--exhibits-hover); }
-.exhibits-menu-item.is-danger { color: var(--teamarness-color-danger); }
+.exhibits-menu-item.is-danger { color: var(--cloudless-color-danger); }
 .exhibits-menu-item:disabled { opacity: .45; cursor: default; }
 .exhibits-header { position: relative; }
 .exhibits-header > .exhibits-popover { top: 40px; }
@@ -104,18 +104,18 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--teamarness-
 .exhibits-popover p { margin: 0 0 .6rem; }
 .exhibits-popover-title { font-weight: 600; }
 .exhibits-popover label { display: flex; flex-direction: column; gap: .25rem; margin-bottom: .6rem; }
-.exhibits-popover input { padding: .3rem; color: inherit; background: var(--teamarness-color-background); border: 1px solid var(--teamarness-color-border); }
+.exhibits-popover input { padding: .3rem; color: inherit; background: var(--cloudless-color-background); border: 1px solid var(--cloudless-color-border); }
 .exhibits-popover-actions { display: flex; justify-content: flex-end; gap: .4rem; }
 .exhibits-notice { display: flex; align-items: center; gap: .5rem; margin: 0 .9rem .6rem; padding: .4rem .6rem; font-size: .8rem; border-left: 3px solid var(--exhibits-attention); background: var(--exhibits-hover); }
 .exhibits-notice > span { flex: 1; }
-.exhibits-notice--info { border-left-color: var(--teamarness-color-border); }
-.exhibits-notice--danger { border-left-color: var(--teamarness-color-danger); }
+.exhibits-notice--info { border-left-color: var(--cloudless-color-border); }
+.exhibits-notice--danger { border-left-color: var(--cloudless-color-danger); }
 .exhibits-notice .exhibits-icon-button { width: 24px; height: 24px; }
 .exhibits-message, .exhibits-loading { margin: 0; padding: 0 .9rem .55rem; color: var(--exhibits-muted); font-size: .8rem; }
 .exhibits-loading { padding-top: .55rem; }
 
 /* Viewer */
 .exhibits-viewer { display: flex; flex: 1; min-width: 0; min-height: 0; padding: .6rem; }
-.exhibits-viewer > .teamarness-notice { align-self: flex-start; }
-.exhibits-frame { flex: 1; width: 100%; height: 100%; border: 1px solid var(--teamarness-color-border); border-radius: var(--teamarness-radius-panel); background: #fff; }
+.exhibits-viewer > .cloudless-notice { align-self: flex-start; }
+.exhibits-frame { flex: 1; width: 100%; height: 100%; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-panel); background: #fff; }
 .exhibits-placeholder { margin: 0; padding: .5rem; color: var(--exhibits-muted); }

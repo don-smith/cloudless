@@ -127,7 +127,7 @@ impl DomainRecord {
         }
     }
     pub fn encode(&self) -> Result<Vec<u8>, ExhibitsError> {
-        let mut out = b"TEXHB\x01".to_vec();
+        let mut out = b"CEXHB\x01".to_vec();
         match self {
             Self::Snapshot(s) => {
                 s.validate()?;
@@ -178,7 +178,7 @@ impl DomainRecord {
             return Err(invalid());
         }
         let mut r = Reader(bytes);
-        if r.take(6)? != b"TEXHB\x01" {
+        if r.take(6)? != b"CEXHB\x01" {
             return Err(invalid());
         }
         let kind = r.byte()?;

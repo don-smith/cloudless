@@ -9,7 +9,7 @@
 //
 // "Open unsandboxed frame probe" frames this Package's own content view of the isolation probe
 // in an iframe created WITHOUT a `sandbox` attribute. This UI may nest content only because the
-// Consumer declares `teamarness.content-views`; the probe must still report an opaque origin,
+// Consumer declares `cloudless.content-views`; the probe must still report an opaque origin,
 // because the content scheme's CSP carries `sandbox allow-scripts`. The production Exhibits UI
 // never creates such a frame.
 

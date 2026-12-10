@@ -1,4 +1,4 @@
-import { boundedLinkLabel, type LinkTarget, type CurrentResource, type PackageSubscription, type PanelLayoutState, type TypedPackageClient } from "@teamarness/package-ui-sdk";
+import { boundedLinkLabel, type LinkTarget, type CurrentResource, type PackageSubscription, type PanelLayoutState, type TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type {
   Actor, ExhibitsContract, ContentStatus, HistoryPage, OperationStatus, RevisionSummary, SnapshotPage, SnapshotSummary, Summary, ViewState,
 } from "./contract.generated";

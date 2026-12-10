@@ -609,7 +609,7 @@ describe("Preserved Blocks", () => {
 
 describe("internal editor links", () => {
   it("accepts exact encoded app destinations and rejects hostile schemes", () => {
-    expect(acceptableHref("teamarness://dev.teamarness.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9")).toBe(true);
+    expect(acceptableHref("cloudless://team.cloudless.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9")).toBe(true);
     expect(acceptableHref("javascript:alert(1)")).toBe(false);
   });
   it("follows only modifier activation, preserves selection on blur and never edits the body", () => {
@@ -621,7 +621,7 @@ describe("internal editor links", () => {
     loro.import(new Uint8Array(readFileSync(GENESIS)));
     editor.bind(loro, true);
     const view = editor.editorView!;
-    const href = "teamarness://broken#%ZZ";
+    const href = "cloudless://broken#%ZZ";
     view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, [
       schema.node("heading", { level: 2 }, schema.text("Café")),
       schema.node("paragraph", null, schema.text("Go", [schema.mark("link", { href })])),
@@ -662,7 +662,7 @@ describe("Cmd/Ctrl pointer over internal links (B5)", () => {
     const view = editor.editorView!;
     view.dispatch(view.state.tr.insertText("inside outside"));
     view.dispatch(view.state.tr
-      .addMark(1, 7, schema.marks.link.create({ href: "teamarness://dev.teamarness.documents.team/documents/x" }))
+      .addMark(1, 7, schema.marks.link.create({ href: "cloudless://team.cloudless.documents.team/documents/x" }))
       .addMark(8, 15, schema.marks.link.create({ href: "https://example.com/" })));
     const [internal, external] = [...editor.element.querySelectorAll<HTMLAnchorElement>(".editor-surface a")];
     return { editor, internal: internal!, external: external!, followed };
@@ -670,7 +670,7 @@ describe("Cmd/Ctrl pointer over internal links (B5)", () => {
 
   it("shows the pointer over internal links only while Meta or Control is held", async () => {
     const { editor, internal, external } = await linked();
-    const pointer = '.document-editor--follow-links .editor-surface .ProseMirror a[href^="teamarness:" i]';
+    const pointer = '.document-editor--follow-links .editor-surface .ProseMirror a[href^="cloudless:" i]';
     const css = readFileSync(join(import.meta.dirname, "../styles.css"), "utf8");
     expect(css).toContain(`${pointer} { cursor: pointer; }`);
     // Ordinary editing keeps the text cursor over every link.
@@ -713,7 +713,7 @@ describe("Cmd/Ctrl pointer over internal links (B5)", () => {
     internal.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
     external.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
     internal.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    expect(followed).toEqual(["teamarness://dev.teamarness.documents.team/documents/x"]);
+    expect(followed).toEqual(["cloudless://team.cloudless.documents.team/documents/x"]);
     editor.destroy();
   });
 });

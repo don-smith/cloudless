@@ -23,9 +23,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cloudless_package_sdk::{BackendError, CancellationToken};
 use notify::event::{AccessKind, AccessMode, EventKind, MetadataKind, ModifyKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
-use teamarness_package_sdk::{BackendError, CancellationToken};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
@@ -411,7 +411,7 @@ impl Loop {
         let Some(root) = self.watches.get(collection).map(|watch| watch.root.clone()) else {
             return;
         };
-        let present = teamarness_package_sdk::blocking(&self.cancellation, move |_| {
+        let present = cloudless_package_sdk::blocking(&self.cancellation, move |_| {
             Ok(std::fs::metadata(&root).is_ok_and(|meta| meta.is_dir()))
         })
         .await
@@ -434,7 +434,7 @@ impl Loop {
             return Vec::new();
         }
         let slot = self.slot.clone();
-        let made = teamarness_package_sdk::blocking(&self.cancellation, move |_| {
+        let made = cloudless_package_sdk::blocking(&self.cancellation, move |_| {
             Ok(wanted
                 .into_iter()
                 .filter_map(|(collection, (root, recursive))| {
@@ -469,7 +469,7 @@ impl Loop {
         F: FnOnce(&DocumentStore) -> Result<T, BackendError> + Send + 'static,
     {
         let store = self.store.clone();
-        teamarness_package_sdk::blocking(&self.cancellation, move |_| work(&store)).await
+        cloudless_package_sdk::blocking(&self.cancellation, move |_| work(&store)).await
     }
 }
 

@@ -16,7 +16,7 @@ import { assertEnvironment, releaseEvent, runReleaseCli } from "./cli.mjs";
   } });
   assert.equal(await api.tagSha("v1.0.0"), "a".repeat(40)); assert.equal((await api.assets(1)).length, 101);
   await api.upload(1, "latest.json", Buffer.from("{}")); await api.publish(1, { draft: false, prerelease: false, make_latest: "true" }); await api.deleteAsset(2);
-  assert.ok(requests.some(([url, options]) => url.startsWith("https://uploads.github.com/repos/learn-ai-engineering/teamarness/") && options.method === "POST"));
+  assert.ok(requests.some(([url, options]) => url.startsWith("https://uploads.github.com/repos/don-smith/cloudless/") && options.method === "POST"));
   assert.ok(requests.every(([, options]) => options.redirect === "manual" && options.headers.Authorization === "Bearer fixture-token"));
   assert.throws(() => api.deleteAsset("../1"), /Invalid GitHub object ID/);
 });

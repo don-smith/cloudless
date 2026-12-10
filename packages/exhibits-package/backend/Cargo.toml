@@ -1,5 +1,5 @@
 [package]
-name = "teamarness-exhibits-package"
+name = "cloudless-exhibits-package"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,10 +12,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 # The shared content rules (allowlist, path rules, bounds) the Host applies to content views.
-teamarness-package-contract = { path = "../../../crates/teamarness-package-contract" }
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk" }
+cloudless-package-contract = { path = "../../../crates/cloudless-package-contract" }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk" }
 tokio.workspace = true
 
 [dev-dependencies]
-teamarness-package-sdk = { path = "../../../crates/teamarness-package-sdk", features = ["testing"] }
+cloudless-package-sdk = { path = "../../../crates/cloudless-package-sdk", features = ["testing"] }
 tempfile.workspace = true

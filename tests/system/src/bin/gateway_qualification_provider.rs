@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
 //! Source-built only for the explicit gateway proof; control requests never ship.
+use cloudless_package_sdk::{
+    Activation, BackendError, Context, Empty, EventSubscription, Router, event_channel,
+    ports::PortActor,
+};
 use serde_json::{Value, json};
 use std::{
     process::ExitCode,
     sync::Mutex,
     sync::atomic::{AtomicUsize, Ordering},
-};
-use teamarness_package_sdk::{
-    Activation, BackendError, Context, Empty, EventSubscription, Router, event_channel,
-    ports::PortActor,
 };
 use tokio::sync::{Semaphore, broadcast};
 
@@ -97,10 +97,10 @@ async fn main() -> ExitCode {
         },
     );
     for contract in [
-        "dev.teamarness.qualification",
+        "team.cloudless.qualification",
         "dev.example.second",
         "dev.example.guide-less",
-        "dev.teamarness.conversations",
+        "team.cloudless.conversations",
     ] {
         router = router
             .port_request(

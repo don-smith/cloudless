@@ -13,8 +13,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cloudless_package_protocol::{Frame, FrameKind, decode_frame, encode_frame};
 use serde_json::{Value, json};
-use teamarness_package_protocol::{Frame, FrameKind, decode_frame, encode_frame};
 
 const EXIT_DEADLINE: Duration = Duration::from_secs(5);
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -34,7 +34,7 @@ struct Backend {
 impl Backend {
     fn launch() -> Self {
         let data = tempfile::tempdir().expect("data directory");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_teamarness-conversations-package"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cloudless-conversations-package"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -55,7 +55,7 @@ impl Backend {
             "kind": "initialize",
             "nonce": "bm9uY2U",
             "package": {
-                "identity": "dev.teamarness.conversations",
+                "identity": "team.cloudless.conversations",
                 "version": "0.1.0",
                 "manifestDigest": DIGEST,
                 "backendDigest": DIGEST,
@@ -67,12 +67,12 @@ impl Backend {
             "dataDirectory": {"path": path, "continuityId": "Y29udGludWl0eQ"},
             "protocol": {"major": 1, "minor": 0},
             "capabilities": [{
-                "identity": "teamarness.synchronization.immutable-record-log",
+                "identity": "cloudless.synchronization.immutable-record-log",
                 "grant": RECORD_GRANT,
                 "major": 1,
                 "minor": 0,
             }, {
-                "identity": "teamarness.principals",
+                "identity": "cloudless.principals",
                 "grant": "bmFtZS1ncmFudA",
                 "major": 1,
                 "minor": 0,

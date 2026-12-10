@@ -1,16 +1,16 @@
 # Local Package registration
 
-A local registration makes one built Package Directory on this device available to Teamarness. It trusts the native code at one canonical absolute directory. Install a Personal Package from the Shell. The Shell writes the registration for you, and the Package starts without an application restart. A hand-written registration file still works; see [Write the registration file by hand](#advanced-write-the-registration-file-by-hand).
+A local registration makes one built Package Directory on this device available to Cloudless. It trusts the native code at one canonical absolute directory. Install a Personal Package from the Shell. The Shell writes the registration for you, and the Package starts without an application restart. A hand-written registration file still works; see [Write the registration file by hand](#advanced-write-the-registration-file-by-hand).
 
 ## Prepare the Package Directory
 
 Build and inspect the directory by following the [Package author guide](package-author-guide.md). Keep it outside the application bundle. Install the built Package Directory, not the project root. For a generated project, that is `dist/<identity>/`.
 
-A registration trusts future rebuilt bytes at that same canonical directory. Teamarness still verifies the current manifest, Backend, UI, asset, and contract digests during every admission. If an admitted Backend byte changes while Teamarness is running, spawn fails with `artifact_changed`. To admit a deliberate rebuild, select **Reload** on the Package page.
+A registration trusts future rebuilt bytes at that same canonical directory. Cloudless still verifies the current manifest, Backend, UI, asset, and contract digests during every admission. If an admitted Backend byte changes while Cloudless is running, spawn fails with `artifact_changed`. To admit a deliberate rebuild, select **Reload** on the Package page.
 
 ## Install a Personal Package
 
-1. Open Workspace settings: select the gear (**Workspace settings**) in the Shell toolbar, then select the **Packages** tab. Its address is `teamarness://shell/settings/packages`.
+1. Open Workspace settings: select the gear (**Workspace settings**) in the Shell toolbar, then select the **Packages** tab. Its address is `cloudless://shell/settings/packages`.
 2. In the **Package Instances** section, select **+** (**Add Personal Package**).
 3. Select **Choose folder** and pick the Package Directory in the folder picker. To type the location instead, select **Paste a path** and enter the absolute path of the Package Directory.
 4. Check the preview. It shows the name, Package Identity, version, folder, declared capabilities, and provided and consumed Ports. It also shows the description, author, and homepage when the manifest declares them. Select **Continue**.
@@ -20,7 +20,7 @@ The Shell shows "Installed on this device. It appears in all your Workspaces." T
 
 If you install a folder that is already registered, the preview says so. Installing it again restarts the Package with the current build. If the Package Identity is already registered from another folder, installing replaces that registration.
 
-If Teamarness refuses the folder, nothing is registered. The Shell names the failed rule, for example a folder without a valid `teamarness.package.json`, or a file that changed after the manifest was written. `teamarness-package-validate` gives the same verdict without the application: run `npm run validate:dist` in a generated project, or `cargo run -p teamarness-package-contract --bin teamarness-package-validate -- directory <path> --smoke` from a Teamarness checkout.
+If Cloudless refuses the folder, nothing is registered. The Shell names the failed rule, for example a folder without a valid `cloudless.package.json`, or a file that changed after the manifest was written. `cloudless-package-validate` gives the same verdict without the application: run `npm run validate:dist` in a generated project, or `cargo run -p cloudless-package-contract --bin cloudless-package-validate -- directory <path> --smoke` from a Cloudless checkout.
 
 ## Manage a Package from its Package page
 
@@ -29,7 +29,7 @@ Every Package has a Package page. To open it, do one of these:
 - Select the Package name in the **Package Instances** section of the **Packages** tab of Workspace settings.
 - Select the Package name in **Needs attention on this device**.
 
-Home shows each visible Package as a tile with its name and its status, for example "Available". Selecting a Package on Home or in the address bar list opens its Package UI, not its Package page. The About page also has its own address, `teamarness://<identity>.<tier>/_/about`, that you can paste into the address bar.
+Home shows each visible Package as a tile with its name and its status, for example "Available". Selecting a Package on Home or in the address bar list opens its Package UI, not its Package page. The About page also has its own address, `cloudless://<identity>.<tier>/_/about`, that you can paste into the address bar.
 
 The page starts with a header: the kind of Package ("Team Package" or "Personal Package"), the Package name, and its description. Below the header are the **About** tab and, when the Package declares a settings view, the **Configuration** tab. To leave it, use **Back** in the Shell toolbar, the address bar, or the Workspace settings gear.
 
@@ -59,7 +59,7 @@ If the Package declares a settings view, the page shows the **Configuration** ta
 
 ## Fix a refused registration
 
-A registration that Teamarness could not admit is listed under **Needs attention on this device** on the **Packages** tab of Workspace settings, with a readable reason. Its Package page shows the same reason and the Package diagnostics.
+A registration that Cloudless could not admit is listed under **Needs attention on this device** on the **Packages** tab of Workspace settings, with a readable reason. Its Package page shows the same reason and the Package diagnostics.
 
 1. Correct the Package Directory, for example by rebuilding it.
 2. Select **Reload**.
@@ -70,8 +70,8 @@ To stop using it, select **Remove**. Do not weaken file permissions or change th
 
 Admission has two tiers (ADR 0036). The tier decides when a change takes effect. It is not a trust verdict: both tiers grant `trusted_native_code_v1`.
 
-- The **Team tier** holds the Packages bundled with Teamarness and any override of one of them. It is admitted when Teamarness starts and does not change while it runs.
-- The **Personal tier** holds every other local registration. You install, reload, and remove Personal Packages while Teamarness runs.
+- The **Team tier** holds the Packages bundled with Cloudless and any override of one of them. It is admitted when Cloudless starts and does not change while it runs.
+- The **Personal tier** holds every other local registration. You install, reload, and remove Personal Packages while Cloudless runs.
 
 Port routing follows the tiers:
 
@@ -80,27 +80,27 @@ Port routing follows the tiers:
 - A Personal Package can use Ports from Team and Personal Packages.
 - A Personal Package that provides a Port contract a Team Package already provides is refused with `port_provider_conflict`.
 - A live install or reload that provides a Port contract a running Personal Package already provides is also refused with `port_provider_conflict`. Remove the running provider first.
-- When a live change adds or removes a provider, Teamarness restarts only the Personal consumers whose route changed.
-- A Personal Provider that loses a required Port of its own keeps running, but Teamarness does not serve it: no consumer is routed to it, and Agent discovery does not offer it. Its routes return when the dependency returns.
+- When a live change adds or removes a provider, Cloudless restarts only the Personal consumers whose route changed.
+- A Personal Provider that loses a required Port of its own keeps running, but Cloudless does not serve it: no consumer is routed to it, and Agent discovery does not offer it. Its routes return when the dependency returns.
 
 The Shell presents Package Source `bundled` as `Team` and Package Source `local` as `Personal`. Package Source remains separate from trust, registration scope, Workspace enablement, synchronization, sharing, networking, and collaboration.
 
 ## Override a Team Package
 
-A local Package with the Package Identity of a bundled Package replaces it only after two confirmations, and only after Teamarness restarts.
+A local Package with the Package Identity of a bundled Package replaces it only after two confirmations, and only after Cloudless restarts.
 
 1. Select **+** and choose the folder of the local build. The preview says that the Package replaces a Team Package.
 2. Read the native-code risks and select **Trust and continue**.
 3. Read the second confirmation and select the replace button. It names the Team Package, for example **Replace Backlog after restart**.
-4. Select **Restart Teamarness**, or select **Later** to apply the override at the next start.
+4. Select **Restart Cloudless**, or select **Later** to apply the override at the next start.
 
-Until the restart, **Needs attention on this device** lists the override with "Applies after restart" and a **Restart Teamarness** button. The Team Package keeps running, and its Package page still labels its source as "Team". To change your mind before the restart, select **Cancel override**, then confirm with **Cancel override** again. No restart is needed.
+Until the restart, **Needs attention on this device** lists the override with "Applies after restart" and a **Restart Cloudless** button. The Team Package keeps running, and its Package page still labels its source as "Team". To change your mind before the restart, select **Cancel override**, then confirm with **Cancel override** again. No restart is needed.
 
 After the restart, the override runs in the Team tier, so the address bar list and Home do not tag it **Personal**, because they mark Packages by tier. In the **Package Instances** section of the **Packages** tab, its source label follows Package Source, so it reads `Personal`. Its Package page is labelled "Team Package", and the source in **Details** reads "Team, replaced on this device by an override". It has no Personal controls.
 
-To return to the bundled Package, select **Remove override** on the Package page or under **Needs attention on this device**. The override then shows "Applies after restart" and keeps running until you select **Restart Teamarness**.
+To return to the bundled Package, select **Remove override** on the Package page or under **Needs attention on this device**. The override then shows "Applies after restart" and keeps running until you select **Restart Cloudless**.
 
-No source wins by file order or Package version. If a declared override is invalid, that Package Identity stays unavailable. Teamarness does not silently fall back to bundled code. Unrelated valid Packages and the Core Runtime continue.
+No source wins by file order or Package version. If a declared override is invalid, that Package Identity stays unavailable. Cloudless does not silently fall back to bundled code. Unrelated valid Packages and the Core Runtime continue.
 
 ## Data continuity
 
@@ -109,14 +109,14 @@ The Package Data Directory is keyed by Installation, Workspace, and Package Iden
 To test continuity without inspecting private database contents:
 
 1. Start on bundled code and make one visible Package state change.
-2. Override the Package with a local build of the same identity, then select **Restart Teamarness**.
+2. Override the Package with a local build of the same identity, then select **Restart Cloudless**.
 3. Confirm the Package page says "Team, replaced on this device by an override", confirm its trust, and inspect the visible state.
-4. Select **Remove override**, then select **Restart Teamarness**.
+4. Select **Remove override**, then select **Restart Cloudless**.
 5. Confirm the Package page says `Team` and inspect the same visible state.
 
 For a Personal Package, make a visible change, select **Remove**, and install the same folder again. The state returns.
 
-Removing or disposing of a Package does not delete its Package Data Directory. Teamarness has no Package-data deletion, backup, or migration service.
+Removing or disposing of a Package does not delete its Package Data Directory. Cloudless has no Package-data deletion, backup, or migration service.
 
 ## Promote or remove
 
@@ -126,7 +126,7 @@ To stop using a Personal Package, select **Remove** on its Package page. Remote 
 
 ## Advanced: write the registration file by hand
 
-The Shell and a hand-written file use the same file and the same format. Teamarness reads a hand-written change only when it starts. After that start, you can reload or remove a hand-registered Personal Package from its Package page like any other.
+The Shell and a hand-written file use the same file and the same format. Cloudless reads a hand-written change only when it starts. After that start, you can reload or remove a hand-registered Personal Package from its Package page like any other.
 
 ### Find the installation file
 
@@ -136,9 +136,9 @@ The file lives under the selected application data directory:
 <app-data>/packages/registrations.v1.json
 ```
 
-Named development profiles use `.teamarness-dev/<profile>` as `<app-data>`. An expert `--data-dir` launch uses the absolute directory supplied to that option. Ordinary packaged launches use the platform application-data directory selected by Tauri.
+Named development profiles use `.cloudless-dev/<profile>` as `<app-data>`. An expert `--data-dir` launch uses the absolute directory supplied to that option. Ordinary packaged launches use the platform application-data directory selected by Tauri.
 
-Start Teamarness once with that data directory before writing the file. The Core Runtime refuses a data directory that holds unrelated files (`TEAM.SYS.ID-R07`, ADR 0017), so it must be one Teamarness has already created.
+Start Cloudless once with that data directory before writing the file. The Core Runtime refuses a data directory that holds unrelated files (`TEAM.SYS.ID-R07`, ADR 0017), so it must be one Cloudless has already created.
 
 The registration file must be a regular, non-symlink file owned by the current user. Its parent must be private and the file owner-only. On macOS:
 
@@ -170,7 +170,7 @@ Replace `<app-data>` and the Package Directory below with absolute paths. Do not
 
 `expectedIdentity` must exactly match the Package Manifest. The complete `trusted_native_code_v1` evidence is explicit acknowledgement that the Backend can use the current user's ambient filesystem, network, and process authority. Process separation is not a sandbox.
 
-The Package UI runs in its own sandboxed frame inside the Shell webview. It cannot reach the Shell's DOM, browser storage, the network, or any Tauri command, and it talks to Teamarness only through its mount-scoped bridge. Frame isolation does not contain a UI that blocks its thread, and it does not limit what the Backend can do. Register only code you trust.
+The Package UI runs in its own sandboxed frame inside the Shell webview. It cannot reach the Shell's DOM, browser storage, the network, or any Tauri command, and it talks to Cloudless only through its mount-scoped bridge. Frame isolation does not contain a UI that blocks its thread, and it does not limit what the Backend can do. Register only code you trust.
 
 ### Override a bundled Package by hand
 
@@ -182,7 +182,7 @@ Add `"overrideApplication": true` to an entry whose `expectedIdentity` is the id
   "registrations": [
     {
       "directory": "/absolute/path/to/package-directory",
-      "expectedIdentity": "dev.teamarness.reference",
+      "expectedIdentity": "team.cloudless.reference",
       "trust": {
         "kind": "trusted_native_code_v1",
         "acceptedRisks": ["filesystem", "network", "process"]
@@ -193,7 +193,7 @@ Add `"overrideApplication": true` to an entry whose `expectedIdentity` is the id
 }
 ```
 
-Teamarness accepts a replacement only when the directory is canonical and readable, the manifest identity equals `expectedIdentity`, trust evidence is complete, and `overrideApplication` is true. An entry with a bundled identity and without `overrideApplication` is refused with `override_required`, and the bundled Package with that identity also stays unavailable until you correct the entry. **Needs attention on this device** lists such an entry with **Remove** and without **Reload**. **Remove** deletes the entry from the file, and the bundled Package returns after you select **Restart Teamarness**.
+Cloudless accepts a replacement only when the directory is canonical and readable, the manifest identity equals `expectedIdentity`, trust evidence is complete, and `overrideApplication` is true. An entry with a bundled identity and without `overrideApplication` is refused with `override_required`, and the bundled Package with that identity also stays unavailable until you correct the entry. **Needs attention on this device** lists such an entry with **Remove** and without **Reload**. **Remove** deletes the entry from the file, and the bundled Package returns after you select **Restart Cloudless**.
 
 ### What the Shell writes
 
@@ -201,10 +201,10 @@ The Shell writes the same version 1 document. Each entry it writes has the canon
 
 The Shell never rewrites a file that is already invalid, for example one with group or world permissions, a symlink, an unknown field, or malformed JSON. It refuses with `registration_file_invalid` and leaves the file unchanged. Fix or delete the file, then install again.
 
-If you edit the file by hand while Teamarness runs, your entry stays in the file when the Shell next writes it, but it takes effect only at the next start. Two writers at the same moment are not coordinated: the last write wins.
+If you edit the file by hand while Cloudless runs, your entry stays in the file when the Shell next writes it, but it takes effect only at the next start. Two writers at the same moment are not coordinated: the last write wins.
 
 ### Diagnose a rejected hand-written registration
 
 Check **Needs attention on this device** and the Package page. Common failures include a relative or symlink path, group or world permissions on the registration file, missing trust evidence, identity mismatch, an omitted bundled override, duplicate local registrations, unsupported target, missing file, digest mismatch, malformed manifest, or invalid UI contract.
 
-Correct the source or the registration, then restart Teamarness. For a Personal registration whose file entry is correct, select **Reload** instead. Keep the expected identity tied to the Package you reviewed.
+Correct the source or the registration, then restart Cloudless. For a Personal registration whose file entry is correct, select **Reload** instead. Keep the expected identity tied to the Package you reviewed.

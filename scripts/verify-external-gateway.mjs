@@ -10,7 +10,7 @@ import { VENDOR_TREES, vendorTreeDigest } from "./vendor-digest.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const host = resolve(dirname(script), "..");
-const identity = "dev.teamarness.external-gateway";
+const identity = "team.cloudless.external-gateway";
 export function parseArgs(args) {
   if (args.length !== 2 || args[0] !== "--project" || !args[1] || args[1].startsWith("--")) {
     throw new Error("usage: node scripts/verify-external-gateway.mjs --project <standalone source root>");
@@ -54,12 +54,12 @@ export async function qualify(project) {
   if (git(project, "status", "--porcelain") !== "") throw new Error("gateway source must be clean before build");
   const gatewayRevision = git(project, "rev-parse", "HEAD");
   const hostRevision = git(host, "rev-parse", "HEAD");
-  const provenance = JSON.parse(await readFile(join(project, "teamarness-authoring.json"), "utf8"));
+  const provenance = JSON.parse(await readFile(join(project, "cloudless-authoring.json"), "utf8"));
   const report = await vendorReport(project);
   validateProvenance(provenance, report);
   git(host, "merge-base", "--is-ancestor", provenance.sdkRevision, "HEAD");
   for (const tree of VENDOR_TREES) {
-    if (await vendorTreeDigest(join(project, "vendor/teamarness", tree)) !== provenance.vendorDigests[tree]) throw new Error(`recorded vendor digest mismatch: ${tree}`);
+    if (await vendorTreeDigest(join(project, "vendor/cloudless", tree)) !== provenance.vendorDigests[tree]) throw new Error(`recorded vendor digest mismatch: ${tree}`);
   }
   // No prebuilt dist can substitute for these complete locked source checks.
   run(project, "npm", ["ci"]);
@@ -71,31 +71,31 @@ export async function qualify(project) {
   const directory = join(project, "dist", identity);
   const validated = await verifyPackageDirectory(directory);
   if (validated.identity !== identity) throw new Error("wrong external Package identity");
-  const files = ["teamarness.package.json", ...validated.files];
+  const files = ["cloudless.package.json", ...validated.files];
   const artifacts = await artifactHashes(directory, files);
   const locks = await artifactHashes(project, ["Cargo.lock", "package-lock.json"]);
   // Production activation refreshes OS-home output. NEVER activate these bytes here.
   // Offline modes are final-artifact evidence; injected-home live evidence is separate.
-  const productionManifest = JSON.parse(await readFile(join(directory, "teamarness.package.json"), "utf8"));
+  const productionManifest = JSON.parse(await readFile(join(directory, "cloudless.package.json"), "utf8"));
   const productionExecutable = join(directory, productionManifest.backends[0].path);
   for (const option of ["--help", "--version", "--licenses"]) {
-    const result = run(host, productionExecutable, ["--tmx-cli", option], { capture: true });
+    const result = run(host, productionExecutable, ["--cdls-cli", option], { capture: true });
     if (!result.trim()) throw new Error(`empty production offline output: ${option}`);
   }
-  run(project, "cargo", ["build", "--locked", "--release", "-p", "teamarness-generated-package-backend", "--example", "backend-fixture", "--example", "cli-fixture"]);
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), "teamarness-gateway-qualification-")));
+  run(project, "cargo", ["build", "--locked", "--release", "-p", "cloudless-generated-package-backend", "--example", "backend-fixture", "--example", "cli-fixture"]);
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "cloudless-gateway-qualification-")));
   await chmod(scratch, 0o700);
   try {
     const fixtureDirectory = join(scratch, "package");
     await stagePackageDirectory({
-      manifestPath: join(directory, "teamarness.package.json"),
+      manifestPath: join(directory, "cloudless.package.json"),
       contractPath: join(directory, productionManifest.ui.contract.path),
       uiEntrypointPath: join(directory, productionManifest.ui.entrypoint.path),
       backendPath: join(project, "target/release/examples/backend-fixture"),
       outputDirectory: fixtureDirectory,
     });
     const fixture = await verifyPackageDirectory(fixtureDirectory);
-    const fixtureArtifacts = await artifactHashes(fixtureDirectory, ["teamarness.package.json", ...fixture.files]);
+    const fixtureArtifacts = await artifactHashes(fixtureDirectory, ["cloudless.package.json", ...fixture.files]);
     const cliFixture = join(project, "target/release/examples/cli-fixture");
     const drivers = await artifactHashes(project, ["target/release/examples/backend-fixture", "target/release/examples/cli-fixture"]);
     const sourceHashes = async root => artifactHashes(root, git(root, "ls-files").split("\n").filter(Boolean));
@@ -110,20 +110,20 @@ export async function qualify(project) {
       liveRuntime: "injected-home Backend and CLI; production-home installed/native M1-M5 pending",
     };
     console.log(`gateway build provenance: ${JSON.stringify(evidence)}`);
-    const args = ["test", "-p", "teamarness-system-tests", "--test", "external_gateway_flow", "--locked"];
+    const args = ["test", "-p", "cloudless-system-tests", "--test", "external_gateway_flow", "--locked"];
     const listing = run(host, "cargo", [...args, "--", "--list"], { capture: true });
     const expected = listing.split("\n").filter(line => line.endsWith(": test")).map(line => line.slice(0, -6));
     if (!expected.length) throw new Error("no external tests discovered");
     const output = run(host, "cargo", [...args, "--", "--include-ignored"], {
-      capture: true, env: { ...process.env, TEAMARNESS_EXTERNAL_GATEWAY_PACKAGE_DIR: fixtureDirectory,
-        TEAMARNESS_EXTERNAL_GATEWAY_PRODUCTION_DIR: directory, TEAMARNESS_EXTERNAL_GATEWAY_CLI_FIXTURE: cliFixture,
-        TEAMARNESS_FIXTURE_ROOT: scratch, TEAMARNESS_EXTERNAL_GATEWAY_BACKEND_FIXTURE_HASH: drivers["target/release/examples/backend-fixture"] },
+      capture: true, env: { ...process.env, CLOUDLESS_EXTERNAL_GATEWAY_PACKAGE_DIR: fixtureDirectory,
+        CLOUDLESS_EXTERNAL_GATEWAY_PRODUCTION_DIR: directory, CLOUDLESS_EXTERNAL_GATEWAY_CLI_FIXTURE: cliFixture,
+        CLOUDLESS_FIXTURE_ROOT: scratch, CLOUDLESS_EXTERNAL_GATEWAY_BACKEND_FIXTURE_HASH: drivers["target/release/examples/backend-fixture"] },
     });
     process.stdout.write(output);
     evidence.executedTests = requireExecutedTests(output, expected);
     evidence.testNames = expected;
     if (JSON.stringify(await artifactHashes(directory, files)) !== JSON.stringify(artifacts)) throw new Error("production artifacts changed during live qualification");
-    if (JSON.stringify(await artifactHashes(fixtureDirectory, ["teamarness.package.json", ...fixture.files])) !== JSON.stringify(fixtureArtifacts)) throw new Error("fixture artifacts changed during live qualification");
+    if (JSON.stringify(await artifactHashes(fixtureDirectory, ["cloudless.package.json", ...fixture.files])) !== JSON.stringify(fixtureArtifacts)) throw new Error("fixture artifacts changed during live qualification");
     if (JSON.stringify(await artifactHashes(project, Object.keys(drivers))) !== JSON.stringify(drivers)) throw new Error("fixture drivers changed during live qualification");
     if (git(project, "status", "--porcelain") !== "" || git(project, "rev-parse", "HEAD") !== gatewayRevision) throw new Error("gateway source changed during real-Host tests");
     if (git(host, "rev-parse", "HEAD") !== hostRevision || hash(JSON.stringify(await sourceHashes(host))) !== sources.host) throw new Error("host source changed during real-Host tests");

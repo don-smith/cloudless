@@ -38,8 +38,8 @@
       } }
   },
   "contracts": [{
-    "identity": "dev.teamarness.exhibits", "major": 1, "minor": 2,
-    "description": "Author Exhibits: static multi-page websites (HTML, CSS, JavaScript, images, media, WebAssembly) that a Person views inside Teamarness. Store each file (file.write for text, file.put for binary), then create or replace a Draft that names them; read text back with file.text. Call runtime.guide first.",
+    "identity": "team.cloudless.exhibits", "major": 1, "minor": 2,
+    "description": "Author Exhibits: static multi-page websites (HTML, CSS, JavaScript, images, media, WebAssembly) that a Person views inside Cloudless. Store each file (file.write for text, file.put for binary), then create or replace a Draft that names them; read text back with file.text. Call runtime.guide first.",
     "ports": [
       { "name": "runtime.guide", "kind": "query", "description": "Read this first. Returns how to author an Exhibit as Markdown, plus the enforced limits, the allowed extensions with their media types (lowercase extensions only) and the Exhibit ID pattern. Exhibits bundle every file: no CDN or network, relative links only, one entry page, no workers or nested frames.",
         "request": { "type": "object", "additionalProperties": false },

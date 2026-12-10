@@ -1,6 +1,6 @@
-import { withContractValidation } from "@teamarness/package-ui-sdk/testing";
+import { withContractValidation } from "@cloudless/package-ui-sdk/testing";
 import contract from "../../ui-contract.json";
-import { typedPackageClient, type PackageClient, type PackageValue } from "@teamarness/package-ui-sdk";
+import { typedPackageClient, type PackageClient, type PackageValue } from "@cloudless/package-ui-sdk";
 import { expect, it } from "vitest";
 import type { ConversationsContract } from "./contract.generated";
 import { ConversationsController } from "./controller";

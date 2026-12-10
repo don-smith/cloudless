@@ -23,16 +23,16 @@ A fresh `--data-dir` isolates Installation identity, Workspaces, Package registr
 
 | Location | Shared across app profiles in your account |
 |---|---|
-| `~/.local/bin/tmx` | Managed CLI executable |
-| `~/.local/share/teamarness/external-gateway/` | Client credentials, connection records, receipts, and setup recovery state |
-| Selected `<folder>/teamarness/` | Skill and its ownership receipt |
+| `~/.local/bin/cdls` | Managed CLI executable |
+| `~/.local/share/cloudless/external-gateway/` | Client credentials, connection records, receipts, and setup recovery state |
+| Selected `<folder>/cloudless/` | Skill and its ownership receipt |
 
 Package activation can inspect this shared state and refresh a recognized command owned by the same Installation. A different Installation requires explicit consent to take update ownership. Do not assume that opening another profile makes all home-directory access private.
 
 Run this read-only metadata check before activating the test Package. It neither prints credentials nor creates files.
 
 ```sh
-for path in "$HOME/.local/bin/tmx" "$HOME/.local/share/teamarness/external-gateway"; do
+for path in "$HOME/.local/bin/cdls" "$HOME/.local/share/cloudless/external-gateway"; do
 	if [ -e "$path" ] || [ -L "$path" ]; then
 		stat -f '%Sp %N' "$path"
 	else
@@ -51,9 +51,9 @@ done
 If you have already started, keep using the exact profile path recorded in the results sheet. Do not switch to the first-launch path below. To reopen an existing test, quit its running app yourself, then run:
 
 ```sh
-APP='/replace/with/your/checkout/target/release/bundle/macos/Teamarness.app'
+APP='/replace/with/your/checkout/target/release/bundle/macos/Cloudless.app'
 PROFILE='/replace/with/your/recorded/test-profile-path'
-"$APP/Contents/MacOS/teamarness-desktop" --data-dir "$PROFILE"
+"$APP/Contents/MacOS/cloudless-desktop" --data-dir "$PROFILE"
 ```
 
 Do not delete the skill, CLI, client store, or profile between sessions. To add a skill to another folder, use **Install skill…**, not another Connect. The revised setup separates CLI installation, Workspace credentials, and optional skill installation. Local deletion cannot revoke app-side access.
@@ -64,12 +64,12 @@ For a first launch only:
 2. Use the built production app and Package below, not the fixture examples. For an acquired-artifact check, substitute the acquired paths and record the transfer route. The results sheet links the latest Verify artifact hashes. Do not use historical pre-correction Phase-8 hashes.
 
    ```sh
-   APP='/replace/with/your/checkout/target/release/bundle/macos/Teamarness.app'
-   PKG='/Users/don/hypr/ai-course-root/teamarness-local-packages/external-gateway/dist/dev.teamarness.external-gateway'
-   PROFILE="$HOME/Library/Application Support/Teamarness Verification/external-gateway"
+   APP='/replace/with/your/checkout/target/release/bundle/macos/Cloudless.app'
+   PKG='/Users/don/hypr/ai-course-root/cloudless-local-packages/external-gateway/dist/team.cloudless.external-gateway'
+   PROFILE="$HOME/Library/Application Support/Cloudless Verification/external-gateway"
    mkdir -p "$PROFILE"
    printf 'Reuse this test-profile path for every session: %s\n' "$PROFILE"
-   "$APP/Contents/MacOS/teamarness-desktop" --data-dir "$PROFILE"
+   "$APP/Contents/MacOS/cloudless-desktop" --data-dir "$PROFILE"
    ```
 
    This dedicated test path persists across sessions. If it already exists, the command resumes its data rather than creating a fresh Installation. Keep using it until verification and explicit cleanup are complete. Launch the executable with this explicit `--data-dir`, rather than opening an app icon that could reuse the ordinary running instance. Do not change `$HOME` to simulate another account.
@@ -82,10 +82,10 @@ For a first launch only:
 
 - Open Gateway main view and Agent setup. Confirm CLI, Workspace connection, and optional skill are distinct. After CLI installation, select **Install skill…** and choose an empty folder supported by the intended harness (not an invented universal discovery folder). Confirm the native chooser opens. Cancel once: no skill write or credential creation. Open it again and leave it browsing **over 30 seconds** while another view/Workspace and gateway status/read remain responsive. Confirming the chooser installs the skill, so do not confirm until ready for that write. Record focus, title-bar and return-focus observations; do not diagnose AeroSpace from appearance.
 - With a pending chooser, close its view and repeat with the **test Package's** Pause and Reload controls. Observe helper exit and no late selection. Parent-only process death is an advanced check: use only the confirmed test-profile process, or leave it pending. Never kill the ordinary app or an unrelated process.
-- Inspect the CLI installed state/path and the persistent Workspace connection state independently of dismissible operation messages. **Connect**, credential rotation, and disconnect are direct named actions; routine Preview, approval-checkbox, and Apply screens are gone. Confirm the skill chooser once and observe actual completion, not acceptance alone. CLI, connection and skill progress/errors/results must appear within their own section above its action buttons; successful CLI updates stay in the CLI section even when the update button disappears. Dismiss a result with its X without hiding current installed/connected state. Separate **command installed / skill installed / access configured** outcomes must remain truthful. Record the absolute command path as `CLI="$HOME/.local/bin/tmx"`. Use it without editing shell startup files or relying on PATH. Run these commands without building source or invoking a language runtime:
+- Inspect the CLI installed state/path and the persistent Workspace connection state independently of dismissible operation messages. **Connect**, credential rotation, and disconnect are direct named actions; routine Preview, approval-checkbox, and Apply screens are gone. Confirm the skill chooser once and observe actual completion, not acceptance alone. CLI, connection and skill progress/errors/results must appear within their own section above its action buttons; successful CLI updates stay in the CLI section even when the update button disappears. Dismiss a result with its X without hiding current installed/connected state. Separate **command installed / skill installed / access configured** outcomes must remain truthful. Record the absolute command path as `CLI="$HOME/.local/bin/cdls"`. Use it without editing shell startup files or relying on PATH. Run these commands without building source or invoking a language runtime:
 
   ```sh
-  CLI="$HOME/.local/bin/tmx"
+  CLI="$HOME/.local/bin/cdls"
   "$CLI" --help
   "$CLI" --version
   "$CLI" --licenses
@@ -100,20 +100,20 @@ For a first launch only:
 
 - Cancel the native chooser: no effects from that canceled action. Install/Update CLI is itself the deliberate action and has no second confirmation. A valid unfinished setup may need its original CLI/skill outputs. **Repair** can then offer **Confirm repair** / **Cancel repair** for that exact accepted work; it must not direct you to an independent CLI action blocked by the same pending setup. Start Connect once, immediately close/remount the UI, and require accepted work to continue with truthful current state and no duplicate managed token. Repeat an interrupted/lost observation and owned process restart, then inspect status before any new action. Do not blindly repeat Connect to discover whether it worked. Never claim interrupted publication rolled back.
 - Edit only the disposable installed skill, select that destination again, and verify refusal and preservation. Choose a new empty folder to continue. A destination changed between selection and publication must fail safely, not receive writes through a stale identity. The exact narrow race may remain automated-only; do not invent a manual preview screen to test it.
-- **Advanced, not required for the first pass:** test an unrelated `tmx` collision only when preflight confirms the fixed command path is unused. Never move, replace, or modify a working CLI for this experiment. Use a separate account if safe collision state cannot be arranged.
+- **Advanced, not required for the first pass:** test an unrelated `cdls` collision only when preflight confirms the fixed command path is unused. Never move, replace, or modify a working CLI for this experiment. Use a separate account if safe collision state cannot be arranged.
 - **Advanced:** exercise duplicate-profile refusal only with the disposable test Workspace. A second app data directory still shares the user-local store. Do not join a real Workspace or transfer a working connection for this test. Disconnect the original test connection before deliberate transfer. If its profile is unavailable, leave manual record removal pending until the exact record is identified safely. Local file removal cannot revoke the old token. Never delete the whole store or policy as recovery.
 - Inspect directory/file permissions without printing contents (`stat -f '%Sp %N' <exact-path>`): private client directories 0700, credential records 0600, copied command executable. Do not recursively chmod existing home parents. Help/UI/skill/status/ordinary errors must not disclose bearers or client-private paths. No encryption-at-rest or hostile-same-user protection is claimed. configVersion 2 is not readable by old Backends: old binary downgrade is not a rollback.
 
 ## M3 — Actual external-agent session (not a scripted substitute)
 
-1. Record actual harness name/version, supported selected folder, how it discovers `teamarness/SKILL.md`, and whether explicit loading is needed. Start a **fresh external-agent session** with that skill. Automatic discovery is not a pass if you manually loaded it; record the actual route. Ask it to invoke the absolute CLI, list local Workspaces, explicitly select `WS`, and read live help.
+1. Record actual harness name/version, supported selected folder, how it discovers `cloudless/SKILL.md`, and whether explicit loading is needed. Start a **fresh external-agent session** with that skill. Automatic discovery is not a pass if you manually loaded it; record the actual route. Ask it to invoke the absolute CLI, list local Workspaces, explicitly select `WS`, and read live help.
 2. Ask it to traverse **every contracts cursor including empty pages with nextCursor**, then fetch current `schema <contract> --major <n>` and `guide <contract> --major <n>`. No copied schema/Provider allowlist, inferred major, default Workspace or raw HTTP. Confirm missing/ambiguous Workspace is refused, not guessed.
 3. With explicit exact grants and native prerequisites, have the agent read a real Backlog Ticket and create/update a disposable Ticket; preserve its opaque version for a stale-update conflict. Create and revise a Documents Document using the returned opaque version unchanged. Create/revise an Exhibit Draft with expected revision and observe a real stale conflict. Confirm writes are attributed to the Person, never an Agent fallback. Record safe IDs/version tokens and Provider result/error details, not credentials.
 4. Have the agent observe a real Backlog event, make a native/CLI change, then re-read current state. Observe an eligible live streaming query from a guided Provider. Test finite `--for 30s --max-events 1`, and separately `--until-cancelled`, then cancel. Ready means confirmed live registration, not history. Heartbeats/control frames are not actionable domain values. For a shell recording use a pipe, **not** direct subscription file redirection:
 
    ```sh
    set -o pipefail
-   "$CLI" --workspace "$WS" subscribe dev.teamarness.backlog backlog.changed \
+   "$CLI" --workspace "$WS" subscribe team.cloudless.backlog backlog.changed \
      --major 1 --json null --for 30s --max-events 1 | tee observations.ndjson
    ```
 
@@ -166,7 +166,7 @@ If Gatekeeper, signing, or quarantine blocks execution, record the safe error an
 From H, on the exact committed pair with clean G:
 
 ```sh
-node scripts/verify-external-gateway.mjs --project /Users/don/hypr/ai-course-root/teamarness-local-packages/external-gateway
+node scripts/verify-external-gateway.mjs --project /Users/don/hypr/ai-course-root/cloudless-local-packages/external-gateway
 ```
 
 The runner freshly checks/builds locked G, checks canonical four-tree/SDK ancestry, qualifies actual production offline modes, builds unassembled Backend/CLI fixtures from that G revision, stages and admits their real hashed bytes in a **separate** fixture Package Directory, and provisions a canonical 0700 private root before any fixture runs. Backend homes are per Installation under that root; CLI processes receive the corresponding injected home. All discovered external cases must execute with zero ignored/filtered results. Production/fixture hashes are distinct and checked before/after. H dirty state includes untracked files truthfully, without reading them. No production activation runs under Don's normal OS home. The runner removes only its owned scratch root. It does **not** qualify acquired signing/quarantine, AppKit focus, production-home installation, agent discovery or native frame isolation.
