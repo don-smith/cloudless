@@ -1,0 +1,151 @@
+/* VOICE calm and smart: a person plainly explaining something they care about
+   IDEA clear skies: one shared space where people and agents see the same work
+   PICTURE screenshots of the real app; a peer diagram with no server in the middle
+   COLOUR warm cream ground, near-black green ink, a rich deep green field that carries past the fold; night is the same green at night
+   TYPE Instrument Serif for the few big words, Inter Tight for everything else
+   LAYOUT short statement + one sentence + four-line list + two actions, screenshot beside it; green field begins under it and carries the next band */
+@font-face{font-family:"Instrument Serif";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/instrument-serif.woff2) format("woff2")}
+@font-face{font-family:"Instrument Serif";font-style:italic;font-weight:400;font-display:swap;src:url(fonts/instrument-serif-italic.woff2) format("woff2")}
+@font-face{font-family:"Inter Tight";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/inter-tight.woff2) format("woff2")}
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f2e9,#0d1512);--ink:light-dark(#15201c,#ece8de);--muted:light-dark(#5a6762,#a8b4ae);
+--line:light-dark(#e2dccd,#24332e);--card:light-dark(#fffdf8,#14201c);
+--deep:light-dark(#0f4637,#0f3529);--ondeep:#f1eee4;--ondeepm:#b8cfc4;--deepline:rgba(241,238,228,.18);
+--acc:light-dark(#0b725d,#7de2c4);--mint:#7de2c4}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Inter Tight",system-ui,sans-serif;overflow-x:clip}
+a{color:inherit}
+p,ul,ol{margin:0}
+ul,ol{padding:0;list-style:none}
+h1,h2,h3{margin:0;text-wrap:balance}
+h1,h2{font-family:"Instrument Serif",Georgia,serif;font-weight:400;letter-spacing:-.01em}
+h1{font-size:clamp(44px,5.6vw,74px);line-height:1}
+h2{font-size:clamp(34px,4.2vw,52px);line-height:1.04}
+h3{font-size:18px;font-weight:600;line-height:1.3}
+svg{display:block}
+.band{padding-block:clamp(40px,6vw,96px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.muted{color:var(--muted)}
+.small{font-size:13px;color:var(--muted)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 22px;border-radius:999px;font-weight:600;text-decoration:none;border:1px solid var(--ink)}
+.btn.solid{background:var(--ink);color:var(--bg)}
+.btn svg{width:18px;height:18px}
+.more{display:inline-block;margin-top:18px;font-weight:600;color:var(--acc);text-decoration:none;padding-block:10px}
+.more:hover{text-decoration:underline}
+.deep .more{color:var(--mint)}
+
+/* nav */
+.top{padding-top:0}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 26px;padding-block:16px}
+.brand{font:400 40px/1 "Instrument Serif",Georgia,serif;text-decoration:none;margin-right:auto}
+nav .links{display:flex;flex-wrap:wrap;gap:0 22px;font-size:15px}
+nav .links a{text-decoration:none;color:var(--muted);padding-block:12px}
+nav .links a:hover,nav .links a[aria-current]{color:var(--ink)}
+nav .btn{min-height:44px;padding:0 18px;font-size:15px}
+#theme{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:50%;background:none;color:var(--muted);cursor:pointer;margin-left:-14px}
+#theme:hover{color:var(--ink)}
+#theme svg{width:19px;height:19px}
+
+/* hero */
+.hgrid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,4vw,64px);align-items:end;padding-top:clamp(12px,2.4vw,36px)}
+.lede{font-size:clamp(18px,1.6vw,21px);line-height:1.5;margin-top:22px;max-width:36ch}
+.is{margin-top:26px;border-top:1px solid var(--line)}
+.is li{display:flex;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line)}
+.is li span{font:italic 400 19px/1 "Instrument Serif",Georgia,serif;color:var(--acc);flex:none;width:1.1em}
+.ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+.top figure{margin:0 0 -160px;position:relative;z-index:1;align-self:stretch;display:flex;flex-direction:column}
+.top+.deep{padding-top:calc(160px + clamp(40px,6vw,96px))}
+
+/* screenshot slot: replaced by a real screenshot of the app */
+.shot{flex:1;min-height:340px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 30px 60px -30px rgba(10,40,30,.45),0 2px 6px rgba(10,40,30,.08);display:grid;place-items:center;padding:28px;text-align:center;overflow:hidden}
+.shot img{width:100%;height:auto;display:block}
+.shot b{display:block;font:400 26px/1.15 "Instrument Serif",Georgia,serif;margin-bottom:8px}
+.shot p{color:var(--muted);font-size:15px;max-width:40ch}
+.shot.flat{box-shadow:none;min-height:280px}
+
+/* deep green band */
+.deep{background:var(--deep);color:var(--ondeep)}
+.deep .muted,.deep .small{color:var(--ondeepm)}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,4vw,64px);align-items:start}
+.intro{font-size:18px;margin-top:18px;max-width:50ch}
+.split>.intro{margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(var(--n,5),minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line);margin-top:clamp(32px,4vw,56px)}
+.deep .grid{border-color:var(--deepline)}
+.cell{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:22px 20px 26px;display:flex;flex-direction:column;gap:10px}
+.deep .cell{border-color:var(--deepline)}
+.cell svg{width:34px;height:34px;color:var(--acc);margin-bottom:8px}
+.deep .cell svg{color:var(--mint)}
+.cell p{font-size:15px;color:var(--muted)}
+.deep .cell p{color:var(--ondeepm)}
+.plan{font-style:normal;font-size:13px;color:var(--mint)}
+
+/* ruled lists */
+.points{border-top:1px solid var(--line)}
+.points li{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr);gap:6px 28px;padding:18px 0;border-bottom:1px solid var(--line)}
+.points li p{color:var(--muted)}
+.deep .points,.deep .points li{border-color:var(--deepline)}
+.deep .points li p{color:var(--ondeepm)}
+.off{font-size:13px;color:var(--muted);white-space:nowrap}
+.steps li{display:grid;grid-template-columns:1.6em minmax(0,1fr);gap:4px 12px;padding:16px 0;border-bottom:1px solid var(--line)}
+.steps{border-top:1px solid var(--line)}
+.steps li>span{font:italic 400 22px/1.2 "Instrument Serif",Georgia,serif;color:var(--acc)}
+.steps p{color:var(--muted);margin-top:4px}
+code{font:14px ui-monospace,"SFMono-Regular",Menlo,monospace;overflow-wrap:anywhere}
+
+/* terminal */
+.gw{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,4vw,64px);align-items:center;margin-top:clamp(40px,5vw,72px)}
+.term{margin:0;background:#0c1512;color:#d7e6e1;border-radius:12px;padding:18px 20px;font:13.5px/1.7 ui-monospace,"SFMono-Regular",Menlo,monospace;overflow-x:auto;white-space:pre}
+.term .pr{color:#7de2c4}.term .out{color:#8fa39c}
+.top .term{box-shadow:0 30px 60px -30px rgba(10,40,30,.6)}
+
+/* local-first */
+.vals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px;margin-top:28px}
+.vals li{padding:14px 0;border-top:1px solid var(--deepline)}
+.vals b{display:block;font-weight:600}
+.vals span{color:var(--ondeepm);font-size:15px}
+.mesh text{font:500 13px "Inter Tight",system-ui,sans-serif;fill:var(--ondeep)}
+.mesh .lbl{fill:var(--ondeepm);font-size:12px}
+
+/* the name */
+.name{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,4vw,64px);align-items:start}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.two div{border-top:1px solid var(--line);padding-top:16px}
+.two h3{font:400 28px/1.1 "Instrument Serif",Georgia,serif;margin-bottom:8px}
+.two p{color:var(--muted)}
+
+/* videos */
+.vids{display:grid;grid-template-columns:repeat(var(--n,3),minmax(0,1fr));gap:22px;margin-top:32px}
+.poster{aspect-ratio:16/10;border-radius:12px;background:var(--deep);color:var(--ondeep);display:flex;flex-direction:column;justify-content:space-between;padding:18px 20px}
+.poster .play{width:54px;height:54px;border-radius:50%;border:1.5px solid var(--ondeep);display:grid;place-items:center}
+.poster .play svg{width:18px;height:18px;margin-left:3px}
+.poster span{font:400 26px/1.1 "Instrument Serif",Georgia,serif}
+.vids p{margin-top:10px;color:var(--muted);font-size:15px}
+
+/* start + footer */
+.start{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px 48px;align-items:end;border-top:1px solid var(--line);padding-top:clamp(32px,4vw,56px)}
+.start p{margin-top:16px;max-width:56ch;font-size:18px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:24px 64px;align-items:start;border-top:1px solid var(--deepline);padding-top:28px}
+.fcol{display:flex;flex-direction:column}
+.fh{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ondeepm);margin-bottom:4px}
+.fh svg{width:18px;height:18px;color:var(--ondeep)}
+footer a{text-decoration:none;color:var(--ondeep);padding-block:7px}footer a:hover{color:var(--ondeep)}
+footer .brand{color:var(--ondeep);font-size:30px;margin-right:auto}
+
+@media(max-width:980px){
+ .hgrid,.split,.gw,.name{grid-template-columns:minmax(0,1fr)}
+ .grid{--n:2!important}
+ .vids{--n:1!important}
+}
+@media(max-width:700px){
+ nav .links{display:none}
+ .brand{font-size:34px}
+ .grid{--n:1!important}
+ .points li{grid-template-columns:minmax(0,1fr)}
+ .vals,.two{grid-template-columns:minmax(0,1fr)}
+ .start{grid-template-columns:minmax(0,1fr)}
+ .shot{min-height:240px}
+}
+.deep .poster{background:rgba(241,238,228,.07);border:1px solid var(--deepline)}

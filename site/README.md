@@ -1,0 +1,12 @@
+# cloudless.team
+
+The static website for Cloudless, served by GitHub Pages at <https://cloudless.team>.
+
+- `index.html`: the home page.
+- `agent/` and `external-gateway/`: the Agent and External Gateway pages.
+- `styles.css` and `site.js`: shared by every page. `site.js` holds only the light and dark theme toggle.
+- `fonts/`: self-hosted Instrument Serif and Inter Tight, under the SIL Open Font License (see the `OFL-*.txt` files).
+
+There is no build step. Open `index.html` in a browser to preview the site.
+
+The `Pages` workflow (`.github/workflows/pages.yml`) publishes this folder when a change to it reaches `main`. The custom domain is set in the repository's Pages settings, so the folder needs no `CNAME` file.
