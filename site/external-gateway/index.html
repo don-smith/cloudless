@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloudless External Gateway</title>
+<meta name="description" content="The Cloudless External Gateway gives coding agents and scripts a private, local way to read and update your team's backlog, documents and Channels, as you.">
+<script>try{const t=localStorage.getItem("cl-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<section class="band top">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="../index.html">Cloudless</a>
+      <div class="links"><a href="../index.html#team">For teams</a><a href="../agent/index.html">Agent</a><a href="index.html" aria-current="page">External Gateway</a><a href="../index.html#local">No cloud</a><a href="../index.html#videos">Videos</a></div>
+      <a class="btn solid" href="#setup">Set it up</a>
+      <button type="button" id="theme" aria-label="Switch theme"></button>
+    </nav>
+
+    <div class="hgrid">
+      <div>
+        <h1>Let your coding agent work with your team.</h1>
+        <p class="lede">The External Gateway opens a private door on your own machine. Coding agents like Claude Code, and your own scripts, can read the backlog, update documents and follow Channels, as you, with only the tools you pick.</p>
+        <div class="ctas">
+          <a class="btn solid" href="#setup">Set it up</a>
+          <a class="btn" href="#control">What you control</a>
+        </div>
+      </div>
+      <figure style="justify-content:flex-end">
+<pre class="term" aria-label="A terminal session using the cdls command"><span class="pr">$</span> cdls workspaces
+<span class="out">{"workspaces":[{"id":"8f3c…a21e","name":"Studio North","port":39227}]}</span>
+
+<span class="pr">$</span> cdls --workspace "Studio North" contracts
+<span class="out">{"contracts":[{"contract":"team.cloudless.backlog","major":1},
+  {"contract":"team.cloudless.documents","major":1},
+  {"contract":"team.cloudless.exhibits","major":1}],"nextCursor":null}</span>
+
+<span class="pr">$</span> cdls --workspace "Studio North" guide team.cloudless.backlog --major 1
+<span class="out"># Working with the Backlog: read Epics and Tickets, then create or update…</span>
+
+<span class="pr">$</span> cdls --workspace "Studio North" call team.cloudless.backlog ticket.create \
+    --major 1 --json '{"epic":"launch","title":"Add trial length to the FAQ"}'
+<span class="out">{"result":{"ticket":"LP-14","revision":1}}</span></pre>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band deep">
+  <div class="wrap">
+    <div class="split">
+      <h2>What the External Gateway unlocks.</h2>
+      <p class="intro">You don't need an Agent, a model or an API key inside Cloudless. The agent you already use gets a local way in, and acts as you.</p>
+    </div>
+    <div class="grid" style="--n:3">
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M8 4h13l6 6v20H8z"/><path d="M21 4v6h6M12 17h11M12 22h7"/></svg><h3>Read and write</h3><p>Read, create and update in the Packages you choose: Backlog, Documents, Exhibits and Conversations.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18h6l3-8 5 15 3-7h9"/></svg><h3>Follow live events</h3><p>Subscribe to changes as they happen, such as new Tickets or new messages in a Channel.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="26" height="20" rx="2"/><path d="M9 14l4 3-4 3M16 21h8"/></svg><h3>One small command</h3><p><code>cdls</code> is a single program with no runtime to install. Use it from a terminal, or let an agent call it.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8c4-2 8-2 11 1 3-3 7-3 11-1v19c-4-2-8-2-11 1-3-3-7-3-11-1z"/><path d="M17 9v19"/></svg><h3>Teach your agent</h3><p>Save an optional skill file to a folder you choose, so your coding agent knows how to use <code>cdls</code> safely.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/><rect x="19" y="5" width="10" height="10" rx="2"/><rect x="5" y="19" width="10" height="10" rx="2"/><path d="M24 19v10M19 24h10"/></svg><h3>New Packages just appear</h3><p>When a Package is added to the Workspace, its tools show up for you to select. No Gateway update needed.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="6" width="24" height="9" rx="2"/><rect x="5" y="19" width="24" height="9" rx="2"/><path d="M10 10.5h.01M10 23.5h.01"/></svg><h3>Runs on an always-on node</h3><p>Put it on a headless node that keeps your team in sync, so agents on that machine can read and update the team's plan.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <h2>What people use it for.</h2>
+    <ul class="points">
+      <li><h3>Pair with a coding agent</h3><p>Your agent reads the Ticket you're working on, checks the design doc, and updates the Ticket when the change is done.</p></li>
+      <li><h3>Keep docs and code together</h3><p>An agent updates the relevant Document as it changes code, so the team's write-up stays current.</p></li>
+      <li><h3>Automate the small stuff</h3><p>A script follows the backlog and posts a short summary to a Channel you allow it to use.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="setup" style="padding-top:0">
+  <div class="wrap split">
+    <div>
+      <h2>Set it up.</h2>
+      <a class="more" href="https://github.com/don-smith/cloudless-external-gateway">The External Gateway on GitHub →</a>
+    </div>
+    <ol class="steps">
+      <li><span>a.</span><div><h3>Install the Package</h3><p>Build it from <code>cloudless-external-gateway</code>, and add it under Packages with + and Trust and install.</p></div></li>
+      <li><span>b.</span><div><h3>Choose the tools</h3><p>Turn on a Package, then tick the exact operations you allow. Turning on a Package alone allows nothing.</p></div></li>
+      <li><span>c.</span><div><h3>Install the CLI and connect</h3><p>Use Install CLI and Connect in the Gateway's settings. Rotate or Disconnect at any time.</p></div></li>
+      <li><span>d.</span><div><h3>Tell your agent</h3><p>Optionally save the skill file where your agent reads its instructions, then ask it to use <code>cdls</code>.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band deep" id="control">
+  <div class="wrap split">
+    <div>
+      <h2>What stays in your control.</h2>
+      <div class="vids" style="--n:1;margin-top:28px"><div><div class="poster"><div class="play"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5v13l11-6.5z" fill="currentColor"/></svg></div><span>The External Gateway</span></div><p class="small">Video placeholder: to be recorded.</p></div></div>
+    </div>
+    <div>
+      <ul class="points">
+        <li><h3>Only on your machine</h3><p>It listens only on your own machine (loopback), not on your network.</p></li>
+        <li><h3>Tools you pick</h3><p>You select each tool exactly. New tools start off, and a tool that changes needs your review again.</p></li>
+        <li><h3>Tokens</h3><p>Tokens are labelled and shown once. Revoke or regenerate each one on its own. Cloudless keeps only a fingerprint of each token, never the token itself.</p></li>
+        <li><h3>One switch</h3><p>Disable and revoke all shuts every door at once.</p></li>
+        <li><h3>Acts as you</h3><p>Every call acts as you, and Cloudless records it that way. If you leave the Workspace, the Gateway stops listening for it.</p></li>
+      </ul>
+      <h3 style="margin-top:40px">Good to know</h3>
+      <ul class="points" style="margin-top:12px">
+        <li><h3>Revoking</h3><p>Revoking a token blocks new calls. It can't undo calls that were already accepted.</p></li>
+        <li><h3>Credentials</h3><p>The CLI keeps its credentials in plain files in your home folder, readable by your user account. It isn't a sandbox: a program running as you could use them.</p></li>
+        <li><h3>Planned</h3><p>MCP support is planned as a follow-up.</p></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer class="band deep" style="padding-block:28px 40px">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Cloudless</a>
+    <div class="fcol"><span class="fh">Learn more</span><a href="../agent/index.html">Agent →</a><a href="../external-gateway/index.html">External Gateway →</a></div>
+    <div class="fcol"><span class="fh"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>On GitHub</span><a href="https://github.com/don-smith/cloudless">cloudless ↗</a><a href="https://github.com/don-smith/cloudless-agent">cloudless-agent ↗</a><a href="https://github.com/don-smith/cloudless-external-gateway">cloudless-external-gateway ↗</a></div>
+  </div>
+</footer>
+
+<script src="../site.js"></script>
+</body>
+</html>

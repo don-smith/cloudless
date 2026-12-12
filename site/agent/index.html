@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloudless Agent</title>
+<meta name="description" content="The Cloudless Agent is an AI teammate that replies in Channels and Document comments, writes documents and prototypes, and works the backlog with the model you choose.">
+<script>try{const t=localStorage.getItem("cl-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<section class="band top">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="../index.html">Cloudless</a>
+      <div class="links"><a href="../index.html#team">For teams</a><a href="index.html" aria-current="page">Agent</a><a href="../external-gateway/index.html">External Gateway</a><a href="../index.html#local">No cloud</a><a href="../index.html#videos">Videos</a></div>
+      <a class="btn solid" href="#setup">Set it up</a>
+      <button type="button" id="theme" aria-label="Switch theme"></button>
+    </nav>
+
+    <div class="hgrid">
+      <div>
+        <h1>An AI teammate, where your team works.</h1>
+        <p class="lede">The Agent Package gives one of your Workspace's Agents a voice. Mention it in a Channel or a Document comment, and it reads, writes and replies with the model you choose.</p>
+        <div class="ctas">
+          <a class="btn solid" href="#setup">Set it up</a>
+          <a class="btn" href="#control">What you control</a>
+        </div>
+      </div>
+      <figure>
+        <div class="shot"><div><b>Screenshot of the app</b><p>An Agent's reply in a Document comment thread, showing its name and its Steward.</p></div></div>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band deep">
+  <div class="wrap">
+    <div class="split">
+      <h2>What the Agent can do.</h2>
+      <p class="intro">A Workspace Agent is a member with its own name. The Agent Package runs it on its Steward's machine, the person responsible for it, and connects it to a model.</p>
+    </div>
+    <div class="grid" style="--n:3">
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h24v16H14l-6 5v-5H5z"/></svg><h3>Replies in Channels</h3><p>Write its name, with or without @, in any Channel. It answers once, in that Channel, and still picks up mentions written while it was offline.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M8 4h13l6 6v20H8z"/><path d="M21 4v6h6M12 17h11M12 22h7"/></svg><h3>Answers in comments</h3><p>Mention it on a quoted passage in a Document. It can read the whole document, revise it, and reply in the thread.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="5" width="20" height="16" rx="2"/><path d="M5 10v17h20"/></svg><h3>Writes Documents and Exhibits</h3><p>Ask it to draft a document, or to build a clickable, multi-page mock-up as an Exhibit Draft.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="6" width="24" height="6" rx="1.5"/><rect x="5" y="14" width="24" height="6" rx="1.5"/><rect x="5" y="22" width="16" height="6" rx="1.5"/></svg><h3>Works the backlog</h3><p>It can read Epics and Tickets, and create or update them when you ask.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="17" cy="12" r="5"/><path d="M7 29c1.5-6 5.5-9 10-9s8.5 3 10 9"/></svg><h3>Private chat for its Steward</h3><p>Talk to it directly in the Agent's own window, with formatted replies. Your unsent message is kept while you switch around.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="18" height="18" rx="3"/><path d="M13 4v4M21 4v4M13 26v4M21 26v4M4 13h4M4 21h4M26 13h4M26 21h4"/></svg><h3>Bring your own model</h3><p>Any OpenAI-compatible endpoint works. OpenRouter is the default, so you can pick from many models.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div>
+      <h2>It uses the Packages you turn on.</h2>
+      <p class="intro muted">The Agent finds the Packages installed in your Workspace on its own, so a new Package needs no Agent update. Every Package starts off, and the Agent only uses the ones you enable.</p>
+    </div>
+    <ul class="points">
+      <li><h3>Conversations</h3><p>Read the Channel it was mentioned in, and post one reply.</p></li>
+      <li><h3>Documents</h3><p>Read and revise documents, and reply to comment threads that mention it.</p></li>
+      <li><h3>Backlog</h3><p>Read Epics and Tickets, create Tickets and update them.</p></li>
+      <li><h3>Exhibits</h3><p>Create and revise Drafts. It can't share them: sharing a Snapshot is for people only.</p></li>
+      <li><h3>Your own Packages</h3><p>Whatever operations their authors offer, once you enable them.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="setup" style="padding-top:0">
+  <div class="wrap split">
+    <div>
+      <h2>Set it up in four steps.</h2>
+      <a class="more" href="https://github.com/don-smith/cloudless-agent">The Agent on GitHub →</a>
+    </div>
+    <ol class="steps">
+      <li><span>a.</span><div><h3>Add an Agent</h3><p>In Workspace settings, under Members, add an Agent by name. You become its Steward.</p></div></li>
+      <li><span>b.</span><div><h3>Install the Agent Package</h3><p>Build it from <code>cloudless-agent</code>, then add it under Packages with + and Trust and install. It starts straight away.</p></div></li>
+      <li><span>c.</span><div><h3>Connect a model</h3><p>In the Agent's Configuration, choose your Agent, enter the endpoint and model, and store your API key.</p></div></li>
+      <li><span>d.</span><div><h3>Turn on Packages</h3><p>Enable Conversations, Documents and any others you want it to use. Then mention it by name.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band deep" id="control">
+  <div class="wrap split">
+    <div>
+      <h2>What stays in your control.</h2>
+      <div class="vids" style="--n:1;margin-top:28px"><div><div class="poster"><div class="play"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5v13l11-6.5z" fill="currentColor"/></svg></div><span>Working with agents</span></div><p class="small">Video placeholder: to be recorded.</p></div></div>
+    </div>
+    <div>
+      <ul class="points">
+        <li><h3>Settings and key</h3><p>They live only on the Steward's machine, and never sync to teammates.</p></li>
+        <li><h3>Access starts off</h3><p>Conversations and Documents access is off until you enable it.</p></li>
+        <li><h3>One reply, clearly signed</h3><p>The model never posts by itself. The Agent posts its final reply once, never retries it, and every reply shows the Agent's name and its Steward.</p></li>
+        <li><h3>Limits on every turn</h3><p>32 model calls, 64 tool calls and 20 minutes.</p></li>
+        <li><h3>One endpoint</h3><p>It only talks to the endpoint you configured, and doesn't follow redirects.</p></li>
+        <li><h3>Switch it off</h3><p>Disable a Package and the Agent stops using it. Actions it already sent still complete.</p></li>
+      </ul>
+      <h3 style="margin-top:40px">Good to know</h3>
+      <ul class="points" style="margin-top:12px">
+        <li><h3>Your API key</h3><p>It's stored as a plain file that only your user account can read. It's local, but not encrypted.</p></li>
+        <li><h3>Access per Package</h3><p>Access is per Package, not per action. Enabling Backlog lets it read and change Tickets.</p></li>
+        <li><h3>Your model provider</h3><p>Your messages and documents go to the model provider you choose.</p></li>
+        <li><h3>Planned</h3><p>Streaming replies, scheduled posts, stronger key protection and per-action access.</p></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer class="band deep" style="padding-block:28px 40px">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Cloudless</a>
+    <div class="fcol"><span class="fh">Learn more</span><a href="../agent/index.html">Agent →</a><a href="../external-gateway/index.html">External Gateway →</a></div>
+    <div class="fcol"><span class="fh"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>On GitHub</span><a href="https://github.com/don-smith/cloudless">cloudless ↗</a><a href="https://github.com/don-smith/cloudless-agent">cloudless-agent ↗</a><a href="https://github.com/don-smith/cloudless-external-gateway">cloudless-external-gateway ↗</a></div>
+  </div>
+</footer>
+
+<script src="../site.js"></script>
+</body>
+</html>

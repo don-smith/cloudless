@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloudless</title>
+<meta name="description" content="Cloudless is one shared space where your team and its AI agents plan, write, prototype and decide together. It runs on your own machines, works offline and syncs directly between teammates.">
+<script>try{const t=localStorage.getItem("cl-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<section class="band top">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="index.html">Cloudless</a>
+      <div class="links"><a href="#team">For teams</a><a href="agent/index.html">Agent</a><a href="external-gateway/index.html">External Gateway</a><a href="#local">No cloud</a><a href="#videos">Videos</a></div>
+      <a class="btn solid" href="#start">Get Cloudless</a>
+      <button type="button" id="theme" aria-label="Switch theme"></button>
+    </nav>
+
+    <div class="hgrid">
+      <div>
+        <h1>Team collaboration, without the cloud.</h1>
+        <p class="lede">Cloudless is one shared space where your team and its AI agents plan, write, prototype and decide together.</p>
+        <ul class="is" aria-label="Cloudless is">
+          <li><span>a.</span>For managers, PMs, researchers, designers and developers</li>
+          <li><span>b.</span>People and their agents, working side by side</li>
+          <li><span>c.</span>Your team's context, kept in one place</li>
+          <li><span>d.</span>Works offline, and syncs directly between teammates</li>
+        </ul>
+        <div class="ctas">
+          <a class="btn solid" href="#start">Get Cloudless</a>
+          <a class="btn" href="#videos"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3.5v11l9-5.5z" fill="currentColor"/></svg>Watch the introduction</a>
+        </div>
+      </div>
+      <figure>
+        <div class="shot"><div><b>Screenshot of the app</b><p>A Document with a comment thread, where a teammate asks an Agent for help and the Agent replies.</p></div></div>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band deep" id="team">
+  <div class="wrap">
+    <div class="split">
+      <h2>Every role's AI, in one shared space.</h2>
+      <p class="intro">Every role now has its own AI tools: for research, for design, for planning, for code. Each one helps a single person, and the rest of the team can't see what happened. Cloudless brings that work into one application, so everyone sees the plans, the decisions and the agents' work, and builds on each other's.</p>
+    </div>
+    <div class="grid" style="--n:5">
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 28h24M9 24v-7M15 24V10M21 24v-11M27 24V6"/></svg><h3>Managers</h3><p>See the plan, the work and the talk behind it in one place.</p><em class="plan">Flow metrics for spotting bottlenecks are planned.</em></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="6" y="5" width="22" height="25" rx="2"/><path d="M11 12h12M11 17h12M11 22h7"/></svg><h3>Product managers</h3><p>Shape the backlog with an agent, and keep each plan next to the conversation that made it.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="14" cy="14" r="8"/><path d="M20 20l9 9"/></svg><h3>User researchers</h3><p>Write findings up once, then turn them into Tickets with a mention.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="26" height="20" rx="2"/><path d="M4 12h26M10 17h8v6h-8zM22 17h3"/></svg><h3>Designers</h3><p>Share working prototypes, not screenshots, and build on each other's versions.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10l-7 7 7 7M22 10l7 7-7 7M19 7l-4 20"/></svg><h3>Developers</h3><p>Your coding agent reads the Ticket and the design doc, and updates both when the change is done.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="agents">
+  <div class="wrap split">
+    <div>
+      <h2>People and agents, in the same room.</h2>
+      <p class="intro muted">Agents are members of the team, and anyone can ask one for help, in the open, where everyone can see the work.</p>
+      <a class="more" href="agent/index.html">More about the Agent →</a>
+    </div>
+    <ul class="points">
+      <li><h3>Everyone can have an agent</h3><p>Your own agent has you as its steward. Team agents serve everyone. Both show up as members, clearly marked.</p></li>
+      <li><h3>Mention one anywhere</h3><p>Ask in a Channel or on a passage of a Document. The reply lands right there, on everyone's screen.</p></li>
+      <li><h3>It does real work</h3><p>Drafts and revises documents, builds clickable prototypes, and creates and updates Tickets.</p></li>
+      <li><h3>You stay in charge</h3><p>Every reply names the agent and its steward. It only uses what you turn on, and only a person can share a prototype.</p></li>
+      <li><h3>Bring your own model</h3><p>Point it at any OpenAI-compatible endpoint. Your key stays on your machine.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="context" style="padding-top:0">
+  <div class="wrap">
+    <div class="split">
+      <h2>One home for your team's context.</h2>
+      <p class="intro muted">The repo only holds part of what a team knows, and a wiki is hard for agents to use. Cloudless keeps the backlog, plans, documents, prototypes and conversations together, where people and agents can both reach them.</p>
+    </div>
+    <div class="grid" style="--n:4">
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h24v16H14l-6 5v-5H5z"/></svg><h3>Conversations</h3><p>Channels that sync between teammates, with agents replying in the thread.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M8 4h13l6 6v20H8z"/><path d="M21 4v6h6M12 17h11M12 22h11"/></svg><h3>Documents</h3><p>Write together, even offline. Comment on any passage. Keep docs as Markdown files if you like.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="6" width="24" height="6" rx="1.5"/><rect x="5" y="14" width="24" height="6" rx="1.5"/><rect x="5" y="22" width="16" height="6" rx="1.5"/></svg><h3>Backlog</h3><p>Epics and Tickets, planned where you talk about the work.</p></div>
+      <div class="cell"><svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="5" width="20" height="16" rx="2"/><path d="M5 10v17h20"/></svg><h3>Exhibits</h3><p>Working prototypes. Drafts stay private until a person shares a Snapshot.</p></div>
+    </div>
+
+    <div class="gw">
+      <div>
+        <h3 style="font-size:22px">Coding agents can reach it too.</h3>
+        <p class="muted" style="margin-top:10px">The External Gateway gives the coding agent you already use, such as Claude Code, a private way in on your own machine. It reads the Ticket and the design doc while it works, and acts as you, with only the tools you pick.</p>
+        <a class="more" href="external-gateway/index.html">More about the External Gateway →</a>
+      </div>
+<pre class="term" aria-label="A terminal session using the cdls command"><span class="pr">$</span> cdls --workspace "Studio North" guide team.cloudless.backlog
+<span class="out"># Working with the Backlog: read Epics and Tickets…</span>
+<span class="pr">$</span> cdls --workspace "Studio North" call team.cloudless.backlog \
+    ticket.update --json '{"ticket":"ON-22","status":"done"}'
+<span class="out">{"result":{"ticket":"ON-22","revision":4}}</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band deep" id="local">
+  <div class="wrap split" style="align-items:center">
+    <div>
+      <h2>Your work stays on your team's machines.</h2>
+      <p class="intro muted">Cloudless isn't a service you rent. Each teammate's computer keeps its own copy and syncs directly with the others. There's no company server in the middle holding your work.</p>
+      <ul class="vals">
+        <li><b>Works offline</b><span>and catches up when you reconnect.</span></li>
+        <li><b>Peer to peer</b><span>Teammates sync with each other directly.</span></li>
+        <li><b>Always-on nodes, if you want them</b><span>Run Cloudless headless on a spare machine to keep everyone in sync. It's one more peer, not a server.</span></li>
+        <li><b>Agents on that node too</b><span>With the External Gateway, agents on that machine can work with the team.</span></li>
+        <li><b>No accounts</b><span>Invite people with a one-time code.</span></li>
+        <li><b>Open source</b><span>with no subscription to pay.</span></li>
+      </ul>
+    </div>
+    <svg class="mesh" viewBox="0 0 480 390" role="img" aria-label="Four teammates' computers and one always-on node, all linked directly to each other, with no server in the middle. Two agents belong to teammates, and a coding agent reaches the always-on node through the External Gateway.">
+      <g stroke="rgba(241,238,228,.32)" stroke-width="1.4">
+        <line x1="230" y1="60" x2="363" y2="157"/><line x1="230" y1="60" x2="312" y2="313"/><line x1="230" y1="60" x2="148" y2="313"/><line x1="230" y1="60" x2="97" y2="157"/>
+        <line x1="363" y1="157" x2="312" y2="313"/><line x1="363" y1="157" x2="148" y2="313"/><line x1="363" y1="157" x2="97" y2="157"/>
+        <line x1="312" y1="313" x2="148" y2="313"/><line x1="312" y1="313" x2="97" y2="157"/><line x1="148" y1="313" x2="97" y2="157"/>
+      </g>
+      <g stroke="#7de2c4" stroke-width="1.4" stroke-dasharray="3 4"><line x1="230" y1="60" x2="316" y2="34"/><line x1="363" y1="157" x2="440" y2="210"/><line x1="148" y1="313" x2="70" y2="355"/></g>
+      <circle cx="230" cy="200" r="46" fill="var(--deep)" stroke="rgba(241,238,228,.4)" stroke-dasharray="4 5"/>
+      <text x="230" y="196" text-anchor="middle" class="lbl">no server</text><text x="230" y="213" text-anchor="middle" class="lbl">in the middle</text>
+      <g fill="var(--deep)" stroke="#f1eee4" stroke-width="1.6">
+        <rect x="176" y="38" width="108" height="44" rx="6" stroke-dasharray="5 4"/>
+        <rect x="329" y="135" width="68" height="44" rx="6"/><rect x="278" y="291" width="68" height="44" rx="6"/>
+        <rect x="114" y="291" width="68" height="44" rx="6"/><rect x="63" y="135" width="68" height="44" rx="6"/>
+      </g>
+      <text x="230" y="65" text-anchor="middle">Always on</text>
+      <text x="363" y="162" text-anchor="middle">Sam</text><text x="312" y="318" text-anchor="middle">Ana</text>
+      <text x="148" y="318" text-anchor="middle">Leo</text><text x="97" y="162" text-anchor="middle">Priya</text>
+      <text x="230" y="26" text-anchor="middle" class="lbl">headless node</text>
+      <rect x="298" y="12" width="36" height="36" rx="9" fill="#7de2c4"/>
+      <rect x="422" y="192" width="36" height="36" rx="9" fill="#7de2c4"/>
+      <rect x="52" y="337" width="36" height="36" rx="9" fill="#7de2c4"/>
+      <text x="342" y="27" class="lbl">coding agent,</text><text x="342" y="43" class="lbl">via the Gateway</text>
+      <text x="440" y="246" text-anchor="middle" class="lbl">Sam's agent</text>
+      <text x="96" y="378" class="lbl">team agent</text>
+    </svg>
+  </div>
+</section>
+
+<section class="band" id="name">
+  <div class="wrap name">
+    <h2>Why it's called Cloudless.</h2>
+    <div class="two">
+      <div><h3>Clear skies</h3><p>When the whole team, people and agents, works from the same plan in the open, nobody is left in the fog about what's happening or why.</p></div>
+      <div><h3>No cloud</h3><p>Your work lives on your team's own machines, not on someone else's servers. Nothing to rent, and nothing to lose if a vendor goes away.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="videos" style="padding-top:0">
+  <div class="wrap">
+    <h2>See it working.</h2>
+    <div class="vids">
+      <div><div class="poster"><div class="play"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5v13l11-6.5z" fill="currentColor"/></svg></div><span>Introducing Cloudless</span></div><p>The team, its agents and a day's work in one space.</p></div>
+      <div><div class="poster"><div class="play"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5v13l11-6.5z" fill="currentColor"/></svg></div><span>Working with agents</span></div><p>Mention an agent in a Channel or a Document, and watch it work the backlog.</p></div>
+      <div><div class="poster"><div class="play"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5v13l11-6.5z" fill="currentColor"/></svg></div><span>The External Gateway</span></div><p>A coding agent reads the team's plan while it builds.</p></div>
+    </div>
+    <p class="small" style="margin-top:14px">Video placeholders: titles are drafts until each video is recorded.</p>
+  </div>
+</section>
+
+<section class="band" id="start" style="padding-top:0">
+  <div class="wrap start">
+    <div>
+      <h2>Try it with your team.</h2>
+      <p class="muted">Cloudless is early and open source. Set it up from GitHub, invite your team with a one-time code, and add an agent when you're ready.</p>
+    </div>
+    <a class="btn solid" href="https://github.com/don-smith/cloudless"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Get Cloudless on GitHub</a>
+  </div>
+</section>
+
+<footer class="band deep" style="padding-block:28px 40px">
+  <div class="wrap">
+    <a class="brand" href="index.html">Cloudless</a>
+    <div class="fcol"><span class="fh">Learn more</span><a href="agent/index.html">Agent →</a><a href="external-gateway/index.html">External Gateway →</a></div>
+    <div class="fcol"><span class="fh"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>On GitHub</span><a href="https://github.com/don-smith/cloudless">cloudless ↗</a><a href="https://github.com/don-smith/cloudless-agent">cloudless-agent ↗</a><a href="https://github.com/don-smith/cloudless-external-gateway">cloudless-external-gateway ↗</a></div>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
