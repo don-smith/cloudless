@@ -1,0 +1,18 @@
+#!/bin/sh
+# usage: cap <frame> <light|dark> [alice|bob] [delay-seconds]
+# Captures a dev profile's window, without its shadow, to .captures/raw/<frame>-<theme>.png.
+# Use a delay for frame 1, so there is time to open the address bar.
+set -e
+. "$(dirname "$(realpath "$0")")/lib.sh"
+frame=$1; theme=$2; who=${3:-alice}; delay=${4:-0}
+[ -n "$frame" ] || { echo "usage: cap <frame> <light|dark> [alice|bob] [delay-seconds]"; exit 2; }
+case "$theme" in light|dark) ;; *) echo "theme must be light or dark"; exit 2;; esac
+pid=$(profile_pid "$who")
+[ -n "$pid" ] || { echo "no running profile: $who"; exit 1; }
+wid=$(list_windows | awk -v p="$pid" '$2==p {print $1; exit}')
+[ -n "$wid" ] || { echo "no window for $who (pid $pid); is Screen Recording allowed?"; exit 1; }
+mkdir -p "$CAPTURES/raw"
+[ "$delay" -gt 0 ] && { echo "capturing $who in $delay s..."; sleep "$delay"; }
+out="$CAPTURES/raw/$frame-$theme.png"
+screencapture -x -o -l "$wid" "$out"
+echo "saved $out ($(sips -g pixelWidth -g pixelHeight "$out" | awk '/pixel/{printf "%s ", $2}'))"

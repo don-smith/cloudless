@@ -20,3 +20,4 @@ node_modules/
 # Local editor and operating-system files
 .DS_Store
 *.swp
+.captures/

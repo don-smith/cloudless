@@ -1,0 +1,17 @@
+#!/bin/sh
+# usage: size-windows [profile ...]   (default: alice bob)
+# Sets each dev profile's window to the capture size. Needs Accessibility
+# permission for the app this runs in, and a floating (untiled) window.
+set -e
+. "$(dirname "$(realpath "$0")")/lib.sh"
+[ $# -gt 0 ] || set -- alice bob
+for who in "$@"; do
+  pid=$(profile_pid "$who")
+  [ -n "$pid" ] || { echo "no running profile: $who"; exit 1; }
+  osascript \
+    -e "tell application \"System Events\" to tell window 1 of (first process whose unix id is $pid) to set position to {40, 40}" \
+    -e "tell application \"System Events\" to tell window 1 of (first process whose unix id is $pid) to set size to {$WINDOW_W, $WINDOW_H}" >/dev/null
+  size=$(osascript -e "tell application \"System Events\" to get size of window 1 of (first process whose unix id is $pid)")
+  echo "$who: $size"
+  [ "$size" = "$WINDOW_W, $WINDOW_H" ] || { echo "$who did not take the size; is the window floating?"; exit 1; }
+done

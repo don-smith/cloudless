@@ -1,0 +1,116 @@
+#!/bin/sh
+# usage: seed [--check]
+#   --check  only test both gateways and look up what step 3 creates; writes nothing
+# Fills a fresh Chainline Workspace with the demo story, in story order, through
+# Alice's and Bob's External Gateways. Sprocket's replies are real Agent output,
+# so the script waits for each one. Read README.md first: some setup is manual.
+#
+# How to reach each Person's gateway, per Person (ALICE or BOB):
+#   <WHO>_GATEWAY_PORT + <WHO>_GATEWAY_TOKEN_FILE  call the gateway over HTTP with a manual token
+#   <WHO>_WORKSPACE                                 otherwise, call through `cdls --workspace <name>`
+set -e
+. "$(dirname "$(realpath "$0")")/lib.sh"
+CONTENT="$TOUR_DIR/content"
+SPROCKET_WAIT=${SPROCKET_WAIT:-300}
+
+# call <who> <contract> <port> <json>: prints the result value, fails on an error.
+call() {
+  who=$1; contract="team.cloudless.$2"; port=$3; json=$4
+  eval "gw_port=\${${who}_GATEWAY_PORT:-}; gw_token=\${${who}_GATEWAY_TOKEN_FILE:-}; gw_ws=\${${who}_WORKSPACE:-}"
+  if [ -n "$gw_port" ]; then
+    body=$(jq -nc --arg c "$contract" --arg p "$port" --argjson r "$json" '{contract:$c,major:1,port:$p,request:$r}')
+    out=$(curl -s -H "Authorization: Bearer $(cat "$gw_token")" -H 'content-type: application/json' --data-binary "$body" "http://127.0.0.1:$gw_port/v1/call") || true
+  elif [ -n "$gw_ws" ]; then
+    out=$(cdls --workspace "$gw_ws" call "$contract" "$port" --major 1 --json "$json") || true
+  else
+    echo "set ${who}_GATEWAY_PORT and ${who}_GATEWAY_TOKEN_FILE, or ${who}_WORKSPACE" >&2; exit 2
+  fi
+  printf '%s' "$out" | jq -e 'has("result")' >/dev/null || { echo "$who $contract $port failed: $out" >&2; exit 1; }
+  printf '%s' "$out" | jq -c '.result'
+}
+
+say() { echo "• $*"; }
+post() { call "$1" conversations message.post "$(jq -nc --arg c "$2" --arg m "$3" '{channelId:$c,markdown:$m}')" >/dev/null; sleep 2; }
+
+# doc <who> <collection-id> <title> <markdown-file>: creates a Document and prints its ID.
+doc() {
+  id=$(call "$1" documents document.create "$(jq -nc --arg c "$2" --arg t "$3" '{collectionId:$c,title:$t}')" | jq -r .documentId)
+  v=$(call "$1" documents document.markdown "{\"documentId\":\"$id\"}" | jq -r .version)
+  call "$1" documents document.revise "$(jq -nc --arg d "$id" --arg v "$v" --rawfile m "$4" '{documentId:$d,baseVersion:$v,markdown:$m}')" >/dev/null
+  echo "$id"
+}
+
+# wait_for <description> <command printing a count> <target count>
+wait_for() {
+  waited=0
+  until [ "$(eval "$2")" -ge "$3" ]; do
+    [ "$waited" -lt "$SPROCKET_WAIT" ] || { echo "timed out waiting for $1" >&2; exit 1; }
+    sleep 10; waited=$((waited + 10))
+  done
+}
+
+ticket() {
+  call ALICE backlog ticket.create "$(jq -nc --arg e "$1" --arg t "$2" --arg b "$3" --arg s "$4" --arg p "$5" '{epicId:$e,title:$t,body:$b,status:$s,priority:$p}')" >/dev/null
+  sleep 1
+}
+
+say "Looking up the Channels, Collection and Epics you created"
+channels=$(call ALICE conversations channel.list '{}')
+BOOKING=$(printf '%s' "$channels" | jq -r '.channels[] | select(.name=="booking") | .id')
+SHOP=$(printf '%s' "$channels" | jq -r '.channels[] | select(.name=="shop-floor") | .id')
+COLLECTION=$(call ALICE documents document.list '{}' | jq -r '.collections[] | select(.name=="Booking app") | .id')
+epics=$(call ALICE backlog ticket.list '{}')
+V1=$(printf '%s' "$epics" | jq -r '.epics[] | select(.title=="Online booking v1") | .epicId')
+RUSH=$(printf '%s' "$epics" | jq -r '.epics[] | select(.title=="Spring rush prep") | .epicId')
+for v in BOOKING SHOP COLLECTION V1 RUSH; do eval "[ -n \"\$$v\" ]" || { echo "missing $v: see README.md, step 3" >&2; exit 1; }; done
+for c in 'conversations channel.list' 'documents document.list' 'backlog ticket.list'; do call BOB $c '{}' >/dev/null; done
+if [ "${1:-}" = "--check" ]; then say "Both gateways answer, and the Channels, Collection and Epics exist."; exit 0; fi
+
+say "Alice adds the interview notes and the price list"
+doc ALICE "$COLLECTION" "Customer interview notes" "$CONTENT/customer-interview-notes.md" >/dev/null
+doc ALICE "$COLLECTION" "Service menu and prices" "$CONTENT/service-menu-and-prices.md" >/dev/null
+
+say "Chatter in #shop-floor"
+post BOB "$SHOP" "The new brake pads arrived. Shelved them by the bench."
+post ALICE "$SHOP" "Thanks Bob! Who's opening Saturday?"
+post BOB "$SHOP" "Me. I'll be in at 7."
+
+say "#booking: Alice and Bob start, Alice asks Sprocket"
+post ALICE "$BOOKING" "Phones have rung non-stop since Monday, and nearly every call is someone booking a tune-up. Can we get online booking live before the spring rush?"
+post BOB "$BOOKING" "I'm in. Nothing fancy: pick a service, pick a drop-off slot, done."
+post ALICE "$BOOKING" "@Sprocket can you read the *Customer interview notes* and suggest what a first version should include?"
+say "Waiting for Sprocket's reply in #booking"
+wait_for "Sprocket in #booking" "call ALICE conversations message.page '{\"channelId\":\"$BOOKING\"}' | jq '.messages | length'" 4
+post ALICE "$BOOKING" "This is great, thanks. Four bikes per slot for now. I'll write up the spec and set up the Tickets."
+
+say "Alice writes the spec; Bob comments; Alice asks Sprocket"
+SPEC=$(doc ALICE "$COLLECTION" "Booking flow spec" "$CONTENT/booking-flow-spec.md")
+ROOT=$(call BOB documents comment.add "$(jq -nc --arg d "$SPEC" '{documentId:$d,quote:"Bookings open from tomorrow onwards.",markdown:"Should we allow same-day bookings, or only from tomorrow?"}')" | jq -r .commentId)
+sleep 3
+call ALICE documents comment.add "$(jq -nc --arg d "$SPEC" --arg p "$ROOT" '{documentId:$d,parentId:$p,markdown:"@Sprocket did anyone in the interviews ask for same-day?"}')" >/dev/null
+thread="call ALICE documents comment.thread '{\"commentId\":\"$ROOT\"}' | jq '.comments | length'"
+say "Waiting for Sprocket's answer in the spec"
+wait_for "Sprocket in the spec" "$thread" 3
+
+say "Alice sets up the Tickets"
+ticket "$RUSH" "Order extra inner tubes" "Spring always runs us out of 700c and 29er tubes. Double the usual order." done medium
+ticket "$V1" "Publish the price list page" "A plain page with the five services and prices from *Service menu and prices*." done medium
+ticket "$V1" "Service picker" "Cards for the five services, each with price, time and one plain sentence about what's included. See *Booking flow spec*." ready high
+ticket "$V1" "Drop-off slot picker" "Pick a day, then a 30-minute slot from 7:30 to 9:30. Up to four bikes per slot." ready high
+ticket "$V1" "Confirmation email" "Email the service, price and drop-off time after booking." ready medium
+ticket "$V1" "Write the booking page copy" "Short, friendly copy for each step. Waiting on the confirmation email wording." not_ready low
+ticket "$RUSH" "Extend Saturday hours" "Open 8 to 4 on Saturdays from April through June." not_ready medium
+
+say "Alice asks Sprocket to add a Turnaround section and file a Ticket"
+LAST=$(call ALICE documents comment.thread "{\"commentId\":\"$ROOT\"}" | jq -r '.comments[-1].id')
+call ALICE documents comment.add "$(jq -nc --arg d "$SPEC" --arg p "$LAST" '{documentId:$d,parentId:$p,markdown:"@Sprocket good catch. Full tune-ups dropped off by 10am are ready the same day. Please add the Turnaround paragraph and file a Ticket for it under Online booking v1."}')" >/dev/null
+say "Waiting for Sprocket to edit the spec and file its Ticket"
+wait_for "Sprocket's second answer" "$thread" 5
+
+say "Bob's coding agent starts the Service picker and writes build notes"
+PICKER=$(call BOB backlog ticket.list "$(jq -nc --arg e "$V1" '{epicId:$e}')" | jq -r '.tickets[] | select(.title=="Service picker") | .ticketId')
+v=$(call BOB backlog ticket.get "{\"ticketId\":\"$PICKER\"}" | jq -r .version)
+call BOB backlog ticket.update "$(jq -nc --arg t "$PICKER" --arg v "$v" '{ticketId:$t,baseVersion:$v,status:"in_progress"}')" >/dev/null
+doc BOB "$COLLECTION" "Booking page: build notes" "$CONTENT/booking-page-build-notes.md" >/dev/null
+
+say "Done. Finish the manual steps in README.md, step 5."
