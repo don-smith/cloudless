@@ -149,3 +149,32 @@ footer .brand{color:var(--ondeep);font-size:30px;margin-right:auto}
  .shot{min-height:240px}
 }
 .deep .poster{background:rgba(241,238,228,.07);border:1px solid var(--deepline)}
+
+/* tour: a carousel of app screenshots whose theme follows the page's */
+.tour .shot{display:flex;flex-direction:column;flex:none;margin-top:auto;min-height:0;padding:0;text-align:left;place-items:normal}
+.slides{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);aspect-ratio:1400/1556;background:var(--bg)}
+/* beside the text, the card is exactly as tall as the text column plus its overlap into the green band; frames fill it from the top */
+@media(min-width:981px){.top figure.tour{contain:size;container-type:inline-size}.tour .shot{flex:1;margin-top:0;max-height:calc(100cqw * 1556 / 1400 + 76px)}.tour .slides{flex:1;min-height:0;aspect-ratio:auto}}
+.slide{grid-area:1/1;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);opacity:0;transition:opacity .6s ease}
+.slide.on{opacity:1}
+.slide img{grid-area:1/1;width:100%;height:100%;object-fit:cover;object-position:top left;transition:opacity .45s ease}
+.slide .dk{opacity:0}
+@media(prefers-color-scheme:dark){.slide .lt{opacity:0}.slide .dk{opacity:1}}
+:root[data-theme=light] .slide .lt{opacity:1}:root[data-theme=light] .slide .dk{opacity:0}
+:root[data-theme=dark] .slide .lt{opacity:0}:root[data-theme=dark] .slide .dk{opacity:1}
+.tour-foot{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;padding:6px 6px 6px 18px;border-top:1px solid var(--line)}
+.tour-cap{flex:1 1 22em;font-size:14px;line-height:1.45;color:var(--muted);padding-block:8px;min-height:calc(2lh + 16px);display:flex;align-items:center}
+.tour-ctl{display:none;align-items:center;margin-left:auto}
+.tour.js .tour-ctl{display:flex}
+.dots{display:flex}
+.dots button{height:44px;min-width:22px;padding:0 7px;border:0;background:none;display:grid;place-items:center;cursor:pointer}
+.dots i{display:block;width:8px;height:8px;border-radius:4px;background:var(--muted);opacity:.45;position:relative;overflow:hidden;transition:width .3s ease,opacity .3s ease}
+.dots button:hover i{opacity:.8}
+.dots [aria-current] i{width:30px;opacity:1;background:var(--line)}
+.dots [aria-current] i::after{content:"";position:absolute;inset:0;background:var(--acc);transform:scaleX(0);transform-origin:left;animation:tour var(--tour-time,6.5s) linear forwards}
+.tour[data-paused] .dots i::after{animation-play-state:paused}
+@keyframes tour{to{transform:scaleX(1)}}
+.tour-play{width:44px;height:44px;border:0;border-radius:50%;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.tour-play:hover{color:var(--ink)}
+.tour-play svg{width:16px;height:16px}
+@media(prefers-reduced-motion:reduce){.slide,.slide img,.dots i{transition:none}}
