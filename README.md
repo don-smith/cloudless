@@ -216,6 +216,7 @@ Select one native application and target. Both selectors are required; unsupport
 
 ```sh
 npm run build:app -- --app desktop --target aarch64-apple-darwin
+npm run build:app -- --app desktop --target x86_64-unknown-linux-gnu
 npm run build:app -- --app headless --target aarch64-apple-darwin
 npm run build:app -- --app headless --target x86_64-unknown-linux-gnu
 ```
@@ -226,7 +227,19 @@ See [Run a headless Cloudless Installation](docs/headless/README.md) for relocat
 
 ## Current-platform bundles
 
-The selected desktop build delegates to the existing ordinary local macOS application and disk-image command (production updates Disabled), which also remains directly available:
+The Linux desktop build produces `target/release/bundle/appimage/Cloudless_<desktop-version>_amd64.AppImage`. Use Ubuntu 24.04 x86_64 as the release build host (see the dependency list in `.github/workflows/release.yml`); test that same file on Ubuntu and Arch. On a desktop where your user can mount AppImages through FUSE, install and launch the downloaded file from a writable directory:
+
+```sh
+mkdir -p ~/Applications
+version=0.3.0 # Set this to the version you downloaded.
+mv "$HOME/Downloads/Cloudless_${version}_amd64.AppImage" ~/Applications/Cloudless.AppImage
+chmod +x ~/Applications/Cloudless.AppImage
+~/Applications/Cloudless.AppImage
+```
+
+Keep the image there for in-place updates. Extracted binaries and ordinary development builds do not enable managed updates. Linux Package Backends ship with their original hashes, not as distro packages.
+
+The selected macOS desktop build delegates to the existing ordinary local macOS application and disk-image command (production updates Disabled), which also remains directly available:
 
 ```sh
 npm run tauri build -- --bundles app,dmg
@@ -263,7 +276,7 @@ The release staging path signs temporary Backend copies **before** generating Pa
 
 `--collect` copies the exact version-derived DMG, `Cloudless.app.tar.gz`, and its complete `.sig`, then generates bounded `latest.json` with both macOS target keys. Without `--collect`, the same command revalidates existing output. Optional `--notes FILE` accepts at most 4 KiB of plain text. No arbitrary output directory or extra assets are accepted. Qualification uses the pinned official Rust verifier on real archive bytes for both targets, safely extracts the archive, mounts the DMG readonly, compares both whole application trees against the built app, and checks every declared Package's bytes/digests/modes, arm64 executable signatures, and real admission/Backend handshake. Missing staged Packages fail; there is no Accessibility dependency.
 
-Only the four distribution assets belong in a future public release. `qualification.json` is a **CI-only**, source-SHA/dirty-source/digest record, never a public asset. No private key, log, or runtime data belongs in `target/release/distribution`. This command publishes nothing. A passing local qualifier does not prove Gatekeeper/quarantine behavior, real WKWebView isolation, cleanup, or installed update continuity. Don must still run the packaged smoke against the release-style app, open the DMG, and launch a copied writable app; record those observations separately. Ad-hoc signing and updater cryptographic signatures are not Developer ID signing or notarization.
+The Mac-only fixture checks four files. A stable publication requires the Linux AppImage and signature as well; see the [shared-feed release procedure](docs/releasing.md#job-permissions-and-transfers). `qualification.json` is a **CI-only**, source-SHA/dirty-source/digest record, never a public asset. No private key, log, or runtime data belongs in `target/release/distribution`. This command publishes nothing. A passing local qualifier does not prove Gatekeeper/quarantine behavior, real WKWebView isolation, cleanup, or installed update continuity. Don must still run the packaged smoke against the release-style app, open the DMG, and launch a copied writable app; record those observations separately. Ad-hoc signing and updater cryptographic signatures are not Developer ID signing or notarization.
 
 
 After the bundle command succeeds, run the automated packaged-app smoke on Apple silicon macOS:

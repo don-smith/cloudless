@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { repositoryRoot } from "../bundled-packages.mjs";
 import { qualifyRelease } from "../qualify-release.mjs";
 import { assertEnvironment } from "./cli.mjs";
+import { checkedImage } from "./linux-image.mjs";
 import { checkVersion } from "./version.mjs";
 
 function run(args, { env = process.env, privateOutput = false } = {}) {
@@ -16,9 +17,11 @@ function run(args, { env = process.env, privateOutput = false } = {}) {
   });
 }
 export async function buildRelease(args) {
+  const withLinux = args.length === 2 && args[0] === "--production" && args[1] === "--with-linux";
   const disposable = args[0] === "--disposable";
-  if ((!disposable && (args.length !== 1 || args[0] !== "--production")) || (disposable && (args.length !== 3 || args[1] !== "--public-key-out"))) throw new Error("Usage: node scripts/release/build.mjs --production | --disposable --public-key-out FILE");
+  if ((!disposable && !withLinux && (args.length !== 1 || args[0] !== "--production")) || (disposable && (args.length !== 3 || args[1] !== "--public-key-out"))) throw new Error("Usage: node scripts/release/build.mjs --production | --disposable --public-key-out FILE");
   assertEnvironment();
+  if (process.platform !== "darwin") throw new Error("Use linux-image.mjs for native AppImage qualification");
   const version = await checkVersion({ root: repositoryRoot });
   const temporary = await mkdtemp(join(tmpdir(), "cloudless-private-signing-"));
   try {
@@ -35,6 +38,10 @@ export async function buildRelease(args) {
     await writeFile(overlay, JSON.stringify({ plugins: { updater: { pubkey: publicKey } } }), { mode: 0o600 });
     await writeFile(keyFile, publicKey, { mode: 0o600 });
     await run(["run", "tauri", "build", "--", "--config", "src-tauri/tauri.release.conf.json", "--config", overlay, "--bundles", "app,dmg", "--", "--locked"], { env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: signingKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password } });
+    if (withLinux) {
+      const image = await checkedImage(`v${version}`);
+      await run(["run", "tauri", "signer", "sign", "--", "--app-version", version, image], { privateOutput: true });
+    }
     // The wrapper owns only temporary private material; never remove maintainer keys.
     if (disposable) {
       await writeFile(resolve(args[2]), publicKey, { mode: 0o600 });

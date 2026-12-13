@@ -11,8 +11,8 @@ const pins = {
 // JSON-subset YAML makes the actual complete workflow structure testable without
 // a second parser dependency or regex-only security qualification.
 const load = async (name) => JSON.parse(await readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
-function nativeJob(job) {
-  assert.equal(job["runs-on"], "macos-15");
+function nativeJob(job, runner = "macos-15") {
+  assert.equal(job["runs-on"], runner);
   assert.equal(job.env.CI, "true");
   for (const step of job.steps) {
     if (!step.uses) continue;
@@ -73,17 +73,17 @@ function checksJob(job) {
  test("stable jobs use reviewed pins, exact guards/dependencies, protected environment and secret isolation", async () => {
   const workflow = await load("release");
   assert.deepEqual(workflow.on, { push: { tags: ["v*"] } }); assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(workflow.jobs), ["checks", "signed-build", "publish"]);
+  assert.deepEqual(Object.keys(workflow.jobs), ["checks", "linux-build", "signed-build", "publish"]);
   const guard = "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false";
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    nativeJob(job); assert.equal(job.if, guard);
+    nativeJob(job, name === "linux-build" ? "ubuntu-24.04" : "macos-15"); assert.equal(job.if, guard);
     const preflight = job.steps.findIndex((s) => s.run === 'node scripts/release/cli.mjs preflight --tag "$TAG"');
     assert.ok(preflight > 0);
     for (let at = 0; at < job.steps.length; at++) {
       const step = job.steps[at];
       if (JSON.stringify(step).includes("secrets.")) {
         assert.equal(name, "signed-build"); assert.ok(at > preflight);
-        assert.equal(step.run, "node scripts/release/build.mjs --production");
+        assert.equal(step.run, "node scripts/release/build.mjs --production --with-linux");
         assert.deepEqual(Object.keys(step.env).sort(), ["CLOUDLESS_UPDATER_PUBLIC_KEY", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]);
       }
     }
@@ -91,7 +91,7 @@ function checksJob(job) {
     if (name !== "checks") assert.equal(job.environment, "release");
   }
   checksJob(workflow.jobs.checks);
-  assert.deepEqual(workflow.jobs["signed-build"].needs, ["checks"]);
+  assert.deepEqual(workflow.jobs["signed-build"].needs, ["checks", "linux-build"]);
   assert.deepEqual(workflow.jobs["signed-build"].permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs.publish.needs, ["checks", "signed-build"]);
   assert.deepEqual(workflow.jobs.publish.permissions, { contents: "write" });
@@ -131,7 +131,12 @@ function checksJob(job) {
   assert.ok(steps.some((s) => s.run?.includes("cargo build --locked -p cloudless-package-contract --bin cloudless-package-validate")));
   assert.ok(steps.at(-1).run.startsWith("npm run release:publish --"));
   const ci = await readFile(new URL("./ci.mjs", import.meta.url), "utf8");
-  assert.ok(ci.includes('[...assetNames(tag), "qualification.json"]'));
+  assert.ok(ci.includes('[...assetNames(tag, true), "qualification.json"]'));
+  const linux = workflow.jobs["linux-build"];
+  assert.deepEqual(linux.permissions, { contents: "read" });
+  assert.ok(!JSON.stringify(linux).includes("secrets."));
+  assert.equal(linux.steps.at(-1).with.path, "${{ steps.inputs.outputs.linux_assets }}");
+  assert.equal(workflow.jobs["signed-build"].steps.find(s => s.uses?.startsWith("actions/download-artifact@")).with.name, linux.steps.at(-1).with.name);
   assert.ok(!JSON.stringify(workflow).includes("continue-on-error"));
   assert.ok(!JSON.stringify(workflow).includes("pull_request_target"));
 });

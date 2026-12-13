@@ -17,6 +17,17 @@ test("both target keys carry the complete signature and exact repository/tag URL
   assert.equal(ARCHIVE_LIMIT, 512 * 1024 * 1024);
 });
 
+test("shared feed extends the unchanged Mac entries with versioned AppImage aliases", () => {
+  const mac = createManifest(input);
+  const shared = createManifest({ ...input, linuxSignature: signature });
+  for (const target of Object.keys(mac.platforms)) assert.deepEqual(shared.platforms[target], mac.platforms[target]);
+  assert.deepEqual(shared.platforms["linux-x86_64"], shared.platforms["linux-x86_64-appimage"]);
+  assert.equal(shared.platforms["linux-x86_64"].url, "https://github.com/don-smith/cloudless/releases/download/v1.2.3/Cloudless_1.2.3_amd64.AppImage");
+  validateManifest(shared, { ...input, linuxSignature: signature });
+  shared.platforms["linux-x86_64"] = shared.platforms["darwin-aarch64"];
+  assert.throws(() => validateManifest(shared, { ...input, linuxSignature: signature }));
+});
+
 test("malformed, truncated, overlong and unversioned signatures are rejected", () => {
   validateSignature(signature, "1.2.3");
   for (const bad of ["", "not base64", signature.slice(0, -20), "x".repeat(4097), Buffer.from("untrusted comment: signature\nabc\ntrusted comment: timestamp:1\nabc\n").toString("base64")]) assert.throws(() => createManifest({ ...input, signature: bad }));

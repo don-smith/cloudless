@@ -7,7 +7,7 @@ import { assetNames } from "./manifest.mjs";
 const sha = "a".repeat(40), tag = "v0.1.0";
 const event = { name: "push", repository: "don-smith/cloudless", ref: `refs/tags/${tag}`, sha, deleted: false };
 function fixture() {
-  const files = Object.fromEntries(assetNames(tag).map((name) => [name, Buffer.from(name)]));
+  const files = Object.fromEntries(assetNames(tag, true).map((name) => [name, Buffer.from(name)]));
   const record = { schemaVersion: 1, sourceSha: sha, workingTreeDirty: false, tag, version: "0.1.0", identifier: "team.cloudless.desktop", architecture: "arm64", appDigest: "b".repeat(64), digests: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) };
   const calls = [], releases = []; let next = 1;
   const api = {
@@ -30,7 +30,7 @@ function fixture() {
   const f = fixture(); assert.equal((await publishRelease(f.options)).status, "published");
   assert.equal(f.calls.at(-1), "publish"); assert.equal(f.releases[0].make_latest, "true");
   assert.equal(f.releases[0].prerelease, false); assert.equal(f.releases[0].draft, false);
-  assert.deepEqual(f.releases[0].assets.map((a) => a.name), assetNames(tag));
+  assert.deepEqual(f.releases[0].assets.map((a) => a.name), assetNames(tag, true));
 });
 // Verifies: TEAM.DEL-R04
  test("preflight rejects events, forks, nonpublic destinations, wrong SHA and unprotected/unrelated main", async () => {

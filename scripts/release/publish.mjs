@@ -40,7 +40,7 @@ function matching(release, tag, sha) {
   if (release.tag_name !== tag || release.target_commitish !== sha || release.body !== provenance(sha) || release.prerelease !== false) throw new Error("Release tag/source provenance mismatch; overwrites forbidden");
 }
 export function validateRecord({ record, files, tag, sourceSha }) {
-  const names = assetNames(tag);
+  const names = assetNames(tag, true);
   if (!sameNames(Object.keys(files), names) || !sameNames(Object.keys(record.digests ?? {}), names)) throw new Error("Missing or extra qualified assets");
   if (record.schemaVersion !== 1 || record.sourceSha !== sourceSha || record.workingTreeDirty !== false || record.tag !== tag
     || record.version !== tagVersion(tag) || record.identifier !== "team.cloudless.desktop" || record.architecture !== "arm64" || !/^[a-f0-9]{64}$/.test(record.appDigest)) throw new Error("Untrusted qualification record/source SHA");
