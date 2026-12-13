@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,10 +16,26 @@ function run(args, { env = process.env, privateOutput = false } = {}) {
     child.on("exit", (code) => code === 0 ? resolveRun() : reject(new Error(`Release build tool failed (${code}); signing values are never logged by this wrapper`)));
   });
 }
+// `tauri build` accepts a path in PRIVATE_KEY; `signer sign` has separate
+// environment variables for paths and inline material. Never put either on argv.
+export async function signerEnvironment(env, root = repositoryRoot) {
+  const key = env.TAURI_SIGNING_PRIVATE_KEY;
+  if (!key || env.TAURI_SIGNING_PRIVATE_KEY_PATH) throw new Error("Expected a single signing input");
+  const path = resolve(root, key);
+  const file = await stat(path).catch(error => {
+    if (!["ENOENT", "ENAMETOOLONG", "ENOTDIR"].includes(error.code)) throw new Error("Cannot inspect signing input");
+  });
+  if (!file) return env;
+  if (!file.isFile()) throw new Error("Expected a regular signing key file");
+  const result = { ...env, TAURI_SIGNING_PRIVATE_KEY_PATH: path };
+  delete result.TAURI_SIGNING_PRIVATE_KEY;
+  return result;
+}
+
 export async function buildRelease(args) {
   const withLinux = args.length === 2 && args[0] === "--production" && args[1] === "--with-linux";
   const disposable = args[0] === "--disposable";
-  if ((!disposable && !withLinux && (args.length !== 1 || args[0] !== "--production")) || (disposable && (args.length !== 3 || args[1] !== "--public-key-out"))) throw new Error("Usage: node scripts/release/build.mjs --production | --disposable --public-key-out FILE");
+  if ((!disposable && !withLinux && (args.length !== 1 || args[0] !== "--production")) || (disposable && (args.length !== 3 || args[1] !== "--public-key-out"))) throw new Error("Usage: node scripts/release/build.mjs --production [--with-linux] | --disposable --public-key-out FILE");
   assertEnvironment();
   if (process.platform !== "darwin") throw new Error("Use linux-image.mjs for native AppImage qualification");
   const version = await checkVersion({ root: repositoryRoot });
@@ -37,10 +53,11 @@ export async function buildRelease(args) {
     const overlay = join(temporary, "public-overlay.json"), keyFile = join(temporary, "public-key.txt");
     await writeFile(overlay, JSON.stringify({ plugins: { updater: { pubkey: publicKey } } }), { mode: 0o600 });
     await writeFile(keyFile, publicKey, { mode: 0o600 });
-    await run(["run", "tauri", "build", "--", "--config", "src-tauri/tauri.release.conf.json", "--config", overlay, "--bundles", "app,dmg", "--", "--locked"], { env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: signingKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password } });
+    const signEnv = await signerEnvironment({ ...process.env, TAURI_SIGNING_PRIVATE_KEY: signingKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password });
+    await run(["run", "tauri", "build", "--", "--config", "src-tauri/tauri.release.conf.json", "--config", overlay, "--bundles", "app,dmg", "--", "--locked"], { env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: signEnv.TAURI_SIGNING_PRIVATE_KEY_PATH ?? signingKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password } });
     if (withLinux) {
-      const image = await checkedImage(`v${version}`);
-      await run(["run", "tauri", "signer", "sign", "--", "--app-version", version, image], { privateOutput: true });
+      const image = await checkedImage(`v${version}`, publicKey);
+      await run(["run", "tauri", "signer", "sign", "--", "--app-version", version, image], { privateOutput: true, env: signEnv });
     }
     // The wrapper owns only temporary private material; never remove maintainer keys.
     if (disposable) {

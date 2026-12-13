@@ -90,7 +90,7 @@ describe("Installation update consent", () => {
     await f.controller.restart(); expect(f.views.at(-1)?.updating).toBe(true);
     f.emit({ ...snapshot(7), lifecycle: { ...snapshot().lifecycle, phase: "failed", failure: "install", previousApp: "/local/<old>", guidance: "Reinstall" } });
     const html = renderApplicationUpdate(f.views.at(-1)!);
-    expect(html).toContain("Quit"); expect(html).toContain("trusted disk image"); expect(html).toContain("&lt;old&gt;");
+    expect(html).toContain("Quit"); expect(html).toContain("official release for your platform"); expect(html).toContain("&lt;old&gt;");
     expect(html).not.toContain("Restart now"); expect(html).not.toContain("Check again");
     await f.controller.quit(); expect(f.bridge.quit).toHaveBeenCalledOnce();
   });

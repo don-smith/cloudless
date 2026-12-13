@@ -86,7 +86,7 @@
         { "name": "Validate trusted stable tag", "run": "node scripts/release/cli.mjs preflight --tag \"$TAG\"", "env": { "TAG": "${{ steps.inputs.outputs.tag }}", "GITHUB_TOKEN": "${{ github.token }}" } },
         { "run": "npm ci" },
         { "name": "Build AppImage and qualify final Package bytes and disposable signature", "run": "node scripts/release/linux-image.mjs", "env": { "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}" } },
-        { "name": "Launch, close, and reopen the installed AppImage", "run": "dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/release/smoke-linux-desktop.py \"target/release/linux-distribution/Cloudless_${TAG#v}_amd64.AppImage\"", "env": { "TAG": "${{ steps.inputs.outputs.tag }}" } },
+        { "name": "Launch, close, and reopen the installed AppImage", "run": "dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/release/smoke-linux-desktop.py --require-managed-updates \"target/release/linux-distribution/Cloudless_${TAG#v}_amd64.AppImage\"", "env": { "TAG": "${{ steps.inputs.outputs.tag }}" } },
         { "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": { "name": "qualified-linux-image", "path": "${{ steps.inputs.outputs.linux_assets }}", "if-no-files-found": "error", "retention-days": 3 } }
       ]
     },

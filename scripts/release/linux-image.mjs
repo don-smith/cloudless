@@ -1,4 +1,5 @@
 // Build and inspect on Linux. Only the image and its same-run digest record cross to macOS.
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,23 +20,39 @@ function run(command, args, options = {}) {
   if (p.error || p.status !== 0) throw new Error(`${command} failed (${p.error?.message ?? p.status})`);
 }
 
-export function validateLinuxRecord(record, { tag, sha256, sourceSha }) {
-  if (record.tag !== tag || record.name !== imageName(tag) || record.target !== "x86_64-unknown-linux-gnu" || record.dirty !== false || record.sourceSha !== sourceSha || record.sha256 !== sha256) throw new Error("Linux qualification record does not match trusted revision and image");
+// Fingerprint the Minisign packet, not the untrusted comment or its text envelope.
+export function keyFingerprint(value) {
+  const text = value.trim();
+  const decoded = Buffer.from(text, "base64");
+  const lines = decoded.toString("utf8").trimEnd().split(/\r?\n/);
+  const packet = Buffer.from(lines[1] ?? "", "base64");
+  if (text.length > 4096 || decoded.toString("base64") !== text || lines.length !== 2 || !lines[0].startsWith("untrusted comment: ") || packet.toString("base64") !== lines[1] || packet.length !== 42 || !packet.subarray(0, 2).equals(Buffer.from("Ed"))) throw new Error("Invalid updater public key packet");
+  return createHash("sha256").update(packet).digest("hex");
 }
 
-export async function checkedImage(tag) {
+export function validateLinuxRecord(record, { tag, sha256, sourceSha, publicKey }) {
+  if (record.tag !== tag || record.name !== imageName(tag) || record.target !== "x86_64-unknown-linux-gnu" || record.dirty !== false || record.sourceSha !== sourceSha || record.sha256 !== sha256 || record.updaterKeySha256 !== keyFingerprint(publicKey)) throw new Error("Linux qualification record does not match trusted revision and image");
+}
+
+export async function validateReceiptForImage({ directory = linuxDirectory, image, tag, sourceSha, publicKey }) {
+  const json = join(directory, receipt), info = await lstat(json);
+  if (!info.isFile() || info.size > 4096) throw new Error("Invalid Linux build receipt");
+  const record = JSON.parse(await readFile(json));
+  validateLinuxRecord(record, { tag, sha256: await fileDigest(image), sourceSha, publicKey });
+}
+
+export async function checkedImage(tag, publicKey) {
   if (await realpath(linuxDirectory) !== join(await realpath(root), "target/release/linux-distribution")) throw new Error("Unexpected Linux qualification directory");
   const name = imageName(tag), path = join(linuxDirectory, name);
   if (!isDeepStrictEqual((await readdir(linuxDirectory)).sort(), [name, receipt].sort())) throw new Error("Unexpected Linux artifact contents");
-  const info = await lstat(path), json = join(linuxDirectory, receipt), recordInfo = await lstat(json);
-  if (!info.isFile() || info.size < 64 || info.size > ARCHIVE_LIMIT || !recordInfo.isFile() || recordInfo.size > 4096) throw new Error("Invalid Linux build output");
-  const record = JSON.parse(await readFile(json));
-  validateLinuxRecord(record, { tag, sha256: await fileDigest(path), sourceSha: native("git", ["rev-parse", "HEAD"]) });
+  const info = await lstat(path);
+  if (!info.isFile() || info.size < 64 || info.size > ARCHIVE_LIMIT) throw new Error("Invalid Linux build output");
+  await validateReceiptForImage({ image: path, tag, sourceSha: native("git", ["rev-parse", "HEAD"]), publicKey });
   return path;
 }
 
 async function build() {
-  if (process.platform !== "linux" || process.arch !== "x64" || process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) throw new Error("Build on native x86_64 Linux without production signing secrets");
+  if (process.platform !== "linux" || process.arch !== "x64" || process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) throw new Error("Build on native x86_64 Linux without production signing secrets");
   const version = await checkVersion(), tag = `v${version}`, name = imageName(tag);
   await mkdir(linuxDirectory, { recursive: true });
   if (await realpath(linuxDirectory) !== join(await realpath(root), "target/release/linux-distribution")) throw new Error("Unexpected Linux qualification directory");
@@ -47,7 +64,8 @@ async function build() {
     const publicKey = (await readFile(`${key}.pub`, "utf8")).trim();
     const overlay = join(tmp, "linux.json");
     if (process.env.GITHUB_ACTIONS && !process.env.CLOUDLESS_UPDATER_PUBLIC_KEY) throw new Error("Missing production public key");
-    await writeFile(overlay, JSON.stringify({ bundle: { targets: ["appimage"] }, plugins: { updater: { pubkey: process.env.CLOUDLESS_UPDATER_PUBLIC_KEY || publicKey } } }));
+    const embeddedKey = process.env.CLOUDLESS_UPDATER_PUBLIC_KEY || publicKey;
+    await writeFile(overlay, JSON.stringify({ bundle: { targets: ["appimage"] }, plugins: { updater: { pubkey: embeddedKey } } }));
     const tools = await prepareAppImageTools(join(tmp, "cache"));
     run("npm", ["run", "tauri", "build", "--", "--config", "src-tauri/tauri.release.conf.json", "--config", overlay, "--bundles", "appimage", "--", "--locked"], { env: { ...process.env, ...tools, NO_STRIP: "1", TAURI_SIGNING_PRIVATE_KEY: key, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "" } });
     const image = join(root, "target/release/bundle/appimage", name);
@@ -59,10 +77,12 @@ async function build() {
     run("cargo", ["run", "--release", "--locked", "-p", "cloudless-desktop", "--example", "qualify-update", "--", "--smoke-appimage-install", "--manifest", manifest, "--archive", image, "--public-key", `${key}.pub`, "--tag", tag, "--target", "linux-x86_64"]);
     run("cargo", ["build", "--release", "--locked", "-p", "cloudless-package-contract", "--bin", "cloudless-package-validate"]);
     await qualifyImage(image, tmp);
+    const updaterKeySha256 = keyFingerprint(JSON.parse(native(image, ["--cloudless-qualify-updater"])).publicKey);
+    if (updaterKeySha256 !== keyFingerprint(embeddedKey)) throw new Error("Unexpected updater key in built AppImage");
     await rm(join(linuxDirectory, name), { force: true });
     await copyFile(image, join(linuxDirectory, name));
-    await writeFile(join(linuxDirectory, receipt), JSON.stringify({ tag, name, target: "x86_64-unknown-linux-gnu", sourceSha: native("git", ["rev-parse", "HEAD"]), dirty: native("git", ["status", "--porcelain"]) !== "", sha256: await fileDigest(image) }));
-    if (process.env.GITHUB_ACTIONS) await checkedImage(tag);
+    await writeFile(join(linuxDirectory, receipt), JSON.stringify({ tag, name, updaterKeySha256, target: "x86_64-unknown-linux-gnu", sourceSha: native("git", ["rev-parse", "HEAD"]), dirty: native("git", ["status", "--porcelain"]) !== "", sha256: await fileDigest(image) }));
+    if (process.env.GITHUB_ACTIONS) await checkedImage(tag, embeddedKey);
   } finally { await rm(tmp, { recursive: true, force: true }); }
 }
 

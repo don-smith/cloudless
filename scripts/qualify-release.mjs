@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repositoryRoot } from "./bundled-packages.mjs";
 import { assetNames, createManifest, imageName, LINUX_TARGETS, TARGETS, validateManifest } from "./release/manifest.mjs";
-import { linuxDirectory } from "./release/linux-image.mjs";
+import { validateReceiptForImage } from "./release/linux-image.mjs";
 import { checkVersion } from "./release/version.mjs";
 import { checkAssetDirectory, extractArchive, fileDigest, native, qualifyBundle, withMountedDmg } from "./release/artifacts.mjs";
 
@@ -20,6 +20,7 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
   if (existing.some((name) => ![...names, "qualification.json"].includes(name))) throw new Error("Unexpected release assets in output directory");
   await rm(join(directory, "qualification.json"), { force: true }); // A failed rerun can never retain a passing record.
   const app = join(root, "target/release/bundle/macos/Cloudless.app");
+  const linuxDirectory = join(root, "target/release/linux-distribution");
   if (collect && referenceRecord) throw new Error("Readback qualification cannot collect build outputs");
   if (collect) {
     for (const name of names.slice(0, 3)) {
@@ -47,6 +48,17 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
   const manifest = validateManifest(JSON.parse(await readFile(manifestPath, "utf8")), { tag, signature, linuxSignature });
   const keyInfo = await lstat(publicKey);
   if (!keyInfo.isFile() || keyInfo.size > 4096) throw new Error("Expected bounded regular public-key file");
+  const sourceSha = native("git", ["rev-parse", "HEAD"], { root });
+  if (withLinux) {
+    const image = join(directory, imageName(tag));
+    if (referenceRecord) {
+      // Publish readback uses the already-validated same-run combined record; the native receipt is not a public asset.
+      if (referenceRecord.sourceSha !== sourceSha || referenceRecord.tag !== tag || referenceRecord.digests?.[imageName(tag)] !== await fileDigest(image)) throw new Error("Linux readback differs from qualified release");
+    } else {
+      if (await realpath(linuxDirectory) !== join(await realpath(root), "target/release/linux-distribution")) throw new Error("Unexpected Linux qualification directory");
+      await validateReceiptForImage({ directory: linuxDirectory, image, tag, sourceSha, publicKey: await readFile(publicKey, "utf8") });
+    }
+  }
   const archive = join(directory, names[1]);
   for (const target of [...TARGETS, ...(withLinux ? LINUX_TARGETS : [])]) {
     console.log(native("cargo", ["run", "--quiet", "--locked", "-p", "cloudless-desktop", "--example", "qualify-update", "--", "--manifest", manifestPath, "--archive", LINUX_TARGETS.includes(target) ? join(directory, imageName(tag)) : archive, "--public-key", publicKey, "--tag", tag, "--target", target], { root }));
@@ -65,7 +77,7 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
     const digests = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await fileDigest(join(directory, name))])));
     const record = {
       schemaVersion: 1,
-      sourceSha: native("git", ["rev-parse", "HEAD"], { root }),
+      sourceSha,
       workingTreeDirty: native("git", ["status", "--porcelain"], { root }) !== "",
       tag, version: manifest.version, identifier: "team.cloudless.desktop", architecture: "arm64", appDigest, digests,
     };
@@ -78,7 +90,7 @@ export async function qualifyRelease({ root = repositoryRoot, directory, tag, pu
 
 const HELP = `Noninteractive local release qualification (no Accessibility, network, publication or installation).
 Usage: npm run verify:release-artifacts -- --directory target/release/distribution --tag vX.Y.Z --public-key FILE [--collect] [--with-linux] [--notes FILE]
---collect copies only the named Mac assets and generates bounded latest.json. --with-linux also requires the same-run signed AppImage and signature.
+--collect copies only the named Mac assets and generates bounded latest.json. --with-linux also requires the same-run signed AppImage, signature and native receipt in target/release/linux-distribution.
 Without --collect, validate existing assets without replacing them. qualification.json is regenerated only on success.
 Only target/release/distribution is allowlisted. Public key is a reviewed build input, never a private key.
 The CI-only qualification.json records source SHA, dirty-source status and digests; never publish it.

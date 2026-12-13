@@ -39,7 +39,7 @@ pub(super) fn enabled() -> bool {
     ) && std::env::current_exe().is_ok_and(|path| {
         #[cfg(target_os = "linux")]
         {
-            linux_installed(&path)
+            linux_image().is_some_and(|image| linux_installed(&path, image))
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -49,12 +49,17 @@ pub(super) fn enabled() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_installed(executable: &Path) -> bool {
+pub(super) fn linux_image() -> Option<&'static Path> {
+    use std::{path::PathBuf, sync::OnceLock};
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| std::env::var_os("APPIMAGE").map(PathBuf::from))
+        .as_deref()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_installed(executable: &Path, image: &Path) -> bool {
     use std::{io::Read, os::unix::fs::PermissionsExt, path::PathBuf};
-    let (Some(image), Some(mount)) = (
-        std::env::var_os("APPIMAGE").map(PathBuf::from),
-        std::env::var_os("APPDIR").map(PathBuf::from),
-    ) else {
+    let Some(mount) = std::env::var_os("APPDIR").map(PathBuf::from) else {
         return false;
     };
     // Never treat an extracted binary, development build or symlink as an installed image.
@@ -62,7 +67,7 @@ fn linux_installed(executable: &Path) -> bool {
         .file_name()
         .is_some_and(|n| n.as_encoded_bytes().starts_with(b".mount_"))
         || executable != mount.join("usr/bin/cloudless-desktop")
-        || image.canonicalize().ok().as_ref() != Some(&image)
+        || image.canonicalize().ok().as_deref() != Some(image)
         || !image.metadata().is_ok_and(|m| {
             m.is_file() && m.permissions().mode() & 0o111 != 0 && !m.permissions().readonly()
         })
@@ -70,11 +75,13 @@ fn linux_installed(executable: &Path) -> bool {
         return false;
     }
     let mut header = [0; 11];
-    std::fs::File::open(&image)
+    std::fs::File::open(image)
         .and_then(|mut f| f.read_exact(&mut header))
         .is_ok()
         && &header[..4] == b"\x7fELF"
         && &header[8..] == b"AI\x02"
+        && std::fs::File::open("/proc/self/exe")
+            .is_ok_and(|exe| super::linux_mount::backs_executable(image, &mount, &exe))
         && image.parent().is_some_and(parent_writable)
 }
 

@@ -756,6 +756,7 @@ dependencies = [
  "cloudless-core",
  "cloudless-package-host",
  "reqwest",
+ "rustix",
  "rustls",
  "semver",
  "serde",

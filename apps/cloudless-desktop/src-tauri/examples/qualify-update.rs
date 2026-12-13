@@ -125,7 +125,8 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-const HELP: &str = "Offline signed-version qualification (no GUI, network, or installation).
+const HELP: &str = "Offline signed-version qualification (no GUI or network). Verification alone installs nothing.
+--smoke-appimage-install also replaces a disposable AppImage in a temporary directory; it never updates your installation.
 Usage: qualify-update [--smoke-appimage-install] --manifest FILE --archive FILE --public-key FILE --tag vX.Y.Z --target TARGET
 TARGET: darwin-aarch64[-app] or linux-x86_64[-appimage]. The tag is an independent expected stable version.
 Regular-file limits: manifest 64 KiB, archive 512 MiB, public key 4 KiB.

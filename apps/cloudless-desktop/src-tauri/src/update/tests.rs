@@ -68,11 +68,17 @@ fn shared_feed_selects_only_the_installed_format() {
             .path()
             .ends_with("Cloudless_1.2.3_amd64.AppImage")
     );
-    for alias in config::LINUX_TARGETS {
-        feed["platforms"][alias] = feed["platforms"][config::MAC_TARGETS[0]].clone();
+    for (swapped, valid) in [
+        (config::LINUX_TARGETS, config::MAC_TARGETS),
+        (config::MAC_TARGETS, config::LINUX_TARGETS),
+    ] {
+        feed = manifest("1.2.3");
+        for alias in swapped {
+            feed["platforms"][alias] = feed["platforms"][valid[0]].clone();
+        }
+        assert!(parse(&feed, swapped).is_err());
+        assert!(parse(&feed, valid).is_ok());
     }
-    assert!(parse(&feed, config::LINUX_TARGETS).is_err());
-    assert!(parse(&feed, config::MAC_TARGETS).is_ok());
 }
 
 struct FixtureTransfer {

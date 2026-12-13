@@ -366,7 +366,7 @@ impl Lifecycle {
         inner.status.failure = Some(category);
         inner.status.previous_app = previous_app;
         inner.status.guidance = Some(
-            "Quit and reinstall Cloudless from a trusted disk image. Do not retry installation in this session.",
+            "Quit and reinstall Cloudless from the official release for your platform. Do not retry installation in this session.",
         );
         self.signal(&mut inner);
     }

@@ -252,6 +252,15 @@ async fn open_runtime_modules(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .skip(1)
+        .eq(["--cloudless-qualify-updater"])
+    {
+        // Release inspection must see the verifier's compiled input, before opening any profile.
+        println!("{}", update::qualification());
+        return;
+    }
     debug_assert_eq!(
         commands::COMMAND_NAMES.len()
             + package_commands::COMMAND_NAMES.len()
