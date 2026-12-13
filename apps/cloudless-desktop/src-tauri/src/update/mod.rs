@@ -124,6 +124,13 @@ fn stable(value: &str) -> Result<Version, ErrorCategory> {
 }
 impl Metadata {
     fn parse(bytes: &[u8], installed: &Version) -> Result<Option<Self>, ErrorCategory> {
+        Self::parse_for(bytes, installed, config::TARGETS)
+    }
+    fn parse_for(
+        bytes: &[u8],
+        installed: &Version,
+        targets: [&str; 2],
+    ) -> Result<Option<Self>, ErrorCategory> {
         if bytes.len() > config::FEED_LIMIT {
             return Err(ErrorCategory::TooLarge);
         }
@@ -144,8 +151,8 @@ impl Metadata {
         {
             return Err(ErrorCategory::Metadata);
         }
-        let platform = &raw["platforms"]["darwin-aarch64"];
-        if platform != &raw["platforms"]["darwin-aarch64-app"] {
+        let platform = &raw["platforms"][targets[0]];
+        if platform != &raw["platforms"][targets[1]] {
             return Err(ErrorCategory::Metadata);
         }
         let url = Url::parse(platform["url"].as_str().ok_or(ErrorCategory::Metadata)?)
@@ -158,6 +165,8 @@ impl Metadata {
             .ok_or(ErrorCategory::Metadata)?;
         if url.host_str() != Some("github.com")
             || url.query().is_some()
+            || (targets == config::LINUX_TARGETS
+                && asset != format!("Cloudless_{version}_amd64.AppImage"))
             || asset.is_empty()
             || !asset
                 .bytes()
@@ -275,7 +284,7 @@ impl UpdateService {
                 let updater = app
                     .updater_builder()
                     .pubkey(option_env!("CLOUDLESS_UPDATE_PUBLIC_KEY").unwrap_or_default())
-                    .target("darwin-aarch64")
+                    .target(config::TARGETS[0])
                     .build()
                     .map_err(|_| ErrorCategory::Verification)?;
                 Ok(Some(System {
@@ -319,9 +328,13 @@ impl UpdateService {
             }
         });
         let installed = app.package_info().version.clone();
-        let metadata = Metadata::parse(&serde_json::to_vec(&raw).unwrap(), &installed)
-            .expect("probe metadata must be valid")
-            .expect("probe version must be newer");
+        let metadata = Metadata::parse_for(
+            &serde_json::to_vec(&raw).unwrap(),
+            &installed,
+            config::MAC_TARGETS,
+        )
+        .expect("probe metadata must be valid")
+        .expect("probe version must be newer");
         let verifier = OfficialVerifier(
             app.updater_builder()
                 .target("darwin-aarch64")

@@ -5,8 +5,19 @@ pub(super) const ENDPOINT: &str =
 pub(super) const FEED_LIMIT: usize = 64 * 1024;
 pub(super) const ARCHIVE_LIMIT: usize = 512 * 1024 * 1024;
 
+pub(super) const MAC_TARGETS: [&str; 2] = ["darwin-aarch64", "darwin-aarch64-app"];
+pub(super) const LINUX_TARGETS: [&str; 2] = ["linux-x86_64", "linux-x86_64-appimage"];
+pub(super) const TARGETS: [&str; 2] = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    LINUX_TARGETS
+} else {
+    MAC_TARGETS
+};
+
 pub(super) fn build_enabled(debug: bool, opted_in: bool, production: bool, target: &str) -> bool {
-    !debug && opted_in && production && target == "aarch64-apple-darwin"
+    !debug
+        && opted_in
+        && production
+        && matches!(target, "aarch64-apple-darwin" | "x86_64-unknown-linux-gnu")
 }
 
 pub(super) fn enabled() -> bool {
@@ -16,12 +27,71 @@ pub(super) fn enabled() -> bool {
         env!("CLOUDLESS_PRODUCTION_RELEASE") == "true",
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "aarch64-apple-darwin"
+        } else if cfg!(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            "x86_64-unknown-linux-gnu"
         } else {
             "unsupported"
         },
-    ) && std::env::current_exe().is_ok_and(|path| installed_writable(&path))
+    ) && std::env::current_exe().is_ok_and(|path| {
+        #[cfg(target_os = "linux")]
+        {
+            linux_installed(&path)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            installed_writable(&path)
+        }
+    })
 }
 
+#[cfg(target_os = "linux")]
+fn linux_installed(executable: &Path) -> bool {
+    use std::{io::Read, os::unix::fs::PermissionsExt, path::PathBuf};
+    let (Some(image), Some(mount)) = (
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        std::env::var_os("APPDIR").map(PathBuf::from),
+    ) else {
+        return false;
+    };
+    // Never treat an extracted binary, development build or symlink as an installed image.
+    if !mount
+        .file_name()
+        .is_some_and(|n| n.as_encoded_bytes().starts_with(b".mount_"))
+        || executable != mount.join("usr/bin/cloudless-desktop")
+        || image.canonicalize().ok().as_ref() != Some(&image)
+        || !image.metadata().is_ok_and(|m| {
+            m.is_file() && m.permissions().mode() & 0o111 != 0 && !m.permissions().readonly()
+        })
+    {
+        return false;
+    }
+    let mut header = [0; 11];
+    std::fs::File::open(&image)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok()
+        && &header[..4] == b"\x7fELF"
+        && &header[8..] == b"AI\x02"
+        && image.parent().is_some_and(parent_writable)
+}
+
+fn parent_writable(parent: &Path) -> bool {
+    let probe = parent.join(format!(".cloudless-update-write-{}", std::process::id()));
+    let Ok(file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    else {
+        return false;
+    };
+    drop(file);
+    std::fs::remove_file(probe).is_ok()
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
 fn installed_writable(executable: &Path) -> bool {
     let Ok(executable) = executable.canonicalize() else {
         return false;
@@ -54,16 +124,7 @@ fn installed_writable(executable: &Path) -> bool {
     let Some(parent) = bundle.parent() else {
         return false;
     };
-    let probe = parent.join(format!(".cloudless-update-write-{}", std::process::id()));
-    let Ok(file) = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    else {
-        return false;
-    };
-    drop(file);
-    std::fs::remove_file(probe).is_ok()
+    parent_writable(parent)
         && [bundle, contents, macos].iter().all(|path| {
             path.metadata()
                 .is_ok_and(|metadata| !metadata.permissions().readonly())
