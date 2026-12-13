@@ -18,7 +18,7 @@ npm run build:app -- --app headless --target aarch64-apple-darwin
 npm run build:app -- --app headless --target x86_64-unknown-linux-gnu
 ```
 
-Both selectors are mandatory. Unsupported or non-native selections fail before building or removing output. Cross-compilation, Linux desktop, other CPU/libc targets, and build-all are not supported.
+Both selectors are mandatory. Unsupported or non-native selections fail before building or removing output. Cross-compilation, other CPU/libc targets, and build-all are not supported. The [Linux desktop AppImage](../../README.md#current-platform-bundles) is a separate build, not part of headless qualification.
 
 Desktop delegates to `npm run tauri build -- --bundles app,dmg` and retains `target/release/bundle/`. It does not build headless. The existing `npm run build` remains a desktop-oriented compatibility command, not a headless build. [Desktop release tooling](../releasing.md) remains independently invoked and unchanged.
 

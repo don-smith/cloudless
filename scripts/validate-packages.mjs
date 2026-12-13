@@ -5,6 +5,7 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { nativeBackendTarget } from "./package-directory.mjs";
 import { STAGING_ROOT, readBundledPackages, repositoryRoot } from "./bundled-packages.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -18,6 +19,7 @@ export async function validateBundledPackages({
   const entries = packages ?? (await readBundledPackages(root));
   const failures = [];
   const ran = [];
+  let target;
   for (const { identity, sourceDirectory } of entries) {
     const source = await runValidator(root, ["source", resolve(root, sourceDirectory)]);
     ran.push({ identity, mode: "source", notes: source.notes });
@@ -29,6 +31,7 @@ export async function validateBundledPackages({
     const staged = await runValidator(root, [
       "directory",
       directory,
+      "--target", target ??= nativeBackendTarget(),
       ...(smoke ? ["--smoke"] : []),
     ]);
     ran.push({ identity, mode: "directory", notes: staged.notes });

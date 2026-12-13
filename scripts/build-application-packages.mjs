@@ -27,9 +27,6 @@ export async function buildApplicationPackages({
 } = {}) {
   validateBackendTarget(target);
   if (!skipBuilds) requireNativeBackendTarget(target);
-  if (!selectedOutputRoot && target !== "aarch64-apple-darwin") {
-    throw new Error("Non-desktop Package assembly requires an explicit outputRoot");
-  }
   const packages = await readBundledPackages(root);
   const outputRoot = selectedOutputRoot ? resolve(selectedOutputRoot) : join(root, STAGING_ROOT);
   await rm(outputRoot, { recursive: true, force: true });
@@ -54,6 +51,9 @@ export async function buildApplicationPackages({
   await replaceFile(indexPath, index);
 
   if (selectedOutputRoot) return { indexPath, directories };
+  // linuxdeploy patches ELF files recursively in usr/lib. Ship the complete,
+  // already-hashed Package tree as AppImage data under usr/share instead.
+  if (target === "x86_64-unknown-linux-gnu") await replaceFile(join(outputRoot, "application-packages.v1.json"), index);
 
   const debugRoot = join(root, "target/debug/packages");
   await rm(debugRoot, { recursive: true, force: true });
