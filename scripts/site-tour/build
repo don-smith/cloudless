@@ -1,0 +1,17 @@
+#!/bin/sh
+# usage: build
+# Turns every .captures/raw/<frame>-<theme>.png into site/tour/<frame>-<theme>.webp:
+# trims the title bar and resizes to 1400 x 1556. Needs ImageMagick and cwebp.
+set -e
+. "$(dirname "$(realpath "$0")")/lib.sh"
+mkdir -p "$REPO_ROOT/site/tour"
+for f in "$CAPTURES"/raw/*.png; do
+  name=$(basename "$f" .png)
+  w=$(sips -g pixelWidth "$f" | awk '/pixel/{print $2}')
+  h=$(sips -g pixelHeight "$f" | awk '/pixel/{print $2}')
+  tmp="$CAPTURES/$name.tmp.png"
+  magick -quiet "$f" -crop "${w}x$((h - TITLE_BAR_PX))+0+$TITLE_BAR_PX" +repage -resize 1400x "$tmp"
+  cwebp -quiet -q 80 "$tmp" -o "$REPO_ROOT/site/tour/$name.webp"
+  rm "$tmp"
+  echo "site/tour/$name.webp"
+done
