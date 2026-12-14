@@ -14,12 +14,12 @@ export function describeBuild(args, nativeTarget) {
     options.set(key, value);
   }
   const app = options.get("--app"), target = options.get("--target");
-  if (!((app === "desktop" && target === MAC) || (app === "headless" && [MAC, LINUX].includes(target)))) {
-    throw new Error("Select desktop aarch64-apple-darwin, or headless aarch64-apple-darwin|x86_64-unknown-linux-gnu; both selectors are required");
+  if (!["desktop", "headless"].includes(app) || ![MAC, LINUX].includes(target)) {
+    throw new Error("Select desktop|headless and a native aarch64-apple-darwin|x86_64-unknown-linux-gnu target");
   }
   if (target !== nativeTarget) throw new Error(`Application target ${target} is not native (${nativeTarget})`);
   return app === "desktop"
-    ? { app, target, command: "npm", args: ["run", "tauri", "build", "--", "--bundles", "app,dmg"], outputDirectory: "target/release/bundle" }
+    ? { app, target, command: "npm", args: ["run", "tauri", "build", "--", "--bundles", target === MAC ? "app,dmg" : "appimage"], outputDirectory: "target/release/bundle" }
     : { app, target, command: "node", args: ["scripts/build-headless.mjs", "--target", target], outputDirectory: `target/cloudless-applications/headless/${target}` };
 }
 

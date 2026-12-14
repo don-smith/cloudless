@@ -1,0 +1,37 @@
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -39,0 +40 @@
++#include <stdatomic.h>
+@@ -591,0 +593,20 @@
++// A root-only FUSE response names this server's open backing file and mount.
++// The client verifies both kernel objects. A pathname or the label alone is not proof.
++static const char *cloudless_mountpoint;
++static int cloudless_image_fd;
++static _Atomic int cloudless_root_fd = -1;
++
++static void cloudless_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, size_t size) {
++    if (ino != FUSE_ROOT_ID || strcmp(name, "user.cloudless.appimage.v1") != 0) {
++        sqfs_ll_op_getxattr(req, ino, name, size);
++        return;
++    }
++    int root = atomic_load(&cloudless_root_fd);
++    if (root < 0) { fuse_reply_err(req, ENODATA); return; }
++    char value[64];
++    size_t n = (size_t)snprintf(value, sizeof(value), "%d:%d:%d", (int)getpid(), cloudless_image_fd, root);
++    if (size == 0) fuse_reply_xattr(req, n);
++    else if (size < n) fuse_reply_err(req, ERANGE);
++    else fuse_reply_buf(req, value, n);
++}
++
+@@ -596,0 +618,2 @@
++    // Open after daemonization on the worker, with the FUSE event loop available.
++    atomic_store(&cloudless_root_fd, open(cloudless_mountpoint, O_PATH | O_DIRECTORY | O_CLOEXEC));
+@@ -601,0 +625,2 @@
++            int root = atomic_exchange(&cloudless_root_fd, -1);
++            if (root >= 0) close(root);
+@@ -1036 +1061 @@
+-    sqfs_ll_ops.getxattr = sqfs_ll_op_getxattr;
++    sqfs_ll_ops.getxattr = cloudless_getxattr;
+@@ -1092,0 +1118,2 @@
++        cloudless_mountpoint = fuse_cmdline_opts.mountpoint;
++        cloudless_image_fd = ll->fs.fd;

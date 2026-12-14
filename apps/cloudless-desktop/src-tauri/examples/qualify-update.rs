@@ -1,4 +1,4 @@
-//! Offline qualification only: mock runtime, no windows, transfers, or installer calls.
+//! Offline qualification. Optional Linux install smoke targets only a new private temp directory.
 use semver::Version;
 use serde_json::{Value, json};
 use std::{error::Error, fs::File, io::Read, path::Path};
@@ -18,7 +18,14 @@ fn stable_version(value: &str) -> Result<Version> {
     Ok(version)
 }
 
-fn qualify(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) -> Result<()> {
+fn verified_update(
+    manifest: Value,
+    bytes: &[u8],
+    key: &str,
+    tag: &str,
+    target: &str,
+    destination: Option<&Path>,
+) -> Result<tauri_plugin_updater::Update> {
     if bytes.len() as u64 > ARCHIVE_LIMIT || key.len() as u64 > KEY_LIMIT {
         return Err("qualification input exceeds its byte limit".into());
     }
@@ -32,8 +39,11 @@ fn qualify(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) ->
     if stable_version(announced)? != expected {
         return Err("manifest version differs from independently expected tag".into());
     }
-    if !matches!(target, "darwin-aarch64" | "darwin-aarch64-app") {
-        return Err("expected darwin-aarch64 or darwin-aarch64-app target".into());
+    if !matches!(
+        target,
+        "darwin-aarch64" | "darwin-aarch64-app" | "linux-x86_64" | "linux-x86_64-appimage"
+    ) {
+        return Err("unsupported updater target".into());
     }
     // Require a static manifest entry, not the plugin's dynamic-manifest fallback.
     let platform = &manifest["platforms"][target];
@@ -58,9 +68,13 @@ fn qualify(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) ->
     let app = mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build(context)?;
-    let update = app
-        .updater_builder()
-        .target(target)
+    let builder = app.updater_builder().target(target);
+    let builder = if let Some(path) = destination {
+        builder.executable_path(path)
+    } else {
+        builder
+    };
+    let update = builder
         .build()?
         .restore_update(manifest)?
         .ok_or("manifest is not newer than synthetic installed 0.0.0")?;
@@ -72,6 +86,29 @@ fn qualify(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) ->
         return Err("official updater selected unexpected version or target entry".into());
     }
     update.verify(bytes)?;
+    Ok(update)
+}
+
+fn qualify(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) -> Result<()> {
+    verified_update(manifest, bytes, key, tag, target, None).map(drop)
+}
+
+#[cfg(target_os = "linux")]
+fn smoke_install(manifest: Value, bytes: &[u8], key: &str, tag: &str, target: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if target != "linux-x86_64" || bytes.get(8..11) != Some(b"AI\x02") {
+        return Err("expected a Linux AppImage".into());
+    }
+    let temp = tempfile::tempdir()?;
+    let image = temp.path().join("installed.AppImage");
+    std::fs::write(&image, b"disposable prior installation")?;
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o700))?;
+    let update = verified_update(manifest, bytes, key, tag, target, Some(&image))?;
+    update.install(bytes)?;
+    if std::fs::read(&image)? != bytes || image.metadata()?.permissions().mode() & 0o777 != 0o700 {
+        return Err("installed AppImage or mode mismatch".into());
+    }
+    println!("Verified AppImage replacement and executable mode in a private directory");
     Ok(())
 }
 
@@ -88,15 +125,20 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-const HELP: &str = "Offline signed-version qualification (no GUI, network, or installation).
-Usage: qualify-update --manifest FILE --archive FILE --public-key FILE --tag vX.Y.Z --target TARGET
-TARGET: darwin-aarch64 or darwin-aarch64-app. The tag is an independent expected stable version.
+const HELP: &str = "Offline signed-version qualification (no GUI or network). Verification alone installs nothing.
+--smoke-appimage-install also replaces a disposable AppImage in a temporary directory; it never updates your installation.
+Usage: qualify-update [--smoke-appimage-install] --manifest FILE --archive FILE --public-key FILE --tag vX.Y.Z --target TARGET
+TARGET: darwin-aarch64[-app] or linux-x86_64[-appimage]. The tag is an independent expected stable version.
 Regular-file limits: manifest 64 KiB, archive 512 MiB, public key 4 KiB.
 Uses the pinned official restore_update + Update::verify with synthetic installed version 0.0.0.
 Only public keys are accepted here. Never supply a private key.";
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let smoke = args
+        .first()
+        .is_some_and(|arg| arg == "--smoke-appimage-install");
+    let args = &args[usize::from(smoke)..];
     if args == ["--help"] || args == ["-h"] {
         println!("{HELP}");
         return Ok(());
@@ -119,6 +161,18 @@ fn run() -> Result<()> {
     let manifest = read_bounded(Path::new(inputs["--manifest"]), FEED_LIMIT)?;
     let bytes = read_bounded(Path::new(inputs["--archive"]), ARCHIVE_LIMIT)?;
     let key = String::from_utf8(read_bounded(Path::new(inputs["--public-key"]), KEY_LIMIT)?)?;
+    if smoke {
+        #[cfg(target_os = "linux")]
+        return smoke_install(
+            serde_json::from_slice(&manifest)?,
+            &bytes,
+            &key,
+            inputs["--tag"],
+            inputs["--target"],
+        );
+        #[cfg(not(target_os = "linux"))]
+        return Err("install smoke requires Linux".into());
+    }
     qualify(
         serde_json::from_slice(&manifest)?,
         &bytes,

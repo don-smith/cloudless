@@ -6,7 +6,8 @@ const KEY: &str = include_str!("../../tests/fixtures/updater/public-key.txt");
 const BYTES: &[u8] = include_bytes!("../../tests/fixtures/updater/artifact.bin");
 fn manifest(version: &str) -> serde_json::Value {
     let platform = json!({"url": format!("https://github.com/don-smith/cloudless/releases/download/v{version}/Cloudless.app.tar.gz"), "signature": SIGNATURE.trim()});
-    json!({"version": version, "notes": "A stable update", "platforms": {"darwin-aarch64": platform, "darwin-aarch64-app": platform}})
+    let image = json!({"url": format!("https://github.com/don-smith/cloudless/releases/download/v{version}/Cloudless_{version}_amd64.AppImage"), "signature": SIGNATURE.trim()});
+    json!({"version": version, "notes": "A stable update", "platforms": {"darwin-aarch64": platform, "darwin-aarch64-app": platform, "linux-x86_64": image, "linux-x86_64-appimage": image}})
 }
 
 /// Verifies: TEAM.SYS.SHELL-R07
@@ -36,12 +37,48 @@ fn update_metadata_only_returns_newer_canonical_stable_from_exact_repository() {
         "https://github.com/don-smith/cloudless/releases/download/v1.2.4/x",
     ] {
         let mut feed = manifest("1.2.3");
-        for target in ["darwin-aarch64", "darwin-aarch64-app"] {
+        for target in config::TARGETS {
             feed["platforms"][target]["url"] = json!(url);
         }
         assert!(Metadata::parse(&serde_json::to_vec(&feed).unwrap(), &installed).is_err());
     }
     assert!(Metadata::parse(b"not JSON", &installed).is_err());
+}
+
+#[test]
+fn shared_feed_selects_only_the_installed_format() {
+    let installed = Version::new(1, 0, 0);
+    let mut feed = manifest("1.2.3");
+    let parse = |feed: &serde_json::Value, targets| {
+        Metadata::parse_for(&serde_json::to_vec(feed).unwrap(), &installed, targets)
+    };
+    assert!(
+        parse(&feed, config::MAC_TARGETS)
+            .unwrap()
+            .unwrap()
+            .url
+            .path()
+            .ends_with("Cloudless.app.tar.gz")
+    );
+    assert!(
+        parse(&feed, config::LINUX_TARGETS)
+            .unwrap()
+            .unwrap()
+            .url
+            .path()
+            .ends_with("Cloudless_1.2.3_amd64.AppImage")
+    );
+    for (swapped, valid) in [
+        (config::LINUX_TARGETS, config::MAC_TARGETS),
+        (config::MAC_TARGETS, config::LINUX_TARGETS),
+    ] {
+        feed = manifest("1.2.3");
+        for alias in swapped {
+            feed["platforms"][alias] = feed["platforms"][valid[0]].clone();
+        }
+        assert!(parse(&feed, swapped).is_err());
+        assert!(parse(&feed, valid).is_ok());
+    }
 }
 
 struct FixtureTransfer {
@@ -90,7 +127,7 @@ fn official() -> Arc<dyn Verifier> {
         .unwrap();
     Arc::new(OfficialVerifier(
         app.updater_builder()
-            .target("darwin-aarch64")
+            .target(config::TARGETS[0])
             .build()
             .unwrap(),
     ))
@@ -281,7 +318,7 @@ async fn update_real_verifier_rejects_all_negative_signatures_through_service() 
         include_str!("../../tests/fixtures/updater/changed-comment.sig"),
     ] {
         let mut feed = manifest("1.2.3");
-        for target in ["darwin-aarch64", "darwin-aarch64-app"] {
+        for target in config::TARGETS {
             feed["platforms"][target]["signature"] = json!(signature.trim());
         }
         cases.push((feed, BYTES.to_vec()));
@@ -416,14 +453,14 @@ async fn update_invalid_discovery_never_downloads_or_marks_ready() {
             match mutate {
                 0 => feed["notes"] = json!("<script>not plain text</script>"),
                 1 => feed["notes"] = json!("x".repeat(4097)),
-                2 => feed["platforms"]["darwin-aarch64-app"]["signature"] = json!("different"),
+                2 => feed["platforms"][config::TARGETS[1]]["signature"] = json!("different"),
                 3 => {
-                    for target in ["darwin-aarch64", "darwin-aarch64-app"] {
+                    for target in config::TARGETS {
                         feed["platforms"][target]["signature"] = json!("x".repeat(4097));
                     }
                 }
                 4 => {
-                    for target in ["darwin-aarch64", "darwin-aarch64-app"] {
+                    for target in config::TARGETS {
                         feed["platforms"][target]["url"] = json!(
                             "https://github.com/other/cloudless/releases/download/v1.0.0/app"
                         );

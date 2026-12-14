@@ -12,6 +12,7 @@ test("exact native matrix describes one application before execution", () => {
     app: "desktop", target: mac, command: "npm", args: ["run", "tauri", "build", "--", "--bundles", "app,dmg"],
     outputDirectory: "target/release/bundle",
   });
+  assert.deepEqual(describeBuild(select("desktop", linux), linux).args, ["run", "tauri", "build", "--", "--bundles", "appimage"]);
   for (const target of [mac, linux]) {
     assert.deepEqual(describeBuild(select("headless", target), target), {
       app: "headless", target, command: "node", args: ["scripts/build-headless.mjs", "--target", target],

@@ -10,7 +10,8 @@ import { preflight, publishRelease } from "./publish.mjs";
 import { githubAdapter, fixtureGithubAdapter } from "./github.mjs";
 
 export function assertEnvironment({ node = process.versions.node, platform = process.platform, arch = process.arch, rust = native("rustc", ["-Vv"]) } = {}) {
-  if (node !== "24.20.0" || platform !== "darwin" || arch !== "arm64" || !rust.includes("release: 1.99.1\n") || !rust.includes("host: aarch64-apple-darwin")) throw new Error("Expected Node 24.20.0 / Rust 1.99.1 on native Apple Silicon macOS");
+  const nativeHost = (platform === "darwin" && arch === "arm64" && rust.includes("host: aarch64-apple-darwin\n")) || (platform === "linux" && arch === "x64" && rust.includes("host: x86_64-unknown-linux-gnu\n"));
+  if (node !== "24.20.0" || !nativeHost || !rust.includes("release: 1.99.1\n")) throw new Error("Expected Node 24.20.0 / Rust 1.99.1 on native Apple Silicon macOS or GNU/Linux x86_64");
 }
 export function releaseEvent(environment, payload) {
   return { name: environment.GITHUB_EVENT_NAME, repository: environment.GITHUB_REPOSITORY, ref: environment.GITHUB_REF, sha: environment.GITHUB_SHA, deleted: payload.deleted === false ? false : true };
@@ -20,7 +21,7 @@ const HELP = `Protected same-repository release policy (native Apple Silicon onl
 Usage: node scripts/release/cli.mjs preflight --tag vX.Y.Z
        npm run release:publish -- --tag vX.Y.Z --public-key FILE [--dry-run [--fixture FILE]]
 preflight uses CI event state and a read-only GITHUB_TOKEN, checks clean source, versions, tools, public repository, protected main ancestry and resolved tag SHA.
-publish reads only target/release/distribution: four assets + same-run qualification.json.
+publish reads only target/release/distribution: six assets + same-run qualification.json.
 --dry-run makes no remote mutations; it still requires clean source and real native artifact/signature qualification.
 --fixture is allowed ONLY with --dry-run, replacing GitHub reads with a local JSON fixture (event, repository, main, tagSha, ancestor, releases).
 Without --fixture, only the canonical stable tag push event is accepted. No PAT, arbitrary destination or uploaded executable is used.
@@ -38,6 +39,7 @@ export async function runReleaseCli(args) {
   }
   const tag = flags["--tag"], dryRun = flags["--dry-run"] === true;
   if (!tag || (flags["--fixture"] && (!dryRun || command !== "publish")) || (command === "preflight" && (dryRun || flags["--public-key"]))) throw new Error("Invalid release arguments; use --help");
+  if (command === "publish" && process.platform !== "darwin") throw new Error("Publication requires the native macOS requalification job");
   assertEnvironment();
   await checkVersion({ root: repositoryRoot, tag });
   const sourceSha = native("git", ["rev-parse", "HEAD"]);
@@ -55,14 +57,14 @@ export async function runReleaseCli(args) {
   if (command === "preflight") { await preflight({ api, event, tag, sourceSha }); console.log(`Preflight qualified ${tag} at ${sourceSha}`); return; }
   if (!flags["--public-key"]) throw new Error("Missing --public-key");
   const publicKey = resolve(flags["--public-key"]), directory = join(repositoryRoot, "target/release/distribution");
-  await checkAssetDirectory({ directory, tag });
+  await checkAssetDirectory({ directory, tag, withLinux: true });
   const record = JSON.parse(await readFile(join(directory, "qualification.json"), "utf8"));
-  const files = Object.fromEntries(await Promise.all(assetNames(tag).map(async (name) => [name, await readFile(join(directory, name))])));
+  const files = Object.fromEntries(await Promise.all(assetNames(tag, true).map(async (name) => [name, await readFile(join(directory, name))])));
   const qualify = async (downloaded) => {
-    // Only the already digest-matched four allowlisted bytes are written. Native
+    // Write only the six already digest-matched assets. Native
     // validators are rebuilt from this checkout, never accepted as CI artifacts.
-    for (const name of assetNames(tag)) await writeFile(join(directory, name), downloaded[name], { mode: 0o600 });
-    await qualifyRelease({ directory, tag, publicKey, referenceRecord: record });
+    for (const name of assetNames(tag, true)) await writeFile(join(directory, name), downloaded[name], { mode: 0o600 });
+    await qualifyRelease({ directory, tag, publicKey, referenceRecord: record, withLinux: true });
   };
   console.log(JSON.stringify(await publishRelease({ api, event, tag, sourceSha, record, files, qualify, dryRun })));
 }

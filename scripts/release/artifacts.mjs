@@ -25,16 +25,16 @@ export function assertBundleIdentity(info, tag) {
     || info.CFBundleVersion !== version || info.CFBundleExecutable !== "cloudless-desktop") throw new Error("Unexpected application identifier, executable or embedded version");
 }
 
-export async function checkAssetDirectory({ root = repositoryRoot, directory, tag }) {
+export async function checkAssetDirectory({ root = repositoryRoot, directory, tag, withLinux = false }) {
   const allowed = join(root, "target/release/distribution");
   if (resolve(directory) !== resolve(allowed) || await realpath(directory) !== join(await realpath(root), "target/release/distribution")) throw new Error("Expected allowlisted target/release/distribution directory (no symlinks)");
-  const names = assetNames(tag);
+  const names = assetNames(tag, withLinux);
   const entries = (await readdir(directory)).sort();
   if (!isDeepStrictEqual(entries.filter((name) => name !== "qualification.json"), [...names].sort())) throw new Error("Missing or extra release assets");
   for (const name of entries) {
     const info = await lstat(join(directory, name));
     if (!info.isFile() || info.isSymbolicLink() || info.size === 0) throw new Error(`Release asset must be a nonempty regular file: ${name}`);
-    const limit = name.endsWith(".tar.gz") ? ARCHIVE_LIMIT : name === "latest.json" ? FEED_LIMIT : name.endsWith(".sig") ? SIGNATURE_LIMIT : name === "qualification.json" ? FEED_LIMIT : undefined;
+    const limit = (name.endsWith(".tar.gz") || name.endsWith(".AppImage")) ? ARCHIVE_LIMIT : name === "latest.json" ? FEED_LIMIT : name.endsWith(".sig") ? SIGNATURE_LIMIT : name === "qualification.json" ? FEED_LIMIT : undefined;
     if (limit !== undefined && info.size > limit) throw new Error(`Release asset exceeds byte cap: ${name}`);
   }
   return names;

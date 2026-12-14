@@ -70,5 +70,11 @@ test("explicit resource roots isolate target output and Linux release never code
     assert.deepEqual(await readFile(join(root, "target/debug/packages", bundled[0].identity, "cloudless.package.json")), original);
     await assert.rejects(buildApplicationPackages({ repositoryRoot: root, outputRoot, target: "unsupported", skipBuilds: true }), /Unsupported Backend target/);
     assert.equal(JSON.parse(await readFile(result.indexPath)).packages.length, bundled.length);
+    const linuxDesktop = await buildApplicationPackages({ repositoryRoot: root, target: "x86_64-unknown-linux-gnu", skipBuilds: true, skipUiBuild: true, backendPaths });
+    assert.deepEqual(await readFile(join(root, "target/cloudless-packages/application-packages.v1.json")), await readFile(linuxDesktop.indexPath));
+    for (const directory of linuxDesktop.directories) {
+      const manifest = JSON.parse(await readFile(join(directory, "cloudless.package.json")));
+      assert.equal(manifest.backends[0].target, "x86_64-unknown-linux-gnu");
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

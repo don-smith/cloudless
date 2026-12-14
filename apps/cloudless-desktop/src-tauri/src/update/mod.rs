@@ -1,5 +1,7 @@
 //! Native acquisition and a private installer transferred only to the terminal owner.
 mod config;
+#[cfg(target_os = "linux")]
+mod linux_mount;
 mod transport;
 mod verification;
 
@@ -122,8 +124,24 @@ fn stable(value: &str) -> Result<Version, ErrorCategory> {
     }
     Ok(version)
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn qualification() -> serde_json::Value {
+    serde_json::json!({ "publicKey": embedded_public_key(), "eligible": config::enabled() })
+}
+
+fn embedded_public_key() -> &'static str {
+    option_env!("CLOUDLESS_UPDATE_PUBLIC_KEY").unwrap_or_default()
+}
+
 impl Metadata {
     fn parse(bytes: &[u8], installed: &Version) -> Result<Option<Self>, ErrorCategory> {
+        Self::parse_for(bytes, installed, config::TARGETS)
+    }
+    fn parse_for(
+        bytes: &[u8],
+        installed: &Version,
+        targets: [&str; 2],
+    ) -> Result<Option<Self>, ErrorCategory> {
         if bytes.len() > config::FEED_LIMIT {
             return Err(ErrorCategory::TooLarge);
         }
@@ -144,8 +162,8 @@ impl Metadata {
         {
             return Err(ErrorCategory::Metadata);
         }
-        let platform = &raw["platforms"]["darwin-aarch64"];
-        if platform != &raw["platforms"]["darwin-aarch64-app"] {
+        let platform = &raw["platforms"][targets[0]];
+        if platform != &raw["platforms"][targets[1]] {
             return Err(ErrorCategory::Metadata);
         }
         let url = Url::parse(platform["url"].as_str().ok_or(ErrorCategory::Metadata)?)
@@ -158,10 +176,9 @@ impl Metadata {
             .ok_or(ErrorCategory::Metadata)?;
         if url.host_str() != Some("github.com")
             || url.query().is_some()
-            || asset.is_empty()
-            || !asset
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            || (targets == config::LINUX_TARGETS
+                && asset != format!("Cloudless_{version}_amd64.AppImage"))
+            || (targets == config::MAC_TARGETS && asset != "Cloudless.app.tar.gz")
         {
             return Err(ErrorCategory::Metadata);
         }
@@ -272,10 +289,13 @@ impl UpdateService {
         let system = if config::enabled() {
             (|| {
                 let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-                let updater = app
-                    .updater_builder()
-                    .pubkey(option_env!("CLOUDLESS_UPDATE_PUBLIC_KEY").unwrap_or_default())
-                    .target("darwin-aarch64")
+                let builder = app.updater_builder();
+                #[cfg(target_os = "linux")]
+                let builder = builder
+                    .executable_path(config::linux_image().ok_or(ErrorCategory::Verification)?);
+                let updater = builder
+                    .pubkey(embedded_public_key())
+                    .target(config::TARGETS[0])
                     .build()
                     .map_err(|_| ErrorCategory::Verification)?;
                 Ok(Some(System {
@@ -314,14 +334,18 @@ impl UpdateService {
         let raw = serde_json::json!({
             "version": "1.2.3", "notes": "Disposable isolation probe — not a production update",
             "platforms": {
-                "darwin-aarch64": { "url": "https://github.com/don-smith/cloudless/releases/download/v1.2.3/fixture", "signature": include_str!("../../tests/fixtures/updater/versioned.sig").trim() },
-                "darwin-aarch64-app": { "url": "https://github.com/don-smith/cloudless/releases/download/v1.2.3/fixture", "signature": include_str!("../../tests/fixtures/updater/versioned.sig").trim() }
+                "darwin-aarch64": { "url": "https://github.com/don-smith/cloudless/releases/download/v1.2.3/Cloudless.app.tar.gz", "signature": include_str!("../../tests/fixtures/updater/versioned.sig").trim() },
+                "darwin-aarch64-app": { "url": "https://github.com/don-smith/cloudless/releases/download/v1.2.3/Cloudless.app.tar.gz", "signature": include_str!("../../tests/fixtures/updater/versioned.sig").trim() }
             }
         });
         let installed = app.package_info().version.clone();
-        let metadata = Metadata::parse(&serde_json::to_vec(&raw).unwrap(), &installed)
-            .expect("probe metadata must be valid")
-            .expect("probe version must be newer");
+        let metadata = Metadata::parse_for(
+            &serde_json::to_vec(&raw).unwrap(),
+            &installed,
+            config::MAC_TARGETS,
+        )
+        .expect("probe metadata must be valid")
+        .expect("probe version must be newer");
         let verifier = OfficialVerifier(
             app.updater_builder()
                 .target("darwin-aarch64")
@@ -575,6 +599,11 @@ mod tests;
 
 pub(super) fn installer(pending: Pending) -> crate::lifecycle::Install {
     Box::new(move || {
+        #[cfg(target_os = "linux")]
+        if !config::enabled() {
+            // The file could have been moved or replaced while consent was pending.
+            return Err(crate::lifecycle::InstallFailure { previous_app: None });
+        }
         pending.update.install(pending.bytes).map_err(|error| {
             let previous_app = match error {
                 tauri_plugin_updater::Error::PreviousAppNotRestored(path) => Some(path),

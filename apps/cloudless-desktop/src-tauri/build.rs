@@ -83,8 +83,15 @@ fn production_release_inputs() {
     if updater["requireSignedVersion"] != true
         || updater["endpoints"] != serde_json::json!([ENDPOINT])
         || configuration["bundle"]["createUpdaterArtifacts"] != true
-        || configuration["bundle"]["macOS"]["signingIdentity"] != "-"
-        || std::env::var("TARGET").as_deref() != Ok("aarch64-apple-darwin")
+        || !match std::env::var("TARGET").as_deref() {
+            Ok("aarch64-apple-darwin") => {
+                configuration["bundle"]["macOS"]["signingIdentity"] == "-"
+            }
+            Ok("x86_64-unknown-linux-gnu") => {
+                configuration["bundle"]["targets"] == serde_json::json!(["appimage"])
+            }
+            _ => false,
+        }
     {
         invalid();
     }

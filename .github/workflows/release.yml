@@ -71,10 +71,29 @@
         }
       ]
     },
+    "linux-build": {
+      "if": "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
+      "runs-on": "ubuntu-24.04",
+      "environment": "release",
+      "permissions": { "contents": "read" },
+      "env": { "CI": "true", "CARGO_INCREMENTAL": "0", "APPIMAGE_EXTRACT_AND_RUN": "1" },
+      "steps": [
+        { "uses": "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8", "with": { "ref": "${{ github.sha }}", "persist-credentials": false } },
+        { "uses": "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444", "with": { "node-version": "24.20.0" } },
+        { "name": "Install exact Rust", "run": "rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy\nrustup override set 1.99.1" },
+        { "name": "Install Linux desktop build dependencies", "run": "sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libfuse2t64 patchelf squashfs-tools xvfb xauth dbus-x11 python3-xlib" },
+        { "id": "inputs", "run": "node scripts/release/ci.mjs" },
+        { "name": "Validate trusted stable tag", "run": "node scripts/release/cli.mjs preflight --tag \"$TAG\"", "env": { "TAG": "${{ steps.inputs.outputs.tag }}", "GITHUB_TOKEN": "${{ github.token }}" } },
+        { "run": "npm ci" },
+        { "name": "Build AppImage and qualify final Package bytes and disposable signature", "run": "node scripts/release/linux-image.mjs", "env": { "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}" } },
+        { "name": "Launch, close, and reopen the installed AppImage", "run": "dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/release/smoke-linux-desktop.py --require-managed-updates \"target/release/linux-distribution/Cloudless_${TAG#v}_amd64.AppImage\"", "env": { "TAG": "${{ steps.inputs.outputs.tag }}" } },
+        { "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": { "name": "qualified-linux-image", "path": "${{ steps.inputs.outputs.linux_assets }}", "if-no-files-found": "error", "retention-days": 3 } }
+      ]
+    },
     "signed-build": {
       "if": "github.event_name == 'push' && github.repository == 'don-smith/cloudless' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false",
       "needs": [
-        "checks"
+        "checks", "linux-build"
       ],
       "runs-on": "macos-15",
       "environment": "release",
@@ -122,9 +141,10 @@
         {
           "run": "npm ci"
         },
+        { "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "with": { "name": "qualified-linux-image", "path": "target/release/linux-distribution" } },
         {
           "name": "Build and sign only (private inputs confined to this step)",
-          "run": "node scripts/release/build.mjs --production",
+          "run": "node scripts/release/build.mjs --production --with-linux",
           "env": {
             "CLOUDLESS_UPDATER_PUBLIC_KEY": "${{ vars.CLOUDLESS_UPDATER_PUBLIC_KEY }}",
             "TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
@@ -137,7 +157,7 @@
         },
         {
           "name": "Qualify complete signed build",
-          "run": "npm run verify:release-artifacts -- --directory target/release/distribution --tag \"$TAG\" --public-key \"$RUNNER_TEMP/cloudless-public-key.txt\" --collect",
+          "run": "npm run verify:release-artifacts -- --directory target/release/distribution --tag \"$TAG\" --public-key \"$RUNNER_TEMP/cloudless-public-key.txt\" --collect --with-linux",
           "env": {
             "TAG": "${{ steps.inputs.outputs.tag }}"
           }

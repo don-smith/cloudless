@@ -252,6 +252,15 @@ async fn open_runtime_modules(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .skip(1)
+        .eq(["--cloudless-qualify-updater"])
+    {
+        // Release inspection must see the verifier's compiled input, before opening any profile.
+        println!("{}", update::qualification());
+        return;
+    }
     debug_assert_eq!(
         commands::COMMAND_NAMES.len()
             + package_commands::COMMAND_NAMES.len()
@@ -331,6 +340,20 @@ pub fn run() {
                 data_dir::resolve_data_directory(std::env::args_os(), &ordinary_directory)
                     .map_err(|_| "invalid --data-dir option")?;
             let application_root = app.path().resource_dir()?;
+            // linuxdeploy modifies ELF files in usr/lib. Hashed Package resources
+            // live in usr/share in the AppImage; development uses the staged root.
+            #[cfg(target_os = "linux")]
+            let application_root = {
+                let exe = std::env::current_exe()?;
+                if exe.ends_with("usr/bin/cloudless-desktop") {
+                    exe.parent()
+                        .and_then(std::path::Path::parent)
+                        .expect("usr/bin parent")
+                        .join("share/cloudless")
+                } else {
+                    application_root
+                }
+            };
             let application_index = application_root.join("packages/application-packages.v1.json");
             let (runtime, packages) = tauri::async_runtime::block_on(open_runtime_modules(
                 selected,
@@ -347,7 +370,12 @@ pub fn run() {
         .expect("failed to build Cloudless desktop application");
 
     app.run(|handle, event| {
-        let state = handle.state::<DesktopState>().inner().clone();
+        // GTK may deliver window events before the setup callback manages the
+        // Core/Host. There is no application lifecycle to shut down yet.
+        let Some(managed) = handle.try_state::<DesktopState>() else {
+            return;
+        };
+        let state = managed.inner().clone();
         match event {
             RunEvent::ExitRequested { api, .. } => {
                 if state.lifecycle.exit_allowed() {
