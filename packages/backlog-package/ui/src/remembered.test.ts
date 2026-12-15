@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { mount } from "./index";
-import { MAX_DRAFTS, REMEMBERED_BUDGET, RememberedStateSync, boundState, draftOf, restoreEdit } from "./remembered";
+import { MAX_DRAFTS, REMEMBER_DELAY_MS, REMEMBERED_BUDGET, RememberedStateSync, boundState, draftOf, restoreEdit } from "./remembered";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
 
@@ -35,8 +35,10 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function tick(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+/** One zero-delay turn; under fake timers it is a fake turn, so it cannot hang. */
+async function tick(): Promise<void> {
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+  else await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 async function settle(): Promise<void> {
@@ -190,12 +192,12 @@ describe("remembered state across a Package switch", () => {
 
 describe("remembered state is sent debounced", () => {
   it("coalesces rapid typing into one put and flushes a pending put on unmount", async () => {
+    vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     await view.select("Write the guide");
     // Let the selection's own put go out first.
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     const puts = () => view.operations().filter((operation) => operation === "backlog.draft.put").length;
     const before = puts();
     view.button("Edit")!.click();
@@ -219,6 +221,7 @@ describe("remembered state is sent debounced", () => {
 
 describe("Save and Cancel clear the Ticket's draft only", () => {
   async function twoDrafts() {
+    vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     const guide = ticketId(backlog, "Write the guide");
@@ -229,7 +232,7 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
     await view.select("Write the guide");
     view.button("Edit")!.click();
     view.type(view.area(), "Guide draft");
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(Object.keys(backlog.remembered!.drafts).sort()).toEqual([guide, build].sort());
     return { backlog, view, guide, build };
   }

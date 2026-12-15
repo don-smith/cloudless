@@ -4,8 +4,11 @@ import { test } from "node:test";
 import {
   checkTestSleeps,
   findBareSleeps,
+  findScriptTimingProblems,
   findTimingProblems,
+  isScriptTestFile,
   isTestFile,
+  maskJavaScript,
   repositoryRoot,
   testModuleFiles,
   testRegions,
@@ -263,4 +266,150 @@ test("select! whose timer branch fails the test is a deadline, not an absence pr
 }
 `;
   assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", source), []);
+});
+
+test("recognizes TypeScript and JavaScript test files", () => {
+  for (const file of ["a/b.test.ts", "a/b.test.tsx", "scripts/x.test.js", "scripts/x.integration.test.mjs"]) {
+    assert.equal(isScriptTestFile(file), true, file);
+  }
+  for (const file of ["a/b.ts", "a/test-support/fake.ts", "scripts/x.mjs", "crates/x/tests/a.rs"]) {
+    assert.equal(isScriptTestFile(file), false, file);
+  }
+});
+
+test("JavaScript masking hides comments, strings, templates and regular expressions", () => {
+  const source = `const a = "setTimeout(r, 5)"; // setTimeout(r, 5)
+const b = \`setTimeout(r, \${5})\`;
+const c = /"/.test(a) ? 1 : 2; /* setTimeout(r, 5) */
+setTimeout(r, 0);
+`;
+  const masked = maskJavaScript(source);
+  assert.equal(masked.length, source.length);
+  assert.equal(masked.split("\n").length, source.split("\n").length);
+  assert.equal((masked.match(/setTimeout/g) ?? []).length, 1);
+  assert.match(masked.split("\n")[3], /^setTimeout\(r, 0\);$/);
+});
+
+test("a real-time setTimeout wait in a TypeScript test fails", () => {
+  const source = `it("saves", async () => {
+  type("Hello");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(saved()).toBe(true);
+});
+`;
+  const problems = findScriptTimingProblems("a/b.test.ts", source);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\/b\.test\.ts:3 .*fake timers/);
+
+  const named = source.replace("350", "SAVE_DELAY_MS + 50");
+  assert.equal(findScriptTimingProblems("a/b.test.ts", named).length, 1);
+  const interval = source.replace("setTimeout(resolve, 350)", "setInterval(resolve, 10)");
+  assert.equal(findScriptTimingProblems("a/b.test.ts", interval).length, 1);
+  const global = source.replace("setTimeout(", "globalThis.setTimeout(");
+  assert.equal(findScriptTimingProblems("a/b.test.ts", global).length, 1);
+});
+
+test("zero-delay drain ticks stay allowed", () => {
+  const source = `function tick() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+async function drain() {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setTimeout(resolve));
+  await new Promise(setTimeout);
+}
+`;
+  assert.deepEqual(findScriptTimingProblems("a/b.test.ts", source), []);
+});
+
+test("sleep and delay helpers with a real delay fail, and timers/promises imports count", () => {
+  const source = `import { setTimeout as pause } from "node:timers/promises";
+test("x", async () => {
+  await sleep(100);
+  await delay(20);
+  await pause(5);
+  await sleep(0);
+});
+`;
+  const problems = findScriptTimingProblems("scripts/x.test.mjs", source);
+  assert.deepEqual(problems.map((problem) => /:(\d+) /.exec(problem)[1]), ["3", "4", "5"]);
+});
+
+test("a Date.now() deadline poll is a real-time wait", () => {
+  const source = `async function within(done, milliseconds = 2000) {
+  const deadline = Date.now() + milliseconds;
+  while (!done() && Date.now() < deadline) await tick();
+}
+`;
+  const problems = findScriptTimingProblems("a/b.test.ts", source);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /b\.test\.ts:3 .*deadline/);
+
+  const measured = `const start = performance.now();
+run();
+expect(performance.now() - start).toBeLessThan(10_000);
+`;
+  assert.deepEqual(findScriptTimingProblems("a/b.test.ts", measured), []);
+});
+
+test("a wait under Vitest fake timers is deterministic and passes", () => {
+  const inline = `it("saves", async () => {
+  vi.useFakeTimers();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  vi.useRealTimers();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+});
+`;
+  const problems = findScriptTimingProblems("a/b.test.ts", inline);
+  assert.equal(problems.length, 1, "only the wait after useRealTimers is real");
+  assert.match(problems[0], /b\.test\.ts:5 /);
+
+  const hooked = `describe("debounced", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  it("saves", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+});
+describe("other", () => {
+  it("waits", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+});
+`;
+  const outside = findScriptTimingProblems("a/b.test.ts", hooked);
+  assert.equal(outside.length, 1, "beforeEach fakes its describe only");
+  assert.match(outside[0], /b\.test\.ts:10 /);
+
+  const expression = hooked.replace("beforeEach(() => { vi.useFakeTimers(); });", "beforeEach(() => vi.useFakeTimers());");
+  assert.equal(findScriptTimingProblems("a/b.test.ts", expression).length, 1);
+
+  const fileWideButLater = `it("a", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 350));
+});
+it("b", () => {
+  vi.useFakeTimers();
+});
+`;
+  assert.equal(findScriptTimingProblems("a/b.test.ts", fileWideButLater).length, 1, "a later test's fake timers do not cover an earlier wait");
+});
+
+test("a marker excuses a real-time wait in a script test", () => {
+  const source = `class SlowBackend {
+  close() {
+    // simulated-delay: the Backend releases a closed stream late.
+    setTimeout(release, this.releaseAfterMs);
+  }
+}
+`;
+  assert.deepEqual(findScriptTimingProblems("a/b.test.ts", source), []);
+  assert.equal(findScriptTimingProblems("a/b.test.ts", source.replace("// simulated-delay:", "// later:")).length, 1);
+});
+
+test("a node:test timeout option is a failure bound, not a wait", () => {
+  const source = `test("builds a generated project", { timeout: 900_000 }, async () => {
+  await build();
+});
+const timers = { setTimeout: (callback, ms) => { pending.push({ callback, ms }); return 1; } };
+`;
+  assert.deepEqual(findScriptTimingProblems("scripts/create-package.integration.test.mjs", source), []);
 });

@@ -2,9 +2,10 @@
 import { createFakePackageClient, createPackageRequestError, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocumentsContract } from "./contract.generated";
 import { mount } from "./index";
+import { DRAFT_SAVE_DELAY_MS } from "./settings";
 
 type Listing = DocumentsContract["requests"]["documents.mapping.list"]["response"];
 type Report = NonNullable<DocumentsContract["requests"]["documents.mapping.set"]["response"]["report"]>;
@@ -47,14 +48,17 @@ function report(gitRoot: string | null = null): Report {
   };
 }
 
-function tick(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+afterEach(() => { vi.useRealTimers(); });
+
+/** One zero-delay turn; under fake timers it is a fake turn, so it cannot hang. */
+async function tick(): Promise<void> {
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+  else await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Polls until `done` holds, for at most two seconds. */
+/** Waits, a task at a time, until `done` holds. */
 async function settle(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (!done() && Date.now() < deadline) await tick();
+  for (let attempt = 0; attempt < 200 && !done(); attempt += 1) await tick();
   expect(done()).toBe(true);
 }
 
@@ -361,10 +365,12 @@ describe("Documents settings view", () => {
   });
 
   it("remembers the unsent path, name and Collection across a Package switch", async () => {
+    vi.useFakeTimers();
     const first = backend();
     const { root, unmount } = await mounted(first.fake);
     type(input(root, "Folder path"), "/Users/me/notes");
     type(input(root, "New Collection name"), "Notes");
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_DELAY_MS);
     await settle(() => first.drafts.length > 0);
     expect(first.drafts.at(-1)).toEqual({ path: "/Users/me/notes", name: "Notes" });
     type(input(root, "Collection") as unknown as HTMLSelectElement, empty);

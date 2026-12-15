@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createFakePackageClient, createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import uiContract from "../../ui-contract.json";
 import type { CurrentResource, LinkTarget, PackageValue } from "@cloudless/package-ui-sdk";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentsSnapshot } from "./index";
 import { PLACE_SAVE_DELAY_MS } from "./controller";
 import { mount } from "./index";
@@ -29,8 +29,10 @@ function snapshot(): DocumentsSnapshot {
   };
 }
 
-function tick(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+/** One zero-delay turn; under fake timers it is a fake turn, so it cannot hang. */
+async function tick(): Promise<void> {
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+  else await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function backend(current: () => DocumentsSnapshot) {
@@ -1280,14 +1282,16 @@ describe("Documents mount", () => {
   });
 });
 
-/** Waits, with a deadline, until `done` holds. */
+/** Advances the fake clock 10 ms at a time, for at most `milliseconds`, until `done` holds. */
 async function within(done: () => boolean, milliseconds = 2000): Promise<void> {
-  const deadline = Date.now() + milliseconds;
-  while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  for (let elapsed = 0; !done() && elapsed < milliseconds; elapsed += 10) await vi.advanceTimersByTimeAsync(10);
   expect(done()).toBe(true);
 }
 
 describe("Documents selection and remembered place", () => {
+  // The place save is debounced; fake timers make its delay exact.
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
   const research = "4".repeat(64);
   const notes = "5".repeat(64);
   /** Research lists first, so a mount without a remembered place selects it. */
@@ -1493,6 +1497,9 @@ describe("Document links through the mounted view", () => {
 });
 
 describe("Documents panels and heading copy (shell-refresh)", () => {
+  // The place save is debounced; fake timers make its delay exact.
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
   type Place = { collectionId?: string; documentId?: string; scrollTop?: number; layout?: Record<string, { width: number; collapsed: boolean }> };
 
   function rememberingBackend(initial: Place | (() => Place | Promise<Place>) = {}) {
@@ -1557,7 +1564,7 @@ describe("Documents panels and heading copy (shell-refresh)", () => {
     await within(() => root.querySelector('[aria-label="Collapse Comments"]') !== null && release !== undefined);
     (root.querySelector('[aria-label="Collapse Comments"]') as HTMLButtonElement).click();
     // Past the save delay, nothing is saved before the remembered place is read, so it cannot be overwritten blindly.
-    await new Promise((resolve) => setTimeout(resolve, PLACE_SAVE_DELAY_MS + 50));
+    await vi.advanceTimersByTimeAsync(PLACE_SAVE_DELAY_MS + 50);
     expect(saved).toEqual([]);
     release({ layout: { comments: { width: 400, collapsed: false }, collections: { width: 200, collapsed: true } } });
     const unmount = await mounting;

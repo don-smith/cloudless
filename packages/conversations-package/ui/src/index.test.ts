@@ -1388,6 +1388,7 @@ describe("row-anchored live history", () => {
 
 describe("short initial history", () => {
   it("fills a non-scrollable history without looping on a pending page", async () => {
+    vi.useFakeTimers();
     const originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
     const originalClient = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get() {
@@ -1414,7 +1415,8 @@ describe("short initial history", () => {
       expect(root.querySelector(".message-history")?.clientHeight).toBe(300);
       expect(root.querySelector(".message-history")?.scrollHeight).toBe(100);
       await vi.waitFor(() => expect(calls.filter((call) => call === "conversations.channel.page")).toHaveLength(1));
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      // A looping fill would ask again on its next zero-delay timer; fake timers run every one due.
+      await vi.advanceTimersByTimeAsync(40);
       expect(calls.filter((call) => call === "conversations.channel.page")).toHaveLength(1);
       resolvePage({ ...emptyPage(), messages: [message("older"), message("oldest")] });
       await vi.waitFor(() => expect(root.querySelector(".history-status")?.textContent).toBe(""));
@@ -1424,6 +1426,7 @@ describe("short initial history", () => {
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
       if (originalClient) Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClient);
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+      vi.useRealTimers();
     }
   });
 });

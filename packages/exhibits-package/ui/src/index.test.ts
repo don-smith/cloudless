@@ -295,8 +295,14 @@ describe("Exhibits viewer", () => {
     await select(harness, "Newer");
     harness.revisions.set("newer", 5);
     harness.listing = { exhibits: [{ ...NEWER, revision: 5 }, OLDER] };
-    harness.fake.terminate("exhibits.changed", createPackageRequestError({ code: "subscription_lagged" }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The first resubscribe is on a zero-delay retry timer; fake timers run it exactly.
+    vi.useFakeTimers();
+    try {
+      harness.fake.terminate("exhibits.changed", createPackageRequestError({ code: "subscription_lagged" }));
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      vi.useRealTimers();
+    }
     await settle();
     expect(calls(harness.fake, "exhibits.changed")).toHaveLength(2);
     expect(calls(harness.fake, "exhibit.list").length).toBeGreaterThanOrEqual(2);

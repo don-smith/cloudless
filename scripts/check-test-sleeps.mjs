@@ -367,9 +367,214 @@ export function findBareSleeps(file, text) {
   return sleepProblems(file, lines, maskedLines, testRegions(file, text));
 }
 
+// TypeScript and JavaScript tests follow the same rule. A real-time wait (a
+// `setTimeout`/`setInterval` with a non-zero delay, a `sleep(ms)`/`delay(ms)`,
+// or a loop bounded by a `Date.now()`/`performance.now()` deadline) runs under
+// Vitest fake timers, which make it exact, or carries one of the markers above.
+// A zero-delay tick (`setTimeout(resolve, 0)`) only drains queued work and does
+// not depend on load, so it stays allowed. A `node:test` `{ timeout }` option is
+// a failure bound on a whole test, not a wait, and is not matched.
+export function isScriptTestFile(file) {
+  return /\.test\.(ts|tsx|js|mjs)$/.test(file);
+}
+
+// Blank out comments, string, template and regular-expression literals,
+// keeping offsets and newlines. Template substitutions are blanked too.
+export function maskJavaScript(text) {
+  const out = text.split("");
+  const blank = (from, to) => {
+    for (let index = from; index < to; index += 1) {
+      if (out[index] !== "\n") out[index] = " ";
+    }
+  };
+  // A `/` starts a regular expression where an expression may begin.
+  const regexAllowed = (index) => {
+    let cursor = index - 1;
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor -= 1;
+    if (cursor < 0) return true;
+    if (/[(,=:[!&|?{};+\-*%<>~^]/.test(text[cursor])) return true;
+    return /(?:^|[^\w$])(?:return|typeof|case|do|else|in|of|void|yield|await)$/.test(text.slice(Math.max(0, cursor - 8), cursor + 1));
+  };
+  let index = 0;
+  while (index < text.length) {
+    const character = text[index];
+    if (text.startsWith("//", index)) {
+      const end = text.indexOf("\n", index);
+      const stop = end === -1 ? text.length : end;
+      blank(index, stop);
+      index = stop;
+    } else if (text.startsWith("/*", index)) {
+      const end = text.indexOf("*/", index + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      blank(index, stop);
+      index = stop;
+    } else if (character === '"' || character === "'" || character === "`") {
+      let cursor = index + 1;
+      while (cursor < text.length && text[cursor] !== character) {
+        if (character !== "`" && text[cursor] === "\n") break;
+        cursor += text[cursor] === "\\" ? 2 : 1;
+      }
+      blank(index + 1, cursor);
+      index = cursor + 1;
+    } else if (character === "/" && regexAllowed(index)) {
+      let cursor = index + 1;
+      let inClass = false;
+      while (cursor < text.length && text[cursor] !== "\n") {
+        if (text[cursor] === "\\") cursor += 1;
+        else if (text[cursor] === "[") inClass = true;
+        else if (text[cursor] === "]") inClass = false;
+        else if (text[cursor] === "/" && !inClass) break;
+        cursor += 1;
+      }
+      blank(index + 1, cursor);
+      index = cursor + 1;
+    } else index += 1;
+  }
+  return out.join("");
+}
+
+// The top-level arguments of the call whose `(` is at `open`.
+function callArguments(masked, open) {
+  const close = matching(masked, open);
+  const args = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let index = open + 1; index < close; index += 1) {
+    const character = masked[index];
+    if ("([{".includes(character)) depth += 1;
+    else if (")]}".includes(character)) depth -= 1;
+    else if (character === "," && depth === 0) {
+      args.push(masked.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  const last = masked.slice(start, close).trim();
+  if (last !== "") args.push(last);
+  return args;
+}
+
+const ZERO_DELAY = /^(?:0+(?:\.0*)?|0x0+)$/;
+const FAKE_TIMERS = /\buseFakeTimers\s*\(/;
+const REAL_TIMERS = /\buseRealTimers\s*\(/;
+const HOOK_OPENER = /\b(beforeEach|beforeAll|afterEach|afterAll)\s*\(\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*$|\b(beforeEach|beforeAll|afterEach|afterAll)\s*\(\s*(?:async\s+)?function\s*\([^()]*\)\s*$/;
+const HOOK_EXPRESSION = /\b(before|after)(?:Each|All)\s*\([^{}]*$/;
+
+function timersPromisesNames(text) {
+  const names = new Set();
+  const imports = /import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?timers\/promises["']/g;
+  for (let match = imports.exec(text); match; match = imports.exec(text)) {
+    for (const part of match[1].split(",")) {
+      const named = /^\s*(setTimeout|setInterval|scheduler)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/.exec(part);
+      if (named && named[1] !== "scheduler") names.add(named[2] ?? named[1]);
+    }
+  }
+  return names;
+}
+
+// The real-time waits in a script test, each `{ offset, kind }`.
+function findScriptWaits(text, masked) {
+  const waits = [];
+  const promiseTimers = timersPromisesNames(text);
+  const delayFirst = new Set(["sleep", "delay", ...promiseTimers]);
+  const calls = /(?<![\w$.])(?:(?:globalThis|window|self)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/g;
+  for (let match = calls.exec(masked); match; match = calls.exec(masked)) {
+    const name = match[1];
+    const open = match.index + match[0].length - 1;
+    const before = masked.slice(Math.max(0, match.index - 12), match.index);
+    if (/\bfunction\s*$/.test(before)) continue;
+    let delay;
+    if (delayFirst.has(name)) delay = callArguments(masked, open)[0];
+    else if (name === "setTimeout" || name === "setInterval") delay = callArguments(masked, open)[1];
+    else continue;
+    if (delay === undefined || ZERO_DELAY.test(delay)) continue;
+    waits.push({ offset: match.index, kind: "delay" });
+  }
+  const loops = /(?<![\w$.])(while|for)\s*\(/g;
+  for (let match = loops.exec(masked); match; match = loops.exec(masked)) {
+    const open = match.index + match[0].length - 1;
+    const header = masked.slice(open, matching(masked, open) + 1);
+    if (/\b(?:Date|performance)\s*\.\s*now\s*\(/.test(header)) waits.push({ offset: match.index, kind: "deadline" });
+  }
+  return waits.sort((left, right) => left.offset - right.offset);
+}
+
+// Whether Vitest fake timers are on at each offset. `useFakeTimers()` holds
+// until `useRealTimers()` or the end of the block that called it; inside a
+// `beforeEach`/`beforeAll` it holds for the enclosing block (the `describe`).
+// Calls in `afterEach`/`afterAll` are teardown and change nothing.
+function fakeTimerStates(masked, offsets) {
+  const events = [];
+  for (const [pattern, fake] of [[FAKE_TIMERS, true], [REAL_TIMERS, false]]) {
+    const global = new RegExp(pattern.source, "g");
+    for (let match = global.exec(masked); match; match = global.exec(masked)) events.push({ offset: match.index, fake });
+  }
+  const queries = offsets.map((offset, position) => ({ offset, position }));
+  const points = [...events.map((event) => ({ ...event, type: "event" })), ...queries.map((query) => ({ ...query, type: "query" }))]
+    .sort((left, right) => left.offset - right.offset);
+  const states = new Array(offsets.length).fill(false);
+  const stack = [{ fake: false, hook: null }];
+  let cursor = 0;
+  for (const point of points) {
+    for (; cursor < point.offset; cursor += 1) {
+      const character = masked[cursor];
+      if (character === "{") {
+        const opener = HOOK_OPENER.exec(masked.slice(Math.max(0, cursor - 120), cursor));
+        const hook = opener ? (opener[1] ?? opener[2]) : null;
+        stack.push({ fake: stack[stack.length - 1].fake, hook });
+      } else if (character === "}" && stack.length > 1) stack.pop();
+    }
+    const frame = stack[stack.length - 1];
+    if (point.type === "query") {
+      states[point.position] = frame.fake;
+      continue;
+    }
+    const expression = HOOK_EXPRESSION.exec(masked.slice(Math.max(0, point.offset - 120), point.offset));
+    if (expression) {
+      if (expression[1] === "before") frame.fake = point.fake;
+    } else if (frame.hook?.startsWith("after")) {
+      // Teardown.
+    } else if (frame.hook?.startsWith("before")) {
+      frame.fake = point.fake;
+      if (stack.length > 1) stack[stack.length - 2].fake = point.fake;
+    } else frame.fake = point.fake;
+  }
+  return states;
+}
+
+// Every timing problem in one TypeScript or JavaScript test file.
+export function findScriptTimingProblems(file, text) {
+  const lines = text.split("\n");
+  const masked = maskJavaScript(text);
+  const starts = lineStarts(text);
+  const problems = [];
+  const waits = findScriptWaits(text, masked);
+  const fake = fakeTimerStates(masked, waits.map((wait) => wait.offset));
+  for (const [position, wait] of waits.entries()) {
+    if (fake[position]) continue;
+    const line = lineAt(starts, wait.offset);
+    if (hasMarker(lines, line - 2, line + 2, MARKERS)) continue;
+    const what = wait.kind === "deadline"
+      ? "a loop bounded by a wall-clock deadline (Date.now()/performance.now())"
+      : "a non-zero real-time delay (setTimeout/setInterval/sleep/delay)";
+    problems.push(
+      `${file}:${line + 1} ${what} in a test must run under Vitest fake timers (vi.useFakeTimers() and vi.advanceTimersByTimeAsync), wait for the event itself, or carry a \`// poll-interval:\`, \`// negative-wait:\` or \`// simulated-delay:\` comment; zero-delay ticks are allowed`,
+    );
+  }
+  return problems.sort((left, right) => lineOf(left) - lineOf(right));
+}
+
 async function trackedFiles(root) {
   const { stdout } = await execFileAsync("git", ["ls-files", "*.rs"], { cwd: root });
   return stdout.split("\n").filter((entry) => entry !== "");
+}
+
+async function trackedScriptTests(root) {
+  const { stdout } = await execFileAsync(
+    "git",
+    ["ls-files", "*.test.ts", "*.test.tsx", "*.test.js", "*.test.mjs"],
+    { cwd: root },
+  );
+  return stdout.split("\n").filter((entry) => entry !== "" && isScriptTestFile(entry));
 }
 
 export async function checkTestSleeps(root = repositoryRoot) {
@@ -389,6 +594,9 @@ export async function checkTestSleeps(root = repositoryRoot) {
     const wholeFile = moduleFiles.has(file) || moduleDirectories.some((directory) => file.startsWith(directory));
     problems.push(...findTimingProblems(file, text, { wholeFile }));
   }
+  for (const file of await trackedScriptTests(root)) {
+    problems.push(...findScriptTimingProblems(file, await readFile(join(root, file), "utf8")));
+  }
   return problems;
 }
 
@@ -399,7 +607,7 @@ if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {
         console.error(problems.join("\n"));
         process.exitCode = 1;
       } else {
-        console.log("Every sleep and absence proof in a test is event-anchored or explained.");
+        console.log("Every sleep, real-time wait and absence proof in a test is event-anchored, on fake timers, or explained.");
       }
     })
     .catch((error) => {
