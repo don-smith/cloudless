@@ -20,6 +20,7 @@ impl Body for FixtureBody {
                 return std::future::pending().await;
             }
             if !self.delay.is_zero() {
+                // simulated-delay: a slow response body, which the timeout tests run against.
                 tokio::time::sleep(self.delay).await;
             }
             Ok(self.chunks.pop_front())

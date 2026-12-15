@@ -365,7 +365,6 @@ fn read(path: &Path) -> String {
 
 /// Verifies: TEAM.SYS.DOCS-R14, TEAM.SYS.DOCS-R15 — recursive sync and local consent end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "flaky on macOS (DELTA-024); run with cargo test -p cloudless-system-tests --test documents_folder_sync -- --ignored"]
 async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
     let application = harness::StagedApplication::with(&PackageStage::documents());
     let app = application.application_path.clone();
@@ -462,13 +461,23 @@ async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
         json!({"collectionId": collection, "path": bob_folder}),
     )
     .await;
+    // The export writes in two phases: it records the pending write, writes the
+    // file, then finishes the write. `root_state` must be a quiescent snapshot,
+    // so Bob stops only once the write has finished, not when the file appears.
+    let database = documents_database(&bob_paths.private);
+    let store = DocumentStore::open(&database).unwrap();
     poll(DEADLINE, async || {
         read(&bob_folder.join("Plan.md")) == alice_plan
+            && store
+                .mapped_file(&plan)
+                .ok()
+                .flatten()
+                .is_some_and(|file| file.pending_write_hash.is_none())
     })
     .await
-    .expect("Bob exports the root Document");
+    .expect("Bob exports the root Document and finishes the write");
+    drop(store);
     bob.stop().await;
-    let database = documents_database(&bob_paths.private);
     let store = DocumentStore::open(&database).unwrap();
     let mut legacy = store.folder_mapping(&collection).unwrap().unwrap();
     legacy.recursive = false;
@@ -810,8 +819,22 @@ async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
         .is_some(),
         "the 51 new files did not become Documents on Bob"
     );
-    // settle: let Alice's folder sync finish its last pass before it stops.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Alice stops only once her folder sync has recorded every bulk file and
+    // finished any write back, so the offline changes below are edits of known
+    // files rather than files it has not seen yet.
+    let alice_store = DocumentStore::open(documents_database(&alice_paths.private)).unwrap();
+    poll(DEADLINE, async || {
+        bulk.iter().all(|id| {
+            alice_store
+                .mapped_file(id)
+                .ok()
+                .flatten()
+                .is_some_and(|file| file.pending_write_hash.is_none())
+        })
+    })
+    .await
+    .expect("Alice's folder sync records every bulk file before it stops");
+    drop(alice_store);
     alice.stop().await;
     for index in 1..51 {
         let path = folder.join(format!("bulk/deep/bulk-{index:02}.md"));

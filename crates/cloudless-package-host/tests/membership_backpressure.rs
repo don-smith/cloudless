@@ -64,8 +64,9 @@ async fn membership_stream_resumes_after_credit_exhaustion_without_gaps() {
                 .admit_unreachable_member_for_tests(workspace.id())
         })
         .collect::<Vec<_>>();
-    for member in members.into_iter().take(16) {
-        fixture.core.revoke_member(workspace.id(), member).unwrap();
+    let (revoked, kept) = members.split_at(16);
+    for member in revoked {
+        fixture.core.revoke_member(workspace.id(), *member).unwrap();
     }
 
     let instance = host.snapshot().await.instances[0].key.clone();
@@ -184,19 +185,40 @@ async fn membership_stream_resumes_after_credit_exhaustion_without_gaps() {
         object([("afterEpoch", PackageValue::String("52".into()))]),
     )
     .await;
-    // settle: lets the reopened subscription deliver before its events are read.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let resumed = request(
-        &host,
-        &mount,
-        "events-two",
-        "fixture.membership_events",
-        object([]),
-    )
-    .await;
-    assert!(
-        matches!(resumed.get("events"), Some(PackageValue::Array(events)) if events.len() == 33)
-    );
+    // A later roster change is the acknowledgement: the reopened stream
+    // delivers it, and anything it replayed from before epoch 52 would arrive
+    // ahead of it.
+    fixture.core.revoke_member(workspace.id(), kept[0]).unwrap();
+    let resumed = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut attempt = 0_u64;
+        loop {
+            attempt += 1;
+            let response = request(
+                &host,
+                &mount,
+                &format!("events-two-{attempt}"),
+                "fixture.membership_events",
+                object([]),
+            )
+            .await;
+            if matches!(response.get("events"), Some(PackageValue::Array(events)) if events.len() > 33)
+            {
+                break response;
+            }
+            // poll-interval: the interval of this loop, which is bounded by its own timeout.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let Some(PackageValue::Array(events)) = resumed.get("events") else {
+        panic!("missing events")
+    };
+    assert_eq!(events.len(), 34, "the reopened stream replayed nothing");
+    let PackageValue::Object(last) = &events[33] else {
+        panic!("event was not an object")
+    };
+    assert_eq!(last.get("epoch"), Some(&PackageValue::String("53".into())));
     request(
         &host,
         &mount,

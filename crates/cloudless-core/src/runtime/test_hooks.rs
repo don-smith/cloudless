@@ -647,6 +647,7 @@ impl CoreRuntime {
             .ok_or(crate::OnboardingError::Timeout)?;
         self.import_validated_bootstrap(&bootstrap, Some(deadline), |current| {
             if current == boundary {
+                // simulated-delay: an import stalls at a boundary (deadline tests).
                 std::thread::sleep(delay);
             }
             Ok(())

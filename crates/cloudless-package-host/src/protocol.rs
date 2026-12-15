@@ -619,6 +619,10 @@ struct Writer {
     control_bytes: Arc<Semaphore>,
     data_bytes: Arc<Semaphore>,
     terminal_bytes: Arc<Semaphore>,
+    /// Typed terminal errors queued in place of an answer, so a test can wait
+    /// for congestion fallbacks instead of guessing when they happen.
+    #[cfg(test)]
+    terminal_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// One setup budget, shared by activation and every nested Provider wait.
@@ -678,6 +682,7 @@ impl HostStreamSender {
                     control_bytes: Arc::new(Semaphore::new(CONTROL_BYTES)),
                     data_bytes: Arc::new(Semaphore::new(DATA_BYTES)),
                     terminal_bytes: Arc::new(Semaphore::new(TERMINAL_RESERVE_BYTES)),
+                    terminal_errors: Arc::default(),
                 },
                 state: Arc::new(Mutex::new(ContractState::default())),
                 setup: None,
@@ -829,7 +834,11 @@ impl Writer {
                 _bytes: permit,
             })
             .await
-            .map_err(|_| WireFailure::new(PackageErrorCode::ProcessExited))
+            .map_err(|_| WireFailure::new(PackageErrorCode::ProcessExited))?;
+        #[cfg(test)]
+        self.terminal_errors
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
     }
 
     /// Queues a frame, waiting for lane capacity instead of refusing it.
@@ -1016,6 +1025,8 @@ where
         control_bytes: Arc::new(Semaphore::new(CONTROL_BYTES)),
         data_bytes: Arc::new(Semaphore::new(DATA_BYTES)),
         terminal_bytes: Arc::new(Semaphore::new(TERMINAL_RESERVE_BYTES)),
+        #[cfg(test)]
+        terminal_errors: Arc::default(),
     };
     let pending = Arc::new(Mutex::new(BTreeMap::new()));
     let ui_event_routes = Arc::new(Mutex::new(BTreeMap::new()));
@@ -2151,6 +2162,16 @@ impl ProcessClient {
         *self.failure.borrow()
     }
 
+    /// How many typed terminal errors have been queued in place of an answer.
+    /// `tests/lifecycle_races.rs`, which compiles this module by path, waits on it.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn terminal_errors_queued_for_test(&self) -> usize {
+        self.writer
+            .terminal_errors
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(crate) async fn wait_for_failure(&self) -> PackageErrorCode {
         let mut failure = self.failure.clone();
         loop {
@@ -2369,7 +2390,8 @@ mod tests {
             }
         });
         // The injected terminal arrives after the request deadline, inside the
-        // explicit 500 ms cancellation grace. This delay tests that timing edge.
+        // explicit 500 ms cancellation grace.
+        // simulated-delay: this delay is the timing edge under test.
         tokio::time::sleep(Duration::from_millis(80)).await;
         let sender = client
             .pending
@@ -2558,8 +2580,7 @@ mod tests {
                 outcomes
             }
         });
-        // Long enough for the lane to fill behind the stalled child.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for_a_full_control_lane(&client).await;
         let drain = tokio::spawn(async move {
             let mut buffer = [0_u8; 4096];
             while matches!(pipe.read(&mut buffer).await, Ok(count) if count > 0) {}
@@ -2582,6 +2603,26 @@ mod tests {
             outcomes.len(),
             refused.first()
         );
+    }
+
+    /// Polls until the control lane is full behind the stalled child: every
+    /// slot is taken, or its byte budget cannot hold another `credit` frame.
+    async fn wait_for_a_full_control_lane(client: &super::ProcessClient) {
+        let credit = cloudless_package_protocol::encode_frame(&frame(
+            json!({"kind":"credit", "streamId":"h:ui-1", "amount":1}),
+        ))
+        .expect("encoded frame")
+        .len();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while client.writer.control.capacity() > 0
+            && client.writer.control_bytes.available_permits() >= credit
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the control lane never filled behind the stalled child"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// The reserve holds the frame it exists for: a typed terminal `error` for

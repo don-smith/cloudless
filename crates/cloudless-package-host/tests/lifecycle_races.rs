@@ -1223,10 +1223,10 @@ async fn a_capability_answer_that_outlasts_its_deadline_is_answered_overloaded()
             }))
             .await;
     }
-    // The answers must reach the point of waiting for capacity, and that wait
-    // must outlast the call deadline, before this end drains a byte.
-    // settle: the writer exposes no event for "a queued frame is waiting".
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Two answers hold the whole control byte budget, so the other six wait
+    // for capacity until the call deadline replaces each with its typed
+    // fallback. Every fallback is queued before this end drains a byte.
+    wait_for_terminal_errors(&client, CALLS - 2).await;
 
     let mut answered = std::collections::BTreeMap::new();
     let mut uncertain_fallbacks = 0;
@@ -1291,6 +1291,20 @@ async fn a_capability_answer_that_outlasts_its_deadline_is_answered_overloaded()
         None,
         "the generation survives its own congestion"
     );
+}
+
+/// Polls until `count` typed terminal errors have been queued in place of an
+/// answer.
+async fn wait_for_terminal_errors(client: &ProcessClient, count: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.terminal_errors_queued_for_test() < count {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "only {} of {count} fallbacks were queued",
+            client.terminal_errors_queued_for_test()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 fn ui_contract() -> Arc<ui::AdmittedUi> {

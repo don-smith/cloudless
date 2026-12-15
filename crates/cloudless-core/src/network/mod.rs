@@ -359,6 +359,7 @@ mod tests {
             "the control endpoint never dialled its relay, so this test cannot \
              tell a hermetic bind from a slow one"
         );
+        // negative-wait: proves a loopback bind never dials the relay.
         assert!(
             tokio::time::timeout(RELAY_DIAL_GRACE, loopback_relay.accept())
                 .await

@@ -1799,6 +1799,7 @@ mod session_tests {
             )
             .await
             .unwrap();
+        // negative-wait: the event is live-only, so a fresh subscription has no initial event.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), events.next_event())
                 .await
@@ -3533,6 +3534,7 @@ mod session_tests {
             "the bounded warning list",
         )
         .await;
+        // negative-wait: proves no later warning grows the list past its bound.
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(session.report().warnings.len(), MAX_WARNINGS);
         session.harness.shutdown().await.unwrap();
@@ -3612,6 +3614,7 @@ mod session_tests {
                 .send(record_frame(1, ALICE, "channel.create", &channel.encode()))
                 .await
         );
+        // negative-wait: proves the replayed record is never stored twice.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(store.record_count().unwrap(), before);
         session.harness.shutdown().await.unwrap();
@@ -3624,6 +3627,7 @@ mod session_tests {
         wait_for_opens(&session.scripted, 1).await;
 
         session.harness.suspend().await.unwrap();
+        // negative-wait: proves a suspended Backend opens no new session.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(session.scripted.recorded_opens().len(), 1);
 

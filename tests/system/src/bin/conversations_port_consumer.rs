@@ -108,7 +108,7 @@ async fn scenario(
         )
         .await
         .map_err(code)?;
-    // The subscription is live: it does not produce an initial snapshot.
+    // negative-wait: the subscription is live, so it produces no initial snapshot.
     let initial = tokio::time::timeout(Duration::from_millis(100), events.recv())
         .await
         .is_err();
@@ -151,9 +151,9 @@ async fn scenario(
         )
         .await
         .map_err(code)?;
-    // settle: the Provider's local projection notifier has no completion signal for this
-    // negative replay assertion; the bounded window precedes a fresh subscription.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The post above woke subscribers before it returned, and the log echo of
+    // its record is a duplicate that wakes no one, so a fresh subscription has
+    // nothing live to receive here.
     let mut late = client
         .subscribe_event(
             cloudless_package_sdk::ports::PortAccess::Declared,
@@ -163,6 +163,7 @@ async fn scenario(
         )
         .await
         .map_err(code)?;
+    // negative-wait: a replay that never comes has no event.
     let replay = tokio::time::timeout(Duration::from_millis(100), late.recv())
         .await
         .is_ok();

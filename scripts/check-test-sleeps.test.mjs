@@ -4,8 +4,11 @@ import { test } from "node:test";
 import {
   checkTestSleeps,
   findBareSleeps,
+  findTimingProblems,
   isTestFile,
   repositoryRoot,
+  testModuleFiles,
+  testRegions,
 } from "./check-test-sleeps.mjs";
 
 test("every sleep in the repository's tests is anchored or explained", async () => {
@@ -53,8 +56,8 @@ async fn poll_until() {
   assert.deepEqual(findBareSleeps("crates/x/tests/a.rs", source), []);
 });
 
-test("each marker excuses the sleep beside it", () => {
-  for (const marker of ["poll-interval", "negative-wait", "settle", "simulated-delay"]) {
+test("each remaining marker excuses the sleep beside it", () => {
+  for (const marker of ["poll-interval", "negative-wait", "simulated-delay"]) {
     const source = `#[tokio::test]
 async fn a_thing() {
     // ${marker}: because of a stated reason.
@@ -75,4 +78,189 @@ async fn a_thing() {
 }
 `;
   assert.equal(findBareSleeps("crates/x/tests/a.rs", source).length, 1);
+});
+
+test("the settle marker is retired: it excuses nothing and is itself a problem", () => {
+  const source = `#[tokio::test]
+async fn a_thing() {
+    // settle: lets the request reach the Backend.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(true);
+}
+`;
+  const problems = findTimingProblems("crates/x/tests/a.rs", source);
+  assert.equal(problems.length, 2);
+  assert.ok(problems.some((problem) => /a\.rs:3 .*settle/.test(problem)));
+  assert.ok(problems.some((problem) => /a\.rs:4 a fixed sleep/.test(problem)));
+});
+
+test("an inline #[cfg(test)] module in src/ is scanned and the rest of the file is not", () => {
+  const source = `pub async fn backoff() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_thing() {
+        let text = "a } brace in a string";
+        let _ = '}';
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(true);
+    }
+}
+
+fn after<'a>(value: &'a str) -> &'a str {
+    std::thread::sleep(Duration::from_millis(1));
+    value
+}
+`;
+  const problems = findTimingProblems("crates/x/src/thing.rs", source);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /crates\/x\/src\/thing\.rs:13 /);
+});
+
+test("a #[cfg(test)] item outside a module is scanned too", () => {
+  const source = `#[cfg(test)]
+pub(crate) async fn nudge() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+`;
+  assert.equal(findTimingProblems("crates/x/src/thing.rs", source).length, 1);
+});
+
+test("feature-only and not(test) items in src/ are not test code", () => {
+  const source = `#[cfg(feature = "test-hooks")]
+async fn hook() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[cfg(not(test))]
+async fn real() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+`;
+  assert.deepEqual(testRegions("crates/x/src/thing.rs", source), []);
+  assert.deepEqual(findTimingProblems("crates/x/src/thing.rs", source), []);
+});
+
+test("an out-of-line #[cfg(test)] module resolves to its file", () => {
+  assert.deepEqual(
+    testModuleFiles("crates/x/src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+    ["crates/x/src/tests.rs", "crates/x/src/tests/mod.rs"],
+  );
+  assert.deepEqual(
+    testModuleFiles("crates/x/src/update/transport.rs", "#[cfg(test)]\nmod tests;\n"),
+    ["crates/x/src/update/transport/tests.rs", "crates/x/src/update/transport/tests/mod.rs"],
+  );
+  assert.deepEqual(
+    testModuleFiles("crates/x/src/lib.rs", "#[cfg(test)]\n#[path = \"../support/dir.rs\"]\nmod dir;\n"),
+    ["crates/x/support/dir.rs"],
+  );
+  assert.deepEqual(testModuleFiles("crates/x/src/lib.rs", "mod tests;\n"), []);
+});
+
+test("a short timeout whose Err is expected is an absence proof and needs negative-wait", () => {
+  const unmarked = `#[tokio::test]
+async fn nothing_arrives() {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), events.recv())
+            .await
+            .is_err()
+    );
+}
+`;
+  const problems = findTimingProblems("crates/x/tests/a.rs", unmarked);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\.rs:4 .*absence/);
+
+  const marked = unmarked.replace(
+    "    assert!(\n",
+    "    // negative-wait: no event exists for nothing arriving.\n    assert!(\n",
+  );
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", marked), []);
+});
+
+test("a timeout bound to a later is_err check is an absence proof", () => {
+  const source = `#[tokio::test]
+async fn waits_for_the_lock() {
+    let early = timeout(Duration::from_millis(50), task).await;
+    assert!(early.is_err(), "it waited");
+}
+`;
+  assert.equal(findTimingProblems("crates/x/tests/a.rs", source).length, 1);
+});
+
+test("a poll-interval marker does not excuse an absence proof", () => {
+  const source = `#[tokio::test]
+async fn nothing_arrives() {
+    // poll-interval: wrong marker for an absence proof.
+    assert!(timeout(Duration::from_millis(100), events.recv()).await.is_err());
+}
+`;
+  assert.equal(findTimingProblems("crates/x/tests/a.rs", source).length, 1);
+});
+
+test("a timeout used as a failure bound is not an absence proof", () => {
+  const source = `#[tokio::test]
+async fn something_arrives() {
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("an event arrives");
+    assert!(event.is_ok());
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", source), []);
+});
+
+test("recv_timeout whose Err is expected is an absence proof", () => {
+  const source = `#[test]
+fn nothing_is_sent() {
+    assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+}
+`;
+  const problems = findTimingProblems("crates/x/tests/a.rs", source);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\.rs:3 .*absence/);
+
+  const bound = `#[test]
+fn something_is_sent() {
+    receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", bound), []);
+});
+
+test("select! against a timer that does not fail is an absence proof", () => {
+  const source = `#[tokio::test]
+async fn stays_quiet() {
+    tokio::select! {
+        _ = events.recv() => panic!("no event"),
+        // negative-wait: the window in which nothing may arrive.
+        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+    }
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", source), []);
+
+  const unmarked = source.replace(
+    "        // negative-wait: the window in which nothing may arrive.\n",
+    "        // simulated-delay: wrong marker for an absence proof.\n",
+  );
+  const problems = findTimingProblems("crates/x/tests/a.rs", unmarked);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\.rs:3 .*absence/);
+});
+
+test("select! whose timer branch fails the test is a deadline, not an absence proof", () => {
+  const source = `async fn wait_for_event() {
+    tokio::select! {
+        event = events.recv() => event,
+        () = tokio::time::sleep(Duration::from_secs(10)) => panic!("timed out"),
+    }
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", source), []);
 });

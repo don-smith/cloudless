@@ -811,8 +811,9 @@ mod tests {
         .await;
         std::fs::write(root.join("Nested/deep/Save.md"), "Nested save.\n").unwrap();
         eventually(|| titled(&session, "Save"), "nested watcher save").await;
-        // Drain debounced self-write hints before a metadata-only operation; otherwise a
-        // startup or filesystem pass could accidentally cover missing catalog invalidation.
+        // The OS watcher has no "all reported" signal. This window lets the self-write reports
+        // above land and drain, so the placement below is proven by catalog invalidation alone.
+        // negative-wait: when the machine is slow the proof weakens; it cannot fail.
         tokio::time::sleep(Duration::from_millis(600)).await;
         request(
             &mut session,
@@ -827,6 +828,8 @@ mod tests {
         .await;
         session.harness.suspend().await.unwrap();
         std::fs::write(root.join("Nested/deep/Offline.md"), "Offline.\n").unwrap();
+        // negative-wait: longer than the debounce and a watcher's report, so a suspended
+        // session that still imported would have done so.
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(!titled(&session, "Offline"));
         session.harness.recover().await.unwrap();

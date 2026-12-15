@@ -248,6 +248,8 @@ mod tests {
                     work,
                 );
                 if caller_timeout {
+                    // negative-wait: the held store keeps the run from finishing; the
+                    // caller giving up is the drop path under test.
                     assert!(
                         tokio::time::timeout(std::time::Duration::from_millis(20), run)
                             .await

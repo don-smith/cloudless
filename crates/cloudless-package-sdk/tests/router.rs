@@ -34,6 +34,8 @@ struct Hooks {
     resume: AtomicU64,
     dispose: AtomicU64,
     recover_kind: AtomicBool,
+    /// Notified once `fixture.blocking` has entered its blocking closure.
+    blocking_started: tokio::sync::Notify,
 }
 
 struct State {
@@ -45,6 +47,7 @@ fn counting_router(hooks: Arc<Hooks>) -> Router<State> {
     let suspend = hooks.clone();
     let resume = hooks.clone();
     let dispose = hooks.clone();
+    let blocking = hooks.clone();
     Router::new(move |activation| {
         let hooks = activate.clone();
         async move {
@@ -88,11 +91,14 @@ fn counting_router(hooks: Arc<Hooks>) -> Router<State> {
     .request("fixture.not_object", |_context, _: Empty| async move {
         Ok(JsonValue::from(7))
     })
-    .request("fixture.blocking", |context, _: Empty| async move {
+    .request("fixture.blocking", move |context, _: Empty| {
+        let hooks = blocking.clone();
+        async move {
         let flag = Arc::new(AtomicBool::new(false));
         let observed = flag.clone();
         let result = context
             .blocking(move |cancellation| {
+                hooks.blocking_started.notify_one();
                 while !cancellation.is_cancelled() {
                     // simulated-delay: the fixture's own polling of the cancellation token.
                     std::thread::sleep(Duration::from_millis(5));
@@ -103,6 +109,7 @@ fn counting_router(hooks: Arc<Hooks>) -> Router<State> {
             .await;
         let _ = observed;
         result.map(|()| serde_json::json!({}))
+        }
     })
     .subscription("fixture.forever", |_context, _: Empty| async move {
         let (sender, subscription) = event_channel(2);
@@ -580,13 +587,15 @@ fn invalid_operation_name_panics() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn context_blocking_observes_request_cancellation() {
-    let mut session = start(counting_router(Arc::new(Hooks::default()))).await;
+    let hooks = Arc::new(Hooks::default());
+    let mut session = start(counting_router(hooks.clone())).await;
     session
         .request("h:activate", "lifecycle.activate", "{}")
         .await;
     write_json(&mut session.host_write, r#"{"kind":"request","id":"h:blocking","operation":"fixture.blocking","deadlineUnixMs":"99999999999999","payload":{}}"#).await;
-    // settle: lets the request reach the router before it is cancelled.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(10), hooks.blocking_started.notified())
+        .await
+        .expect("the blocking closure started");
     write_json(
         &mut session.host_write,
         r#"{"kind":"cancel","id":"h:cancel-1","targetId":"h:blocking"}"#,

@@ -7160,6 +7160,7 @@ mod tests {
         };
         let scripted = session.scripted.clone();
         wait_until(|| edit_appends(&scripted) == 2, "two durable edit appends").await;
+        // negative-wait: proves no flusher retry appends again across three retry intervals.
         tokio::time::sleep(FLUSH_RETRY * 3).await;
         assert_eq!(
             edit_appends(&session.scripted),
@@ -8828,6 +8829,7 @@ mod tests {
             )
             .await
             .unwrap();
+        // negative-wait: the event is live-only, so a fresh subscription has no initial event.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), events.next_event())
                 .await
@@ -9428,6 +9430,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(agent_revised["changed"], true);
+        // negative-wait: proves no refused write is retried across two retry intervals.
         tokio::time::sleep(FLUSH_RETRY * 2).await;
         assert_eq!(
             appends(&session),
@@ -9957,7 +9960,8 @@ mod tests {
                 session.handles.bodies.lock().unwrap()[&partial.id].text(),
                 ""
             );
-            // Observe beyond the flusher retry interval: creates and placements are not staged.
+            // negative-wait: observe beyond the flusher retry interval: creates and placements
+            // are not staged, so nothing is retried.
             tokio::time::sleep(FLUSH_RETRY * 2).await;
             assert_eq!(appends(&session), before + 2);
             session.harness.shutdown().await.unwrap();
@@ -10418,6 +10422,7 @@ mod tests {
             )
             .await
             .unwrap();
+        // negative-wait: the event is live-only, so a fresh subscription has no initial event.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), events.next_event())
                 .await

@@ -271,21 +271,19 @@ mod tests {
                 .unwrap_or_else(|error| panic!("lifecycle frame {index} was refused: {error:?}"));
         }
 
-        let waiting = tokio::spawn({
-            let writer = writer.clone();
-            async move { writer.control(pong()).await }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut waiting = std::pin::pin!(writer.control(pong()));
+        let first =
+            std::future::poll_fn(|context| std::task::Poll::Ready(waiting.as_mut().poll(context)))
+                .await;
         assert!(
-            !waiting.is_finished(),
-            "the send did not wait for a slot on a full lane"
+            first.is_pending(),
+            "the send did not wait for a slot on a full lane: {first:?}"
         );
 
         control.recv().await.expect("a queued frame");
         tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .expect("the waiting send settles once a slot frees")
-            .expect("the waiting task")
             .expect("the frame is queued, not refused");
     }
 }

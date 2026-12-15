@@ -153,8 +153,7 @@ async fn direct_node_process_completes_the_real_host_lifecycle_and_protocol() {
             }))
             .await
     });
-    // settle: lets the request reach the Backend before it is cancelled.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    common::wait_for_delayed_request(&host, &mount).await;
     assert!(matches!(
         host.execute(PackageHostCommand::CancelUiRequest(CancelUiRequest {
             mount: mount.clone(),

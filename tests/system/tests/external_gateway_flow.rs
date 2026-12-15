@@ -2122,6 +2122,7 @@ async fn unknown_provider_confirmed_setup_is_held_until_listener_registration() 
         "Provider handler must enter held setup"
     );
     let mut byte = [0];
+    // negative-wait: setup is held, so neither HTTP 200 nor ready may be written yet.
     assert!(
         tokio::time::timeout(Duration::from_millis(200), opening.read(&mut byte))
             .await

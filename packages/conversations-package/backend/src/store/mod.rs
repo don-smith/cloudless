@@ -261,9 +261,12 @@ impl ConversationStore {
                         .map_err(rerr)?;
                 }
                 transaction.commit().map_err(rerr)?;
-                on_commit();
                 drop(inner);
+                // A duplicate changes nothing a reader can see: the record was
+                // projected, and subscribers woken, when it was first applied.
+                // Only a Channel's deferred Messages can become visible now.
                 if let Some(channel_id) = retry_channel {
+                    on_commit();
                     self.retry_cached_for_channel(&channel_id, on_commit)?;
                     self.commit_delivery_cursor(cursor)?;
                 }
