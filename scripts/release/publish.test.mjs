@@ -3,14 +3,19 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { publishRelease, preflight, provenance } from "./publish.mjs";
 import { assetNames } from "./manifest.mjs";
+import { CHECKS_WORKFLOW, REQUIRED_JOBS } from "./proof.mjs";
 
 const sha = "a".repeat(40), tag = "v0.1.0";
 const event = { name: "push", repository: "don-smith/cloudless", ref: `refs/tags/${tag}`, sha, deleted: false };
 function fixture() {
   const files = Object.fromEntries(assetNames(tag, true).map((name) => [name, Buffer.from(name)]));
   const record = { schemaVersion: 1, sourceSha: sha, workingTreeDirty: false, tag, version: "0.1.0", identifier: "team.cloudless.desktop", architecture: "arm64", appDigest: "b".repeat(64), digests: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) };
-  const calls = [], releases = []; let next = 1;
+  const calls = [], releases = [], logs = []; let next = 1;
+  const proofRun = { id: 7, path: CHECKS_WORKFLOW, event: "push", status: "completed", conclusion: "success", run_attempt: 1, head_sha: sha, repository: { full_name: event.repository }, head_repository: { full_name: event.repository } };
   const api = {
+    commit: async () => ({ sha, tree: "e".repeat(40), parents: [] }), commitPulls: async () => [],
+    checksRuns: async () => [structuredClone(proofRun)],
+    runJobs: async () => REQUIRED_JOBS.map((name) => ({ name, status: "completed", conclusion: "success" })),
     repository: async () => ({ full_name: event.repository, private: false, visibility: "public", fork: false }),
     main: async () => ({ protected: true }), tagSha: async () => sha, ancestor: async () => true,
     releases: async (page) => releases.slice((page - 1) * 100, page * 100),
@@ -22,8 +27,8 @@ function fixture() {
     download: async (asset) => { calls.push(`read:${asset.name}`); return Buffer.from(asset.bytes); },
     publish: async (id, body) => { calls.push("publish"); Object.assign(releases.find((r) => r.id === id), body); },
   };
-  const options = { api, event, tag, sourceSha: sha, files, record, qualify: async () => { calls.push("qualify"); } };
-  return { ...options, options, calls, releases };
+  const options = { api, event, tag, sourceSha: sha, files, record, qualify: async () => { calls.push("qualify"); }, log: (line) => logs.push(line) };
+  return { ...options, options, calls, releases, logs, proofRun };
 }
 // Verifies: TEAM.DEL-R04, TEAM.DEL-R05
  test("empty first history publishes complete readback, stable/latest is final mutation", async () => {
@@ -45,6 +50,21 @@ function fixture() {
     (f) => f.api.main = async () => ({ protected: false }),
     (f) => f.api.ancestor = async () => false,
   ]) { const f = fixture(); alter(f); await assert.rejects(preflight(f.options)); assert.deepEqual(f.calls, []); }
+});
+// Verifies: TEAM.DEL-R04
+ test("preflight refuses a tag whose tree has no passing suite run and prints the proof and earlier failures", async () => {
+  const refused = fixture(); refused.api.runJobs = async () => [{ name: "checks", status: "completed", conclusion: "success" }];
+  await assert.rejects(preflight(refused.options), /No release proof for aaaaaaa .*\n.*missing suite \(macos-15\), suite \(ubuntu-24\.04\)/);
+  await assert.rejects(publishRelease(refused.options), /No release proof/); assert.deepEqual(refused.calls, []);
+
+  const rerun = fixture(); rerun.proofRun.run_attempt = 2;
+  rerun.api.runJobs = async (_, attempt) => REQUIRED_JOBS.map((name) => ({ name, status: "completed", conclusion: attempt === 1 && name !== "suite (ubuntu-24.04)" ? "failure" : "success" }));
+  const proof = await preflight(rerun.options);
+  assert.equal(proof.attempt, 2);
+  assert.deepEqual(rerun.logs, [
+    "Release proof: tree eeeeeee passed run 7 attempt 2 (push on aaaaaaa) for aaaaaaa",
+    "Earlier failed attempt: run 7 attempt 1 on aaaaaaa: suite (macos-15) failure, checks failure",
+  ]);
 });
 // Verifies: TEAM.DEL-R05
  test("partial upload leaves a draft and same-SHA rerun replaces draft assets", async () => {

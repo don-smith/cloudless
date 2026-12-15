@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { assetNames } from "./manifest.mjs";
+import { describeProof, describeRefusal, provenSuite } from "./proof.mjs";
 import { stableVersion, tagVersion } from "./version.mjs";
 
 export const REPOSITORY = "don-smith/cloudless";
@@ -7,7 +8,9 @@ export const provenance = (sha) => `Cloudless stable release\n\nSource-SHA: ${sh
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sameNames = (actual, expected) => actual.length === expected.length && [...actual].sort().every((name, at) => name === [...expected].sort()[at]);
 
-export async function preflight({ api, event, tag, sourceSha }) {
+// Every release job runs this, and publication runs it again before publishing.
+// It refuses a tag whose tree has no passing full-suite run (ADR 0058).
+export async function preflight({ api, event, tag, sourceSha, log = console.log }) {
   tagVersion(tag);
   if (event.name !== "push" || event.deleted !== false || event.repository !== REPOSITORY
     || event.ref !== `refs/tags/${tag}` || event.sha !== sourceSha || !/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error("Unsupported release event/repository/ref/source SHA");
@@ -15,6 +18,10 @@ export async function preflight({ api, event, tag, sourceSha }) {
   if (repository.full_name !== REPOSITORY || repository.private !== false || repository.visibility !== "public" || repository.fork !== false) throw new Error("Release destination must be the public same-source repository, not a fork");
   if ((await api.main()).protected !== true || !await api.ancestor(sourceSha)) throw new Error("Source must be reachable from protected main");
   if (await api.tagSha(tag) !== sourceSha) throw new Error("Tag/source SHA mismatch");
+  const proof = await provenSuite({ api, sha: sourceSha, repo: REPOSITORY });
+  if (!proof.proven) throw new Error(describeRefusal(proof));
+  for (const line of describeProof(proof)) log(line);
+  return proof;
 }
 
 async function history(api) {
@@ -64,9 +71,9 @@ async function readback({ api, release, names, files, qualify }) {
 // Caller supplies one serialized publish job. Rechecks defend delayed builds and stale drafts;
 // GitHub's workflow concurrency and protected tag/environment rules are operational prerequisites.
 export async function publishRelease(options) {
-  const { api, event, tag, sourceSha, files, record, qualify, dryRun = false } = options;
+  const { api, event, tag, sourceSha, files, record, qualify, dryRun = false, log } = options;
   const names = validateRecord(options);
-  await preflight({ api, event, tag, sourceSha });
+  await preflight({ api, event, tag, sourceSha, log });
   let releases = await history(api);
   const matches = releases.filter((release) => release.tag_name === tag);
   if (matches.length > 1) throw new Error("Ambiguous release tag");
@@ -84,7 +91,7 @@ export async function publishRelease(options) {
   for (const asset of await api.assets(release.id)) await api.deleteAsset(asset.id);
   for (const name of names) await api.upload(release.id, name, files[name]);
   const verified = await readback({ api, release, names, files, qualify });
-  await preflight({ api, event, tag, sourceSha });
+  await preflight({ api, event, tag, sourceSha, log });
   releases = await history(api);
   increasing(releases, tag);
   const current = await api.release(release.id);

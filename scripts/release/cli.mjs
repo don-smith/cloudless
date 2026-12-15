@@ -6,8 +6,9 @@ import { qualifyRelease } from "../qualify-release.mjs";
 import { checkAssetDirectory, native } from "./artifacts.mjs";
 import { assetNames } from "./manifest.mjs";
 import { checkVersion } from "./version.mjs";
-import { preflight, publishRelease } from "./publish.mjs";
+import { REPOSITORY, preflight, publishRelease } from "./publish.mjs";
 import { githubAdapter, fixtureGithubAdapter } from "./github.mjs";
+import { describeProof, describeRefusal, provenSuite } from "./proof.mjs";
 
 export function assertEnvironment({ node = process.versions.node, platform = process.platform, arch = process.arch, rust = native("rustc", ["-Vv"]) } = {}) {
   const nativeHost = (platform === "darwin" && arch === "arm64" && rust.includes("host: aarch64-apple-darwin\n")) || (platform === "linux" && arch === "x64" && rust.includes("host: x86_64-unknown-linux-gnu\n"));
@@ -19,24 +20,47 @@ export function releaseEvent(environment, payload) {
 
 const HELP = `Protected same-repository release policy (native Apple Silicon only).
 Usage: node scripts/release/cli.mjs preflight --tag vX.Y.Z
+       node scripts/release/cli.mjs proof --sha SHA [--fixture FILE]
        npm run release:publish -- --tag vX.Y.Z --public-key FILE [--dry-run [--fixture FILE]]
 preflight uses CI event state and a read-only GITHUB_TOKEN, checks clean source, versions, tools, public repository, protected main ancestry and resolved tag SHA.
+preflight also refuses a tag whose tree has no passing same-repository checks.yml run (suite on macOS and Linux, then checks).
+proof is read-only: it reports whether SHA's tree has that run, using GITHUB_TOKEN or \`gh auth token\`, with no tool or event checks; it exits non-zero with the reason when it does not.
 publish reads only target/release/distribution: six assets + same-run qualification.json.
 --dry-run makes no remote mutations; it still requires clean source and real native artifact/signature qualification.
---fixture is allowed ONLY with --dry-run, replacing GitHub reads with a local JSON fixture (event, repository, main, tagSha, ancestor, releases).
+--fixture is allowed ONLY with publish --dry-run or proof, replacing GitHub reads with a local JSON fixture (event, repository, main, tagSha, ancestor, releases, and proof records: commits, pulls, runs, jobs).
 Without --fixture, only the canonical stable tag push event is accepted. No PAT, arbitrary destination or uploaded executable is used.
 Publication requires a serialized protected release job; published releases are immutable.`;
+
+async function readFixture(path) {
+  if (!(await lstat(path)).isFile() || (await lstat(path)).size > 1024 * 1024) throw new Error("Expected bounded fixture file");
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+// Read-only "is this SHA releasable?" for maintainers and main's proof audit.
+// No native toolchain, clean-source or event-file requirement.
+async function proofCommand(flags) {
+  const sha = flags["--sha"];
+  if (!sha || flags["--tag"] || flags["--public-key"] || flags["--dry-run"] || !/^[a-f0-9]{7,40}$/.test(sha)) throw new Error("Invalid proof arguments; use --help");
+  const api = flags["--fixture"] ? fixtureGithubAdapter(await readFixture(flags["--fixture"]))
+    : githubAdapter({ token: process.env.GITHUB_TOKEN || native("gh", ["auth", "token"]) });
+  const proof = await provenSuite({ api, sha, repo: REPOSITORY });
+  if (!proof.proven) throw new Error(describeRefusal(proof));
+  for (const line of describeProof(proof)) console.log(line);
+  return proof;
+}
 
 export async function runReleaseCli(args) {
   if (args.length === 1 && args[0] === "--help") { console.log(HELP); return; }
   const command = args.shift(), flags = {};
-  if (!["preflight", "publish"].includes(command)) throw new Error("Expected preflight or publish; use --help");
+  if (!["preflight", "publish", "proof"].includes(command)) throw new Error("Expected preflight, publish or proof; use --help");
   for (let at = 0; at < args.length; at++) {
     const flag = args[at];
     if (flag === "--dry-run" && !flags[flag]) flags[flag] = true;
-    else if (["--tag", "--public-key", "--fixture"].includes(flag) && args[at + 1] && flags[flag] === undefined) flags[flag] = args[++at];
+    else if (["--tag", "--public-key", "--fixture", "--sha"].includes(flag) && args[at + 1] && flags[flag] === undefined) flags[flag] = args[++at];
     else throw new Error("Invalid/duplicate release arguments; use --help");
   }
+  if (command === "proof") return proofCommand(flags);
+  if (flags["--sha"]) throw new Error("Invalid release arguments; use --help");
   const tag = flags["--tag"], dryRun = flags["--dry-run"] === true;
   if (!tag || (flags["--fixture"] && (!dryRun || command !== "publish")) || (command === "preflight" && (dryRun || flags["--public-key"]))) throw new Error("Invalid release arguments; use --help");
   if (command === "publish" && process.platform !== "darwin") throw new Error("Publication requires the native macOS requalification job");
@@ -46,9 +70,7 @@ export async function runReleaseCli(args) {
   if (native("git", ["status", "--porcelain"]) !== "") throw new Error("Release requires clean committed source");
   let event, api;
   if (flags["--fixture"]) {
-    const path = flags["--fixture"];
-    if (!(await lstat(path)).isFile() || (await lstat(path)).size > 1024 * 1024) throw new Error("Expected bounded fixture file");
-    const fixture = JSON.parse(await readFile(path, "utf8"));
+    const fixture = await readFixture(flags["--fixture"]);
     event = fixture.event; api = fixtureGithubAdapter(fixture);
   } else {
     const payload = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
