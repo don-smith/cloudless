@@ -28,14 +28,14 @@ The stable workflow builds native Apple Silicon macOS and an x86_64 Linux AppIma
 | Job | Permission | Environment / secrets |
 |---|---|---|
 | PR and `ci/**` `suite` legs, `checks` | `contents: read` (`checks`: none) | full suite on macOS and Linux; no environment or signing secrets |
-| main `proof-audit` | `contents: read`, `actions: read` | runs `cli.mjs proof` for the pushed commit; no tests |
+| main `proof-audit` | `contents: read`, `actions: read`, `pull-requests: read` | runs `cli.mjs proof` for the pushed commit; no tests |
 | main `cache-warm` | `contents: read` | builds Rust dependencies into the cache on both OSes; no tests |
-| stable checks | `contents: read`, `actions: read` | read-only preflight with release proof; build/default bundle + disposable artifact qualification; no tests |
-| linux-build | `contents: read`, `actions: read` | Ubuntu 24.04 x86_64; production public key only, disposable signing key for qualification |
-| signed-build (needs checks and linux-build) | `contents: read`, `actions: read` | protected `release`; private key/password **only** in Build and sign step |
-| publish (needs checks + signed-build) | `contents: write`, `actions: read` | protected `release`; **no signing secrets**; public key and same-repository token only |
+| stable checks | `contents: read`, `actions: read`, `pull-requests: read` | read-only preflight with release proof; build/default bundle + disposable artifact qualification; no tests |
+| linux-build | `contents: read`, `actions: read`, `pull-requests: read` | Ubuntu 24.04 x86_64; production public key only, disposable signing key for qualification |
+| signed-build (needs checks and linux-build) | `contents: read`, `actions: read`, `pull-requests: read` | protected `release`; private key/password **only** in Build and sign step |
+| publish (needs checks + signed-build) | `contents: write`, `actions: read`, `pull-requests: read` | protected `release`; **no signing secrets**; public key and same-repository token only |
 
-Every release job runs `preflight`, which reads workflow runs and jobs for the release proof; that is the only use of `actions: read`.
+Every release job runs `preflight`, which reads workflow runs and jobs and the PRs associated with a commit for the release proof; that is the only use of `actions: read` and `pull-requests: read`.
 
 Checkout always uses event SHA with `persist-credentials: false`. The release workflow uses no build cache; only the PR `suite` legs and main's `cache-warm` use the pinned Rust dependency cache. Linux transfers the exact AppImage and a receipt containing its SHA-256, source revision and the fingerprint of the updater public-key packet read from the built client. The Mac signing job compares that fingerprint with the reviewed signing configuration and checks the same-run Linux receipt and signs the image with the existing key and release version, without executing the image. The signed build uploads exactly six public files plus `qualification.json`; no signing files, runtime data, logs, executables, arbitrary `target/` directory or cache is transferred. Download uses only the named artifact from the **same workflow run**, not a supplied run ID or fork. Publisher rebuilds the pinned native verifier and Package validator from that same trusted checkout, never trusting an uploaded executable.
 
@@ -48,7 +48,7 @@ The full suite runs once, on the pull request. Main and the release do not run i
 - During development, run focused checks for the change, or `npm run check:fast` (formatting, source guards, lint, typechecks, release-tool tests and UI workspace tests; it does not compile or test Rust). Run `npm run check` for the full suite. See Checks in the README.
 - **Pull requests** run `npm run check` on `macos-15` and `ubuntu-24.04` (the `suite (macos-15)` and `suite (ubuntu-24.04)` jobs), checked out at the PR head commit. The `checks` job always runs after them and passes only when both legs pass. Branch protection requires `checks`. A new push to the PR cancels the run in progress.
 - **Pushes to `ci/<name>`** run the same `suite` legs and `checks`. Use this to prove an exact commit that has no PR run, then delete the branch. This is not a publication route.
-- **Pushes to `main`** run no tests. `proof-audit` runs `node scripts/release/cli.mjs proof` for the pushed commit, and `cache-warm` builds the Rust dependencies into the cache on both OSes.
+- **Pushes to `main`** run no tests. `proof-audit` runs `node scripts/release/cli.mjs proof` for the pushed commit, and `cache-warm` builds the Rust dependencies into the cache on both OSes. Each `main` push gets its own run, so `proof-audit` runs for every commit; only `cache-warm` waits for the previous push's warm.
 - **A stable tag** runs no tests and uses no cache. Every release job's `preflight` proves the tag's tree first and refuses the release without proof. The release `checks` job runs `npm ci`, `npm run build` and `cargo build --workspace --locked`, then the default bundle build and disposable signed-artifact qualification. Production signing, same-run artifact transfers, authenticated readback and separate publication approval are unchanged.
 
 ### Release proof
@@ -71,7 +71,7 @@ The rules:
 
 ### Gate before tagging
 
-Do not tag until the `proof-audit` job is green for the exact `main` commit you will tag. It uses the same code path and token permissions (`contents: read`, `actions: read`) as release `preflight`. A failing preflight burns an immutable tag, so a red or missing `proof-audit` must be fixed first. The first `main` push after the run-once CI change is the gate for the next release (v0.3.2).
+Do not tag until the `proof-audit` job is green for the exact `main` commit you will tag. It uses the same code path and token permissions (`contents: read`, `actions: read`, `pull-requests: read`) as release `preflight`. A failing preflight burns an immutable tag, so a red or missing `proof-audit` must be fixed first. If a commit has no `proof-audit` result, run `node scripts/release/cli.mjs proof --sha <sha>` locally or re-run the workflow. The first `main` push after the run-once CI change is the gate for the next release (v0.3.2).
 
 ### Recover a missing proof
 

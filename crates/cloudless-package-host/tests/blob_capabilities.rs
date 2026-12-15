@@ -779,8 +779,9 @@ async fn actual_replacement_waits_for_import_abandoned_by_crashed_process() {
         },
     )
     .await;
-    // Negative observation: actual Host replacement must not reach a new process
-    // generation while the old generation still owns a Core filesystem write.
+    // negative-wait: actual Host replacement must not reach a new process
+    // generation while the old generation still owns a Core filesystem write; no
+    // event marks "not yet replaced", so a fixed window is inherent.
     let overtook = tokio::time::timeout(std::time::Duration::from_millis(100), async {
         loop {
             if opened.host.snapshot().await.instances[0].process_generation == Some(2) {

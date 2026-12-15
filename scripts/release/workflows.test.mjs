@@ -28,7 +28,7 @@ function nativeJob(job, runner = "macos-15") {
   assert.ok(!/actions\/cache|rust-cache/.test(JSON.stringify(job)), "release jobs never restore a build cache");
 }
 function checksJob(job) {
-  assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read", "pull-requests": "read" });
   assert.ok(!JSON.stringify(job).includes("secrets.")); assert.equal(job.environment, undefined);
   // The release proves the PR's full-suite run instead of re-running it. npm ci
   // and npm run build leave the build state npm run check used to leave before
@@ -75,7 +75,9 @@ test("PRs and ci/** run the full suite on macOS and Linux behind the protected c
   const workflow = await load("checks");
   assert.deepEqual(workflow.on, { pull_request: {}, push: { branches: ["main", "ci/**"] } });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.deepEqual(workflow.concurrency, { group: "checks-${{ github.event.pull_request.number || github.ref }}", "cancel-in-progress": "${{ github.event_name == 'pull_request' }}" });
+  // A PR's newer push cancels its older run. Each main push gets its own group so a
+  // burst of pushes never replaces a pending run and drops a commit's proof-audit.
+  assert.deepEqual(workflow.concurrency, { group: "checks-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}", "cancel-in-progress": "${{ github.event_name == 'pull_request' }}" });
   assert.deepEqual(Object.keys(workflow.jobs), ["suite", "checks", "proof-audit", "cache-warm"]);
   const suite = workflow.jobs.suite;
   assert.equal(suite.if, PROOF_TREE);
@@ -108,12 +110,17 @@ test("push to main audits the proof and warms the cache without running tests", 
   const audit = workflow.jobs["proof-audit"];
   assert.equal(audit.if, MAIN_PUSH);
   assert.equal(audit["runs-on"], "ubuntu-24.04");
-  assert.deepEqual(audit.permissions, { contents: "read", actions: "read" });
+  // proof reads /commits/{sha}/pulls, so it needs pull-requests: read.
+  assert.deepEqual(audit.permissions, { contents: "read", actions: "read", "pull-requests": "read" });
+  assert.equal(audit.concurrency, undefined, "proof-audit is never queued behind another main push");
   pinnedSteps(audit, "${{ github.sha }}");
   assert.deepEqual(audit.steps.map((step) => step.uses?.split("@")[0] ?? step.run), ["actions/checkout", "actions/setup-node", "node scripts/release/cli.mjs proof --sha ${{ github.sha }}"]);
   assert.deepEqual(audit.steps.at(-1).env, { GITHUB_TOKEN: "${{ github.token }}" });
   const warm = workflow.jobs["cache-warm"];
   assert.equal(warm.if, MAIN_PUSH);
+  // Only the long cache-warm serialises across main pushes; a newer pending warm may
+  // replace an older one because the cache only needs the latest tree.
+  assert.deepEqual(warm.concurrency, { group: "checks-cache-warm-${{ matrix.os }}", "cancel-in-progress": false });
   rustJob(warm);
   pinnedSteps(warm, "${{ github.sha }}");
   const steps = runs(warm);
@@ -162,16 +169,17 @@ test("push to main audits the proof and warms the cache without running tests", 
     assert.ok(!JSON.stringify(job.env).includes("secrets."));
     if (name !== "checks") assert.equal(job.environment, "release");
     assert.equal(job.permissions.actions, "read", `${name}: preflight reads checks.yml runs and jobs for the release proof`);
+    assert.equal(job.permissions["pull-requests"], "read", `${name}: preflight reads /commits/{sha}/pulls for the release proof`);
     for (const step of job.steps) {
       assert.ok(!/\bnpm (run )?(check|test)\b|\bcargo test\b/.test(step.run ?? ""), `${name}: the release runs no tests: ${step.run}`);
     }
   }
   checksJob(workflow.jobs.checks);
-  assert.deepEqual(workflow.jobs["linux-build"].permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(workflow.jobs["linux-build"].permissions, { contents: "read", actions: "read", "pull-requests": "read" });
   assert.deepEqual(workflow.jobs["signed-build"].needs, ["checks", "linux-build"]);
-  assert.deepEqual(workflow.jobs["signed-build"].permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(workflow.jobs["signed-build"].permissions, { contents: "read", actions: "read", "pull-requests": "read" });
   assert.deepEqual(workflow.jobs.publish.needs, ["checks", "signed-build"]);
-  assert.deepEqual(workflow.jobs.publish.permissions, { contents: "write", actions: "read" });
+  assert.deepEqual(workflow.jobs.publish.permissions, { contents: "write", actions: "read", "pull-requests": "read" });
   assert.deepEqual(workflow.jobs.publish.concurrency, { group: "cloudless-stable-publication", "cancel-in-progress": false });
   assert.equal(JSON.stringify(workflow).match(/secrets\./g).length, 2);
 });
@@ -210,7 +218,7 @@ test("push to main audits the proof and warms the cache without running tests", 
   const ci = await readFile(new URL("./ci.mjs", import.meta.url), "utf8");
   assert.ok(ci.includes('[...assetNames(tag, true), "qualification.json"]'));
   const linux = workflow.jobs["linux-build"];
-  assert.deepEqual(linux.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(linux.permissions, { contents: "read", actions: "read", "pull-requests": "read" });
   assert.ok(!JSON.stringify(linux).includes("secrets."));
   assert.equal(linux.steps.at(-1).with.path, "${{ steps.inputs.outputs.linux_assets }}");
   assert.equal(workflow.jobs["signed-build"].steps.find(s => s.uses?.startsWith("actions/download-artifact@")).with.name, linux.steps.at(-1).with.name);

@@ -13,7 +13,7 @@
     "contents": "read"
   },
   "concurrency": {
-    "group": "checks-${{ github.event.pull_request.number || github.ref }}",
+    "group": "checks-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}",
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"
   },
   "jobs": {
@@ -92,7 +92,8 @@
       "runs-on": "ubuntu-24.04",
       "permissions": {
         "contents": "read",
-        "actions": "read"
+        "actions": "read",
+        "pull-requests": "read"
       },
       "env": {
         "CI": "true"
@@ -122,6 +123,10 @@
     },
     "cache-warm": {
       "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+      "concurrency": {
+        "group": "checks-cache-warm-${{ matrix.os }}",
+        "cancel-in-progress": false
+      },
       "strategy": {
         "fail-fast": false,
         "matrix": {

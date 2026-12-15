@@ -260,11 +260,14 @@ function sleepProblems(file, lines, maskedLines, regions) {
 }
 
 // The call's own result is tested for `Err`: `timeout(..).await.is_err()`,
-// `rx.recv_timeout(..).is_err()`, or the same through a `let` binding that a
-// later `assert!` tests. A chain that unwraps the result first (`.expect(..)`)
-// makes the timeout a failure bound instead.
-const EXPECTS_ERR = /^(?:\s*\.await)?\s*\.(?:is_err\(\)|unwrap_err\(\)|expect_err\()/;
+// `rx.recv_timeout(..).is_err()`, `matches!(timeout(..).await, Err(_))`, or the
+// same through a `let` binding that a later assertion tests. A binding of
+// `.is_ok()` that is later asserted false (`assert!(!x, ..)`) is the same proof.
+// A chain that unwraps the result first (`.expect(..)`) makes the timeout a
+// failure bound instead.
+const EXPECTS_ERR = /^(?:\s*\.await)?\s*(?:\.(?:is_err\(\)|unwrap_err\(\)|expect_err\()|,\s*Err\s*\(\s*_\s*\))/;
 const ENDS_STATEMENT = /^(?:\s*\.await)?\s*;/;
+const ENDS_IS_OK = /^(?:\s*\.await)?\s*\.is_ok\(\)\s*;/;
 const TIMEOUT_CALL = /((?:^|[^A-Za-z0-9_])timeout|\.recv_timeout)\s*\(/g;
 
 function absenceProblem(file, line) {
@@ -282,14 +285,20 @@ function timeoutProblems(file, text, lines, masked, regions) {
     const chain = masked.slice(close + 1, close + 400);
     let end = lineAt(starts, close);
     let expectsErr = EXPECTS_ERR.test(chain);
-    if (!expectsErr && ENDS_STATEMENT.test(chain)) {
+    const boundResult = ENDS_STATEMENT.test(chain);
+    if (!expectsErr && (boundResult || ENDS_IS_OK.test(chain))) {
       const statementStart = starts[lineAt(starts, match.index)];
       const binding = /\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=[^;]*$/.exec(
         masked.slice(statementStart, match.index),
       );
       if (binding) {
-        const after = masked.slice(close + 1, starts[Math.min(starts.length - 1, end + 8)]);
-        const use = new RegExp(`assert!\\(\\s*${binding[1]}\\.(?:is_err\\(\\)|unwrap_err\\(\\))`).exec(after);
+        const name = binding[1];
+        const after = masked.slice(close + 1, starts[Math.min(starts.length - 1, end + 12)]);
+        const use = new RegExp(
+          boundResult
+            ? `assert!\\(\\s*${name}\\.(?:is_err\\(\\)|unwrap_err\\(\\))|matches!\\(\\s*${name}\\s*,\\s*Err\\s*\\(\\s*_\\s*\\)`
+            : `assert!\\(\\s*!\\s*${name}\\b`,
+        ).exec(after);
         if (use) {
           expectsErr = true;
           end = lineAt(starts, close + 1 + use.index);

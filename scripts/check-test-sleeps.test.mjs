@@ -196,6 +196,73 @@ async fn waits_for_the_lock() {
   assert.equal(findTimingProblems("crates/x/tests/a.rs", source).length, 1);
 });
 
+test("a timeout bound with is_ok() and later asserted false is an absence proof", () => {
+  const unmarked = `#[tokio::test]
+async fn replacement_waits() {
+    let overtook = tokio::time::timeout(Duration::from_millis(100), &mut replacement)
+        .await
+        .is_ok();
+    release();
+    assert!(
+        !overtook,
+        "replacement overtook the running write"
+    );
+}
+`;
+  const problems = findTimingProblems("crates/x/tests/a.rs", unmarked);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\.rs:3 .*absence/);
+
+  const marked = unmarked.replace(
+    "    let overtook",
+    "    // negative-wait: no event exists for the replacement not finishing.\n    let overtook",
+  );
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", marked), []);
+
+  const expected = `#[tokio::test]
+async fn replacement_finishes() {
+    let finished = tokio::time::timeout(Duration::from_secs(10), &mut replacement)
+        .await
+        .is_ok();
+    assert!(finished, "replacement finished");
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", expected), [], "asserting is_ok() true is a failure bound");
+});
+
+test("a timeout matched against Err(_) is an absence proof", () => {
+  const inline = `#[tokio::test]
+async fn nothing_arrives() {
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_millis(100), events.recv()).await,
+        Err(_)
+    ));
+}
+`;
+  const problems = findTimingProblems("crates/x/tests/a.rs", inline);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /a\.rs:4 .*absence/);
+
+  const bound = `#[tokio::test]
+async fn nothing_arrives() {
+    let early = tokio::time::timeout(Duration::from_millis(100), events.recv()).await;
+    assert!(matches!(early, Err(_)));
+}
+`;
+  assert.equal(findTimingProblems("crates/x/tests/a.rs", bound).length, 1);
+  assert.deepEqual(
+    findTimingProblems("crates/x/tests/a.rs", bound.replace("    let early", "    // negative-wait: nothing may arrive.\n    let early")),
+    [],
+  );
+
+  const ok = `#[tokio::test]
+async fn something_arrives() {
+    assert!(matches!(tokio::time::timeout(Duration::from_secs(10), events.recv()).await, Ok(Some(_))));
+}
+`;
+  assert.deepEqual(findTimingProblems("crates/x/tests/a.rs", ok), []);
+});
+
 test("a poll-interval marker does not excuse an absence proof", () => {
   const source = `#[tokio::test]
 async fn nothing_arrives() {

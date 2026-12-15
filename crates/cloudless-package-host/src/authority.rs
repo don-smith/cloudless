@@ -145,6 +145,8 @@ mod tests {
         let _ = task.await;
         let replacement_gate = gate.clone();
         let mut replacement = tokio::spawn(async move { replacement_gate.advance().await });
+        // negative-wait: the replacement must not finish while the old write holds
+        // the gate; no event marks "still waiting", so a fixed window is inherent.
         let overtook = tokio::time::timeout(Duration::from_millis(100), &mut replacement)
             .await
             .is_ok();

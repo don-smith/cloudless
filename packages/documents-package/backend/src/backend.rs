@@ -167,6 +167,9 @@ struct BodyHub {
     identity_lookup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Serializes conflict-marker commits with recovery event publication, never across I/O.
     publication_gate: Arc<Mutex<()>>,
+    /// Lets folder sync tests stop file watcher reports and observe an idle session.
+    #[cfg(test)]
+    folder_watch_probe: Arc<folder_sync::watch::Probe>,
 }
 
 /// Locks `mutex`, taking it as it is when a panic poisoned it: every std mutex here guards
@@ -1263,6 +1266,8 @@ pub(crate) fn router_configured(
                 identity_index_complete: Arc::new(AtomicBool::new(false)),
                 identity_lookup_lock: Arc::new(tokio::sync::Mutex::new(())),
                 publication_gate: Arc::new(Mutex::new(())),
+                #[cfg(test)]
+                folder_watch_probe: Arc::default(),
             };
             reevaluate_after_upgrade(&store, &log, &cancellation).await?;
             rehydrate(&store, &log, &hub, &cancellation).await?;
@@ -3692,6 +3697,7 @@ mod tests {
             identity_index_complete: Arc::new(AtomicBool::new(false)),
             identity_lookup_lock: Arc::new(tokio::sync::Mutex::new(())),
             publication_gate: Arc::new(Mutex::new(())),
+            folder_watch_probe: Arc::default(),
         }
     }
 
