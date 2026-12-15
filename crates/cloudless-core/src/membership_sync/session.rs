@@ -9,12 +9,12 @@ use crate::membership::replication::{MAX_REPLICATION_BYTES, MAX_REPLICATION_OPER
 use crate::{PublicIdentity, WorkspaceId};
 
 use super::wire::{
-    FIRST_FRAME_MAX, MembershipSyncFrame, OPERATION_FRAME_MAX, read_frame, typed_ids, wire_ids,
-    write_frame,
+    FIRST_FRAME_MAX, MembershipSyncFrame, OPERATION_FRAME_MAX, WireError, read_frame, typed_ids,
+    wire_ids, write_frame,
 };
 use super::{
-    MEMBERSHIP_DIAL_TIMEOUT, MEMBERSHIP_SYNC_ALPN, MembershipReplica, MembershipSessionError,
-    MembershipSessionReport, ReplicaError,
+    MEMBERSHIP_DIAL_TIMEOUT, MEMBERSHIP_SESSION_TIMEOUT, MEMBERSHIP_SYNC_ALPN, MembershipReplica,
+    MembershipSessionError, MembershipSessionReport, ReplicaError,
 };
 
 /// QUIC close codes, from the design's table. A `Refused` frame reason is a
@@ -81,7 +81,7 @@ impl ReceiveBudget {
 pub(crate) async fn send_operations(
     send: &mut iroh::endpoint::SendStream,
     envelopes: Vec<Vec<u8>>,
-) -> Result<usize, MembershipSessionError> {
+) -> Result<usize, WireError> {
     let mut sent = 0;
     for canonical_envelope in envelopes {
         write_frame(
@@ -103,6 +103,7 @@ pub(crate) async fn run_membership_session(
     workspace: WorkspaceId,
     peer: PublicIdentity,
 ) -> Result<MembershipSessionReport, MembershipSessionError> {
+    let deadline = tokio::time::Instant::now() + MEMBERSHIP_SESSION_TIMEOUT;
     let summary = {
         let replica = Arc::clone(&replica);
         on_replica(move || replica.summary(workspace)).await?
@@ -118,8 +119,16 @@ pub(crate) async fn run_membership_session(
     )
     .await
     .map_err(|_| MembershipSessionError::Transport("membership peer dial timed out".to_owned()))?
-    .map_err(|error| MembershipSessionError::Transport(error.to_string()))?;
-    let result = exchange(&connection, &replica, workspace, peer, summary).await;
+    .map_err(connect_error)?;
+    let result = match exchange(&connection, &replica, workspace, peer, summary).await {
+        Ok(report) => Ok(report),
+        Err(ExchangeFailure::Session(error)) => Err(error),
+        // The stream ending is only the symptom of the responder closing: its
+        // close code says why, and it can arrive after the stream ends.
+        Err(ExchangeFailure::PeerClosed(detail)) => Err(peer_close_reason(&connection, deadline)
+            .await
+            .unwrap_or(MembershipSessionError::Transport(detail))),
+    };
     match &result {
         Ok(_) => connection.close(CLOSE_DONE.into(), b"done"),
         Err(MembershipSessionError::Invalid | MembershipSessionError::Protocol(_)) => {
@@ -130,17 +139,81 @@ pub(crate) async fn run_membership_session(
     result
 }
 
+/// Why one exchange stopped: a failure this side can name, or the peer's
+/// streams ending, whose reason is the responder's close code.
+enum ExchangeFailure {
+    Session(MembershipSessionError),
+    PeerClosed(String),
+}
+
+impl From<MembershipSessionError> for ExchangeFailure {
+    fn from(error: MembershipSessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl From<WireError> for ExchangeFailure {
+    fn from(error: WireError) -> Self {
+        match error {
+            WireError::Closed => Self::PeerClosed(error.to_string()),
+            WireError::TooLarge | WireError::Malformed => Self::Session(error.into()),
+        }
+    }
+}
+
+/// Names the refusal a responder's close code stands for, when it is one.
+fn close_code_reason(code: u64) -> Option<MembershipSessionError> {
+    match u8::try_from(code).ok()? {
+        CLOSE_UNAVAILABLE => Some(MembershipSessionError::Unavailable),
+        CLOSE_OVERLOADED | CLOSE_PEER_BUSY => Some(MembershipSessionError::Busy),
+        CLOSE_INVALID => Some(MembershipSessionError::Invalid),
+        _ => None,
+    }
+}
+
+/// Waits, within the session deadline, for the responder's close code and
+/// names the refusal it stands for.
+async fn peer_close_reason(
+    connection: &iroh::endpoint::Connection,
+    deadline: tokio::time::Instant,
+) -> Option<MembershipSessionError> {
+    let closed = match connection.close_reason() {
+        Some(reason) => reason,
+        None => tokio::time::timeout_at(deadline, connection.closed())
+            .await
+            .ok()?,
+    };
+    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed else {
+        return None;
+    };
+    close_code_reason(u64::from(close.error_code))
+}
+
+/// A responder at its bound can close the connection during the dial, so its
+/// reason arrives as a connect failure rather than as a stream ending.
+fn connect_error(error: iroh::endpoint::ConnectError) -> MembershipSessionError {
+    if let iroh::endpoint::ConnectError::Connection {
+        source: iroh::endpoint::ConnectionError::ApplicationClosed(close),
+        ..
+    } = &error
+        && let Some(reason) = close_code_reason(u64::from(close.error_code))
+    {
+        return reason;
+    }
+    MembershipSessionError::Transport(error.to_string())
+}
+
 async fn exchange(
     connection: &iroh::endpoint::Connection,
     replica: &Arc<dyn MembershipReplica>,
     workspace: WorkspaceId,
     peer: PublicIdentity,
     summary: super::MembershipSummary,
-) -> Result<MembershipSessionReport, MembershipSessionError> {
+) -> Result<MembershipSessionReport, ExchangeFailure> {
     let (mut send, mut receive) = connection
         .open_bi()
         .await
-        .map_err(|error| MembershipSessionError::Transport(error.to_string()))?;
+        .map_err(|error| ExchangeFailure::PeerClosed(error.to_string()))?;
     write_frame(
         &mut send,
         &MembershipSyncFrame::Hello {
@@ -162,9 +235,7 @@ async fn exchange(
             });
         }
         _ => {
-            return Err(MembershipSessionError::Protocol(
-                "expected a want".to_owned(),
-            ));
+            return Err(MembershipSessionError::Protocol("expected a want".to_owned()).into());
         }
     };
 
@@ -207,7 +278,8 @@ async fn exchange(
             _ => {
                 return Err(MembershipSessionError::Protocol(
                     "expected an operation, done, or refusal".to_owned(),
-                ));
+                )
+                .into());
             }
         }
     }

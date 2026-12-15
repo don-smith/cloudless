@@ -402,7 +402,11 @@ fn membership_outcome(
         Err(error) => error,
     };
     let outcome = match &error {
-        MembershipSessionError::Transport(_) => SessionOutcome::Unreachable,
+        // A busy responder is not a failure, exactly as in package sync.
+        MembershipSessionError::Busy => return SessionOutcome::Busy,
+        MembershipSessionError::Transport(_) | MembershipSessionError::Unavailable => {
+            SessionOutcome::Unreachable
+        }
         MembershipSessionError::Protocol(_)
         | MembershipSessionError::Invalid
         | MembershipSessionError::Timeout => SessionOutcome::Failed,
@@ -1297,6 +1301,15 @@ mod tests {
                 ))
             ),
             SessionOutcome::Unreachable
+        );
+        assert_eq!(
+            membership_outcome(&key, Err(MembershipSessionError::Unavailable)),
+            SessionOutcome::Unreachable
+        );
+        assert_eq!(
+            membership_outcome(&key, Err(MembershipSessionError::Busy)),
+            SessionOutcome::Busy,
+            "a busy responder is backpressure, as in package sync"
         );
         for error in [
             MembershipSessionError::Timeout,

@@ -132,6 +132,11 @@ pub(crate) enum MembershipSessionError {
     Protocol(String),
     Invalid,
     Timeout,
+    /// The responder already runs a session with this peer, or as many as it
+    /// allows. Trying again later is the right response.
+    Busy,
+    /// The responder cannot serve membership right now.
+    Unavailable,
 }
 
 impl std::fmt::Display for MembershipSessionError {
@@ -141,6 +146,8 @@ impl std::fmt::Display for MembershipSessionError {
             Self::Protocol(error) => write!(formatter, "membership sync protocol: {error}"),
             Self::Invalid => formatter.write_str("membership sync received an invalid operation"),
             Self::Timeout => formatter.write_str("membership sync timed out"),
+            Self::Busy => formatter.write_str("membership sync peer is busy"),
+            Self::Unavailable => formatter.write_str("membership sync peer is unavailable"),
         }
     }
 }
