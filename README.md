@@ -198,6 +198,14 @@ cargo test --workspace --exclude cloudless-desktop --locked
 cargo clippy --workspace --exclude cloudless-desktop --all-targets --all-features --locked -- -D warnings
 ```
 
+To find flaky tests, run the suite repeatedly, optionally under CPU load:
+
+```sh
+node scripts/stress-tests.mjs [--runs N] [--load N] [--npm | --npm-only] [--out DIR] [-- <extra cargo test args>]
+```
+
+Each run is `cargo test --workspace --locked --no-fail-fast`; `--npm` adds `npm test`, and `--npm-only` runs only `npm test`. The defaults are 10 runs with no load. `--load N` starts N spinning processes for the duration. Extra arguments after `--` go to `cargo test`, so `-- -p cloudless-core --test blob_storage` loops one test binary. The out directory (default `target/stress/<timestamp>`) holds a log for each run and a `summary.md` and `summary.json` with the host, commit, per-run results and failures grouped by test. A full test build needs about 30 GB of free disk, and the script warns below 40 GB.
+
 The Documents rendered editor has real-browser scenarios that are not part of `npm test`:
 
 ```sh
