@@ -423,14 +423,18 @@ impl UiEventRoute {
             .clone()
             .try_acquire_many_owned(permits)
             .map_err(|_| PackageErrorCode::EventLagged)?;
-        self.events
-            .try_send(UiEvent {
-                sequence,
-                payload,
-                _bytes: bytes,
-            })
-            .map_err(|_| PackageErrorCode::EventLagged)?;
-        Ok(())
+        match self.events.try_send(UiEvent {
+            sequence,
+            payload,
+            _bytes: bytes,
+        }) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => Err(PackageErrorCode::EventLagged),
+            // The subscriber has left. The reader cloned this route before the
+            // close removed it, so this is the "route has gone" case reached
+            // late: drop the event and leave the stream to its own close.
+            Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
+        }
     }
 
     /// Records how far the subscriber has read.
@@ -489,8 +493,20 @@ impl UiEventRoute {
         }))
     }
 
+    /// Records how the stream ended. The first end wins.
+    ///
+    /// A `watch` channel keeps only its latest value, so a later end would
+    /// hide the first from the mount's monitor: a host-owned `Cancelled` from
+    /// the subscriber's own close, replaced by a fault from an event that
+    /// raced it, failed a mount nothing was wrong with.
     fn terminate(&self, end: StreamEnd) {
-        self.terminal.send_replace(Some(end));
+        self.terminal.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(end);
+            true
+        });
     }
 }
 
@@ -2240,6 +2256,51 @@ mod tests {
                 "the route refused event {sequence} of the {INITIAL_STREAM_CREDIT} the window grants: {admitted:?}"
             );
         }
+    }
+
+    /// The first end of a stream is the one its subscriber and the mount's
+    /// monitor see. The Host's own `Cancelled` from a close is not replaced
+    /// by a fault that arrives after it.
+    #[tokio::test]
+    async fn a_later_terminate_does_not_replace_the_first() {
+        let (route, receiver) = super::UiEventRoute::new(ui_contract(), "fixture.events".into());
+        let terminal = receiver.terminal();
+        route.terminate(StreamEnd::Host(PackageErrorCode::Cancelled));
+        route.terminate(StreamEnd::Host(PackageErrorCode::EventLagged));
+        route.terminate(StreamEnd::Completed);
+        assert_eq!(
+            *terminal.borrow(),
+            Some(StreamEnd::Host(PackageErrorCode::Cancelled))
+        );
+    }
+
+    /// Flake 3: the reader cloned the route, then the subscription was closed
+    /// and its receiver dropped before the event reached the queue. The late
+    /// event is dropped; it is not `EventLagged`, which would fail the mount.
+    #[tokio::test]
+    async fn an_event_that_races_its_subscriptions_close_is_dropped() {
+        let (route, receiver) = super::UiEventRoute::new(ui_contract(), "fixture.events".into());
+        let terminal = receiver.terminal();
+        route.terminate(StreamEnd::Host(PackageErrorCode::Cancelled));
+        drop(receiver);
+        assert_eq!(route.event(1, json!({ "text": "late" })), Ok(()));
+        assert_eq!(
+            *terminal.borrow(),
+            Some(StreamEnd::Host(PackageErrorCode::Cancelled))
+        );
+    }
+
+    /// A full queue is still lag: only a subscriber that has gone is ignored.
+    #[tokio::test]
+    async fn a_full_queue_is_still_event_lagged() {
+        let (route, _receiver) = super::UiEventRoute::new(ui_contract(), "fixture.events".into());
+        for sequence in 1..=super::UI_EVENT_CAPACITY as u64 {
+            assert_eq!(route.event(sequence, json!({ "text": "x" })), Ok(()));
+        }
+        assert_eq!(
+            route.event(super::UI_EVENT_CAPACITY as u64 + 1, json!({ "text": "x" })),
+            Err(PackageErrorCode::EventLagged)
+        );
     }
 
     /// A `credit` frame that never reached the writer leaves the

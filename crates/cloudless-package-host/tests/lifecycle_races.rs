@@ -1293,6 +1293,90 @@ async fn a_capability_answer_that_outlasts_its_deadline_is_answered_overloaded()
     );
 }
 
+fn ui_contract() -> Arc<ui::AdmittedUi> {
+    Arc::new(ui::AdmittedUi {
+        cache: ui::UiCacheRecord {
+            admitted_root: std::path::PathBuf::new(),
+            entrypoint: String::new(),
+            resources: std::collections::BTreeMap::new(),
+            contract_digest: String::new(),
+        },
+        contract: ui::compile_contract(
+            br#"{"schemaVersion":1,"$defs":{},"requests":{},"subscriptions":{"fixture.events":{"request":{"type":"object","additionalProperties":false},"event":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}}}}"#,
+        )
+        .expect("a compiled UI contract"),
+    })
+}
+
+/// Flake 3: a UI subscription is closed while an event the Package sent for
+/// it is still on its way to the route.
+///
+/// The reader can clone a route just before the subscriber's close removes it
+/// and drops its receiver, so the event meets a closed queue. That is the
+/// subscriber having left, not lag: the event is dropped, the stream ends with
+/// the Host's own `Cancelled`, which never faults the mount, and the
+/// generation keeps serving. Dropping the receiver while the route is still
+/// registered puts the reader in exactly that state without a timing window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_for_a_subscriber_that_has_left_does_not_fault_the_stream() {
+    let (client, mut package) = connect(Arc::new(ClosingStream), 64 * 1024);
+    let (receiver, _route) = client
+        .open_ui_stream(
+            "h:ui-1".into(),
+            "fixture.events",
+            "bW91bnQ",
+            PackageValue::Object(Default::default()),
+            ui_contract(),
+        )
+        .await
+        .expect("the UI stream opens");
+    let terminal = receiver.terminal();
+    package.read_until(FrameKind::StreamOpen).await;
+
+    drop(receiver);
+    package
+        .send(json!({
+            "kind":"event", "streamId":"h:ui-1", "sequence":"1",
+            "payload":{"text":"late"}
+        }))
+        .await;
+    // The reader handles frames in order, so the probe's answer proves it has
+    // already routed the event. Nothing it wrote before then closes the stream.
+    package
+        .send(json!({
+            "kind":"request", "id":"p:probe-event", "operation":"capability.call",
+            "grant":"Z3JhbnQx", "deadlineUnixMs":"9007199254740998",
+            "payload":{"method":"get"}
+        }))
+        .await;
+    loop {
+        let frame = package.next_frame().await;
+        assert!(
+            !(frame.kind() == FrameKind::StreamClose
+                && frame.field("streamId").and_then(Value::as_str) == Some("h:ui-1")),
+            "the Host ended the stream itself: {frame:?}"
+        );
+        if frame.kind() == FrameKind::Response
+            && frame.field("id").and_then(Value::as_str) == Some("p:probe-event")
+        {
+            break;
+        }
+    }
+    assert_eq!(*terminal.borrow(), None, "the late event ended nothing");
+
+    client
+        .stream_close("h:ui-1")
+        .await
+        .expect("the subscriber's close is sent");
+    assert_eq!(
+        *terminal.borrow(),
+        Some(host_protocol::StreamEnd::Host(PackageErrorCode::Cancelled)),
+        "the stream ends with the Host's own close, which never faults the mount"
+    );
+    package.round_trip("p:probe-after-close").await;
+    assert_eq!(client.failure(), None);
+}
+
 async fn wait_for_failure(client: &ProcessClient) -> PackageErrorCode {
     tokio::time::timeout(Duration::from_secs(5), client.wait_for_failure())
         .await
