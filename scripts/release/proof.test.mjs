@@ -183,7 +183,7 @@ test("matrix expansion names jobs the way GitHub does", () => {
   assert.deepEqual(expandedJobNames(workflow), ["checks", "lint on a", "suite (macos-15)", "suite (ubuntu-24.04)"]);
 });
 
-test("REQUIRED_JOBS equals the job names checks.yml runs on a PR", { todo: "enabled in Phase 8 when checks.yml gains the suite matrix" }, async () => {
+test("REQUIRED_JOBS equals the job names checks.yml runs on a PR", async () => {
   const workflow = JSON.parse(await readFile(new URL("../../.github/workflows/checks.yml", import.meta.url), "utf8"));
   assert.deepEqual(expandedJobNames(workflow), [...REQUIRED_JOBS].sort());
 });
