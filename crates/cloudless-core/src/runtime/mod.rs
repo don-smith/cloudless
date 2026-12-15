@@ -43,6 +43,8 @@ pub struct CoreRuntime {
     #[cfg(test)]
     membership_paused: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
+    membership_inbound: crate::membership_sync::MembershipInboundForTest,
+    #[cfg(test)]
     recovery_report: crate::synchronization::RecoveryReport,
     #[cfg(test)]
     session_limits: crate::synchronization::limits::SessionLimits,
@@ -299,8 +301,16 @@ impl CoreRuntime {
             #[cfg(any(test, feature = "test-hooks"))]
             response: Arc::default(),
         };
+        #[cfg(test)]
+        let (membership_registration, membership_inbound) =
+            crate::membership_sync::membership_sync_registration_observed(Arc::clone(
+                &membership_replica,
+            ));
+        #[cfg(not(test))]
+        let membership_registration =
+            crate::membership_sync::membership_sync_registration(Arc::clone(&membership_replica));
         let protocols = vec![
-            crate::membership_sync::membership_sync_registration(Arc::clone(&membership_replica)),
+            membership_registration,
             package_sync,
             crate::synchronization::blobs::protocol::registration(blob_services.clone()),
         ];
@@ -349,7 +359,15 @@ impl CoreRuntime {
             #[cfg(test)]
             Arc::clone(&session_reports),
         );
-        let sync_worker = crate::synchronization::SyncWorker::start(
+        #[cfg(test)]
+        let start_worker = if config.sync_scheduler_paused {
+            crate::synchronization::SyncWorker::start_paused_for_test
+        } else {
+            crate::synchronization::SyncWorker::start
+        };
+        #[cfg(not(test))]
+        let start_worker = crate::synchronization::SyncWorker::start;
+        let sync_worker = start_worker(
             sync_wake,
             Arc::downgrade(&state),
             public_identity,
@@ -358,6 +376,8 @@ impl CoreRuntime {
             crate::synchronization::limits::SchedulerLimits::CURRENT,
             crate::synchronization::scheduler::production_jitter,
         );
+        #[cfg(test)]
+        test_hooks::register_scheduler_for_test(public_identity, &sync_worker);
         Ok(Self {
             peer_sessions,
             blobs,
@@ -376,6 +396,8 @@ impl CoreRuntime {
             membership_replica,
             #[cfg(test)]
             membership_paused,
+            #[cfg(test)]
+            membership_inbound,
             #[cfg(test)]
             recovery_report: recovery,
             #[cfg(test)]

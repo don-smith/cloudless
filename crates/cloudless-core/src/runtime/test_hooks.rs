@@ -365,6 +365,57 @@ impl CoreRuntimeConfig {
         self.session_limits = limits;
         self
     }
+
+    /// Opens the runtime with its synchronization scheduler already paused,
+    /// so it dispatches nothing before the test resumes it.
+    pub(crate) fn with_sync_scheduler_paused_for_test(mut self, paused: bool) -> Self {
+        self.sync_scheduler_paused = paused;
+        self
+    }
+}
+
+/// The rule every explicit-session helper enforces before it dials.
+///
+/// A background scheduler on either side can take the session slot an explicit
+/// session needs, or cross it with a session of its own, so the outcome a test
+/// asserts would depend on timing.
+#[cfg(test)]
+pub(crate) const EXPLICIT_SESSION_RULE: &str =
+    "explicit sync sessions require both schedulers paused";
+
+/// The scheduler of every live runtime in this test process, by Installation.
+///
+/// An explicit-session helper knows only the remote peer's identity and
+/// address; this lets it check that peer's scheduler too.
+#[cfg(test)]
+static SCHEDULERS: std::sync::LazyLock<
+    Mutex<BTreeMap<PublicIdentity, std::sync::Weak<crate::synchronization::SyncWorker>>>,
+> = std::sync::LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Records the scheduler of a runtime that has just opened. A restarted
+/// Installation replaces its previous entry.
+#[cfg(test)]
+pub(super) fn register_scheduler_for_test(
+    identity: PublicIdentity,
+    worker: &Arc<crate::synchronization::SyncWorker>,
+) {
+    let mut schedulers = SCHEDULERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    schedulers.retain(|_, worker| worker.strong_count() > 0);
+    schedulers.insert(identity, Arc::downgrade(worker));
+}
+
+/// Whether the live runtime of `identity` in this process could dispatch a
+/// session now. A peer with no live runtime here has no scheduler to race.
+#[cfg(test)]
+fn remote_is_scheduling(identity: PublicIdentity) -> bool {
+    SCHEDULERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&identity)
+        .and_then(std::sync::Weak::upgrade)
+        .is_some_and(|worker| worker.is_scheduling_for_test())
 }
 
 #[cfg(test)]
@@ -698,11 +749,29 @@ impl CoreRuntime {
         Ok((origin, grant))
     }
 
-    /// Runs one outbound session, retrying while the peer is already running
-    /// as many sessions with this Installation as it allows.
+    /// Panics unless neither this runtime's scheduler nor `peer`'s can
+    /// dispatch a session, naming [`EXPLICIT_SESSION_RULE`].
+    #[cfg(test)]
+    pub(crate) fn assert_explicit_session_allowed_for_test(&self, peer: PublicIdentity) {
+        assert!(
+            !self.sync_worker.is_scheduling_for_test(),
+            "{EXPLICIT_SESSION_RULE}: the local scheduler of {:?} is running; pause it \
+             (`pause_sync_scheduler_for_test(true)`, or start the node paused) before \
+             any dial can be in flight",
+            self.public_identity,
+        );
+        assert!(
+            !remote_is_scheduling(peer),
+            "{EXPLICIT_SESSION_RULE}: the remote scheduler of {peer:?} is running; pause \
+             it (`pause_sync_scheduler_for_test(true)`, or start or restart the node \
+             paused) before any dial can be in flight",
+        );
+    }
+
+    /// Runs one outbound session, as the scheduler would.
     ///
-    /// The scheduler dials on its own, so an explicit session in a test can
-    /// cross one of its own; the deadline only bounds failure.
+    /// Both schedulers must be paused (see [`EXPLICIT_SESSION_RULE`]), so a
+    /// `PeerBusy` here is a real defect and is returned, not retried.
     #[cfg(test)]
     pub(super) async fn replicate_records_to_address_for_test(
         &self,
@@ -712,43 +781,7 @@ impl CoreRuntime {
         peer: PublicIdentity,
     ) -> Result<crate::synchronization::ExchangeReport, crate::synchronization::LogSessionError>
     {
-        let expiry = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let result = self
-                .replicate_records_to_address_once_for_test(
-                    workspace_id,
-                    package_identity,
-                    address.clone(),
-                    peer,
-                )
-                .await;
-            // An explicit session competes with the responder's two inbound
-            // slots per peer. Losing that race is not the behaviour any caller
-            // is testing, so retry until the deadline. `Cancelled` is NOT
-            // retried: `local_revocation_cancels_a_live_session` asserts it, and
-            // a caller that must not race the scheduler pauses it instead.
-            if !matches!(
-                result,
-                Err(crate::synchronization::LogSessionError::PeerBusy)
-            ) || std::time::Instant::now() >= expiry
-            {
-                return result;
-            }
-            // negative-wait: backoff between retries; the peer offers no event
-            // saying it has freed a slot.
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) async fn replicate_records_to_address_once_for_test(
-        &self,
-        workspace_id: WorkspaceId,
-        package_identity: &str,
-        address: iroh_base::EndpointAddr,
-        peer: PublicIdentity,
-    ) -> Result<crate::synchronization::ExchangeReport, crate::synchronization::LogSessionError>
-    {
+        self.assert_explicit_session_allowed_for_test(peer);
         let local = self.public_identity;
         let state = Arc::downgrade(&self.state);
         let current = crate::blocking::run_with_state(&state, move |state| {
@@ -843,9 +876,27 @@ impl CoreRuntime {
     }
 
     /// Stops and resumes synchronization scheduling.
+    ///
+    /// Sessions already dispatched run on; [`Self::sync_quiet_for_test`] says
+    /// when they have finished.
     #[cfg(test)]
     pub(crate) fn pause_sync_scheduler_for_test(&self, paused: bool) {
         self.sync_worker.pause_for_test(paused);
+    }
+
+    /// Whether no session this runtime's scheduler dispatched is still running
+    /// and no session, inbound or outbound, still holds a slot.
+    #[cfg(test)]
+    pub(crate) fn sync_quiet_for_test(&self) -> bool {
+        self.sync_worker.in_flight_for_test() == 0
+            && self.peer_sessions.work_is_idle()
+            && self.membership_inbound.is_idle()
+    }
+
+    /// Whether this runtime's scheduler could dispatch a session now.
+    #[cfg(test)]
+    pub(crate) fn sync_scheduler_running_for_test(&self) -> bool {
+        self.sync_worker.is_scheduling_for_test()
     }
 
     /// Isolates one stored record, as a failed read would.
@@ -918,6 +969,7 @@ impl CoreRuntime {
         crate::membership_sync::MembershipSessionReport,
         crate::membership_sync::MembershipSessionError,
     > {
+        self.assert_explicit_session_allowed_for_test(peer);
         crate::membership_sync::run_membership_session_on(
             &self.network,
             address,
@@ -1014,6 +1066,7 @@ impl CoreRuntime {
         extra: Vec<p2panda_core::Operation<()>>,
     ) -> Result<crate::synchronization::ExchangeReport, crate::synchronization::LogSessionError>
     {
+        self.assert_explicit_session_allowed_for_test(peer);
         let log_id = crate::synchronization::operation_log_id(
             crate::synchronization::scope_digest(package_identity, workspace_id),
         );
@@ -1049,13 +1102,14 @@ impl CoreRuntime {
     ///
     /// The responder is left waiting for the rest of the first frame, which is
     /// where a test can observe what ends an inbound session that is doing
-    /// nothing wrong. Returns the application close code the responder used.
+    /// nothing wrong. Returns the application close code and reason the
+    /// responder used.
     #[cfg(test)]
-    pub(crate) async fn stalled_package_sync_close_code_for_test(
+    pub(crate) async fn stalled_package_sync_close_for_test(
         &self,
         address: iroh_base::EndpointAddr,
         wait: std::time::Duration,
-    ) -> Option<u64> {
+    ) -> Option<(u64, String)> {
         let connection = self
             .transport
             .endpoint()
@@ -1071,9 +1125,10 @@ impl CoreRuntime {
         send.write_all(&64_u32.to_be_bytes()).await.ok()?;
         let closed = tokio::time::timeout(wait, connection.closed()).await.ok()?;
         match closed {
-            iroh::endpoint::ConnectionError::ApplicationClosed(close) => {
-                Some(u64::from(close.error_code))
-            }
+            iroh::endpoint::ConnectionError::ApplicationClosed(close) => Some((
+                u64::from(close.error_code),
+                String::from_utf8_lossy(&close.reason).into_owned(),
+            )),
             _ => None,
         }
     }

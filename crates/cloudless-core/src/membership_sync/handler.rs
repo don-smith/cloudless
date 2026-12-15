@@ -57,6 +57,11 @@ impl MembershipSyncHandler {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn inbound_for_test(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.inbound)
+    }
+
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
     }

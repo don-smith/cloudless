@@ -76,12 +76,21 @@ async fn production_log_sync_grants_scope_converges_and_survives_restart() {
     drop(a);
     drop(b);
 
-    let a = CoreRuntime::open_with_clock_and_readiness(a_config, clock(), true)
-        .await
-        .unwrap();
-    let b = CoreRuntime::open_with_clock_and_readiness(b_config, clock(), true)
-        .await
-        .unwrap();
+    // From here on every session is explicit, so both reopen paused.
+    let a = CoreRuntime::open_with_clock_and_readiness(
+        a_config.with_sync_scheduler_paused_for_test(true),
+        clock(),
+        true,
+    )
+    .await
+    .unwrap();
+    let b = CoreRuntime::open_with_clock_and_readiness(
+        b_config.with_sync_scheduler_paused_for_test(true),
+        clock(),
+        true,
+    )
+    .await
+    .unwrap();
     let after_restart = a
         .append_record(workspace.id(), package, "message.post", b"after-restart")
         .unwrap();

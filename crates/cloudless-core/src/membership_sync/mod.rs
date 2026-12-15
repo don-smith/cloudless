@@ -31,6 +31,7 @@ pub(crate) use session::run_membership_session;
 
 /// The membership-sync registration the runtime composition point hands to
 /// `network`, which names neither this protocol nor its handler.
+#[cfg(not(test))]
 pub(crate) fn membership_sync_registration(
     replica: Arc<dyn MembershipReplica>,
 ) -> crate::network::ProtocolRegistration {
@@ -39,6 +40,39 @@ pub(crate) fn membership_sync_registration(
         Box::new(MembershipSyncHandler::new(replica))
             as Box<dyn iroh::protocol::DynProtocolHandler>,
     )
+}
+
+/// The membership-sync registration, plus a view of the responder's inbound
+/// sessions so a test can tell when the last one has finished.
+#[cfg(test)]
+pub(crate) fn membership_sync_registration_observed(
+    replica: Arc<dyn MembershipReplica>,
+) -> (
+    crate::network::ProtocolRegistration,
+    MembershipInboundForTest,
+) {
+    let handler = MembershipSyncHandler::new(replica);
+    let inbound = MembershipInboundForTest(handler.inbound_for_test());
+    (
+        (
+            MEMBERSHIP_SYNC_ALPN.to_vec(),
+            Box::new(handler) as Box<dyn iroh::protocol::DynProtocolHandler>,
+        ),
+        inbound,
+    )
+}
+
+/// The responder's inbound session capacity, observed by a test.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct MembershipInboundForTest(Arc<tokio::sync::Semaphore>);
+
+#[cfg(test)]
+impl MembershipInboundForTest {
+    /// Whether no inbound membership session holds a permit.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.0.available_permits() == MAX_MEMBERSHIP_HANDLERS
+    }
 }
 
 /// Reconciles one Workspace's canonical membership with one peer, inside the

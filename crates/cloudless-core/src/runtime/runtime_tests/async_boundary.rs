@@ -73,7 +73,8 @@ impl RemoteInstallation {
             executor.block_on(async move {
                 let runtime = Arc::new(
                     CoreRuntime::open_with_clock_and_readiness(
-                        CoreRuntimeConfig::new(&directory),
+                        CoreRuntimeConfig::new(&directory)
+                            .with_sync_scheduler_paused_for_test(true),
                         Box::new(SystemClock),
                         true,
                     )
@@ -122,8 +123,10 @@ impl Drop for RemoteInstallation {
 async fn inbound_log_sync_receiver_calls_do_not_block_the_executor() {
     let root = cluster_root("inbound-receiver-off-executor");
     let _ = std::fs::remove_dir_all(&root);
+    // Both schedulers stay paused, so the explicit session below is the only
+    // one between them.
     let holder = CoreRuntime::open_with_clock_and_readiness(
-        CoreRuntimeConfig::new(root.join("a")),
+        CoreRuntimeConfig::new(root.join("a")).with_sync_scheduler_paused_for_test(true),
         Box::new(SystemClock),
         true,
     )

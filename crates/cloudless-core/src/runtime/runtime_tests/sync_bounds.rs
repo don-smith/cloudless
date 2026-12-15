@@ -71,13 +71,13 @@ async fn silent_peer_is_dropped_after_the_hello_timeout() {
     let cluster =
         SyncCluster::start_with_limits("silent-peer", &["a", "x"], &[("a", limits)]).await;
 
-    let close_code = cluster
+    let close = cluster
         .node("x")
-        .stalled_package_sync_close_code_for_test(cluster.address("a"), Duration::from_secs(5))
+        .stalled_package_sync_close_for_test(cluster.address("a"), Duration::from_secs(5))
         .await;
     assert_eq!(
-        close_code,
-        Some(4),
+        close,
+        Some((4, "log sync invalid or timed out".to_owned())),
         "a peer that never sends its opening message is dropped"
     );
     assert_eq!(cluster.node("a").inbound_package_sessions_for_test(), 0);
@@ -108,6 +108,7 @@ async fn session_budget_exceeded_closes_with_code_7() {
             c.members("b", id).len() == 2
         })
         .await;
+    cluster.pause(&["a", "b"]).await;
 
     let result = cluster
         .node("a")
@@ -139,6 +140,7 @@ async fn session_budget_exceeded_closes_with_code_7() {
     cluster.set_limits_for_test("b", generous);
     cluster.stop("b").await;
     cluster.restart("b").await;
+    cluster.resume(&["a"]);
     cluster
         .wait_until("b receives every record", DEFAULT_DEADLINE, |c| {
             c.record_ids("b", id, PACKAGE).len() == 5
@@ -166,7 +168,7 @@ async fn session_stops_at_the_send_budget_and_reports_truncation() {
         .await;
     // From here only the explicit sessions below move records, so each report
     // is about a session this test ran.
-    pause_scheduling(&cluster, &["a", "b"]);
+    cluster.pause(&["a", "b"]).await;
     for index in 0..25_u8 {
         cluster
             .node("a")
@@ -203,7 +205,7 @@ async fn session_does_not_load_the_whole_scope() {
             c.members("b", id).len() == 2
         })
         .await;
-    pause_scheduling(&cluster, &["a", "b"]);
+    cluster.pause(&["a", "b"]).await;
     for index in 0..300_u16 {
         cluster
             .node("a")
@@ -242,7 +244,7 @@ async fn served_log_stops_before_a_quarantined_record() {
             c.members("b", id).len() == 3 && c.members("c", id).len() == 3
         })
         .await;
-    pause_scheduling(&cluster, &["a", "b", "c"]);
+    cluster.pause(&["a", "b", "c"]).await;
     let mut appended = Vec::new();
     for index in 0..6_u8 {
         appended.push(
@@ -312,7 +314,7 @@ async fn corrupt_projection_row_fails_the_range_and_quarantines_the_scope() {
             c.members("b", id).len() == 2
         })
         .await;
-    pause_scheduling(&cluster, &["a", "b"]);
+    cluster.pause(&["a", "b"]).await;
     for index in 0..3_u8 {
         cluster
             .node("a")
@@ -351,13 +353,6 @@ fn body(index: u16) -> Vec<u8> {
     let mut bytes = index.to_be_bytes().to_vec();
     bytes.resize(64, 7);
     bytes
-}
-
-/// Stops scheduling on the named nodes, so only explicit sessions run.
-fn pause_scheduling(cluster: &SyncCluster, names: &[&str]) {
-    for name in names {
-        cluster.node(name).pause_sync_scheduler_for_test(true);
-    }
 }
 
 /// Runs one explicit session from A to B and returns its report.
@@ -790,17 +785,7 @@ async fn peer_saturation_preserves_reachable_unknown_and_failed_health() {
                 c.members("b", workspace).len() == 2
             })
             .await;
-        pause_scheduling(&cluster, &["a", "b"]);
-        cluster
-            .wait_until("outbound sessions are idle", DEFAULT_DEADLINE, |c| {
-                ["a", "b"].iter().all(|name| {
-                    c.node(name)
-                        .scheduler_snapshot_for_test()
-                        .iter()
-                        .all(|peer| !peer.in_flight)
-                })
-            })
-            .await;
+        cluster.pause(&["a", "b"]).await;
         let _origin = cluster
             .node("a")
             .subscribe_records(workspace, PACKAGE, None)

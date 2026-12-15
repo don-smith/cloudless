@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::super::ProbeOutcome;
 use super::cluster::{DEFAULT_DEADLINE, SyncCluster};
+use crate::synchronization::limits::SessionLimits;
 use crate::synchronization::{LogSessionError, Refusal};
 
 const PACKAGE: &str = "cloudless.test";
@@ -85,7 +86,9 @@ async fn names_converge_without_package_instance_after_restart() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_name_delivered_before_membership_converges_after_restart() {
-    let mut cluster = SyncCluster::start("early-agent-name", &["steward", "peer"]).await;
+    // Only the explicit session below delivers the names, so the deferred
+    // counts are exact.
+    let mut cluster = SyncCluster::start_paused("early-agent-name", &["steward", "peer"]).await;
     let workspace = cluster
         .node("steward")
         .create_workspace("Names")
@@ -146,7 +149,7 @@ async fn agent_name_delivered_before_membership_converges_after_restart() {
     };
     assert_eq!(deferred_count(&cluster), 2);
     cluster.stop("peer").await;
-    cluster.restart("peer").await;
+    cluster.restart_paused("peer").await;
     assert!(
         cluster
             .node("peer")
@@ -200,6 +203,7 @@ async fn agent_name_delivered_before_membership_converges_after_restart() {
     cluster
         .replicate_membership("steward", "peer", workspace)
         .await;
+    cluster.resume(&["steward", "peer"]);
     cluster
         .wait_until("early agent name appears", DEFAULT_DEADLINE, |c| {
             c.node("peer")
@@ -1595,7 +1599,7 @@ async fn non_member_is_refused_on_every_sync_alpn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn member_receives_content_key_in_the_handshake_from_either_side() {
-    let cluster = SyncCluster::start("handshake-key", &["a", "b", "c"]).await;
+    let cluster = SyncCluster::start_paused("handshake-key", &["a", "b", "c"]).await;
     let workspace = cluster.node("a").create_workspace("Handshake").unwrap();
     let id = workspace.id();
     let a1 = cluster
@@ -1682,7 +1686,10 @@ async fn member_receives_content_key_in_the_handshake_from_either_side() {
 /// Verifies: TEAM.SYS.TRANS-R06
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_revocation_cancels_a_live_session() {
-    let cluster = SyncCluster::start("revocation-cancels", &["a", "b"]).await;
+    // Paused before admission: otherwise A's scheduler dials the new Member at
+    // once, takes A's only outbound slot for B, and the explicit session below
+    // is never the one the revocation cancels.
+    let cluster = SyncCluster::start_paused("revocation-cancels", &["a", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Cancel").unwrap();
     let id = workspace.id();
     cluster
@@ -1702,12 +1709,15 @@ async fn local_revocation_cancels_a_live_session() {
             cluster.identity("b"),
         );
         tokio::pin!(session);
-        let settled = tokio::select! {
-            result = &mut session => Some(result),
-            // negative-wait: a bounded window proving the session has not finished.
-            () = tokio::time::sleep(Duration::from_millis(300)) => None,
-        };
-        assert!(settled.is_none(), "the session must still be running");
+        // The initiator passes its own gate and subscribes to cancellation
+        // before it dials, so a responder slot proves the session is live.
+        let live = cluster.observe_until("B serves the session", DEFAULT_DEADLINE, |c| {
+            c.node("b").inbound_package_sessions_for_test() == 1
+        });
+        tokio::select! {
+            result = &mut session => panic!("the session ended before it was live: {result:?}"),
+            () = live => {}
+        }
 
         cluster
             .node("a")
@@ -1724,7 +1734,7 @@ async fn local_revocation_cancels_a_live_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revoked_member_is_refused_by_the_gate() {
-    let cluster = SyncCluster::start("revoked-refused", &["a", "b"]).await;
+    let cluster = SyncCluster::start_paused("revoked-refused", &["a", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Revoked").unwrap();
     let id = workspace.id();
     cluster
@@ -1816,7 +1826,7 @@ async fn the_worker_converges_two_members_and_catches_up_after_a_restart() {
 /// Verifies: TEAM.SYS.TRANS-R06
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grant_with_a_member_minted_origin_is_rejected() {
-    let cluster = SyncCluster::start("minted-origin", &["a", "b", "c"]).await;
+    let cluster = SyncCluster::start_paused("minted-origin", &["a", "b", "c"]).await;
     let workspace = cluster.node("a").create_workspace("Origin").unwrap();
     let id = workspace.id();
     let a1 = cluster
@@ -1871,7 +1881,7 @@ async fn grant_with_a_member_minted_origin_is_rejected() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn non_creator_holder_welcomes_a_new_member() {
-    let mut cluster = SyncCluster::start("non-creator-holder", &["a", "b", "c"]).await;
+    let mut cluster = SyncCluster::start_paused("non-creator-holder", &["a", "b", "c"]).await;
     let workspace = cluster.node("a").create_workspace("Holder").unwrap();
     let id = workspace.id();
     let a1 = cluster
@@ -1912,6 +1922,7 @@ async fn non_creator_holder_welcomes_a_new_member() {
         .node("c")
         .append_record(id, PACKAGE, "message.post", b"c1")
         .unwrap();
+    cluster.resume(&["b", "c"]);
     cluster
         .wait_until(
             "the holder receives the newcomer's record",
@@ -2151,7 +2162,7 @@ async fn member_without_key_gets_content_key_unavailable() {
 /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn records_from_an_unknown_author_are_applied_after_membership_replicates() {
-    let mut cluster = SyncCluster::start("parked-author", &["a", "b", "c"]).await;
+    let mut cluster = SyncCluster::start_paused("parked-author", &["a", "b", "c"]).await;
     let workspace = cluster.node("a").create_workspace("Parking").unwrap();
     let id = workspace.id();
     let a1 = cluster
@@ -2202,7 +2213,7 @@ async fn records_from_an_unknown_author_are_applied_after_membership_replicates(
         .await
         .unwrap();
     cluster.stop("c").await;
-    cluster.restart("b").await;
+    cluster.restart_paused("b").await;
     // Hold B's membership replication so the forwarded records arrive before
     // the admission that makes them applicable.
     cluster
@@ -2235,6 +2246,7 @@ async fn records_from_an_unknown_author_are_applied_after_membership_replicates(
     cluster
         .node("b")
         .pause_membership_replication_for_test(false);
+    cluster.resume(&["a", "b"]);
     cluster
         .wait_until(
             "the parked records are applied after membership replicates",
@@ -2254,7 +2266,7 @@ async fn records_from_an_unknown_author_are_applied_after_membership_replicates(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forged_scope_record_is_rejected_without_ending_the_session() {
     const OTHER: &str = "cloudless.other";
-    let cluster = SyncCluster::start("forged-scope", &["a", "m", "b"]).await;
+    let cluster = SyncCluster::start_paused("forged-scope", &["a", "m", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Forgery").unwrap();
     let id = workspace.id();
     cluster
@@ -2312,26 +2324,7 @@ async fn forged_scope_record_is_rejected_without_ending_the_session() {
         )
     };
 
-    // This test injects one raw session, not a scheduler job with Busy backoff.
-    // Establish ownership of the responder slots before testing record handling.
-    for name in ["a", "m", "b"] {
-        cluster.node(name).pause_sync_scheduler_for_test(true);
-    }
-    cluster
-        .wait_until(
-            "raw injection has no competing sessions",
-            DEFAULT_DEADLINE,
-            |c| {
-                ["a", "m", "b"].iter().all(|name| {
-                    c.node(name)
-                        .scheduler_snapshot_for_test()
-                        .iter()
-                        .all(|peer| !peer.in_flight)
-                        && c.node(name).inbound_package_sessions_for_test() == 0
-                })
-            },
-        )
-        .await;
+    // No scheduler runs, so the responder slots below are the only ones held.
     // Own the real admission guards through dispatch. Silent connections are
     // unsuitable here: their unchanged Hello deadline can expire after a count
     // observation but before the injected session actually reaches the peer.
@@ -2499,7 +2492,21 @@ async fn revoked_member_cannot_pull_new_records_from_any_member() {
 /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R06
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn revocation_cancels_inbound_sessions_on_the_responder() {
-    let cluster = SyncCluster::start("inbound-cancelled", &["a", "b", "x"]).await;
+    // B's Hello deadline outlives the test, so only a cancellation can end the
+    // stalled session before the deadline below.
+    let patient = SessionLimits {
+        hello_timeout: DEFAULT_DEADLINE * 2,
+        ..SessionLimits::CURRENT
+    };
+    let cluster = SyncCluster::start_paused_with_limits(
+        "inbound-cancelled",
+        &["a", "b", "x"],
+        &[("b", patient)],
+    )
+    .await;
+    // A and B replicate the roster and, later, the revocation on their own.
+    // X stays paused, so the only session X opens with B is the stalled one.
+    cluster.resume(&["a", "b"]);
     let workspace = cluster.node("a").create_workspace("Inbound").unwrap();
     let id = workspace.id();
     cluster
@@ -2524,26 +2531,32 @@ async fn revocation_cancels_inbound_sessions_on_the_responder() {
     // B learns of the revocation only through replication.
     let address = cluster.address("b");
     let revoked = cluster.identity("x");
-    let close_code = {
+    assert_eq!(cluster.node("b").inbound_sessions_from_for_test(revoked), 0);
+    let close = {
         let stalled = cluster
             .node("x")
-            .stalled_package_sync_close_code_for_test(address, DEFAULT_DEADLINE);
+            .stalled_package_sync_close_for_test(address, DEFAULT_DEADLINE);
         tokio::pin!(stalled);
-        let settled = tokio::select! {
-            result = &mut stalled => Some(result),
-            // negative-wait: a bounded window proving the inbound session is still open.
-            () = tokio::time::sleep(Duration::from_millis(300)) => None,
-        };
-        assert!(settled.is_none(), "the inbound session must still be open");
+        // B takes the slot and subscribes to cancellation before its first
+        // await, so a held slot proves the session is live and will observe a
+        // revocation.
+        let live = cluster.observe_until("B serves the stalled session", DEFAULT_DEADLINE, |c| {
+            c.node("b").inbound_sessions_from_for_test(revoked) == 1
+        });
+        tokio::select! {
+            result = &mut stalled => panic!("the stalled session ended before it was live: {result:?}"),
+            () = live => {}
+        }
 
         cluster.node("a").revoke_member(id, revoked).unwrap();
         stalled.await
     };
 
     assert_eq!(
-        close_code,
-        Some(4),
-        "the responder closes the cancelled session with the invalid-or-cancelled code"
+        close,
+        Some((4, "session cancelled".to_owned())),
+        "the responder closes the cancelled session with the cancellation reason, \
+         not the Hello timeout"
     );
     assert!(!cluster.members("b", id).contains(&cluster.identity("x")));
     cluster.finish().await;
@@ -2552,7 +2565,7 @@ async fn revocation_cancels_inbound_sessions_on_the_responder() {
 /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forged_order_key_does_not_end_the_session() {
-    let cluster = SyncCluster::start("forged-order-key", &["a", "m", "b"]).await;
+    let cluster = SyncCluster::start_paused("forged-order-key", &["a", "m", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Order keys").unwrap();
     let id = workspace.id();
     let a1 = cluster
@@ -2612,26 +2625,18 @@ async fn forged_order_key_does_not_end_the_session() {
         vec![misbound, too_high]
     };
 
-    let deadline = std::time::Instant::now() + DEFAULT_DEADLINE;
-    loop {
-        match cluster
-            .node("m")
-            .deliver_operations_for_test(
-                cluster.address("b"),
-                id,
-                PACKAGE,
-                cluster.identity("b"),
-                forged.clone(),
-            )
-            .await
-        {
-            Ok(_) => break,
-            Err(LogSessionError::PeerBusy) if std::time::Instant::now() < deadline => {
-                // poll-interval: bounded retry while the peer finishes its active session.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(error) => panic!("two forged order keys must not end the session: {error}"),
-        }
+    if let Err(error) = cluster
+        .node("m")
+        .deliver_operations_for_test(
+            cluster.address("b"),
+            id,
+            PACKAGE,
+            cluster.identity("b"),
+            forged,
+        )
+        .await
+    {
+        panic!("two forged order keys must not end the session: {error}");
     }
 
     let seen = cluster.record_ids("b", id, PACKAGE);
@@ -2652,7 +2657,7 @@ async fn forged_order_key_does_not_end_the_session() {
 async fn protection_grants_and_sessions_address_installation_keys_only() {
     use crate::membership::{AgentKeyProof, MembershipAction, MembershipEnvelope};
 
-    let cluster = SyncCluster::start("no-grants-to-agents", &["creator", "member"]).await;
+    let cluster = SyncCluster::start_paused("no-grants-to-agents", &["creator", "member"]).await;
     let workspace = cluster
         .node("creator")
         .create_workspace("Agents")

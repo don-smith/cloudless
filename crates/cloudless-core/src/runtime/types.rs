@@ -23,6 +23,10 @@ pub struct CoreRuntimeConfig {
     /// few records instead of a few thousand.
     #[cfg(test)]
     pub(in crate::runtime) session_limits: crate::synchronization::limits::SessionLimits,
+    /// Tests that drive explicit sessions open a node whose scheduler
+    /// dispatches nothing until they resume it.
+    #[cfg(test)]
+    pub(in crate::runtime) sync_scheduler_paused: bool,
 }
 
 impl CoreRuntimeConfig {
@@ -34,6 +38,8 @@ impl CoreRuntimeConfig {
             exclusive_application_ownership: false,
             #[cfg(test)]
             session_limits: crate::synchronization::limits::SessionLimits::CURRENT,
+            #[cfg(test)]
+            sync_scheduler_paused: false,
         }
     }
 

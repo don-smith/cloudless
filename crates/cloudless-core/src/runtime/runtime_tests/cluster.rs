@@ -36,6 +36,23 @@ impl SyncCluster {
         Self::start_with_limits(test, names, &[]).await
     }
 
+    /// Starts a cluster whose schedulers dispatch nothing until resumed.
+    ///
+    /// A test that drives explicit sessions starts here: the guard refuses an
+    /// explicit session while either participant's scheduler runs.
+    pub(super) async fn start_paused(test: &str, names: &[&'static str]) -> Self {
+        Self::start_paused_with_limits(test, names, &[]).await
+    }
+
+    /// [`Self::start_paused`] with injected bounds for the named nodes.
+    pub(super) async fn start_paused_with_limits(
+        test: &str,
+        names: &[&'static str],
+        overrides: &[(&str, SessionLimits)],
+    ) -> Self {
+        Self::launch(test, names, overrides, true).await
+    }
+
     /// Starts a cluster where the named nodes run under injected bounds.
     ///
     /// Everything else is the real thing; only the numbers are smaller, so a
@@ -44,6 +61,15 @@ impl SyncCluster {
         test: &str,
         names: &[&'static str],
         overrides: &[(&str, SessionLimits)],
+    ) -> Self {
+        Self::launch(test, names, overrides, false).await
+    }
+
+    async fn launch(
+        test: &str,
+        names: &[&'static str],
+        overrides: &[(&str, SessionLimits)],
+        paused: bool,
     ) -> Self {
         let root = cluster_root(test);
         let limits = names
@@ -57,7 +83,7 @@ impl SyncCluster {
             .collect::<Vec<_>>();
         let mut nodes = Vec::with_capacity(names.len());
         for (name, limits) in names.iter().zip(&limits) {
-            nodes.push(Some(Self::open(&root, name, *limits).await));
+            nodes.push(Some(Self::open(&root, name, *limits, paused).await));
         }
         let identities = nodes
             .iter()
@@ -75,9 +101,16 @@ impl SyncCluster {
         cluster
     }
 
-    async fn open(root: &std::path::Path, name: &str, limits: SessionLimits) -> CoreRuntime {
+    async fn open(
+        root: &std::path::Path,
+        name: &str,
+        limits: SessionLimits,
+        paused: bool,
+    ) -> CoreRuntime {
         CoreRuntime::open_with_clock_and_readiness(
-            CoreRuntimeConfig::new(root.join(name)).with_session_limits_for_test(limits),
+            CoreRuntimeConfig::new(root.join(name))
+                .with_session_limits_for_test(limits)
+                .with_sync_scheduler_paused_for_test(paused),
             Box::new(SystemClock),
             true,
         )
@@ -138,10 +171,44 @@ impl SyncCluster {
 
     /// Reopens a stopped node's data directory and re-exchanges addresses.
     pub(super) async fn restart(&mut self, name: &str) {
+        self.reopen(name, false).await;
+    }
+
+    /// Reopens a stopped node with its scheduler already paused.
+    ///
+    /// A restarted scheduler sweeps every peer it knows as soon as it starts,
+    /// so pausing it after `restart` would be too late for an explicit session.
+    pub(super) async fn restart_paused(&mut self, name: &str) {
+        self.reopen(name, true).await;
+    }
+
+    async fn reopen(&mut self, name: &str, paused: bool) {
         let index = self.index(name);
         assert!(self.nodes[index].is_none(), "{name} is still running");
-        self.nodes[index] = Some(Self::open(&self.root, name, self.limits[index]).await);
+        self.nodes[index] = Some(Self::open(&self.root, name, self.limits[index], paused).await);
         self.exchange_addresses();
+    }
+
+    /// Pauses the schedulers of the named nodes and waits until the sessions
+    /// they had already dispatched, and any session work they serve, are done.
+    ///
+    /// Only then can an explicit session between them not be crossed or
+    /// refused as busy by one of the scheduler's own.
+    pub(super) async fn pause(&self, names: &[&str]) {
+        for name in names {
+            self.node(name).pause_sync_scheduler_for_test(true);
+        }
+        self.observe_until("paused schedulers are quiet", DEFAULT_DEADLINE, |c| {
+            names.iter().all(|name| c.node(name).sync_quiet_for_test())
+        })
+        .await;
+    }
+
+    /// Resumes the schedulers of the named nodes.
+    pub(super) fn resume(&self, names: &[&str]) {
+        for name in names {
+            self.node(name).pause_sync_scheduler_for_test(false);
+        }
     }
 
     /// Admits `joiner` through the public invitation flow.
@@ -162,27 +229,22 @@ impl SyncCluster {
     ///
     /// This is the production protocol, not a shim: a test uses it when it
     /// needs one specific exchange to have happened before it continues.
-    /// The responder allows one inbound membership session per peer, and the
-    /// scheduler dials on its own, so an explicit session can cross one of its
-    /// own. The deadline only bounds failure.
+    /// Both schedulers are paused and quiet first, so nothing can cross the
+    /// session and a failure is a real one: it is not retried. A scheduler
+    /// that was running resumes afterwards.
     pub(super) async fn replicate_membership(&self, from: &str, to: &str, workspace: WorkspaceId) {
-        let expiry = Instant::now() + DEFAULT_DEADLINE;
-        loop {
-            let result = self
-                .node(from)
-                .membership_session_for_test(self.address(to), workspace, self.identity(to))
-                .await;
-            match result {
-                Ok(_) => return,
-                Err(error) => {
-                    assert!(
-                        Instant::now() < expiry,
-                        "a membership session between two members completes: {error}"
-                    );
-                    // negative-wait: backoff between retries; the peer offers no event saying it has a slot.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
+        let running = [from, to]
+            .into_iter()
+            .filter(|name| self.node(name).sync_scheduler_running_for_test())
+            .collect::<Vec<_>>();
+        self.pause(&[from, to]).await;
+        let result = self
+            .node(from)
+            .membership_session_for_test(self.address(to), workspace, self.identity(to))
+            .await;
+        self.resume(&running);
+        if let Err(error) = result {
+            panic!("a membership session between two members completes: {error}");
         }
     }
 
