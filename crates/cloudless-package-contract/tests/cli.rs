@@ -184,24 +184,51 @@ fn smoke_launches_the_backend_through_shutdown() {
     );
 }
 
+/// How long the silent Backend below would live if nothing killed it.
+const SILENT_BACKEND_SECONDS: u64 = 60;
+
 #[test]
 fn smoke_reports_a_backend_that_never_initializes() {
     let temp = TempDir::new().unwrap();
-    write_directory(
-        temp.path(),
-        "backend/package",
-        b"#!/bin/sh\nsleep 30\n",
-        0o700,
+    let pid_file = temp.path().join("backend.pid");
+    // The Backend records its process id and then becomes a long sleep, so the
+    // process the validator spawned is the one that has to be killed.
+    let backend = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec sleep {SILENT_BACKEND_SECONDS}\n",
+        pid_file.display()
     );
+    write_directory(temp.path(), "backend/package", backend.as_bytes(), 0o700);
     let started = Instant::now();
     let output = validate(&["directory", &temp.path().to_string_lossy(), "--smoke"]);
+    let elapsed = started.elapsed();
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stdout(&output).contains("error[smoke_failed/smoke.handshake_timeout]"),
         "{}",
         stdout(&output)
     );
-    assert!(started.elapsed().as_secs() < 7, "{:?}", started.elapsed());
+    // The validator killed the Backend before it returned, rather than leaving
+    // it running.
+    let pid = fs::read_to_string(&pid_file).expect("the Backend started");
+    let alive = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .expect("running kill")
+        .status
+        .success();
+    assert!(
+        !alive,
+        "the silent Backend {} outlived the smoke",
+        pid.trim()
+    );
+    // The handshake timeout is wall-clock behavior, so this bound is too: the
+    // smoke gives up at its 5 s timeout instead of waiting for the Backend to
+    // exit. Half the Backend's lifetime leaves a loaded runner 25 s of headroom
+    // and still fails a smoke that waited for the Backend.
+    assert!(
+        elapsed.as_secs() < SILENT_BACKEND_SECONDS / 2,
+        "the smoke waited {elapsed:?} for a Backend that never initialized"
+    );
 }
 
 // Verifies: TEAM.SYS.PKG-R03

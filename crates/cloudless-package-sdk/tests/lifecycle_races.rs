@@ -357,7 +357,12 @@ async fn an_event_racing_the_packages_own_stream_close_keeps_the_session_alive()
 
 /// CR-008: the Host always answers, and its answer can arrive after the
 /// Package's own call deadline has passed.
-#[tokio::test(start_paused = true)]
+///
+/// The clock is paused only once the call is on the wire. The control loop
+/// runs on its own thread, so while this test waits for the call, this runtime
+/// is idle; a clock paused from the start would auto-advance to the call
+/// deadline and the Package would give up before the Host saw the call.
+#[tokio::test]
 async fn a_capability_answer_after_the_call_deadline_keeps_the_session_alive() {
     let (mut host_read, mut host_write, service, mut host) = start();
     handshake(&mut host_read, &mut host_write, &mut host).await;
@@ -374,7 +379,9 @@ async fn a_capability_answer_after_the_call_deadline_keeps_the_session_alive() {
         .unwrap()
         .to_owned();
 
-    // The Package gives up one second after the Host's own deadline.
+    // The Package gives up one second after the Host's own deadline. Its
+    // timer belongs to this runtime, so pausing here and advancing fires it.
+    tokio::time::pause();
     tokio::time::advance(Duration::from_millis(11_001)).await;
     let terminal = read_frame(&mut host_read).await;
     assert_eq!(terminal.kind(), FrameKind::Error);
@@ -386,8 +393,10 @@ async fn a_capability_answer_after_the_call_deadline_keeps_the_session_alive() {
         &format!(r#"{{"kind":"error","id":"{id}","code":"deadline_exceeded","retryable":true,"details":{{}}}}"#),
     )
     .await;
-    tokio::time::advance(Duration::from_millis(50)).await;
-    tokio::task::yield_now().await;
+    // The control loop reads frames in order, so a pong proves it handled the
+    // late answer and kept the session.
+    write_json(&mut host_write, r#"{"kind":"ping","nonce":"cHJvYmU"}"#).await;
+    assert_eq!(read_frame(&mut host_read).await.kind(), FrameKind::Pong);
     assert!(
         !service.is_finished(),
         "a late answer is ignored, not fatal"
