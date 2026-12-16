@@ -151,6 +151,7 @@ mod tests {
         let lock = Arc::new(Mutex::new(7_u32));
         let (release, thread) = hold(Arc::clone(&lock));
         let releaser = std::thread::spawn(move || {
+            // simulated-delay: a holder keeps the lock, so lock_until must wait.
             std::thread::sleep(Duration::from_millis(20));
             drop(release);
         });

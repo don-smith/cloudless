@@ -355,9 +355,7 @@ async fn subscribe_rejects_a_cursor_from_another_journal() {
 /// Verifies: TEAM.SYS.TRANS-R07
 #[tokio::test]
 async fn subscribe_before_the_scope_exists_waits_for_it() {
-    let cluster = SyncCluster::start("subscribe-before-scope", &["a", "b"]).await;
-    cluster.node("a").pause_sync_scheduler_for_test(true);
-    cluster.node("b").pause_sync_scheduler_for_test(true);
+    let cluster = SyncCluster::start_paused("subscribe-before-scope", &["a", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Waiting").unwrap();
     let id = workspace.id();
     cluster.admit("a", "b", id).await;
@@ -457,15 +455,12 @@ async fn quarantined_record_is_skipped_and_position_advances() {
 /// Verifies: TEAM.SYS.TRANS-R07
 #[tokio::test]
 async fn commits_from_every_path_wake_a_waiting_subscriber() {
-    let mut cluster = SyncCluster::start("wake-every-path", &["a", "b", "c"]).await;
+    let mut cluster = SyncCluster::start_paused("wake-every-path", &["a", "b", "c"]).await;
     // Every session in parts (a) and (b) is driven explicitly, so the schedulers
     // must not run one of their own with the same peer at the same time: the
     // loser of that race is cancelled, and it would be this test's session.
     // Part (c) resumes b's scheduler, which is what triggers the promotion it
     // waits for.
-    for name in ["a", "b", "c"] {
-        cluster.node(name).pause_sync_scheduler_for_test(true);
-    }
     let workspace = cluster.node("a").create_workspace("Wakes").unwrap();
     let id = workspace.id();
     cluster
@@ -527,7 +522,6 @@ async fn commits_from_every_path_wake_a_waiting_subscriber() {
         .expect("the waiting task did not panic");
 
     // (c) A parked operation promoted after an admission wakes a waiter too.
-    cluster.node("b").pause_sync_scheduler_for_test(true);
     cluster.stop("b").await;
     cluster.admit("a", "c", id).await;
     cluster
@@ -555,8 +549,7 @@ async fn commits_from_every_path_wake_a_waiting_subscriber() {
         .await
         .unwrap();
     cluster.stop("c").await;
-    cluster.restart("b").await;
-    cluster.node("b").pause_sync_scheduler_for_test(true);
+    cluster.restart_paused("b").await;
     cluster
         .node("b")
         .pause_membership_replication_for_test(true);

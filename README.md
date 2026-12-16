@@ -198,6 +198,34 @@ cargo test --workspace --exclude cloudless-desktop --locked
 cargo clippy --workspace --exclude cloudless-desktop --all-targets --all-features --locked -- -D warnings
 ```
 
+For a quicker check while you work, run:
+
+```sh
+npm run check:fast
+```
+
+It installs locked npm dependencies, builds the UI SDK, checks Rust formatting, runs the source guards (including `scripts/check-test-sleeps.mjs`), lint, typechecks, the release-tool tests and the UI workspace tests. It does not compile or test Rust.
+
+CI runs `npm run check` unchanged on every pull request, on `macos-15` and `ubuntu-24.04`. The required `checks` job passes only when both legs pass. Pushes to `main` and release tags do not run the tests again; a release checks that its tree already passed (see [Validation cadence](docs/releasing.md#validation-cadence)). To ask whether a commit's tree has that passing run:
+
+```sh
+node scripts/release/cli.mjs proof --sha <sha>
+```
+
+It reads GitHub with `GITHUB_TOKEN` or `gh auth token`, prints the proving run, and exits non-zero with the reason when there is none.
+
+To find flaky tests, run the suite repeatedly, optionally under CPU load:
+
+```sh
+node scripts/stress-tests.mjs [--runs N] [--load N] [--npm | --npm-only] [--out DIR] [-- <extra cargo test args>]
+```
+
+Each run is `cargo test --workspace --locked --no-fail-fast`; `--npm` adds `npm test`, and `--npm-only` runs only `npm test`. The defaults are 10 runs with no load. `--load N` starts N spinning processes for the duration. Extra arguments after `--` go to `cargo test`, so `-- -p cloudless-core --test blob_storage` loops one test binary (package selection drops `--workspace`). The out directory (default `target/stress/<timestamp>`) holds a log for each run and a `summary.md` and `summary.json` with the host, commit, per-run results and failures grouped by test. The script exits non-zero if any run failed. A full test build needs about 30 GB of free disk, and the script warns below 40 GB. For example, to repeat the suite 10 times with one load process per CPU core:
+
+```sh
+node scripts/stress-tests.mjs --runs 10 --load "$(getconf _NPROCESSORS_ONLN)"
+```
+
 The Documents rendered editor has real-browser scenarios that are not part of `npm test`:
 
 ```sh

@@ -402,7 +402,11 @@ fn membership_outcome(
         Err(error) => error,
     };
     let outcome = match &error {
-        MembershipSessionError::Transport(_) => SessionOutcome::Unreachable,
+        // A busy responder is not a failure, exactly as in package sync.
+        MembershipSessionError::Busy => return SessionOutcome::Busy,
+        MembershipSessionError::Transport(_) | MembershipSessionError::Unavailable => {
+            SessionOutcome::Unreachable
+        }
         MembershipSessionError::Protocol(_)
         | MembershipSessionError::Invalid
         | MembershipSessionError::Timeout => SessionOutcome::Failed,
@@ -433,6 +437,9 @@ pub(crate) struct SyncWorker {
     completed_loads: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     snapshot: Arc<Mutex<Vec<crate::synchronization::scheduler::PeerSnapshot>>>,
+    /// How many sessions this driver has dispatched that have not completed.
+    #[cfg(test)]
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl std::fmt::Debug for SyncWorker {
@@ -454,12 +461,44 @@ impl SyncWorker {
         limits: SchedulerLimits,
         jitter: fn(Duration) -> Duration,
     ) -> Arc<Self> {
+        Self::launch(wake, state, local, runner, demand, limits, jitter, false)
+    }
+
+    /// Starts a worker that schedules nothing until a test resumes it.
+    ///
+    /// The driver is spawned already paused, so no dial can slip in between
+    /// the start and a later pause.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_paused_for_test(
+        wake: Arc<Notify>,
+        state: Weak<Mutex<RuntimeState>>,
+        local: PublicIdentity,
+        runner: Arc<dyn SessionRunner>,
+        demand: Arc<MembershipDemand>,
+        limits: SchedulerLimits,
+        jitter: fn(Duration) -> Duration,
+    ) -> Arc<Self> {
+        Self::launch(wake, state, local, runner, demand, limits, jitter, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        wake: Arc<Notify>,
+        state: Weak<Mutex<RuntimeState>>,
+        local: PublicIdentity,
+        runner: Arc<dyn SessionRunner>,
+        demand: Arc<MembershipDemand>,
+        limits: SchedulerLimits,
+        jitter: fn(Duration) -> Duration,
+        paused: bool,
+    ) -> Arc<Self> {
         let (stop, stop_rx) = watch::channel(false);
         let worker = Arc::new(Self {
             wake,
             stop,
             join: Mutex::new(None),
-            paused: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(paused)),
             #[cfg(test)]
             sweep: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
@@ -468,6 +507,8 @@ impl SyncWorker {
             completed_loads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             snapshot: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
         let driver = Driver {
             state,
@@ -487,6 +528,8 @@ impl SyncWorker {
             completed_loads: Arc::clone(&worker.completed_loads),
             #[cfg(test)]
             snapshot: Arc::clone(&worker.snapshot),
+            #[cfg(test)]
+            in_flight: Arc::clone(&worker.in_flight),
         };
         let join = tokio::spawn(async move { driver.run(jitter).await });
         *worker
@@ -532,6 +575,19 @@ impl SyncWorker {
         if !paused {
             self.wake.notify_one();
         }
+    }
+
+    /// How many sessions this worker dispatched that have not completed.
+    #[cfg(test)]
+    pub(crate) fn in_flight_for_test(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Whether this worker can dispatch a session now: it is neither paused
+    /// nor stopped.
+    #[cfg(test)]
+    pub(crate) fn is_scheduling_for_test(&self) -> bool {
+        !self.paused.load(Ordering::Acquire) && !*self.stop.borrow()
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -593,6 +649,8 @@ struct Driver {
     completed_loads: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     snapshot: Arc<Mutex<Vec<crate::synchronization::scheduler::PeerSnapshot>>>,
+    #[cfg(test)]
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Driver {
@@ -667,6 +725,8 @@ impl Driver {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = core.snapshot();
             }
+            #[cfg(test)]
+            self.in_flight.store(sessions.len(), Ordering::Release);
             if self.paused.load(Ordering::Acquire) {
                 continue;
             }
@@ -680,6 +740,8 @@ impl Driver {
                     (key, outcome)
                 });
             }
+            #[cfg(test)]
+            self.in_flight.store(sessions.len(), Ordering::Release);
         }
         self.drain(sessions).await;
     }
@@ -1298,6 +1360,15 @@ mod tests {
             ),
             SessionOutcome::Unreachable
         );
+        assert_eq!(
+            membership_outcome(&key, Err(MembershipSessionError::Unavailable)),
+            SessionOutcome::Unreachable
+        );
+        assert_eq!(
+            membership_outcome(&key, Err(MembershipSessionError::Busy)),
+            SessionOutcome::Busy,
+            "a busy responder is backpressure, as in package sync"
+        );
         for error in [
             MembershipSessionError::Timeout,
             MembershipSessionError::Protocol("invalid frame".into()),
@@ -1553,12 +1624,20 @@ mod tests {
     }
 
     /// Waits for `check` on paused time, letting the driver run between polls.
+    ///
+    /// The driver's loads run on real `spawn_blocking` threads, so the bound is
+    /// a real wall-clock deadline: paused tokio time never advances, and a
+    /// yield count runs out before a slow runner's blocking thread finishes.
     async fn until(what: &str, mut check: impl FnMut() -> bool) {
-        for _ in 0..2_000 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if check() {
                 return;
             }
             tokio::task::yield_now().await;
+        }
+        if check() {
+            return;
         }
         panic!("timed out waiting until {what}");
     }
@@ -2294,6 +2373,7 @@ mod tests {
             loads: Arc::clone(&loads),
             completed_loads: Arc::clone(&completed_loads),
             snapshot: Arc::new(Mutex::new(Vec::new())),
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         // Keep the real driver's load pending at its blocking boundary, then leave
         // its completion unpolled until the intended state holder has acquired.

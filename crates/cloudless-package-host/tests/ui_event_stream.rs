@@ -115,6 +115,7 @@ async fn thirty_two_credit_window_replenishes_only_the_acknowledged_delta() {
             expected.to_string()
         );
     }
+    // negative-wait: the window is exhausted until it is acknowledged, so no event may arrive.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), events.changed())
             .await
@@ -223,6 +224,7 @@ async fn an_acknowledgement_the_route_has_already_recorded_releases_no_credit() 
         acknowledge(0).await.unwrap(),
         PackageHostOutcome::UiEventsAcknowledged
     ));
+    // negative-wait: a repeated acknowledgement must release no credit, so no event may arrive.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(200), events.changed())
             .await
@@ -233,6 +235,7 @@ async fn an_acknowledgement_the_route_has_already_recorded_releases_no_credit() 
     // The window is exactly where the recorded acknowledgement left it.
     acknowledge(3).await.unwrap();
     assert_eq!(sequence(events.changed().await.unwrap()), "35");
+    // negative-wait: the window is exhausted, so no further event may arrive.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(200), events.changed())
             .await
@@ -601,8 +604,8 @@ async fn mount_scoped_client_ids_do_not_collide_or_cross_cancel() {
             }))
             .await
     });
-    // settle: lets both requests reach the Backend before one is cancelled.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    common::wait_for_delayed_request(&host, &first).await;
+    common::wait_for_delayed_request(&host, &second).await;
     host.execute(PackageHostCommand::CancelUiRequest(CancelUiRequest {
         mount: first.clone(),
         request: UiRequestId::new("same").unwrap(),

@@ -1730,6 +1730,8 @@ async fn cancelled_storage_waiter_retains_gate_and_generation_until_actual_work_
             )
             .await
         });
+        // negative-wait: disable must not finish while cancelled storage work is
+        // paused; no event marks "still waiting", so a fixed window is inherent.
         let overtook = tokio::time::timeout(Duration::from_millis(100), &mut disable)
             .await
             .is_ok();
@@ -1795,6 +1797,8 @@ async fn cancelled_storage_waiter_retains_gate_and_generation_until_actual_work_
             )
             .await
         });
+        // negative-wait: the replacement must not mount while the storage write is
+        // paused; no event marks "still waiting", so a fixed window is inherent.
         let overtook = tokio::time::timeout(Duration::from_millis(100), &mut replacement)
             .await
             .is_ok();

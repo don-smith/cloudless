@@ -76,6 +76,19 @@ pub(crate) enum FrameError {
     BudgetExceeded,
     Decode(String),
     Io(String),
+    /// The peer stopped this side's send stream, with its own code.
+    Stopped(u64),
+}
+
+impl FrameError {
+    /// Whether this side refused the peer, rather than the peer ending the
+    /// stream or the transport failing underneath it.
+    pub(crate) const fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::TooLarge { .. } | Self::Empty | Self::BudgetExceeded | Self::Decode(_)
+        )
+    }
 }
 
 impl std::fmt::Display for FrameError {
@@ -89,6 +102,12 @@ impl std::fmt::Display for FrameError {
             Self::BudgetExceeded => formatter.write_str("package sync session budget exceeded"),
             Self::Decode(error) => write!(formatter, "package sync frame decode: {error}"),
             Self::Io(error) => write!(formatter, "package sync frame io: {error}"),
+            Self::Stopped(code) => {
+                write!(
+                    formatter,
+                    "package sync sending stopped by peer: error {code}"
+                )
+            }
         }
     }
 }
@@ -160,13 +179,43 @@ impl LogSyncWire {
 pub(crate) struct FrameFailure(Arc<std::sync::Mutex<Option<FrameError>>>);
 
 impl FrameFailure {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(None)))
+    }
+
     pub(crate) fn take(&self) -> Option<FrameError> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    /// Keeps the first failure, and hands the error back to its caller.
+    pub(crate) fn record(&self, error: FrameError) -> FrameError {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| error.clone());
+        error
+    }
 }
+
+/// The receive half a [`FrameReader`] drains.
+///
+/// Dropping a QUIC receive stream tells the peer `STOP_SENDING(0)`. A reader
+/// that refuses the peer stops the stream with the refusal's own code first, so
+/// the peer's first signal names the refusal rather than an anonymous stop.
+pub(crate) trait FrameSource: AsyncRead + Unpin + Send + 'static {
+    /// Stops the stream because this side refused the peer. Sources with no
+    /// stop signal of their own do nothing.
+    fn refuse(&mut self, _error: &FrameError) {}
+}
+
+#[cfg(test)]
+impl FrameSource for tokio::io::DuplexStream {}
+
+#[cfg(test)]
+impl<T: AsyncRead + Unpin + Send + 'static> FrameSource for tokio::io::ReadHalf<T> {}
 
 /// Remembers why the reader stopped and tells the session about it.
 fn record(
@@ -180,6 +229,79 @@ fn record(
     let _ = outbound.send(Err(error));
 }
 
+/// What the reader task shares with its [`FrameReader`].
+struct ReaderShared {
+    phase: Arc<AtomicU8>,
+    failure: Arc<std::sync::Mutex<Option<FrameError>>>,
+    outbound: tokio::sync::mpsc::UnboundedSender<Result<LogSyncWire, FrameError>>,
+    #[cfg(test)]
+    allocations: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Reads frames until the stream ends or a bound refuses the peer.
+///
+/// Returns the refusal, if this side refused, so the caller can stop the stream
+/// with its code.
+async fn read_frames<R: FrameSource>(
+    reader: &mut R,
+    limits: SessionLimits,
+    shared: &ReaderShared,
+) -> Option<FrameError> {
+    let refuse = |error: FrameError| {
+        record(&shared.failure, &shared.outbound, error.clone());
+        Some(error)
+    };
+    let mut budget = ReceiveBudget::new(&limits);
+    loop {
+        let mut header = [0_u8; 4];
+        if reader.read_exact(&mut header).await.is_err() {
+            // The peer ended the stream. Nothing is forwarded for it: the
+            // session sees the queue close, as it always has.
+            shared
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(FrameError::Closed);
+            return None;
+        }
+        let length = u32::from_be_bytes(header) as usize;
+        if length == 0 {
+            return refuse(FrameError::Empty);
+        }
+        let cap = FramePhase::from_code(shared.phase.load(Ordering::Acquire)).cap(&limits);
+        if length > cap {
+            // Nothing is allocated for a claim this large.
+            return refuse(FrameError::TooLarge { length, cap });
+        }
+        let mut bytes = vec![0_u8; length];
+        #[cfg(test)]
+        shared.allocations.fetch_add(1, Ordering::Release);
+        if let Err(error) = reader.read_exact(&mut bytes).await {
+            record(
+                &shared.failure,
+                &shared.outbound,
+                FrameError::Io(error.to_string()),
+            );
+            return None;
+        }
+        let wire: LogSyncWire = match postcard::from_bytes(&bytes) {
+            Ok(wire) => wire,
+            Err(error) => return refuse(FrameError::Decode(error.to_string())),
+        };
+        let charged = if matches!(wire, LogSyncWire::Message(LogSyncMessage::Operation(_))) {
+            budget.charge_operation(length)
+        } else {
+            budget.charge_control()
+        };
+        if charged.is_err() {
+            return refuse(FrameError::BudgetExceeded);
+        }
+        if shared.outbound.send(Ok(wire)).is_err() {
+            return None;
+        }
+    }
+}
+
 /// A bounded reader over one package synchronization stream.
 pub(crate) struct FrameReader {
     task: tokio::task::JoinHandle<()>,
@@ -189,6 +311,9 @@ pub(crate) struct FrameReader {
     /// the protocol fails, so a bound refusal keeps its own close code instead
     /// of being flattened into a protocol error.
     failure: Arc<std::sync::Mutex<Option<FrameError>>>,
+    /// Asks the task to stop its stream with a refusal the session decided on,
+    /// such as an announced total over the budget.
+    refuse: Option<tokio::sync::oneshot::Sender<FrameError>>,
     #[cfg(test)]
     allocations: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -197,7 +322,7 @@ impl FrameReader {
     /// Spawns the reader task in the [`FramePhase::Hello`] phase.
     pub(crate) fn spawn<R>(mut reader: R, limits: SessionLimits) -> Self
     where
-        R: AsyncRead + Unpin + Send + 'static,
+        R: FrameSource,
     {
         let phase = Arc::new(AtomicU8::new(FramePhase::Hello.code()));
         let task_phase = Arc::clone(&phase);
@@ -211,59 +336,22 @@ impl FrameReader {
         // The queue is unbounded in type only: what the task may forward is
         // bounded by the receive budget it enforces before forwarding.
         let (outbound, inbound) = tokio::sync::mpsc::unbounded_channel();
+        let (refuse, mut refused) = tokio::sync::oneshot::channel::<FrameError>();
+        let shared = ReaderShared {
+            phase: task_phase,
+            failure: task_failure,
+            outbound,
+            #[cfg(test)]
+            allocations: task_allocations,
+        };
         let task = tokio::spawn(async move {
-            let mut budget = ReceiveBudget::new(&limits);
-            loop {
-                let mut header = [0_u8; 4];
-                if reader.read_exact(&mut header).await.is_err() {
-                    break;
-                }
-                let length = u32::from_be_bytes(header) as usize;
-                if length == 0 {
-                    record(&task_failure, &outbound, FrameError::Empty);
-                    break;
-                }
-                let cap = FramePhase::from_code(task_phase.load(Ordering::Acquire)).cap(&limits);
-                if length > cap {
-                    // Nothing is allocated for a claim this large.
-                    record(
-                        &task_failure,
-                        &outbound,
-                        FrameError::TooLarge { length, cap },
-                    );
-                    break;
-                }
-                let mut bytes = vec![0_u8; length];
-                #[cfg(test)]
-                task_allocations.fetch_add(1, Ordering::Release);
-                if let Err(error) = reader.read_exact(&mut bytes).await {
-                    record(&task_failure, &outbound, FrameError::Io(error.to_string()));
-                    break;
-                }
-                let wire: LogSyncWire = match postcard::from_bytes(&bytes) {
-                    Ok(wire) => wire,
-                    Err(error) => {
-                        record(
-                            &task_failure,
-                            &outbound,
-                            FrameError::Decode(error.to_string()),
-                        );
-                        break;
-                    }
-                };
-                let charged = if matches!(wire, LogSyncWire::Message(LogSyncMessage::Operation(_)))
-                {
-                    budget.charge_operation(length)
-                } else {
-                    budget.charge_control()
-                };
-                if charged.is_err() {
-                    record(&task_failure, &outbound, FrameError::BudgetExceeded);
-                    break;
-                }
-                if outbound.send(Ok(wire)).is_err() {
-                    break;
-                }
+            let refusal = tokio::select! {
+                biased;
+                Ok(refusal) = &mut refused => Some(refusal),
+                refusal = read_frames(&mut reader, limits, &shared) => refusal,
+            };
+            if let Some(refusal) = refusal {
+                reader.refuse(&refusal);
             }
         });
         Self {
@@ -271,13 +359,15 @@ impl FrameReader {
             inbound,
             phase,
             failure,
+            refuse: Some(refuse),
             #[cfg(test)]
             allocations,
         }
     }
 
-    /// A handle to the failure that stopped the reader, if it stopped for a
-    /// reason of its own rather than because the peer closed the stream.
+    /// A handle to the failure that stopped the reader: a refusal of its own,
+    /// a transport error, or [`FrameError::Closed`] when the peer ended the
+    /// stream.
     ///
     /// It is a handle rather than a value so a session can hold it while the
     /// reader itself is borrowed by the protocol's message stream.
@@ -317,7 +407,21 @@ impl FrameReader {
 
 impl Drop for FrameReader {
     fn drop(&mut self) {
-        self.task.abort();
+        // A session that refused the peer, for a reason only it could see, has
+        // the task stop the stream with that refusal's code before it ends.
+        let refusal = self
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .filter(FrameError::is_refusal);
+        let handed_over = match (refusal, self.refuse.take()) {
+            (Some(refusal), Some(refuse)) => refuse.send(refusal).is_ok(),
+            _ => false,
+        };
+        if !handed_over {
+            self.task.abort();
+        }
     }
 }
 
@@ -356,7 +460,11 @@ impl Stream for FrameMessages {
                     let mut slot = failure
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    slot.get_or_insert(FrameError::BudgetExceeded);
+                    // The refusal outranks the peer ending its stream after the
+                    // announcement: that is what stopped the session.
+                    if !slot.as_ref().is_some_and(FrameError::is_refusal) {
+                        *slot = Some(FrameError::BudgetExceeded);
+                    }
                     Err(FrameError::BudgetExceeded)
                 }
                 Ok(LogSyncWire::Message(message)) => Ok(message),
@@ -367,6 +475,18 @@ impl Stream for FrameMessages {
             })
         })
     }
+}
+
+/// Keeps the code a peer stopped this side's stream with, so the session can
+/// name the peer's reason instead of an anonymous write failure.
+fn write_error(error: std::io::Error) -> FrameError {
+    if let Some(iroh::endpoint::WriteError::Stopped(code)) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<iroh::endpoint::WriteError>())
+    {
+        return FrameError::Stopped(code.into_inner());
+    }
+    FrameError::Io(error.to_string())
 }
 
 /// A sink that writes frames straight to the transport.
@@ -402,11 +522,8 @@ where
             writer
                 .write_all(&length.to_be_bytes())
                 .await
-                .map_err(|error| FrameError::Io(error.to_string()))?;
-            writer
-                .write_all(&bytes)
-                .await
-                .map_err(|error| FrameError::Io(error.to_string()))?;
+                .map_err(write_error)?;
+            writer.write_all(&bytes).await.map_err(write_error)?;
             Ok((writer, limits))
         },
     ))
@@ -467,6 +584,7 @@ mod tests {
                 std::task::Poll::Pending
             }
         }
+        impl FrameSource for PendingRead {}
         impl Drop for PendingRead {
             fn drop(&mut self) {
                 if let Some(ended) = self.ended.take() {

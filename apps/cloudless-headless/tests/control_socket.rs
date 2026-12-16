@@ -436,6 +436,7 @@ async fn mutation_lost_terminal_reply_is_uncertain_without_reconnect_or_replay()
         let request: Request = read_frame(&mut stream).await.unwrap();
         assert!(request.operation.is_mutation());
         drop(stream);
+        // negative-wait: proves the client does not reconnect.
         assert!(
             timeout(Duration::from_millis(20), listener.accept())
                 .await

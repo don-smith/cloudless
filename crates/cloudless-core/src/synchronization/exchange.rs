@@ -189,6 +189,7 @@ fn session_error(
         Some(FrameError::BudgetExceeded) => LogSessionError::BudgetExceeded,
         Some(FrameError::TooLarge { .. } | FrameError::Empty) => LogSessionError::FrameTooLarge,
         Some(FrameError::Io(text)) => LogSessionError::Transport(text),
+        Some(error @ FrameError::Stopped(_)) => LogSessionError::Transport(error.to_string()),
         Some(FrameError::Decode(text)) => LogSessionError::Protocol(text),
         Some(FrameError::Closed) | None => LogSessionError::Protocol(error.to_string()),
     }

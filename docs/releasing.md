@@ -17,7 +17,7 @@ The stable workflow builds native Apple Silicon macOS and an x86_64 Linux AppIma
 ## Maintainer setup — separate deployment approval required
 
 1. Review source **and repository history** for public disclosure, including old secrets/private material, before making the existing repository public. This tooling is not a disclosure audit and never changes repository settings.
-2. Protect `main`: require the lightweight `checks` job, review/integration policy and prevent force pushes/deletion. Stable tag source must be reachable from protected `main`. Establish tag rulesets targeting `v*` that prevent tag updates/deletion, restrict creation to authorized maintainers, and have no routine bypass. Do not move a failed tag: correct source with a newer version.
+2. Protect `main`: require the `checks` job (it passes only when the full suite passed on macOS and Linux), review/integration policy and prevent force pushes/deletion. Stable tag source must be reachable from protected `main`. Establish tag rulesets targeting `v*` that prevent tag updates/deletion, restrict creation to authorized maintainers, and have no routine bypass. Do not move a failed tag: correct source with a newer version.
 3. Create protected environment **`release`**, restrict deployment refs to stable release tags, require maintainer approval, and review environment bypass/admin policy. Don explicitly selects a solo-maintainer exception for initial releases: `don-smith` reviews and approves his own release runs. Keep administrator deployment bypass disabled. A separate approver and prevention of self-approval remain the preferred multi-maintainer setup. Both signed-build and publish require approval. Use repository-scoped `GITHUB_TOKEN`; restrict Actions defaults to read-only. Do not grant untrusted PRs signing secrets or write tokens. No `pull_request_target` source execution is used.
 4. After approval, generate the production updater key using the pinned CLI's `npm run tauri signer generate -- --help` and its encrypted-key/password options in a private offline location, **not** in source or a shared build output. Maintain an encrypted offline backup and prove recovery privately. Never paste keys/passwords into logs, release assets, workstream evidence, or chat. This implementation did not generate or authorize a production key.
 5. Store the encrypted key as environment secret `TAURI_SIGNING_PRIVATE_KEY` and password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Set environment variable `CLOUDLESS_UPDATER_PUBLIC_KEY` to the reviewed public-key text (not a path). All shipped versions must retain this trust root; compare it independently before approving a build. Only the signing step receives private inputs. The public-key overlay is temporary and only the public key compiles into the app; there is no runtime trust-root override.
@@ -27,22 +27,59 @@ The stable workflow builds native Apple Silicon macOS and an x86_64 Linux AppIma
 
 | Job | Permission | Environment / secrets |
 |---|---|---|
-| PR/main Checks | `contents: read` | lightweight Linux checks; no environment or signing secrets |
-| stable checks | `contents: read` | read-only preflight; complete check/build/default bundle + disposable artifact qualification |
-| linux-build | `contents: read` | Ubuntu 24.04 x86_64; production public key only, disposable signing key for qualification |
-| signed-build (needs checks and linux-build) | `contents: read` | protected `release`; private key/password **only** in Build and sign step |
-| publish (needs checks + signed-build) | `contents: write` | protected `release`; **no signing secrets**; public key and same-repository token only |
+| PR and `ci/**` `suite` legs, `checks` | `contents: read` (`checks`: none) | full suite on macOS and Linux; no environment or signing secrets |
+| main `proof-audit` | `contents: read`, `actions: read`, `pull-requests: read` | runs `cli.mjs proof` for the pushed commit; no tests |
+| main `cache-warm` | `contents: read` | builds Rust dependencies into the cache on both OSes; no tests |
+| stable checks | `contents: read`, `actions: read`, `pull-requests: read` | read-only preflight with release proof; build/default bundle + disposable artifact qualification; no tests |
+| linux-build | `contents: read`, `actions: read`, `pull-requests: read` | Ubuntu 24.04 x86_64; production public key only, disposable signing key for qualification |
+| signed-build (needs checks and linux-build) | `contents: read`, `actions: read`, `pull-requests: read` | protected `release`; private key/password **only** in Build and sign step |
+| publish (needs checks + signed-build) | `contents: write`, `actions: read`, `pull-requests: read` | protected `release`; **no signing secrets**; public key and same-repository token only |
 
-Checkout always uses event SHA with `persist-credentials: false`. No build caches are used. Linux transfers the exact AppImage and a receipt containing its SHA-256, source revision and the fingerprint of the updater public-key packet read from the built client. The Mac signing job compares that fingerprint with the reviewed signing configuration and checks the same-run Linux receipt and signs the image with the existing key and release version, without executing the image. The signed build uploads exactly six public files plus `qualification.json`; no signing files, runtime data, logs, executables, arbitrary `target/` directory or cache is transferred. Download uses only the named artifact from the **same workflow run**, not a supplied run ID or fork. Publisher rebuilds the pinned native verifier and Package validator from that same trusted checkout, never trusting an uploaded executable.
+Every release job runs `preflight`, which reads workflow runs and jobs and the PRs associated with a commit for the release proof; that is the only use of `actions: read` and `pull-requests: read`.
+
+Checkout always uses event SHA with `persist-credentials: false`. The release workflow uses no build cache; only the PR `suite` legs and main's `cache-warm` use the pinned Rust dependency cache. Linux transfers the exact AppImage and a receipt containing its SHA-256, source revision and the fingerprint of the updater public-key packet read from the built client. The Mac signing job compares that fingerprint with the reviewed signing configuration and checks the same-run Linux receipt and signs the image with the existing key and release version, without executing the image. The signed build uploads exactly six public files plus `qualification.json`; no signing files, runtime data, logs, executables, arbitrary `target/` directory or cache is transferred. Download uses only the named artifact from the **same workflow run**, not a supplied run ID or fork. Publisher rebuilds the pinned native verifier and Package validator from that same trusted checkout, never trusting an uploaded executable.
 
 Publish uses one cross-version concurrency group, `cloudless-stable-publication`, with `cancel-in-progress: false`. GitHub can replace a pending run; concurrency is not a guaranteed queue. Rerun a dropped run if still needed; delayed/backfill versions fail the strict increasing-version check. Manual maintainers must not race or bypass this policy by changing tags/drafts/assets outside the workflow.
 
 ## Validation cadence
 
-- During development, run focused checks for the change. `npm run check:fast` installs locked npm dependencies, builds the UI SDK, checks Rust formatting and source guards, and runs workspace lint/typechecks, release-tool unit tests and all UI workspace tests. It does not compile or test Rust, build native bundles, or qualify release artifacts.
-- PRs and main pushes run `check:fast` on `ubuntu-24.04`, with pinned Node/Rust tools and read-only permissions. The required job remains named `checks`; branch protection stays enabled. A green main check is not full native release qualification. Rust/native failures can therefore reach main but must block a release.
-- Pushes to `ci/**` run the same lightweight job. This lets a maintainer validate an exact commit before a protected direct-main fast-forward, without bypassing required checks. Delete the temporary validation branch afterward. This is not a publication route.
-- A stable tag runs the complete native Apple Silicon checks, workspace/default bundle builds and disposable signed-artifact qualification once. Signing depends on that successful release-run gate. Production signing, same-run artifact transfers, authenticated readback and separate publication approval remain unchanged. No PR artifact or local test result substitutes for this gate.
+The full suite runs once, on the pull request. Main and the release do not run it again: they check that the exact tree already passed.
+
+- During development, run focused checks for the change, or `npm run check:fast` (formatting, source guards, lint, typechecks, release-tool tests and UI workspace tests; it does not compile or test Rust). Run `npm run check` for the full suite. See Checks in the README.
+- **Pull requests** run `npm run check` on `macos-15` and `ubuntu-24.04` (the `suite (macos-15)` and `suite (ubuntu-24.04)` jobs), checked out at the PR head commit. The `checks` job always runs after them and passes only when both legs pass. Branch protection requires `checks`. A new push to the PR cancels the run in progress.
+- **Pushes to `ci/<name>`** run the same `suite` legs and `checks`. Use this to prove an exact commit that has no PR run, then delete the branch. This is not a publication route.
+- **Pushes to `main`** run no tests. `proof-audit` runs `node scripts/release/cli.mjs proof` for the pushed commit, and `cache-warm` builds the Rust dependencies into the cache on both OSes. Each `main` push gets its own run, so `proof-audit` runs for every commit; only `cache-warm` waits for the previous push's warm.
+- **A stable tag** runs no tests and uses no cache. Every release job's `preflight` proves the tag's tree first and refuses the release without proof. The release `checks` job runs `npm ci`, `npm run build` and `cargo build --workspace --locked`, then the default bundle build and disposable signed-artifact qualification. Production signing, same-run artifact transfers, authenticated readback and separate publication approval are unchanged.
+
+### Release proof
+
+A tree is releasable when GitHub's own workflow-run and job records show that it passed the full suite (ADR 0058). Check whether a commit is releasable before you tag it:
+
+```sh
+node scripts/release/cli.mjs proof --sha <sha>
+```
+
+The command is read-only. It uses `GITHUB_TOKEN`, or `gh auth token` when that is not set, and needs no native toolchain or clean checkout. It prints the proving run and any earlier failed attempts and exits 0, or prints the reason and exits 1. `preflight` applies the same rules.
+
+The rules:
+
+- **Tree-bound.** The candidates are the commit, its parents, and the head commits of same-repository PRs into `main` that GitHub associates with the commit. Only candidates with exactly the commit's tree count. A squash or merge commit is therefore proven by its PR head's run when the trees match.
+- **Same repository.** The run must be a `.github/workflows/checks.yml` run whose repository and head repository are `don-smith/cloudless`. Fork heads and fork runs never count.
+- **Event.** The run's event must be `pull_request` or `push`. `workflow_dispatch` and others do not count.
+- **Latest attempt passing.** The run's latest attempt must have concluded `success`, with `suite (macos-15)`, `suite (ubuntu-24.04)` and `checks` each `success`. A skipped job counts as a failure. Check-runs, commit statuses and artifacts are not evidence.
+- **Earlier failures are reported.** A re-run that passed is accepted, and every earlier failed attempt on the same tree is printed with its failed jobs. Read them before you approve the release.
+
+### Gate before tagging
+
+Do not tag until the `proof-audit` job is green for the exact `main` commit you will tag. It uses the same code path and token permissions (`contents: read`, `actions: read`, `pull-requests: read`) as release `preflight`. A failing preflight burns an immutable tag, so a red or missing `proof-audit` must be fixed first. If a commit has no `proof-audit` result, run `node scripts/release/cli.mjs proof --sha <sha>` locally or re-run the workflow. The first `main` push after the run-once CI change is the gate for the next release (v0.3.2).
+
+### Recover a missing proof
+
+If `proof` refuses a commit:
+
+- When the PR run failed and the failure was not caused by the change, re-run that PR run. A passing later attempt is accepted, and the earlier failure is reported.
+- When no qualifying run exists for the tree (for example, a commit pushed to `main` directly, or a run that predates the `suite` legs), push that exact commit to a `ci/<name>` branch, wait for `checks` to pass, run `proof` again, then delete the branch.
+- Never move or recreate a tag to work around a refusal. Fix forward with a higher version.
 
 ## Prepare and qualify a release
 
@@ -66,7 +103,7 @@ For Linux end-user verification, download `Cloudless_X.Y.Z_amd64.AppImage` from 
 
 Linux checks the installation identity at startup and again before replacement. The [pinned AppImage runtime](../scripts/release/appimage-runtime/README.md) reports two open descriptors: its backing image and its mount root. The desktop checks both against the running mount and the writable installation file through `/proc`. An extracted application, a different copy of the image, or an unreadable descriptor leaves managed updates disabled. This check does not need the newer `fuse_connection` kernel field.
 
-For the Linux build half, run `npm ci` and `node scripts/release/linux-image.mjs` on the pinned Ubuntu toolchain with the workflow’s system dependencies and Docker Buildx. If the builder cannot run Docker, set `CLOUDLESS_APPIMAGE_RUNTIME` to an exact copy of the [reviewed runtime](../scripts/release/appimage-runtime/README.md). Both paths enforce the same SHA-256 pin. Do not supply a production private key. The script builds an AppImage, installs signed bytes into a temporary fixture with the official updater, and checks the four final Package trees and Backend handshakes. CI also launches, closes, and reopens a copy under Xvfb. This checks startup and normal closure, not Package UI rendering or a public-feed A→B upgrade. The protected run embeds the reviewed production public key. `scripts/release/appimage-tools.mjs` verifies the SHA-256 of AppRun, linuxdeploy, the output plugin, and the AppImage runtime in a fresh build cache. If an upstream asset changes, review the new tool before updating its pin; do not skip verification. For a local Mac-only fixture use the commands below; they are not a mandatory duplicate of the hosted release gate before every PR. For ordinary development, use focused checks or `npm run check:fast` instead. Hosted release checks still run in full.
+For the Linux build half, run `npm ci` and `node scripts/release/linux-image.mjs` on the pinned Ubuntu toolchain with the workflow’s system dependencies and Docker Buildx. If the builder cannot run Docker, set `CLOUDLESS_APPIMAGE_RUNTIME` to an exact copy of the [reviewed runtime](../scripts/release/appimage-runtime/README.md). Both paths enforce the same SHA-256 pin. Do not supply a production private key. The script builds an AppImage, installs signed bytes into a temporary fixture with the official updater, and checks the four final Package trees and Backend handshakes. CI also launches, closes, and reopens a copy under Xvfb. This checks startup and normal closure, not Package UI rendering or a public-feed A→B upgrade. The protected run embeds the reviewed production public key. `scripts/release/appimage-tools.mjs` verifies the SHA-256 of AppRun, linuxdeploy, the output plugin, and the AppImage runtime in a fresh build cache. If an upstream asset changes, review the new tool before updating its pin; do not skip verification. For a local Mac-only fixture use the commands below; they are not a mandatory duplicate of the hosted release gate before every PR. For ordinary development, use focused checks or `npm run check:fast` instead. The hosted full suite runs on the PR, and the release proves it.
 
 ```sh
 node scripts/release/version.mjs set 0.1.1
@@ -108,7 +145,14 @@ npm run release:publish -- --tag v0.1.1 --public-key /private/path/public-key.tx
 
 Publication dry-runs require the complete combined distribution from `--collect --with-linux`, not a Mac-only disposable fixture.
 
-The fixture is bounded JSON with fields `event` (`name: "push"`, `repository: "don-smith/cloudless"`, `ref: "refs/tags/v0.1.1"`, exact commit `sha`, `deleted: false`), `repository` (`full_name`, `private: false`, `visibility: "public"`, `fork: false`), `main` (`protected: true`), `tagSha` (same commit), `ancestor: true`, and `releases` (GitHub-shaped release history; `[]` for first release). This adapter is structurally read-only and allowed **only** with `--dry-run`. It still requires clean source, exact record/digests and real native qualification of actual local files. It does not prove real GitHub protections, API access or hosting. Dirty-source records fail even in dry-run.
+The fixture is bounded JSON with fields `event` (`name: "push"`, `repository: "don-smith/cloudless"`, `ref: "refs/tags/v0.1.1"`, exact commit `sha`, `deleted: false`), `repository` (`full_name`, `private: false`, `visibility: "public"`, `fork: false`), `main` (`protected: true`), `tagSha` (same commit), `ancestor: true`, `releases` (GitHub-shaped release history; `[]` for first release), and the release proof records:
+
+- `commits`: `{ "<sha>": { "tree": "<tree sha>", "parents": ["<sha>"] } }` for the tagged commit and every parent or PR head it names. A unique SHA prefix finds an entry.
+- `pulls`: `{ "<sha>": [PR] }`, GitHub-shaped PRs for a commit (`number`, `base.ref`, `base.repo.full_name`, `head.sha`, `head.repo.full_name`).
+- `runs`: `{ "<sha>": [run] }`, `checks.yml` workflow runs by head SHA (`id`, `path`, `event`, `head_sha`, `run_attempt`, `status`, `conclusion`, `repository.full_name`, `head_repository.full_name`).
+- `jobs`: `{ "<runId>/<attempt>": [job] }`, the jobs of each run attempt (`name`, `status`, `conclusion`).
+
+This adapter is structurally read-only. For `publish` it is allowed **only** with `--dry-run`; `node scripts/release/cli.mjs proof --sha <sha> --fixture FILE` reads the same four proof fields, so you can check a fixture's proof on its own. It still requires clean source, exact record/digests and real native qualification of actual local files. It does not prove real GitHub protections, API access or hosting. Dirty-source records fail even in dry-run.
 
 Without `--fixture`, dry-run reads the real CI event file/environment and `GITHUB_TOKEN`; it makes no GitHub mutations. `node scripts/release/cli.mjs preflight --tag vX.Y.Z` uses the same read-only policy before secrets/build. Only canonical stable tag pushes in the exact public non-fork repository, resolved to the clean checkout SHA with version agreement and protected-main ancestry, are accepted. `workflow_dispatch`, PR and fork events are not publication routes.
 

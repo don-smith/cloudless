@@ -21,6 +21,13 @@ fn empty() -> JsonValue {
     JsonValue::Object(Default::default())
 }
 
+/// Waits until the fixture Backend has started a held request.
+async fn started(backend: &Fixture) {
+    tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
+        .await
+        .expect("the Backend received the request");
+}
+
 fn deadline_in(duration: Duration) -> String {
     (SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -33,6 +40,9 @@ fn deadline_in(duration: Duration) -> String {
 /// A Backend that exposes what the SDK runtime gave each request.
 #[derive(Default)]
 struct Fixture {
+    /// Notified when a held request (`poll_cancellation`, `long`, `block`) has
+    /// started, so a test acts on work the Backend has actually received.
+    started: Arc<tokio::sync::Notify>,
     cancellation_observed: Arc<AtomicBool>,
     order: Arc<Mutex<Vec<&'static str>>>,
     long_request: Arc<Mutex<Option<CancellationToken>>>,
@@ -49,7 +59,9 @@ impl Backend for Fixture {
                 "fixture.poll_cancellation" => {
                     let flag = self.cancellation_observed.clone();
                     let token = request.cancellation().clone();
+                    let started = self.started.clone();
                     let _ = tokio::task::spawn_blocking(move || {
+                        started.notify_one();
                         while !token.is_cancelled() {
                             // simulated-delay: the fixture's own polling of the cancellation token.
                             std::thread::sleep(Duration::from_millis(5));
@@ -65,6 +77,7 @@ impl Backend for Fixture {
                 }
                 "fixture.long" => {
                     *self.long_request.lock().await = Some(request.cancellation().clone());
+                    self.started.notify_one();
                     request.cancellation().cancelled().await;
                     self.order.lock().await.push("long_cancelled");
                     Ok(empty())
@@ -85,6 +98,7 @@ impl Backend for Fixture {
                     Ok(empty())
                 }
                 "fixture.block" => {
+                    self.started.notify_one();
                     // simulated-delay: the fixture's blocking work, which is what the test is about.
                     std::thread::sleep(Duration::from_secs(3));
                     Ok(empty())
@@ -231,8 +245,7 @@ async fn cancel_frame_cancels_the_request_token_before_aborting() {
         r#"{{"kind":"request","id":"h:poll","operation":"fixture.poll_cancellation","deadlineUnixMs":"{}","payload":{{}}}}"#,
         deadline_in(Duration::from_secs(60)),
     )).await;
-    // settle: lets the request reach the Backend before it is cancelled.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    started(&backend).await;
     write_json(
         &mut session.host_write,
         r#"{"kind":"cancel","id":"h:cancel-1","targetId":"h:poll"}"#,
@@ -281,8 +294,7 @@ async fn suspend_cancels_in_flight_request_tokens_first() {
         r#"{{"kind":"request","id":"h:long","operation":"fixture.long","deadlineUnixMs":"{}","payload":{{}}}}"#,
         deadline_in(Duration::from_secs(60)),
     )).await;
-    // settle: lets the long request start before suspension is asked for.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    started(&backend).await;
     write_json(&mut session.host_write, &format!(
         r#"{{"kind":"request","id":"h:suspend","operation":"lifecycle.suspend","deadlineUnixMs":"{}","payload":{{}}}}"#,
         deadline_in(Duration::from_secs(30)),
@@ -308,13 +320,14 @@ async fn ping_is_answered_while_every_package_worker_is_blocked() {
     let (sdk_read, host_write) = tokio::io::duplex(64 * 1024);
     // The Package runtime is a single-threaded runtime on its own thread, so the blocking handler
     // below occupies every worker it has.
+    let backend = Arc::new(Fixture::default());
+    let package_backend = backend.clone();
     let package_thread = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        runtime
-            .block_on(Package::builder(Arc::new(Fixture::default())).serve_io(sdk_read, sdk_write))
+        runtime.block_on(Package::builder(package_backend).serve_io(sdk_read, sdk_write))
     });
 
     let mut host_read = host_read;
@@ -328,8 +341,7 @@ async fn ping_is_answered_while_every_package_worker_is_blocked() {
         r#"{{"kind":"request","id":"h:block","operation":"fixture.block","deadlineUnixMs":"{}","payload":{{}}}}"#,
         deadline_in(Duration::from_secs(60)),
     )).await;
-    // settle: lets the blocking request start before the control plane is pinged.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    started(&backend).await;
     write_json(&mut host_write, r#"{"kind":"ping","nonce":"cGluZw"}"#).await;
     let pong = tokio::time::timeout(Duration::from_secs(1), read_frame(&mut host_read))
         .await

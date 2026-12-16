@@ -178,10 +178,15 @@ pub(crate) async fn run(
                     FrameKind::Cancel => {
                         let target = string_field(&frame, "targetId")?;
                         if let Some(entry) = tasks.remove(&target) {
-                            // Cancel first, so blocking work sees the signal before the abort.
+                            // Claim the terminal frame before signalling. A
+                            // handler that returns once it sees the signal runs
+                            // on another runtime, so claiming after the signal
+                            // would let it answer first with its own result.
+                            let claimed = !entry.answered.swap(true, Ordering::AcqRel);
+                            // Cancel before the abort, so blocking work sees the signal.
                             entry.cancellation.cancel();
                             entry.task.abort();
-                            if !entry.answered.swap(true, Ordering::AcqRel) {
+                            if claimed {
                                 writer.control(error_frame(
                                     &target,
                                     &BackendError::new("cancelled", true, empty_object()),

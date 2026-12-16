@@ -59,6 +59,7 @@ class FakeBackend {
         return {
           close: async () => {
             if (this.releaseAfterMs === null) release();
+            // simulated-delay: the Backend releases a closed stream late; the tests drive it with fake timers.
             else setTimeout(release, this.releaseAfterMs);
           },
         };

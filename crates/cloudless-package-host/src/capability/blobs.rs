@@ -363,6 +363,7 @@ mod tests {
         assert!(!f.caps.append_fence.retire(Duration::from_millis(1)).await);
         let authority = f.authority.clone();
         let mut replacement = tokio::spawn(async move { authority.advance().await });
+        // negative-wait: the replacement stays blocked behind the abandoned import.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), &mut replacement)
                 .await

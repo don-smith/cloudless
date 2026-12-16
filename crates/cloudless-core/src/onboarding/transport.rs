@@ -438,6 +438,7 @@ impl Transport {
     pub(crate) fn block_after_response(&self) {
         let milliseconds = self.post_response_block_ms.swap(0, Ordering::AcqRel);
         if milliseconds != 0 {
+            // simulated-delay: a joiner stalls after the response (budget tests).
             std::thread::sleep(Duration::from_millis(milliseconds));
         }
     }

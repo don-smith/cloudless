@@ -2731,7 +2731,7 @@ mod tests {
         }
 
         async fn quiet(&mut self) {
-            // A bounded negative observation, not a delay used to cause a transition.
+            // negative-wait: a bounded negative observation, not a cause.
             assert!(
                 tokio::time::timeout(Duration::from_millis(100), async {
                     tokio::select! {
@@ -3071,6 +3071,8 @@ mod tests {
         let (finished, sibling) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             for _ in 0..10 {
+                // simulated-delay: the sibling's timer ticks are the work whose progress shows that
+                // the executor stays free while Core is locked.
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             let _ = finished.send(());

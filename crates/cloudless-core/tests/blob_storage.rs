@@ -1,4 +1,4 @@
-use cloudless_core::{BlobDescriptor, BlobState, CoreRuntime, CoreRuntimeConfig};
+use cloudless_core::{BlobDescriptor, BlobReason, BlobState, CoreRuntime, CoreRuntimeConfig};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -21,6 +21,9 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
     let core = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
         .await
         .unwrap();
+    // The blob downloader runs on the scheduler, which would try a queued
+    // download at once, so the test holds it still.
+    core.pause_sync_scheduler_for_tests(true);
     let gone = core.create_workspace("Gone").unwrap().id();
     let kept = core.create_workspace("Kept").unwrap().id();
     let descriptor = BlobDescriptor {
@@ -49,6 +52,9 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
     let core = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
         .await
         .unwrap();
+    // The blob downloader runs on the scheduler, which would try a queued
+    // download at once, so the test holds it still.
+    core.pause_sync_scheduler_for_tests(true);
     let db = rusqlite::Connection::open(dir.join("core.sqlite3")).unwrap();
     assert_eq!(
         db.query_row(
@@ -83,6 +89,10 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
             .unwrap(),
         1
     );
+    // With no other Member, every reload settles a queued download as having
+    // no peer, paused or not. A Member that is never reachable keeps the
+    // download queued until the resumed scheduler has tried it.
+    let unreachable = core.admit_unreachable_member_for_tests(kept);
     core.append_record(
         kept,
         "dev.test.keyless",
@@ -97,6 +107,30 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
             .state,
         BlobState::Queued
     );
+    // Once the scheduler has tried the only Member and failed, the queued
+    // download is unavailable for want of a peer.
+    let mut changes = core
+        .subscribe_blob_status(kept, "dev.test.keyless")
+        .unwrap();
+    core.pause_sync_scheduler_for_tests(false);
+    let unavailable = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let status = core
+                .blob_status(kept, "dev.test.keyless", vec![descriptor])
+                .await
+                .unwrap()[0];
+            if status.state != BlobState::Queued {
+                return status;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the queued download is reconciled");
+    assert_eq!(
+        (unavailable.state, unavailable.reason),
+        (BlobState::Unavailable, BlobReason::NoPeer)
+    );
     fs::write(dir.join("input"), b"owned").unwrap();
     let present = core
         .put_blob(
@@ -109,6 +143,8 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
         )
         .await
         .unwrap();
+    // Only a Workspace with no other Member may be erased.
+    core.revoke_member(kept, unreachable).unwrap();
     core.delete_workspace(kept).unwrap();
     assert!(
         core.read_blob(kept, "dev.test.keyless", present, 0, 5)
@@ -133,6 +169,9 @@ async fn keyless_retention_survives_restart_and_workspace_erasure_is_scoped() {
     let core = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&dir))
         .await
         .unwrap();
+    // The blob downloader runs on the scheduler, which would try a queued
+    // download at once, so the test holds it still.
+    core.pause_sync_scheduler_for_tests(true);
     assert_eq!(fs::read_dir(dir.join("blobs")).unwrap().count(), 0);
     core.shutdown().await.unwrap();
     drop(core);

@@ -40,6 +40,17 @@ export function githubAdapter({ token, fetcher = fetch }) {
   }
   const get = (path) => request(`${API}${path}`);
   const id = (value) => { if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid GitHub object ID"); return value; };
+  const commitish = (value, short = false) => { if (typeof value !== "string" || !(short ? /^[a-f0-9]{7,40}$/ : /^[a-f0-9]{40}$/).test(value)) throw new Error("Invalid commit SHA"); return value; };
+  // Read-only listings, bounded at 10 pages (GitHub caps head_sha-filtered run lists at 1,000).
+  async function pages(path, field) {
+    const all = [];
+    for (let page = 1; page <= 10; page++) {
+      const batch = (await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`))?.[field];
+      if (!Array.isArray(batch)) throw new Error("Invalid GitHub listing");
+      all.push(...batch); if (batch.length < 100) return all;
+    }
+    throw new Error("GitHub listing exceeds bound");
+  }
   return {
     repository: () => get(""), main: () => get("/branches/main"),
     ancestor: async (sha) => (await get(`/compare/${encodeURIComponent(sha)}...main`)).merge_base_commit?.sha === sha,
@@ -63,6 +74,14 @@ export function githubAdapter({ token, fetcher = fetch }) {
     upload: (releaseId, name, bytes) => request(`https://uploads.github.com/repos/${REPOSITORY}/releases/${id(releaseId)}/assets?name=${encodeURIComponent(name)}`, { method: "POST", bytes }),
     download: (asset, limit) => request(`${API}/releases/assets/${id(asset.id)}`, { binary: true, limit }),
     publish: (releaseId, body) => request(`${API}/releases/${id(releaseId)}`, { method: "PATCH", json: body }),
+    // Release proof reads (ADR 0058). `per_page=1` keeps the commit's file list out of the response.
+    commit: async (sha) => {
+      const commit = await get(`/commits/${commitish(sha, true)}?per_page=1`);
+      return { sha: commit.sha, tree: commit.commit?.tree?.sha, parents: (commit.parents ?? []).map((parent) => parent.sha) };
+    },
+    commitPulls: async (sha) => get(`/commits/${commitish(sha)}/pulls?per_page=100`),
+    checksRuns: async (sha) => pages(`/actions/workflows/checks.yml/runs?head_sha=${commitish(sha)}`, "workflow_runs"),
+    runJobs: async (runId, attempt) => pages(`/actions/runs/${id(runId)}/attempts/${id(attempt)}/jobs`, "jobs"),
   };
 }
 
@@ -77,6 +96,15 @@ export function fixtureGithubAdapter(fixture) {
     release: async (id) => structuredClone(fixture.releases.find((r) => r.id === id)),
     assets: async (id) => structuredClone(fixture.releases.find((r) => r.id === id).assets),
     download: async (asset) => Buffer.from(asset.base64, "base64"),
+    // Proof fields: commits {sha: {tree, parents}}, pulls {sha: [PR]}, runs {sha: [run]}, jobs {"runId/attempt": [job]}.
+    commit: async (ref) => {
+      const matches = Object.keys(fixture.commits ?? {}).filter((sha) => sha.startsWith(ref));
+      if (matches.length !== 1) throw new Error(`Fixture has no unique commit ${ref}`);
+      return { sha: matches[0], ...structuredClone(fixture.commits[matches[0]]) };
+    },
+    commitPulls: async (sha) => structuredClone(fixture.pulls?.[sha] ?? []),
+    checksRuns: async (sha) => structuredClone(fixture.runs?.[sha] ?? []),
+    runJobs: async (runId, attempt) => structuredClone(fixture.jobs?.[`${runId}/${attempt}`]),
     createDraft: deny, deleteAsset: deny, upload: deny, publish: deny,
   };
 }

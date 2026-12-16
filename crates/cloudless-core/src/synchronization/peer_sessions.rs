@@ -273,6 +273,7 @@ mod tests {
         let sessions = PeerSessions::new();
         let mut other = sessions.subscribe(identity(2));
         sessions.cancel(identity(3));
+        // negative-wait: cancelling another peer must not wake this receiver.
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), cancelled(&mut other))
                 .await
@@ -285,14 +286,21 @@ mod tests {
         let sessions = PeerSessions::new();
         let peer = identity(4);
         let mut receiver = sessions.subscribe(peer);
-        let waiting = tokio::spawn(async move {
+        let mut waiting = std::pin::pin!(async move {
             tokio::select! {
-                () = cancelled(&mut receiver) => true,
-                () = tokio::time::sleep(std::time::Duration::from_secs(5)) => false,
+                () = cancelled(&mut receiver) => {}
+                () = std::future::pending::<()>() => {}
             }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // One poll parks the receiver inside the select before the cancel.
+        let parked = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), context))
+        })
+        .await;
+        assert!(parked.is_pending(), "nothing has cancelled the peer yet");
         sessions.cancel(peer);
-        assert!(waiting.await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("the parked receiver is woken by the cancel");
     }
 }

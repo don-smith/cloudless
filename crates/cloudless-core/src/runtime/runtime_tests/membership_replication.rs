@@ -451,14 +451,17 @@ async fn membership_replication_is_idempotent() {
 /// canonical operations authenticate themselves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn push_from_unknown_member_is_accepted_and_then_served() {
-    let mut cluster = SyncCluster::start("push-unknown", &["a", "b", "c"]).await;
+    // No scheduler runs, so nothing can cross the one explicit session: the
+    // responder allows a single inbound membership session per peer.
+    let mut cluster = SyncCluster::start_paused("push-unknown", &["a", "b", "c"]).await;
     let workspace = cluster.node("a").create_workspace("Push").unwrap();
     let id = workspace.id();
     cluster.admit("a", "b", id).await;
     cluster.stop("b").await;
     cluster.admit("a", "c", id).await;
     cluster.stop("a").await;
-    cluster.restart("b").await;
+    // A restarted scheduler would sweep C at once, so B comes back paused.
+    cluster.restart_paused("b").await;
     assert!(
         !cluster.members("b", id).contains(&cluster.identity("c")),
         "the restarted member has not heard of the newcomer yet"

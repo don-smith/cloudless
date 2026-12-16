@@ -40,16 +40,34 @@ pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// How often the session checks whether the record log replay is qualified yet.
 const READINESS_POLL: Duration = Duration::from_millis(50);
 
+/// Test-only view of a session: `muted` drops file watcher reports, and `idle` says the session
+/// has no gathered, debounced or retried work and no unread catalog or body change.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Probe {
+    pub(crate) muted: std::sync::atomic::AtomicBool,
+    pub(crate) idle: std::sync::atomic::AtomicBool,
+}
+
 /// Mappings marked by the watchers since the session last looked. `true` asks for an immediate
 /// full reconcile (a rescan flag or a watcher error) rather than a debounced one.
 #[derive(Default)]
 struct Marks {
     dirty: Mutex<HashMap<String, bool>>,
     wake: Notify,
+    #[cfg(test)]
+    probe: Arc<Probe>,
 }
 
 impl Marks {
     fn mark(&self, collection: &str, urgent: bool) {
+        #[cfg(test)]
+        {
+            if self.probe.muted.load(Ordering::Acquire) {
+                return;
+            }
+            self.probe.idle.store(false, Ordering::Release);
+        }
         let mut dirty = recover(&self.dirty);
         let entry = dirty.entry(collection.to_owned()).or_insert(false);
         *entry |= urgent;
@@ -238,7 +256,11 @@ pub(crate) async fn run(
             () = cancellation.cancelled() => return,
         }
     }
-    let slot: Arc<Mutex<Option<Arc<Marks>>>> = Arc::new(Mutex::new(Some(Arc::default())));
+    let slot: Arc<Mutex<Option<Arc<Marks>>>> = Arc::new(Mutex::new(Some(Arc::new(Marks {
+        #[cfg(test)]
+        probe: hub.folder_watch_probe.clone(),
+        ..Marks::default()
+    }))));
     let marks = recover(&slot).clone().unwrap_or_default();
     let mut session = Loop {
         sync,
@@ -313,6 +335,16 @@ pub(crate) async fn run(
         if cancellation.is_cancelled() {
             break;
         }
+        #[cfg(test)]
+        hub.folder_watch_probe.idle.store(
+            due.is_none()
+                && pending.is_empty()
+                && retry.is_empty()
+                && recover(&marks.dirty).is_empty()
+                && !revisions.has_changed().unwrap_or(false)
+                && events.is_empty(),
+            Ordering::Release,
+        );
     }
     // Late watcher events go nowhere, and the watchers stop off the async workers.
     *recover(&slot) = None;
@@ -811,9 +843,16 @@ mod tests {
         .await;
         std::fs::write(root.join("Nested/deep/Save.md"), "Nested save.\n").unwrap();
         eventually(|| titled(&session, "Save"), "nested watcher save").await;
-        // Drain debounced self-write hints before a metadata-only operation; otherwise a
-        // startup or filesystem pass could accidentally cover missing catalog invalidation.
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        // The OS watcher has no "all reported" signal, so stop its reports reaching the session
+        // and wait until the session has nothing left to do. The placement below is then proven
+        // by catalog invalidation alone: no file pass can cover a missing invalidation.
+        let probe = session.handles.hub.folder_watch_probe.clone();
+        probe.muted.store(true, Ordering::Release);
+        eventually(
+            || probe.idle.load(Ordering::Acquire),
+            "folder sync idle with file reports muted",
+        )
+        .await;
         request(
             &mut session,
             "documents.document.place",
@@ -825,8 +864,11 @@ mod tests {
             "settled metadata-only placement",
         )
         .await;
+        probe.muted.store(false, Ordering::Release);
         session.harness.suspend().await.unwrap();
         std::fs::write(root.join("Nested/deep/Offline.md"), "Offline.\n").unwrap();
+        // negative-wait: longer than the debounce and a watcher's report, so a suspended
+        // session that still imported would have done so.
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(!titled(&session, "Offline"));
         session.harness.recover().await.unwrap();

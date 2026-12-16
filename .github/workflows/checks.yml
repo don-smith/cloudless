@@ -12,11 +12,88 @@
   "permissions": {
     "contents": "read"
   },
+  "concurrency": {
+    "group": "checks-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}",
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"
+  },
   "jobs": {
-    "checks": {
-      "runs-on": "ubuntu-24.04",
+    "suite": {
+      "if": "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')",
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "macos-15",
+            "ubuntu-24.04"
+          ]
+        }
+      },
+      "runs-on": "${{ matrix.os }}",
       "permissions": {
         "contents": "read"
+      },
+      "env": {
+        "CI": "true",
+        "CARGO_INCREMENTAL": "0"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8",
+          "with": {
+            "ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+          "with": {
+            "node-version": "24.20.0"
+          }
+        },
+        {
+          "name": "Install exact Rust",
+          "run": "rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy\nrustup override set 1.99.1"
+        },
+        {
+          "name": "Install Linux desktop build dependencies",
+          "if": "runner.os == 'Linux'",
+          "run": "sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libfuse2t64 patchelf squashfs-tools xvfb xauth dbus-x11 python3-xlib"
+        },
+        {
+          "name": "Restore Rust dependency cache (Swatinem/rust-cache v2.9.3, keyed on OS, toolchain and Cargo.lock)",
+          "uses": "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+          "with": {
+            "shared-key": "workspace"
+          }
+        },
+        {
+          "name": "Run the full suite: formatting, guards, clippy, Rust and TypeScript tests",
+          "run": "npm run check"
+        }
+      ]
+    },
+    "checks": {
+      "needs": "suite",
+      "if": "always() && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/'))",
+      "runs-on": "ubuntu-24.04",
+      "permissions": {},
+      "steps": [
+        {
+          "name": "Require every suite leg to succeed",
+          "run": "test \"$SUITE\" = success",
+          "env": {
+            "SUITE": "${{ needs.suite.result }}"
+          }
+        }
+      ]
+    },
+    "proof-audit": {
+      "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+      "runs-on": "ubuntu-24.04",
+      "permissions": {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read"
       },
       "env": {
         "CI": "true"
@@ -36,12 +113,81 @@
           }
         },
         {
-          "name": "Install exact Rust formatter",
-          "run": "rustup toolchain install 1.99.1 --profile minimal --component rustfmt\nrustup override set 1.99.1"
+          "name": "Confirm main's tree has a passing full-suite run",
+          "run": "node scripts/release/cli.mjs proof --sha ${{ github.sha }}",
+          "env": {
+            "GITHUB_TOKEN": "${{ github.token }}"
+          }
+        }
+      ]
+    },
+    "cache-warm": {
+      "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+      "concurrency": {
+        "group": "checks-cache-warm-${{ matrix.os }}",
+        "cancel-in-progress": false
+      },
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "macos-15",
+            "ubuntu-24.04"
+          ]
+        }
+      },
+      "runs-on": "${{ matrix.os }}",
+      "permissions": {
+        "contents": "read"
+      },
+      "env": {
+        "CI": "true",
+        "CARGO_INCREMENTAL": "0"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8",
+          "with": {
+            "ref": "${{ github.sha }}",
+            "persist-credentials": false
+          }
         },
         {
-          "name": "Check formatting, guards, types, lint and fast tests",
-          "run": "npm run check:fast"
+          "uses": "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+          "with": {
+            "node-version": "24.20.0"
+          }
+        },
+        {
+          "name": "Install exact Rust",
+          "run": "rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy\nrustup override set 1.99.1"
+        },
+        {
+          "name": "Install Linux desktop build dependencies",
+          "if": "runner.os == 'Linux'",
+          "run": "sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libfuse2t64 patchelf squashfs-tools xvfb xauth dbus-x11 python3-xlib"
+        },
+        {
+          "name": "Restore Rust dependency cache (Swatinem/rust-cache v2.9.3, keyed on OS, toolchain and Cargo.lock)",
+          "uses": "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+          "with": {
+            "shared-key": "workspace"
+          }
+        },
+        {
+          "run": "npm ci"
+        },
+        {
+          "name": "Build Packages and frontend as the suite does (warms release Package backends)",
+          "run": "npm run build"
+        },
+        {
+          "name": "Build test dependencies without running tests",
+          "run": "cargo test --workspace --locked --no-run"
+        },
+        {
+          "name": "Build clippy dependencies",
+          "run": "cargo clippy --workspace --all-targets --all-features --locked"
         }
       ]
     }

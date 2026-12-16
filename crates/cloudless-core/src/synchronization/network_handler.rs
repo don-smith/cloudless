@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::synchronization::exchange::{ExchangeContext, ExchangeReport, Role, run_exchange};
 use crate::synchronization::frames::{
-    FrameError, FramePhase, FrameReader, LogSyncWire, ProtectionBundleWire, frame_sink,
+    FrameError, FrameFailure, FramePhase, FrameReader, FrameSource, LogSyncWire,
+    ProtectionBundleWire, frame_sink,
 };
 use crate::synchronization::limits::SessionLimits;
 use crate::synchronization::parking::ParkReason;
@@ -34,6 +35,20 @@ const CLOSE_INVALID: u8 = 4;
 const CLOSE_NOT_AUTHORIZED: u8 = 5;
 const CLOSE_KEY_MISMATCH: u8 = 6;
 const CLOSE_BUDGET_EXCEEDED: u8 = 7;
+
+/// A QUIC receive stream that this side refuses is stopped with the session's
+/// own close code, so the peer never sees the implicit `STOP_SENDING(0)` of a
+/// dropped stream before the connection's close code.
+impl FrameSource for iroh::endpoint::RecvStream {
+    fn refuse(&mut self, error: &FrameError) {
+        let code = match error {
+            FrameError::BudgetExceeded => CLOSE_BUDGET_EXCEEDED,
+            _ => CLOSE_INVALID,
+        };
+        // A stream the connection already closed has nothing left to stop.
+        let _ = self.stop(code.into());
+    }
+}
 
 /// One operation as LogSync serves it: the operation and its header bytes.
 pub(crate) type ReplicationEntry = (Operation<()>, Vec<u8>);
@@ -597,6 +612,7 @@ async fn outbound_session_body(
     limits: SessionLimits,
     work: Arc<super::peer_sessions::SessionWork>,
 ) -> Result<ExchangeReport, LogSessionError> {
+    let deadline = tokio::time::Instant::now() + limits.session_timeout;
     // A peer that has gone away must be discovered well inside the session
     // budget, so the dial has its own, shorter deadline.
     let connection = timeout(
@@ -611,9 +627,14 @@ async fn outbound_session_body(
         .await
         .map_err(|error| transport_error(&connection, &error))?;
     let mut reader = FrameReader::spawn(receive, limits);
+    let read_failure = reader.failure_handle();
     // The initiator's next inbound frame is the `Welcome`.
     reader.set_phase(FramePhase::Handshake);
-    let mut sink = frame_sink(send, limits);
+    let write_failure = FrameFailure::new();
+    let mut sink = frame_sink(send, limits).sink_map_err({
+        let write_failure = write_failure.clone();
+        move |error| write_failure.record(error)
+    });
     sink.send(LogSyncWire::Hello {
         workspace: *workspace.as_bytes(),
         package: package.to_owned(),
@@ -682,8 +703,55 @@ async fn outbound_session_body(
         Ok(report) => Ok(report),
         // The peer's close code says why it stopped; the local stream error is
         // only the symptom.
-        Err(error) => Err(peer_close_reason(&connection).unwrap_or(error)),
+        Err(error) => Err(exchange_failure_reason(
+            &connection,
+            error,
+            read_failure.take(),
+            write_failure.take(),
+            deadline,
+        )
+        .await),
     }
+}
+
+/// Names why an exchange failed, preferring the reason the peer gave.
+///
+/// A peer that refuses a session ends its streams before its close code
+/// arrives: a stop or the end of its stream reaches this side first. When the
+/// failure is that symptom, the close code is awaited, within the session
+/// deadline, instead of being read once and missed. A failure this side found
+/// on its own is mapped at once, because then the peer is waiting for this
+/// side, not the other way round.
+async fn exchange_failure_reason(
+    connection: &Connection,
+    error: LogSessionError,
+    read: Option<FrameError>,
+    written: Option<FrameError>,
+    deadline: tokio::time::Instant,
+) -> LogSessionError {
+    if let Some(FrameError::Stopped(code)) = written
+        && let Some(reason) = close_code_reason(code)
+    {
+        return reason;
+    }
+    let refused_here = read.as_ref().is_some_and(FrameError::is_refusal);
+    let peer_ended =
+        written.is_some() || matches!(read, Some(FrameError::Closed | FrameError::Io(_)));
+    let closed = match connection.close_reason() {
+        Some(reason) => Some(reason),
+        None if peer_ended && !refused_here => {
+            tokio::time::timeout_at(deadline, connection.closed())
+                .await
+                .ok()
+        }
+        None => None,
+    };
+    if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = closed
+        && let Some(reason) = close_code_reason(u64::from(close.error_code))
+    {
+        return reason;
+    }
+    error
 }
 
 /// Reads the reason a peer gave for closing, when it gave one this side knows.
@@ -1291,5 +1359,187 @@ pub(crate) mod tests {
             postcard::from_bytes::<LogSyncWire>(&bytes).unwrap(),
             LogSyncWire::Hello { package, .. } if package == "cloudless.test"
         ));
+    }
+
+    const TEST_ALPN: &[u8] = b"cloudless/test-close-reasons/1";
+
+    async fn loopback_endpoint(seed: u8, alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
+        iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            .secret_key(iroh_base::SecretKey::from_bytes(&[seed; 32]))
+            .alpns(alpns)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_address_lookup()
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    /// Two loopback endpoints joined by one connection, and one stream that
+    /// carries `opening` from the dialler before the acceptor takes it.
+    struct StreamPair {
+        _endpoints: (iroh::Endpoint, iroh::Endpoint),
+        dialler: Connection,
+        send: iroh::endpoint::SendStream,
+        acceptor: Connection,
+        receive: iroh::endpoint::RecvStream,
+    }
+
+    async fn stream_pair(seed: u8, opening: &LogSyncWire) -> StreamPair {
+        let accepting = loopback_endpoint(seed, vec![TEST_ALPN.to_vec()]).await;
+        let dialling = loopback_endpoint(seed.wrapping_add(1), Vec::new()).await;
+        let address = accepting.bound_sockets().into_iter().fold(
+            iroh_base::EndpointAddr::new(accepting.id()),
+            iroh_base::EndpointAddr::with_ip_addr,
+        );
+        let (dialler, acceptor) = tokio::join!(dialling.connect(address, TEST_ALPN), async {
+            accepting.accept().await.unwrap().await
+        });
+        let (dialler, acceptor) = (dialler.unwrap(), acceptor.unwrap());
+        let (mut send, _) = dialler.open_bi().await.unwrap();
+        let bytes = postcard::to_stdvec(opening).unwrap();
+        send.write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        send.write_all(&bytes).await.unwrap();
+        let (_, receive) = acceptor.accept_bi().await.unwrap();
+        StreamPair {
+            _endpoints: (accepting, dialling),
+            dialler,
+            send,
+            acceptor,
+            receive,
+        }
+    }
+
+    /// A responder that refuses at its budget drops its reader's stream, which
+    /// sends `STOP_SENDING(0)`, and only then closes the connection with 7. The
+    /// initiator sees the anonymous stop first and must still name the budget.
+    ///
+    /// Verifies: TEAM.SYS.TRANS-R07
+    #[tokio::test]
+    async fn stop_zero_then_close_budget_maps_to_budget_exceeded() {
+        let mut pair = stream_pair(41, &LogSyncWire::Ready { protection: None }).await;
+        pair.receive.stop(0_u32.into()).unwrap();
+        assert_eq!(
+            pair.send
+                .stopped()
+                .await
+                .unwrap()
+                .map(iroh::endpoint::VarInt::into_inner),
+            Some(0)
+        );
+        let mut sink = frame_sink(pair.send, SessionLimits::CURRENT);
+        let written = sink
+            .send(LogSyncWire::Ready { protection: None })
+            .await
+            .unwrap_err();
+        assert_eq!(written, FrameError::Stopped(0));
+        assert!(
+            pair.dialler.close_reason().is_none(),
+            "the budget close code has not been sent yet"
+        );
+
+        let deadline = tokio::time::Instant::now() + SessionLimits::CURRENT.session_timeout;
+        let (reason, ()) = tokio::join!(
+            exchange_failure_reason(
+                &pair.dialler,
+                LogSessionError::Protocol(written.to_string()),
+                None,
+                Some(written.clone()),
+                deadline,
+            ),
+            async {
+                pair.acceptor.close(
+                    CLOSE_BUDGET_EXCEEDED.into(),
+                    b"package sync session budget exceeded",
+                );
+            },
+        );
+        assert_eq!(reason, LogSessionError::BudgetExceeded);
+    }
+
+    /// A reader that refuses a frame over the budget stops the stream with the
+    /// budget code, and the initiator names the budget from the stop alone.
+    ///
+    /// Verifies: TEAM.SYS.TRANS-R07
+    #[tokio::test]
+    async fn a_reader_budget_refusal_stops_the_stream_with_code_7() {
+        let pair = stream_pair(43, &LogSyncWire::Ready { protection: None }).await;
+        let limits = SessionLimits {
+            control_frames: 0,
+            ..SessionLimits::CURRENT
+        };
+        let mut reader = FrameReader::spawn(pair.receive, limits);
+        reader.set_phase(FramePhase::Session);
+        assert_eq!(
+            reader.next_wire().await.unwrap_err(),
+            FrameError::BudgetExceeded
+        );
+        assert_eq!(
+            pair.send
+                .stopped()
+                .await
+                .unwrap()
+                .map(iroh::endpoint::VarInt::into_inner),
+            Some(u64::from(CLOSE_BUDGET_EXCEEDED))
+        );
+        let written = frame_sink(pair.send, SessionLimits::CURRENT)
+            .send(LogSyncWire::Ready { protection: None })
+            .await
+            .unwrap_err();
+        let deadline = tokio::time::Instant::now() + SessionLimits::CURRENT.session_timeout;
+        assert_eq!(
+            exchange_failure_reason(
+                &pair.dialler,
+                LogSessionError::Protocol(written.to_string()),
+                None,
+                Some(written),
+                deadline,
+            )
+            .await,
+            LogSessionError::BudgetExceeded
+        );
+        drop(reader);
+        pair.acceptor.close(0_u32.into(), b"done");
+    }
+
+    /// The session, not the reader task, refuses an announced total over the
+    /// budget. Dropping the reader then stops the stream with the budget code
+    /// instead of the implicit zero.
+    ///
+    /// Verifies: TEAM.SYS.TRANS-R07
+    #[tokio::test]
+    async fn a_session_budget_refusal_stops_the_stream_with_code_7() {
+        use futures_util::StreamExt;
+
+        let limits = SessionLimits {
+            operations: 1,
+            ..SessionLimits::CURRENT
+        };
+        let announcement = LogSyncWire::Message(p2panda_sync::protocols::LogSyncMessage::PreSync {
+            total_operations: 2,
+            total_bytes: 0,
+        });
+        let pair = stream_pair(45, &announcement).await;
+        let reader = FrameReader::spawn(pair.receive, limits);
+        reader.set_phase(FramePhase::Session);
+        let mut messages = reader.messages(limits);
+        assert_eq!(
+            messages.next().await.unwrap().unwrap_err(),
+            FrameError::BudgetExceeded
+        );
+        drop(messages);
+        assert_eq!(
+            pair.send
+                .stopped()
+                .await
+                .unwrap()
+                .map(iroh::endpoint::VarInt::into_inner),
+            Some(u64::from(CLOSE_BUDGET_EXCEEDED))
+        );
+        pair.acceptor.close(0_u32.into(), b"done");
     }
 }

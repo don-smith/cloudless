@@ -161,6 +161,8 @@ pub fn write_node_package_with_capabilities(
             "fixture.saturation": {"request": {}, "event": {}}
         }
     });
+    contract["requests"]["fixture.delayed_held"] =
+        serde_json::json!({"request": {}, "response": {}});
     contract["requests"]["fixture.capability_stream_open"] = serde_json::json!({
         "request":{"type":"object","additionalProperties":false,"required":["capability"],
           "properties":{"capability":{"type":"string","minLength":1,"maxLength":128,
@@ -276,6 +278,42 @@ where
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+/// Waits until the fixture Package holds its `fixture.delayed` request, so a
+/// test cancels work the Backend has actually received.
+pub async fn wait_for_delayed_request(
+    host: &PackageHost,
+    mount: &cloudless_package_host::UiMountId,
+) {
+    let probes = std::sync::atomic::AtomicU64::new(0);
+    eventually(
+        std::time::Duration::from_secs(10),
+        "the Backend holds the delayed request",
+        || async {
+            let probe = probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let outcome = host
+                .execute(PackageHostCommand::UiRequest(
+                    cloudless_package_host::UiRequest {
+                        mount: mount.clone(),
+                        request: cloudless_package_host::UiRequestId::new(format!(
+                            "delayed-held-{probe}"
+                        ))
+                        .unwrap(),
+                        operation: "fixture.delayed_held".into(),
+                        payload: cloudless_package_host::PackageValue::Object(Default::default()),
+                    },
+                ))
+                .await;
+            matches!(
+                outcome,
+                Ok(cloudless_package_host::PackageHostOutcome::UiResponse {
+                    payload: cloudless_package_host::PackageValue::Object(value),
+                }) if value.get("held") == Some(&cloudless_package_host::PackageValue::Boolean(true))
+            )
+        },
+    )
+    .await;
 }
 
 /// Give broker safety examples a real guide-bearing contract and bound Agent callers.

@@ -57,6 +57,11 @@ impl MembershipSyncHandler {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn inbound_for_test(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.inbound)
+    }
+
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
     }
@@ -246,4 +251,100 @@ async fn respond(
     let _ = send.finish();
     let _ = send.stopped().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::MembershipOperationId;
+    use crate::membership_sync::{ApplyOutcome, ReplicaError, run_membership_session};
+
+    /// A replica that holds an empty Workspace. The busy refusal happens
+    /// before any replica call on the responder.
+    #[derive(Debug)]
+    struct EmptyReplica;
+
+    impl MembershipReplica for EmptyReplica {
+        fn summary(
+            &self,
+            _workspace: WorkspaceId,
+        ) -> Result<Option<MembershipSummary>, ReplicaError> {
+            Ok(Some(MembershipSummary {
+                version: [0; 32],
+                operation_ids: Vec::new(),
+            }))
+        }
+
+        fn disclosure(
+            &self,
+            _workspace: WorkspaceId,
+            _peer: PublicIdentity,
+            _peer_has: BTreeSet<MembershipOperationId>,
+        ) -> Result<Disclosure, ReplicaError> {
+            Ok(Disclosure::None)
+        }
+
+        fn apply(
+            &self,
+            _peer: PublicIdentity,
+            _workspace: WorkspaceId,
+            _canonical_envelope: Vec<u8>,
+        ) -> Result<ApplyOutcome, ReplicaError> {
+            Ok(ApplyOutcome::Duplicate)
+        }
+    }
+
+    async fn loopback_endpoint(seed: u8, alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
+        iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            .secret_key(iroh_base::SecretKey::from_bytes(&[seed; 32]))
+            .alpns(alpns)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_address_lookup()
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    /// A responder already in a session with this peer closes with
+    /// `CLOSE_PEER_BUSY`. The initiator names that, not "stream closed".
+    #[tokio::test]
+    async fn a_busy_responder_refusal_is_a_typed_busy_error() {
+        let replica: Arc<dyn MembershipReplica> = Arc::new(EmptyReplica);
+        let responding = loopback_endpoint(
+            51,
+            vec![crate::membership_sync::MEMBERSHIP_SYNC_ALPN.to_vec()],
+        )
+        .await;
+        let initiating = loopback_endpoint(52, Vec::new()).await;
+        let handler = MembershipSyncHandler::new(Arc::clone(&replica));
+        // The responder's one slot for this peer is taken by a session in flight.
+        let _in_flight = handler
+            .acquire(initiating.id())
+            .expect("the first session takes the slot");
+        let router = iroh::protocol::Router::builder(responding.clone())
+            .accept(crate::membership_sync::MEMBERSHIP_SYNC_ALPN, handler)
+            .spawn();
+        let address = responding.bound_sockets().into_iter().fold(
+            iroh_base::EndpointAddr::new(responding.id()),
+            iroh_base::EndpointAddr::with_ip_addr,
+        );
+        let responder = PublicIdentity::from_bytes(*responding.id().as_bytes()).unwrap();
+
+        let result = run_membership_session(
+            &initiating,
+            address,
+            replica,
+            WorkspaceId::from_bytes([7; 16]),
+            responder,
+        )
+        .await;
+
+        assert_eq!(result, Err(MembershipSessionError::Busy));
+        router.shutdown().await.unwrap();
+        initiating.close().await;
+    }
 }

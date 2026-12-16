@@ -768,6 +768,7 @@ mod tests {
             )
             .await
             .unwrap();
+        // negative-wait: the event is live-only, so a fresh subscription has no initial event.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), events.next_event())
                 .await

@@ -839,6 +839,9 @@ async function serve() {
         send({ kind: "response", id: frame.id, payload: { written: true } });
       } else if (frame.kind === "request" && frame.operation === "fixture.delayed") {
         delayedRequest = frame;
+      } else if (frame.kind === "request" && frame.operation === "fixture.delayed_held") {
+        // The acknowledgement a test waits for before it cancels the delayed request.
+        send({ kind: "response", id: frame.id, payload: { held: delayedRequest !== undefined } });
       } else if (frame.kind === "request" && frame.operation === "fixture.immediate") {
         send({ kind: "response", id: frame.id, payload: { order: 2 } });
         if (delayedRequest) {
