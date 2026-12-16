@@ -1624,12 +1624,20 @@ mod tests {
     }
 
     /// Waits for `check` on paused time, letting the driver run between polls.
+    ///
+    /// The driver's loads run on real `spawn_blocking` threads, so the bound is
+    /// a real wall-clock deadline: paused tokio time never advances, and a
+    /// yield count runs out before a slow runner's blocking thread finishes.
     async fn until(what: &str, mut check: impl FnMut() -> bool) {
-        for _ in 0..2_000 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if check() {
                 return;
             }
             tokio::task::yield_now().await;
+        }
+        if check() {
+            return;
         }
         panic!("timed out waiting until {what}");
     }
