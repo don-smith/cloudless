@@ -5,7 +5,6 @@ import { KIT, button, icon } from "./dom";
 import { FilterRow } from "./filters";
 import { ListView } from "./list-view";
 import { TicketView } from "./ticket-view";
-import type { BacklogViewPart } from "./list-view";
 
 const AVAILABILITY_LABEL = {
   current: "Up to date",
@@ -14,32 +13,27 @@ const AVAILABILITY_LABEL = {
   waiting_for_history_access: "Waiting for history access",
 } as const;
 
-type ViewFactory = (host: HTMLElement, controller: BacklogController, follow: (href: string) => void) => BacklogViewPart;
+/** One Backlog View (Board, Ticket or List), mounted into the page below the filter row. */
+export type BacklogView = {
+  render(): void;
+  dispose(): void;
+};
 
-/** The views built so far. Each owns its SDK Panel layout, with Panel IDs unique across views. */
-const VIEW_PARTS: Partial<Record<View, ViewFactory>> = {
+type ViewFactory = (host: HTMLElement, controller: BacklogController, follow: (href: string) => void) => BacklogView;
+
+/** Every Backlog View. Each owns its SDK Panel layout, with Panel IDs unique across views. */
+const VIEW_FACTORIES: Readonly<Record<View, ViewFactory>> = {
   board: (host, controller, follow) => new BoardView(host, controller, follow),
   ticket: (host, controller, follow) => new TicketView(host, controller, follow),
   list: (host, controller, follow) => new ListView(host, controller, follow),
 };
-
-/** The views a Person can choose. */
-export const AVAILABLE_VIEWS: ReadonlySet<View> = new Set(Object.keys(VIEW_PARTS) as View[]);
-
-/**
- * The view on screen for the chosen one. A view not built yet shows as the List, while the choice
- * itself is still remembered as it is.
- */
-export function shownView(view: View): View {
-  return AVAILABLE_VIEWS.has(view) ? view : "list";
-}
 
 /**
  * The Backlog page: the header, the notices (warnings, errors and the Undo notification), the
  * filter row, and the current view below them. Switching views disposes the old view and builds
  * the next from the remembered layout.
  */
-export class BacklogView {
+export class BacklogPage {
   private readonly page: HTMLElement;
   private readonly status: HTMLElement;
   private readonly warnings: HTMLElement;
@@ -50,7 +44,7 @@ export class BacklogView {
   private readonly shell: HTMLElement;
   private readonly controller: BacklogController;
   private readonly follow: (href: string) => void;
-  private current: { view: View; part: BacklogViewPart } | null = null;
+  private current: { view: View; part: BacklogView } | null = null;
 
   constructor(root: ShadowRoot | HTMLElement, controller: BacklogController, title: string, follow: (href: string) => void = () => undefined) {
     this.controller = controller;
@@ -86,10 +80,7 @@ export class BacklogView {
     close.classList.add("backlog-undo-close");
     this.undoNotice.append(this.undoText, button("Undo", `${KIT.secondary} backlog-undo-action`, () => void controller.undo()), close);
 
-    this.filterRow = new FilterRow(controller, {
-      shownView: () => shownView(this.controller.state.view),
-      available: AVAILABLE_VIEWS,
-    });
+    this.filterRow = new FilterRow(controller);
 
     this.shell = document.createElement("div");
     this.shell.className = "backlog-shell";
@@ -112,11 +103,10 @@ export class BacklogView {
     this.undoNotice.hidden = undo === null;
     this.undoText.textContent = undo?.text ?? "";
     this.filterRow.render();
-    const shown = shownView(view);
     let current = this.current;
-    if (current?.view !== shown) {
+    if (current?.view !== view) {
       current?.part.dispose();
-      current = { view: shown, part: VIEW_PARTS[shown]!(this.shell, this.controller, this.follow) };
+      current = { view, part: VIEW_FACTORIES[view](this.shell, this.controller, this.follow) };
       this.current = current;
     }
     current.part.render();

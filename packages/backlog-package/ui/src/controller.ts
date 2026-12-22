@@ -157,7 +157,7 @@ export type ControllerState = Readonly<{
   loaded: boolean;
   showArchived: boolean;
   filters: Filters;
-  /** The view the Person chose. A view not built yet shows as the List (see the view shell). */
+  /** The view the Person chose. */
   view: View;
   /** How the Board groups its cards. */
   lanes: Lanes;
@@ -252,6 +252,11 @@ export type BoardLane = Readonly<{
   value: string | null;
   label: string;
   tickets: readonly TicketSummary[];
+  /**
+   * Whether no card can be moved into this lane: an archived Epic, or an assignee who is not a
+   * current Workspace Person, which the Backend refuses. Cards already in it can still change status.
+   */
+  closed: boolean;
 }>;
 
 /**
@@ -263,14 +268,19 @@ export type MoveTarget = Readonly<{
   lane?: Readonly<{ kind: Exclude<Lanes, "none">; value: string | null }>;
 }>;
 
-/** The field changes a move makes, against a Ticket's current values; empty when it is already there. */
-export function moveChanges(current: FieldValues, target: MoveTarget): FieldChanges {
+/**
+ * The field changes a move makes, against a Ticket's current values; empty when it is already there.
+ * With `every`, each field the target names is sent even when it equals `current`: while earlier
+ * writes are still pending, `current` is not yet what the Ticket will be when this move runs.
+ */
+export function moveChanges(current: FieldValues, target: MoveTarget, every = false): FieldChanges {
   const changes: { status?: Status; priority?: Priority; assignee?: string | null; epicId?: string } = {};
-  if (target.status !== undefined && target.status !== current.status) changes.status = target.status;
+  const differs = <F extends keyof FieldValues>(field: F, value: FieldValues[F]) => every || value !== current[field];
+  if (target.status !== undefined && differs("status", target.status)) changes.status = target.status;
   const lane = target.lane;
-  if (lane?.kind === "priority" && lane.value !== null && lane.value !== current.priority) changes.priority = lane.value as Priority;
-  if (lane?.kind === "assignee" && lane.value !== current.assignee) changes.assignee = lane.value;
-  if (lane?.kind === "epic" && lane.value !== null && lane.value !== current.epicId) changes.epicId = lane.value;
+  if (lane?.kind === "priority" && lane.value !== null && differs("priority", lane.value as Priority)) changes.priority = lane.value as Priority;
+  if (lane?.kind === "assignee" && differs("assignee", lane.value)) changes.assignee = lane.value;
+  if (lane?.kind === "epic" && lane.value !== null && differs("epicId", lane.value)) changes.epicId = lane.value;
   return changes;
 }
 
@@ -361,7 +371,8 @@ export class BacklogController {
         status: pick("status", "statusFilter"),
         text: boundFind(pick("text", "textFilter")),
       },
-      ...(untouched("layout") ? { layout: state.layout ?? null } : {}),
+      // One map holds every view's Panels: the Person's own entries win, the others are restored.
+      layout: untouched("layout") ? state.layout ?? null : { ...(state.layout ?? {}), ...(this._state.layout ?? {}) },
     });
     if (selection) this.selectTicket(state.selectedTicketId ?? null);
     this.reopenDraft();
@@ -496,7 +507,7 @@ export class BacklogController {
     if (kind === "epic") {
       return this.ticketGroups({ status: false }).map(({ epic, tickets }) => ({
         key: `epic:${epic.epicId}`, kind, value: epic.epicId,
-        label: epic.archived ? `${epic.title} (archived)` : epic.title, tickets: sortCards(tickets),
+        label: epic.archived ? `${epic.title} (archived)` : epic.title, tickets: sortCards(tickets), closed: epic.archived,
       }));
     }
     const tickets = this.visibleTickets({ status: false });
@@ -504,7 +515,7 @@ export class BacklogController {
       const { priority } = this._state.filters;
       return PRIORITIES.filter((value) => priority === null || priority === value).map((value) => ({
         key: `priority:${value}`, kind, value, label: PRIORITY_LABEL[value],
-        tickets: sortCards(tickets.filter((ticket) => ticket.priority === value)),
+        tickets: sortCards(tickets.filter((ticket) => ticket.priority === value)), closed: false,
       }));
     }
     if (kind === "assignee") {
@@ -517,16 +528,21 @@ export class BacklogController {
       const named = [...byAssignee.keys()].filter((id): id is string => id !== null)
         .map((id) => ({ id, label: this.labelForAssignee(id) }))
         .sort((a, b) => titleCollator.compare(a.label, b.label) || byText(a.id, b.id));
+      // Until the roster is known, the Backend alone can tell a former member.
+      const { available, principals } = this._state.names;
+      const current = new Set(principals.filter((principal) => principal.kind === "person").map((principal) => principal.principalId));
       const lanes: BoardLane[] = named.map(({ id, label }) => ({
-        key: `assignee:${id}`, kind, value: id, label, tickets: sortCards(byAssignee.get(id)!),
+        key: `assignee:${id}`, kind, value: id, label, tickets: sortCards(byAssignee.get(id)!), closed: available && !current.has(id),
       }));
       const unassigned = byAssignee.get(null);
       if (unassigned !== undefined) {
-        lanes.push({ key: `assignee:${UNASSIGNED_FILTER}`, kind, value: null, label: "Unassigned", tickets: sortCards(unassigned) });
+        lanes.push({
+          key: `assignee:${UNASSIGNED_FILTER}`, kind, value: null, label: "Unassigned", tickets: sortCards(unassigned), closed: false,
+        });
       }
       return lanes;
     }
-    return [{ key: "none", kind, value: null, label: "All Tickets", tickets: sortCards(tickets) }];
+    return [{ key: "none", kind, value: null, label: "All Tickets", tickets: sortCards(tickets), closed: false }];
   }
 
   /** Whether any filter, find text or Show archived differs from what Clear returns to. */
@@ -641,15 +657,16 @@ export class BacklogController {
    * Moves a card to another status column and, on a Board with lanes, another lane
    * (TEAM.SYS.BACKLOG-R08). One job of writes, in order: `ticket.update` with the status (and the
    * priority for a priority lane), then `ticket.assign` for an assignee lane or `ticket.move` for an
-   * Epic lane. A move to where the card already is writes nothing. When a later write fails, the
-   * earlier one stands, the failure is reported, and Undo reverts what was written
+   * Epic lane. A move to where the card already is writes nothing. While an earlier write to the
+   * Ticket is pending, every field the target names is sent, so the last drop wins. When a later
+   * write fails, the earlier one stands, the failure is reported, and Undo reverts what was written
    * (TEAM.SYS.BACKLOG-R05). Resolves `true` when the whole move is saved.
    */
   async moveCard(ticketId: string, target: MoveTarget): Promise<boolean> {
     if (this.disposed) return false;
     const current = this.fieldValues(ticketId);
     if (current === null) return false;
-    const changes = moveChanges(current, target);
+    const changes = moveChanges(current, target, this.pending(ticketId));
     if (Object.keys(changes).length === 0) return true;
     return this.save(ticketId, changes);
   }
@@ -1057,11 +1074,14 @@ export class BacklogController {
 
   /** "Changed Status from Ready to Done on #ref." for what a job wrote. */
   private describeChange(ticketId: string, result: WriteResult, ref: string | undefined): string {
-    const parts = result.steps.flatMap((step) => (Object.keys(step.write.changes) as WriteField[]).map((field) => {
+    const all = result.steps.flatMap((step) => (Object.keys(step.write.changes) as WriteField[]).map((field) => {
       const from = this.describeValue(field, step.before[field]);
       const to = this.describeValue(field, (step.write.changes as Partial<FieldValues>)[field]);
-      return `${FIELD_LABEL[field]} from ${from} to ${to}`;
+      return { from, to, text: `${FIELD_LABEL[field]} from ${from} to ${to}` };
     }));
+    // A field sent again while an earlier write was pending may not have changed.
+    const changed = all.filter((part) => part.from !== part.to);
+    const parts = (changed.length > 0 ? changed : all).map((part) => part.text);
     const reference = ref ?? this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
     return `Changed ${parts.join(", ")} on #${reference}.`;
   }
@@ -1131,15 +1151,13 @@ export class BacklogController {
     const before = this._state;
     this._state = { ...before, ...changes };
     const after = this._state;
-    if (!this.restoreSettled) {
-      for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
-        if (changed(before, after)) this.touched.add(part as RememberedPart);
-      }
+    let remembered = before.detail?.edit !== after.detail?.edit;
+    for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
+      if (!changed(before, after)) continue;
+      remembered = true;
+      if (!this.restoreSettled) this.touched.add(part as RememberedPart);
     }
-    if (before.showArchived !== after.showArchived || before.filters !== after.filters
-      || before.view !== after.view || before.lanes !== after.lanes || before.layout !== after.layout
-      || before.selectedTicketId !== after.selectedTicketId
-      || before.detail?.edit !== after.detail?.edit) this.remember?.changed();
+    if (remembered) this.remember?.changed();
     this.announce();
   }
 }

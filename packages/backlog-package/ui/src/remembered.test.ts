@@ -235,12 +235,38 @@ describe("changes the Person makes before the remembered state loads", () => {
       // The Person's view, and the remembered lanes they did not change.
       view: "list", lanes: "epic", selectedTicketId: guide,
       filters: { epicId: BETA, priority: "high", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
-      // The Person's layout wins whole, as before.
-      layout: { list: { width: 340, collapsed: true } },
+      // The Person's Panel wins; other views' remembered Panels are kept (CR-002).
+      layout: { list: { width: 340, collapsed: true }, "board-ticket": { width: 420, collapsed: false } },
       drafts: { [guide]: { baseVersion: backlog.tickets.get(guide)!.version, body: "Remembered body" } },
     });
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toHaveLength(1);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Panel changed before restore keeps the other views' remembered Panels (CR-002)
+  it("keeps the remembered List width when the Person collapses the Board's Ticket Panel before restore", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    backlog.remembered = { ...staleState(backlog), view: "board", layout: { list: { width: 300, collapsed: false } } };
+    releases.push(backlog.holdRemembered());
+    const view = mounting(backlog);
+    await tick();
+    const ticketPanel = view.panel("board-ticket");
+    ticketPanel.querySelector<HTMLButtonElement>(".cloudless-panel-strip")!.click();
+    ticketPanel.querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    expect(ticketPanel.dataset.collapsed).toBe("true");
+
+    releases.shift()!();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered!.layout).toEqual({
+      list: { width: 300, collapsed: false }, "board-ticket": { width: 440, collapsed: true },
+    });
+    viewButton(view, "List").click();
+    await settle();
+    expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R07 — every remembered part the Person changed before restore is kept (CR-004)

@@ -24,7 +24,7 @@ import { TicketDetailView } from "./detail";
 import { statusIcon } from "./dom";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
-import type { BacklogViewPart } from "./list-view";
+import type { BacklogView } from "./view";
 
 /** Each status column's Panel id in the remembered layout. */
 export const COLUMN_PANEL_ID: Readonly<Record<Status, string>> = {
@@ -54,7 +54,7 @@ function remembersColumns(state: PanelLayoutState | null): boolean {
   return STATUSES.some((status) => state?.[COLUMN_PANEL_ID[status]] !== undefined);
 }
 
-export class TicketView implements BacklogViewPart {
+export class TicketView implements BacklogView {
   private readonly controller: BacklogController;
   private readonly layout: PanelLayout;
   private readonly columns: ReadonlyMap<Status, Column>;

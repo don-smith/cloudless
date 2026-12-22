@@ -84,6 +84,7 @@ describe("filters combine", () => {
     }
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the remembered find text is bounded
   it("bounds the find text to 256 characters", () => {
     const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
     controller.setFilter({ text: "é".repeat(300) });

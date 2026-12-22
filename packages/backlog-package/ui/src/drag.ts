@@ -5,11 +5,15 @@
  * Pointer drag uses pointer events only, never HTML5 drag-and-drop:
  * - it starts once a pressed pointer moves past `DRAG_THRESHOLD_PX`, so a click still selects;
  * - it captures the pointer, shows a floating preview and highlights the target under it;
- * - Escape and `pointercancel` cancel it, and so does `dispose`.
+ * - Escape, `pointercancel` and a lost pointer capture cancel it, and so does `dispose`.
  *
  * Keyboard pick up and drop: Space on a focused card picks it up, ←/→ move it between status
- * columns, ↑/↓ between lanes, Space drops it and Escape cancels. A polite live region announces
- * each step. Keys with Alt, Ctrl, Meta or Shift are left alone: the Shell owns Alt+←/→.
+ * columns, ↑/↓ between lanes, Space drops it, and Escape or the focus leaving the card cancels. A
+ * polite live region announces each step. Keys with Alt, Ctrl, Meta or Shift are left alone: the
+ * Shell owns Alt+←/→.
+ *
+ * A closed target (a lane no card can move into) takes only cards already in its lane: the pointer
+ * does not highlight it and the arrows skip it.
  *
  * Packages mount in a ShadowRoot, so the target under the pointer comes from the root node's
  * `elementFromPoint` (a test may set its own on the ShadowRoot).
@@ -28,7 +32,17 @@ export type DropTarget = Readonly<{
   /** How the live region names the target, such as "In progress · Alice". */
   label: string;
   move: MoveTarget;
+  /** Whether only cards already in this target's lane may be dropped here. */
+  closed?: boolean;
 }>;
+
+/** Whether a card that is now at `origin` may be dropped on `target`. */
+function accepts(target: DropTarget, origin: DropTarget | null): boolean {
+  if (target.closed !== true) return true;
+  const lane = target.move.lane;
+  const from = origin?.move.lane;
+  return lane !== undefined && from !== undefined && lane.kind === from.kind && lane.value === from.value;
+}
 
 /** What a view gives the mover. */
 export type MoveSurface = Readonly<{
@@ -97,7 +111,10 @@ export class CardMover {
     surface.root.addEventListener("pointerup", this.onPointerUp);
     surface.root.addEventListener("pointercancel", this.onPointerCancel);
     surface.root.addEventListener("click", this.onClick, true);
+    // Escape on a picked-up card must reach the mover before a Panel's own Escape collapses it.
+    surface.root.addEventListener("keydown", this.onPickEscape, true);
     surface.root.addEventListener("keydown", this.onKeyDown);
+    surface.root.addEventListener("focusout", this.onFocusOut);
   }
 
   /**
@@ -136,7 +153,9 @@ export class CardMover {
     root.removeEventListener("pointerup", this.onPointerUp);
     root.removeEventListener("pointercancel", this.onPointerCancel);
     root.removeEventListener("click", this.onClick, true);
+    root.removeEventListener("keydown", this.onPickEscape, true);
     root.removeEventListener("keydown", this.onKeyDown);
+    root.removeEventListener("focusout", this.onFocusOut);
     this.live.remove();
   }
 
@@ -216,6 +235,11 @@ export class CardMover {
     event.stopPropagation();
   };
 
+  /** A capture lost before the pointerup (the card was re-rendered, say) ends the drag with no move. */
+  private readonly onLostCapture = (event: PointerEvent): void => {
+    if (this.drag?.pointerId === event.pointerId) this.endDrag();
+  };
+
   /** Escape anywhere cancels a drag; the Panel's own Escape does not also run. */
   private readonly onDragKey = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || this.drag === null) return;
@@ -250,6 +274,8 @@ export class CardMover {
       // A pointer that is no longer active cannot be captured; the drag still follows the root.
     }
     card.ownerDocument.addEventListener("keydown", this.onDragKey, true);
+    // A card removed while captured loses the capture at the document, outside the root.
+    card.ownerDocument.addEventListener("lostpointercapture", this.onLostCapture, true);
     this.place(drag, x, y);
   }
 
@@ -258,7 +284,8 @@ export class CardMover {
     drag.preview.style.transform = `translate(${x - drag.offsetX}px, ${y - drag.offsetY}px)`;
     const root = this.surface.root.getRootNode() as Document | ShadowRoot;
     const under = typeof root.elementFromPoint === "function" ? root.elementFromPoint(x, y) : null;
-    drag.target = under === null || drag.preview.contains(under) ? null : this.surface.targetAt(under);
+    const target = under === null || drag.preview.contains(under) ? null : this.surface.targetAt(under);
+    drag.target = target !== null && accepts(target, drag.origin) ? target : null;
     this.highlight(drag.target?.element ?? null);
   }
 
@@ -271,6 +298,7 @@ export class CardMover {
     this.surface.card(drag.ticketId)?.classList.remove("is-dragging");
     this.surface.root.classList.remove("is-moving-card");
     drag.card.ownerDocument.removeEventListener("keydown", this.onDragKey, true);
+    drag.card.ownerDocument.removeEventListener("lostpointercapture", this.onLostCapture, true);
     try {
       if (drag.card.hasPointerCapture?.(drag.pointerId)) drag.card.releasePointerCapture(drag.pointerId);
     } catch {
@@ -280,6 +308,21 @@ export class CardMover {
   }
 
   // Keyboard pick up and drop.
+
+  /** Escape while a card is picked up cancels the pick and nothing else, in the capture phase. */
+  private readonly onPickEscape = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || this.picked === null || modified(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.cancelPick("Cancelled.");
+  };
+
+  /** The focus leaving the picked-up card cancels the pick. */
+  private readonly onFocusOut = (event: FocusEvent): void => {
+    const picked = this.picked;
+    if (picked === null || cardOf(event.relatedTarget)?.dataset.ticketId === picked.ticketId) return;
+    this.cancelPick("Cancelled.");
+  };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const picked = this.picked;
@@ -297,12 +340,6 @@ export class CardMover {
       return;
     }
     if (event.key === "Tab") {
-      this.cancelPick("Cancelled.");
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
       this.cancelPick("Cancelled.");
       return;
     }
@@ -337,10 +374,16 @@ export class CardMover {
     const row = grid.findIndex((targets) => targets.some((target) => target.key === picked.target.key));
     if (row < 0) return;
     const column = grid[row]!.findIndex((target) => target.key === picked.target.key) + columns;
-    const nextRow = grid[row + rows];
-    if (column < 0 || nextRow === undefined) return;
-    const next = nextRow[Math.min(column, nextRow.length - 1)];
-    if (next === undefined || next.key === picked.target.key) return;
+    if (column < 0) return;
+    // Up and down pass over lanes the card cannot move into.
+    let next: DropTarget | undefined;
+    for (let at = row + rows; ; at += rows) {
+      const nextRow = grid[at];
+      if (nextRow === undefined) return;
+      next = nextRow[Math.min(column, nextRow.length - 1)];
+      if (next === undefined || accepts(next, picked.origin) || rows === 0) break;
+    }
+    if (next === undefined || next.key === picked.target.key || !accepts(next, picked.origin)) return;
     picked.target = next;
     this.highlight(next.element);
     this.announce(next.key === picked.origin.key ? `${next.label}, where it is now.` : next.label);

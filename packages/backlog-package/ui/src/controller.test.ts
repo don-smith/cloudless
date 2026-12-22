@@ -114,6 +114,7 @@ describe("BacklogController", () => {
     expect(titles(controller, C)).toEqual(["C high ready"]);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — find matches the reference or the title
   it("finds Tickets by reference, with or without #, and by title, ignoring case", () => {
     const ticket = { ticketId: "72c17a49".padEnd(64, "0"), ref: "72c1", title: "Write the Guide" };
     expect(matchesFind(ticket, "")).toBe(true);
@@ -264,6 +265,7 @@ describe("BacklogController", () => {
     });
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a title Save waits for the Ticket's queued immediate saves
   it("starts a title Save after the Ticket's queued immediate saves", async () => {
     const { backlog, controller } = setup(seed());
     const target = controller.visibleTickets()[0]!;
@@ -319,6 +321,92 @@ describe("BacklogController", () => {
     expect(await controller.undo()).toBe(false);
     expect(controller.state.error).toBe(UNDO_UNAVAILABLE);
     expect(backlog.tickets.get(target.ticketId)!.status).toBe("ready");
+  });
+
+  describe("a move while an earlier one is still saving", () => {
+    const ALICE = "a".repeat(64);
+    const BOB = "b".repeat(64);
+    const one = (fields: Partial<{ epicId: string; assignee: string }>) => setup({
+      epics: [epic(1, "Alpha"), epic(2, "beta")],
+      tickets: [{ epicId: A, title: "Moving", status: "ready" as const, assignee: ALICE, ...fields }],
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the last drop wins even when an earlier drop's writes are still pending (CR-001)
+    it("ends where the last drop put the card when the second drop equals what is already saved", async () => {
+      const { backlog, controller } = one({});
+      const id = controller.visibleTickets({ status: false })[0]!.ticketId;
+      let release = () => undefined as void;
+      // The first move's status lands; its assign is held.
+      backlog.beforeNext("backlog.ticket.update", () => { release = backlog.hold(); });
+      const first = controller.moveCard(id, { status: "done", lane: { kind: "assignee", value: BOB } });
+      await flush();
+      expect(backlog.tickets.get(id)).toMatchObject({ status: "done", assignee: ALICE });
+      // Against the finished values (Done, Alice) this drop changes nothing, yet it must still write.
+      const second = controller.moveCard(id, { status: "done", lane: { kind: "assignee", value: ALICE } });
+      release();
+      expect(await first).toBe(true);
+      expect(await second).toBe(true);
+      expect(backlog.tickets.get(id)).toMatchObject({ status: "done", assignee: ALICE });
+      expect(controller.state.undo?.text).toBe(`Changed Assignee from ${controller.labelForAssignee(BOB)} to ${controller.labelForAssignee(ALICE)} on #${controller.visibleTickets({ status: false })[0]!.ref}.`);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — a drop back to where the card was, while the first move is held, still wins (CR-001)
+    it("moves the card back when the second drop is where the card was before the first", async () => {
+      const { backlog, controller } = one({});
+      const id = controller.visibleTickets({ status: false })[0]!.ticketId;
+      const release = backlog.hold();
+      const first = controller.moveCard(id, { status: "done", lane: { kind: "assignee", value: BOB } });
+      const second = controller.moveCard(id, { status: "ready", lane: { kind: "assignee", value: ALICE } });
+      await flush();
+      release();
+      expect(await first).toBe(true);
+      expect(await second).toBe(true);
+      expect(backlog.tickets.get(id)).toMatchObject({ status: "ready", assignee: ALICE });
+      // Not pending: a drop where the card is writes nothing.
+      const count = backlog.requests().length;
+      expect(await controller.moveCard(id, { status: "ready", lane: { kind: "assignee", value: ALICE } })).toBe(true);
+      expect(backlog.requests()).toHaveLength(count);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the same holds for an Epic lane (CR-001)
+    it("ends in the last drop's Epic", async () => {
+      const { backlog, controller } = one({});
+      const id = controller.visibleTickets({ status: false })[0]!.ticketId;
+      let release = () => undefined as void;
+      backlog.beforeNext("backlog.ticket.update", () => { release = backlog.hold(); });
+      const first = controller.moveCard(id, { status: "done", lane: { kind: "epic", value: B } });
+      await flush();
+      expect(backlog.tickets.get(id)).toMatchObject({ status: "done", epicId: A });
+      const second = controller.moveCard(id, { status: "done", lane: { kind: "epic", value: A } });
+      release();
+      expect(await first).toBe(true);
+      expect(await second).toBe(true);
+      expect(backlog.tickets.get(id)).toMatchObject({ status: "done", epicId: A });
+    });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — lanes no card can move into: archived Epics and former members (CR-003)
+  it("marks archived-Epic lanes and lanes of assignees who are not current Persons as closed", () => {
+    const ALICE = "a".repeat(64);
+    const FORMER = "f".repeat(64);
+    const { controller } = setup({
+      epics: [epic(1, "Alpha"), epic(2, "Closed", true)],
+      tickets: [
+        { epicId: A, title: "Open", status: "ready" as const, assignee: ALICE },
+        { epicId: B, title: "In closed Epic", status: "ready" as const, assignee: FORMER },
+        { epicId: A, title: "Nobody", status: "ready" as const },
+      ],
+    });
+    controller.toggleArchived();
+    controller.setLanes("epic");
+    expect(controller.boardLanes().map((lane) => [lane.label, lane.closed])).toEqual([["Alpha", false], ["Closed (archived)", true]]);
+    controller.setLanes("assignee");
+    // Until the roster is known, no assignee lane is closed: the Backend decides.
+    expect(controller.boardLanes().map((lane) => lane.closed)).toEqual([false, false, false]);
+    controller.applyNames({ available: true, cursor: "1", principals: [
+      { principalId: ALICE, identity: "1".repeat(64), kind: "person", name: "Alice", fingerprint: "111111111111" },
+    ] });
+    expect(controller.boardLanes().map((lane) => [lane.value, lane.closed])).toEqual([[ALICE, false], [FORMER, true], [null, false]]);
   });
 
   it("describes Backlog error codes", () => {

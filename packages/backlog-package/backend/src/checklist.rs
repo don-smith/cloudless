@@ -40,7 +40,7 @@ pub fn count(body: &str) -> Option<Checklist> {
 mod tests {
     use super::*;
 
-    // Verifies: TEAM.SYS.BACKLOG-R05 — the UI's `markdown.test.ts` asserts the same fixture, so
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the UI's `markdown.test.ts` asserts the same fixture, so
     // the counts on a card match the checkboxes the rendered body shows.
     #[test]
     fn counts_every_shared_fixture_case() {

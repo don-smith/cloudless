@@ -6,6 +6,7 @@ import { BoardView } from "./board";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import type { Lanes } from "./controller";
+import { REMEMBER_DELAY_MS } from "./remembered";
 import { TicketView } from "./ticket-view";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
@@ -33,8 +34,11 @@ function seed() {
 
 const ticketId = (backlog: FakeBacklog, title: string) => [...backlog.tickets.values()].find((ticket) => ticket.title === title)!.ticketId;
 
+const FORMER = "f".repeat(64);
+
 afterEach(() => {
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -148,6 +152,54 @@ describe("Pointer drag", () => {
     expect(moving.classList.contains("is-dragging")).toBe(false);
     pointer(moving, "pointerup", 30, 30);
     expect(moveCard).not.toHaveBeenCalled();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a lost pointer capture ends the drag with no move (CR-005)
+  it("ends the drag with no move when the pointer capture is lost", () => {
+    const { root, controller, moveCard, card, cell } = build("board");
+    const moving = card("Alpha low ready");
+    pointAt(root, cell("done"));
+    pointer(moving, "pointerdown", 10, 10);
+    pointer(moving, "pointermove", 30, 30);
+    expect(root.querySelector(".backlog-drag-preview")).not.toBeNull();
+    // A card removed while captured loses the capture at the document.
+    document.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }));
+    expect(root.querySelector(".backlog-drag-preview")).toBeNull();
+    expect(root.querySelector(".is-drop-target")).toBeNull();
+    expect(moving.classList.contains("is-dragging")).toBe(false);
+    // A later release over a cell, and its click, move nothing.
+    pointer(cell("done"), "pointerup", 30, 30);
+    expect(moveCard).not.toHaveBeenCalled();
+    moving.click();
+    expect(controller.state.selectedTicketId).toBe(moving.dataset.ticketId);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — closed lanes (an archived Epic, a former member) take no other card (CR-003)
+  it("neither highlights nor drops on an archived Epic's lane or a former member's lane", () => {
+    const epics = build("board", "epic");
+    epics.backlog.epics.get(BETA)!.archived = true;
+    epics.controller.toggleArchived();
+    epics.controller.applySnapshot(epics.backlog.snapshot());
+    const moving = epics.card("Alpha low ready");
+    pointAt(epics.root, epics.cell("ready", BETA));
+    pointer(moving, "pointerdown", 10, 10);
+    pointer(moving, "pointermove", 30, 30);
+    expect(epics.root.querySelector(".is-drop-target")).toBeNull();
+    pointer(moving, "pointerup", 30, 30);
+    expect(epics.moveCard).not.toHaveBeenCalled();
+    // A card already in the closed lane may still change status there.
+    dragCard(epics.card("Beta medium in progress"), epics.cell("done", BETA));
+    expect(epics.moveCard).toHaveBeenCalledExactlyOnceWith(expect.any(String), { status: "done", lane: { kind: "epic", value: BETA } });
+    document.body.replaceChildren();
+
+    const people = build("board", "assignee");
+    people.backlog.remoteChange(ticketId(people.backlog, "Beta medium in progress"), { assignee: FORMER });
+    people.controller.applySnapshot(people.backlog.snapshot());
+    people.controller.applyNames({ available: true, cursor: "1", principals: [ALICE] });
+    dragCard(people.card("Alpha low ready"), people.cell("ready", FORMER));
+    expect(people.moveCard).not.toHaveBeenCalled();
+    dragCard(people.card("Alpha low ready"), people.cell("ready", ALICE.principalId));
+    expect(people.moveCard).toHaveBeenCalledTimes(1);
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R08 — disposing the view ends a drag and removes the listeners
@@ -290,6 +342,90 @@ describe("Keyboard pick up and drop", () => {
     key(moving, " ");
     key(moving, " ");
     expect(live(view)).toBe("Cancelled.");
+    await settle();
+    expect(view.backlog.requests()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — Up and Down pass over closed lanes (CR-003)
+  it("skips an archived Epic's lane and a former member's lane with Up and Down", () => {
+    const people = build("board", "assignee");
+    const root = people.root;
+    const announced = () => root.querySelector(".backlog-live")!.textContent;
+    people.backlog.remoteChange(ticketId(people.backlog, "Beta medium in progress"), { assignee: FORMER });
+    people.controller.applySnapshot(people.backlog.snapshot());
+    people.controller.applyNames({ available: true, cursor: "1", principals: [ALICE] });
+    // Lanes: Alice, the former member, Unassigned.
+    const moving = people.card("Alpha low ready");
+    moving.focus();
+    key(moving, " ");
+    key(moving, "ArrowUp");
+    expect(announced()).toBe("Ready · Alice");
+    key(moving, "ArrowDown");
+    expect(announced()).toBe("Ready · Unassigned, where it is now.");
+    expect(root.querySelectorAll(".is-drop-target")).toHaveLength(1);
+    key(moving, "Escape");
+    document.body.replaceChildren();
+
+    const epics = build("board", "epic");
+    epics.backlog.epics.get(BETA)!.archived = true;
+    epics.controller.toggleArchived();
+    epics.controller.applySnapshot(epics.backlog.snapshot());
+    const alpha = epics.card("Alpha low ready");
+    alpha.focus();
+    key(alpha, " ");
+    key(alpha, "ArrowDown");
+    expect(epics.root.querySelector(".backlog-live")!.textContent).toContain("Picked up");
+    expect(epics.cell("ready", ALPHA).classList.contains("is-drop-target")).toBe(true);
+    key(alpha, " ");
+    expect(epics.moveCard).not.toHaveBeenCalled();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — Escape on a picked-up card in a narrow Ticket view cancels only the pick (CR-004)
+  it("cancels a pick with Escape in a narrow Ticket view without collapsing the column", async () => {
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) { observers.push(callback); }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    const view = await mountedBoard("ticket");
+    observers.at(-1)!([{ contentRect: { width: 600, height: 600 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    expect(view.q(".cloudless-panels").dataset.layout).toBe("overlay");
+    expect(view.panel("col-ready").dataset.collapsed).toBe("false");
+    const moving = view.card("Alpha low ready")!;
+    moving.focus();
+    key(moving, " ");
+    const escape = key(moving, "Escape");
+    expect(escape.defaultPrevented).toBe(true);
+    expect(live(view)).toBe("Cancelled.");
+    expect(view.panel("col-ready").dataset.collapsed).toBe("false");
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 2);
+    expect(view.backlog.remembered?.layout?.["col-ready"]?.collapsed).not.toBe(true);
+    // Without a picked-up card, Escape is the Panel's again.
+    key(moving, "Escape");
+    expect(view.panel("col-ready").dataset.collapsed).toBe("true");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the focus leaving the picked-up card cancels the pick (CR-006)
+  it("cancels a pick when the focus leaves the card", async () => {
+    const view = await mountedBoard();
+    const moving = view.card("Alpha low ready")!;
+    const find = view.q<HTMLInputElement>(".backlog-find");
+    const leave = (to: Element | null) => moving.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true, relatedTarget: to }));
+    moving.focus();
+    key(moving, " ");
+    key(moving, "ArrowRight");
+    // Focus moving to the same card (a re-render) keeps the pick.
+    leave(moving);
+    expect(moving.classList.contains("is-picked-up")).toBe(true);
+    leave(find);
+    expect(live(view)).toBe("Cancelled.");
+    expect(view.all(".is-picked-up, .is-drop-target")).toEqual([]);
+    key(moving, " ");
+    leave(null);
+    expect(live(view)).toBe("Cancelled.");
+    expect(view.all(".is-picked-up, .is-drop-target")).toEqual([]);
     await settle();
     expect(view.backlog.requests()).toEqual([]);
   });

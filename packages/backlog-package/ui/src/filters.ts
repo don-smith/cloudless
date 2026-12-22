@@ -17,18 +17,9 @@ const CHEVRON = "M6 9l6 6 6-6";
 
 let nextId = 0;
 
-/** What the filter row needs to know about the views. */
-export type FilterRowOptions = Readonly<{
-  /** The view on screen, which is the chosen view or, while that is not built yet, the List. */
-  shownView: () => View;
-  /** The views that can be chosen; the others show as disabled. */
-  available: ReadonlySet<View>;
-}>;
-
 export class FilterRow {
   readonly element: HTMLElement;
   private readonly controller: BacklogController;
-  private readonly options: FilterRowOptions;
   private readonly viewButtons: ReadonlyMap<View, HTMLButtonElement>;
   private readonly find: HTMLInputElement;
   private readonly epicMenu: EpicMenu;
@@ -40,9 +31,8 @@ export class FilterRow {
   private readonly clear: HTMLButtonElement;
   private assigneeOptionsKey = "";
 
-  constructor(controller: BacklogController, options: FilterRowOptions) {
+  constructor(controller: BacklogController) {
     this.controller = controller;
-    this.options = options;
     this.element = document.createElement("div");
     this.element.className = "backlog-filter-row";
     this.element.setAttribute("role", "group");
@@ -57,10 +47,6 @@ export class FilterRow {
       const control = button(VIEW_LABEL[view], "backlog-view-button", () => controller.setView(view));
       control.dataset.view = view;
       control.setAttribute("aria-pressed", "false");
-      if (!options.available.has(view)) {
-        control.disabled = true;
-        control.title = `${VIEW_LABEL[view]} view is not available yet`;
-      }
       viewButtons.set(view, control);
       views.append(control);
     }
@@ -120,8 +106,7 @@ export class FilterRow {
   }
 
   render(): void {
-    const { filters, showArchived } = this.controller.state;
-    const shown = this.options.shownView();
+    const { filters, showArchived, view: shown } = this.controller.state;
     for (const [view, control] of this.viewButtons) control.setAttribute("aria-pressed", String(view === shown));
     if (this.find.value !== filters.text) this.find.value = filters.text;
     this.epicMenu.render();

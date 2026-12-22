@@ -252,6 +252,7 @@ describe("Ticket detail", () => {
     expect(q<HTMLElement>(".backlog-undo").hidden).toBe(true);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a field shows its current value while its immediate save is in flight
   it("shows the current value, marked pending, while a save is in flight", async () => {
     const { q, labelled, choose, backlog: fake } = await opened("Write the guide");
     const release = fake.hold();

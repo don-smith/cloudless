@@ -6,7 +6,7 @@ import type { PackageMountContext, PackageUnmount } from "@cloudless/package-ui-
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { RememberedStateSync, loadRemembered } from "./remembered";
-import { BacklogView } from "./view";
+import { BacklogPage } from "./view";
 
 export type { BacklogContract };
 
@@ -29,7 +29,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   let nameRetry: ReturnType<typeof setTimeout> | undefined;
   let nameSubscription: Awaited<ReturnType<typeof client.subscribe>> | null = null;
   let nameRetryDelay = 1000;
-  let view: BacklogView | undefined;
+  let view: BacklogPage | undefined;
   let unregisterLinks: (() => void) | undefined;
   // The sync reads the controller only when it sends, after the controller exists.
   const remembered: RememberedStateSync = new RememberedStateSync(client, () => controller.rememberedState());
@@ -42,7 +42,7 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     }
   }, remembered);
   try {
-    view = new BacklogView(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
+    view = new BacklogPage(context.root, controller, context.package.displayName, (href) => context.links?.follow(href));
     view.render();
     context.links?.setCurrentResource(null);
     unregisterLinks = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));

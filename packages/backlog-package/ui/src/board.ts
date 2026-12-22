@@ -9,7 +9,8 @@
  *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
  * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
- * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field.
+ * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field. A
+ * closed lane (an archived Epic, or a former member) takes only the cards already in it.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -21,7 +22,7 @@ import { TicketDetailView } from "./detail";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
 import { statusIcon } from "./dom";
-import type { BacklogViewPart } from "./list-view";
+import type { BacklogView } from "./view";
 
 /** The Board's Ticket Panel: its id in the remembered layout, and its widths in CSS pixels. */
 export const BOARD_TICKET_PANEL = { id: "board-ticket", defaultWidth: 440, minWidth: 300, maxWidth: 960 } as const;
@@ -33,6 +34,8 @@ type Lane = {
   title: HTMLElement;
   count: HTMLElement;
   cells: ReadonlyMap<Status, Cell>;
+  /** Whether no card can be moved into the lane (`BoardLane.closed`). */
+  closed: boolean;
 };
 
 type ColumnHeader = { element: HTMLElement; count: HTMLElement };
@@ -41,7 +44,7 @@ function countText(count: number): string {
   return `${count} ${count === 1 ? "Ticket" : "Tickets"}`;
 }
 
-export class BoardView implements BacklogViewPart {
+export class BoardView implements BacklogView {
   private readonly controller: BacklogController;
   private readonly board: HTMLElement;
   private readonly empty: HTMLElement;
@@ -233,11 +236,13 @@ export class BoardView implements BacklogViewPart {
     const value = cell.dataset.laneValue ?? "";
     const laneTitle = cell.closest(".board-lane")?.querySelector(".board-lane-title")?.textContent ?? "";
     const move: MoveTarget = kind === "none" ? { status } : { status, lane: { kind, value: value === "" ? null : value } };
+    const laneKey = cell.closest<HTMLElement>(".board-lane")?.dataset.laneKey;
     return {
       key: `${kind}:${value}:${status}`,
       element: cell,
       label: kind === "none" ? STATUS_LABEL[status] : `${STATUS_LABEL[status]} · ${laneTitle}`,
       move,
+      closed: laneKey !== undefined && this.lanes.get(laneKey)?.closed === true,
     };
   }
 
@@ -270,10 +275,11 @@ export class BoardView implements BacklogViewPart {
       cells.set(status, { element: cell, list });
     }
     element.append(heading, row);
-    return { element, title, count, cells };
+    return { element, title, count, cells, closed: group.closed };
   }
 
   private patchLane(lane: Lane, group: BoardLane, counts: Map<Status, number>): void {
+    lane.closed = group.closed;
     if (lane.title.textContent !== group.label) lane.title.textContent = group.label;
     const total = String(group.tickets.length);
     if (lane.count.textContent !== total) {

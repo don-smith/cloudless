@@ -92,7 +92,7 @@ describe("Backlog Markdown", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R05 — the Backend's checklist counts (`backend/src/checklist.rs`)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Backend's checklist counts (`backend/src/checklist.rs`)
   // assert the same shared fixture, so cards and the rendered body cannot disagree.
   it.each(checklistCases)("counts the same task items as the Backend: $name", ({ body, expected }) => {
     const boxes = [...fragment(renderMarkdown(body)).querySelectorAll("input[type=checkbox]")] as HTMLInputElement[];

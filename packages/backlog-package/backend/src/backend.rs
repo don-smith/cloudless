@@ -1596,7 +1596,7 @@ mod tests {
         session.harness.shutdown().await.unwrap();
     }
 
-    // Verifies: TEAM.SYS.BACKLOG-R05 — the snapshot counts a body's task items and omits the
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the snapshot counts a body's task items and omits the
     // counts for a body without them, and a body change recounts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_snapshot_carries_checklist_counts_only_for_bodies_with_task_items() {

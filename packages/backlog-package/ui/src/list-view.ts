@@ -11,17 +11,12 @@ import type { BacklogController, ControllerState } from "./controller";
 import { TicketDetailView } from "./detail";
 import { KIT, button, icon, inlineForm, rebuildKeepingPlace, statusIcon } from "./dom";
 import { Listbox } from "./listbox";
+import type { BacklogView } from "./view";
 
 /** The List view's Panel: its id in the remembered layout, and its widths in CSS pixels. */
 export const LIST_PANEL = { id: "list", defaultWidth: 340, minWidth: 220, maxWidth: 720 } as const;
 
-/** One view of the Backlog, mounted into the page below the filter row. */
-export type BacklogViewPart = {
-  render(): void;
-  dispose(): void;
-};
-
-export class ListView implements BacklogViewPart {
+export class ListView implements BacklogView {
   private readonly controller: BacklogController;
   private readonly root: Node;
   private readonly layout: PanelLayout;

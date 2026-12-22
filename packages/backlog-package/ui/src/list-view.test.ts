@@ -244,6 +244,7 @@ describe("List view", () => {
     expect(again.panel("list").dataset.collapsed).toBe("false");
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R07 — each view's Panel layout is remembered in one map
   it("keeps the remembered layout of other views' Panels when the list Panel changes", async () => {
     const backlog = createFakeBacklog(seed());
     await backlog.client.request("backlog.draft.put", { state: {

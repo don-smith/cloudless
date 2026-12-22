@@ -36,11 +36,10 @@ button, input, textarea { font: inherit; }
 .backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .35rem .75rem; }
 .backlog-view-button + .backlog-view-button { border-left: 1px solid var(--cloudless-color-border); }
 .backlog-view-button[aria-pressed="true"] { background: var(--cloudless-color-background); color: var(--cloudless-color-accent); font-weight: 700; }
-.backlog-view-button:disabled { cursor: default; opacity: .5; }
 
 /* The Epic dropdown: a popup of choices with each Epic's actions, and New Epic. */
 .backlog-epic-menu { position: relative; }
-.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
+.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); }
 .epic-choices { max-height: 18rem; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
 .epic-choice-row { display: flex; align-items: center; gap: .1rem; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
 .epic-choice-row:hover { background: var(--cloudless-color-background); }
@@ -80,7 +79,7 @@ button, input, textarea { font: inherit; }
 .status-icon.status-ready { color: var(--cloudless-color-text); }
 .status-icon.status-in-progress { color: var(--cloudless-color-accent); }
 .status-icon.status-in-progress path { fill: currentColor; stroke: none; }
-.status-icon.status-done { color: var(--cloudless-color-success, var(--cloudless-color-accent)); }
+.status-icon.status-done { color: var(--cloudless-color-accent); }
 .backlog-listbox-value, .backlog-listbox-option { display: flex; align-items: center; gap: .4rem; }
 .backlog-listbox-value { display: block; }
 .backlog-listbox-value:has(.status-icon) { display: flex; }
@@ -126,7 +125,7 @@ button, input, textarea { font: inherit; }
 .card-title { overflow-wrap: anywhere; line-height: 1.35; }
 .backlog-card.is-archived .card-title { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
 .card-checklist { margin-left: auto; color: var(--cloudless-color-text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
-.card-checklist.is-complete { color: var(--cloudless-color-success, var(--cloudless-color-accent)); }
+.card-checklist.is-complete { color: var(--cloudless-color-accent); }
 .card-meta { color: var(--cloudless-color-text-muted); font-size: .75rem; }
 .card-priority.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
 .card-assignee { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
