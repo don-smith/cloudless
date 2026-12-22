@@ -35,6 +35,8 @@ export type ShellModel = Readonly<{
   memberRemovals: Readonly<Record<string, MemberRemoval>>;
   /** The settings group whose action produced `error` or `notice`; null shows it at the top of the screen. */
   feedbackSection: FeedbackSection | null;
+  /** The origin of Person removal feedback. Other action results are unscoped. */
+  feedbackWorkspaceId?: string;
 }>;
 
 /** A group of the Workspace settings or chooser screen that shows its own action results (`TEAM.SYS.SHELL-R08`). */
@@ -165,7 +167,9 @@ export class ShellController {
   public async refreshMembership(workspaceId: string): Promise<void> {
     const removal = this.model.memberRemovals[workspaceId];
     if (removal?.outcome === "pending") return;
-    await this.perform(() => this.refreshRoster(workspaceId, removal, "Membership refreshed"), "members");
+    await this.perform(
+      () => this.refreshRoster(workspaceId, removal, "Membership refreshed"), "members", removal ? workspaceId : undefined,
+    );
   }
 
   public async joinWorkspace(invitation: string, personName: string): Promise<void> {
@@ -267,10 +271,15 @@ export class ShellController {
         memberRemovals: this.memberRemovalsAfter(workspaceId, removal),
         ...(outcome === "committed" ? { notice: "Member removed" } : {}),
         ...(outcome === "stale" ? { error: "member_not_removable" as const } : {}),
+        ...(outcome !== "uncertain" ? this.memberRemovalFeedback(workspaceId) : {}),
       });
       // The mutation is never replayed. If the read fails, keep Person removal blocked for this Workspace.
       await this.refreshRoster(workspaceId, removal).catch(() => undefined);
-    }, "members");
+    }, "members", workspaceId);
+  }
+
+  private memberRemovalFeedback(workspaceId: string): Pick<ShellModel, "feedbackSection" | "feedbackWorkspaceId"> {
+    return { feedbackSection: "members", feedbackWorkspaceId: workspaceId };
   }
 
   private memberRemovalsAfter(workspaceId: string, removal?: MemberRemoval): ShellModel["memberRemovals"] {
@@ -300,6 +309,7 @@ export class ShellController {
       memberships,
       membershipRefreshUnavailable: this.model.membershipRefreshUnavailable === workspaceId
         ? null : this.model.membershipRefreshUnavailable,
+      ...(removal && (result.error || result.notice) ? this.memberRemovalFeedback(workspaceId) : {}),
       ...result,
     });
     await this.loadOptionalPrincipals(workspaceId);
@@ -393,18 +403,29 @@ export class ShellController {
   }
 
   /** Runs one action; its result shows in `section`, or at the top of the screen when none is given. */
-  private async perform(operation: () => Promise<void>, section: FeedbackSection | null = null): Promise<void> {
-    this.set({ loading: true, error: null, notice: null, feedbackSection: section });
+  private async perform(
+    operation: () => Promise<void>, section: FeedbackSection | null = null, removalWorkspaceId?: string,
+  ): Promise<void> {
+    this.set({ loading: true, error: null, notice: null, feedbackSection: section, feedbackWorkspaceId: undefined });
     try {
       await operation();
     } catch (error: unknown) {
-      this.set({ error: isBridgeError(error) ? error.code : "invalid_input" });
+      this.set({
+        error: isBridgeError(error) ? error.code : "invalid_input",
+        ...(removalWorkspaceId !== undefined ? this.memberRemovalFeedback(removalWorkspaceId) : {}),
+      });
     } finally {
       this.set({ loading: false });
     }
   }
 
   private set(change: Partial<ShellModel>): void {
+    if (change.error || change.notice) {
+      // A late result must not move the other message into or out of its Workspace.
+      if (this.model.feedbackWorkspaceId !== change.feedbackWorkspaceId) {
+        change = { error: null, notice: null, feedbackWorkspaceId: undefined, ...change };
+      }
+    }
     this.model = { ...this.model, ...change };
     if ("notice" in change) this.scheduleNoticeHide(change.notice ?? null);
     this.update(this.model);
@@ -488,21 +509,23 @@ export function renderShell(
   route: ShellRoute,
   input: ShellRendererInput = {},
 ): string {
-  const error = presentation.error
+  const workspaceId = routeWorkspaceId(route);
+  const showFeedback = presentation.feedbackWorkspaceId === undefined || presentation.feedbackWorkspaceId === workspaceId;
+  const error = showFeedback && presentation.error
     ? renderStatusMessage(
       { message: presentation.error.message, failed: true },
       "data-workspace-error-dismiss",
       presentation.error.canRetry ? '<button id="retry" type="button">Retry</button>' : "",
     )
     : "";
-  const refreshWarning = presentation.membershipRefreshUnavailable && routeWorkspaceId(route) === presentation.membershipRefreshUnavailable
+  const refreshWarning = presentation.membershipRefreshUnavailable && workspaceId === presentation.membershipRefreshUnavailable
     ? renderStatusMessage(
       { message: "Agent change succeeded, but members could not be refreshed. Check the roster before another change.", failed: true },
       "data-membership-refresh-dismiss",
       '<button id="retry-membership-refresh" type="button">Refresh members</button>',
     )
     : "";
-  const removal = presentation.memberRemoval;
+  const removal = presentation.memberRemoval?.workspaceId === workspaceId ? presentation.memberRemoval.outcome : null;
   const removalWarning = !presentation.loading && removal !== null && removal !== "pending"
     ? renderStatusMessage({ message: {
       committed: "Member removed, but the roster could not be refreshed. Refresh members before another removal.",
@@ -510,9 +533,8 @@ export function renderShell(
       stale: "The roster could not be refreshed. Refresh members before another removal.",
     }[removal], failed: false, persistent: true }, null, '<button id="retry-member-removal-refresh" type="button">Refresh members</button>')
     : "";
-  const status = presentation.loading
-    ? null
-    : presentation.notice === null ? null : renderStatusMessage({ message: presentation.notice, failed: false }, "");
+  const status = showFeedback && !presentation.loading && presentation.notice !== null
+    ? renderStatusMessage({ message: presentation.notice, failed: false }, "") : null;
   const result = error || status || "";
   /**
    * The result of the last action, shown in the group that started it, or at the top of the

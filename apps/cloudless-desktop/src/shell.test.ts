@@ -2301,6 +2301,49 @@ describe("Members tab Person removal", () => {
     expect(writes()).toEqual([`remove-member:${workspace.id}:${target.identity}`]);
   });
 
+  // Verifies: TEAM.SYS.SHELL-R04
+  it.each(["cancel", "confirm"])("restores %s focus after a reorder and lets Escape cancel without a write", async (button) => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    const selector = `[data-${button}-member-removal]`;
+    screen.querySelector<HTMLButtonElement>(selector)!.focus();
+    expect(document.activeElement).toBe(screen.querySelector(selector));
+
+    await shell.updateWorkspace(withRoster({ ...roster, members: [...roster.members].reverse() }));
+    expect(document.activeElement).toBe(screen.querySelector(selector));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
+    expect(document.activeElement).toBe(screen.querySelector('[data-remove-member="2"]'));
+    expect(writes()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("restores focus to Cancel when confirmation becomes unavailable on redraw", async () => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.focus();
+
+    await shell.updateWorkspace({ ...withRoster(roster), loading: true });
+    expect(screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")?.disabled).toBe(true);
+    expect(document.activeElement).toBe(screen.querySelector("[data-cancel-member-removal]"));
+    expect(writes()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("leaves focus outside the prompt alone and opens a different target on Cancel", async () => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    screen.querySelector<HTMLInputElement>("#agent-name")!.focus();
+    await shell.updateWorkspace(withRoster(roster));
+    expect(document.activeElement).toBe(screen.querySelector("#agent-name"));
+
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.focus();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="2"]')!.click();
+    expect(document.activeElement).toBe(screen.querySelector("[data-cancel-member-removal]"));
+    expect(document.activeElement?.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[2]);
+    expect(writes()).toEqual([]);
+  });
+
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
   it.each(["the tab is left", "the target leaves", "the creator loses eligibility", "the target becomes an Agent"])("discards the pending choice when %s", async (change) => {
     const { screen, shell, writes } = await membersPage();

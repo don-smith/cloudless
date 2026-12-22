@@ -133,6 +133,7 @@ export class Shell {
   /** The Agent whose name is edited in place on Workspace settings, by Principal ID. */
   private editingAgentId: string | null = null;
   private pendingMemberRemoval: MemberRemovalTarget | null = null;
+  private renderedMemberRemoval: MemberRemovalTarget | null = null;
   /** Set while the selected screen's markup is replaced, so a field losing focus to removal is not a save. */
   private replacingScreen = false;
   /** The route the selected screen was last rendered for, so drafts are kept only within one screen. */
@@ -947,9 +948,14 @@ export class Shell {
     this.editingAgentId = editingAgentId;
     const membership = this.presentedMembership;
     const pending = this.pendingMemberRemoval;
+    const screen = this.shellFrame.shellScreen;
+    const memberRemovalFocus = pending && pending === this.renderedMemberRemoval
+      ? ["[data-confirm-member-removal]", "[data-cancel-member-removal]"].find((selector) =>
+        screen.querySelector(selector) === screen.ownerDocument.activeElement)
+      : undefined;
     this.replacingScreen = true;
     try {
-      this.shellFrame.shellScreen.innerHTML = renderShell(
+      screen.innerHTML = renderShell(
         this.workspacePresentation,
         this.selectedRoute,
         {
@@ -966,8 +972,14 @@ export class Shell {
       this.replacingScreen = false;
     }
     this.renderedRoute = this.selectedRoute;
+    this.renderedMemberRemoval = pending;
     this.bindSelectedScreen();
-    if (hasQueries(this.shellFrame.shellScreen)) restoreDrafts(this.shellFrame.shellScreen, drafts);
+    if (hasQueries(screen)) restoreDrafts(screen, drafts);
+    if (memberRemovalFocus) {
+      const button = screen.querySelector<HTMLButtonElement>(memberRemovalFocus);
+      if (button && !button.disabled) button.focus();
+      else screen.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")?.focus();
+    }
     this.focusPackageInstallStep();
     this.focusSettingsTab();
   }

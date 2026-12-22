@@ -17,9 +17,10 @@ export type ShellPresentation = Readonly<{
   loading: boolean;
   notice: string | null;
   membershipRefreshUnavailable: string | null;
-  memberRemoval: ShellModel["memberRemovals"][string]["outcome"] | null;
+  memberRemoval: Readonly<{ workspaceId: string; outcome: ShellModel["memberRemovals"][string]["outcome"] }> | null;
   /** Where `error` and `notice` show; null is the top of the screen. */
   feedbackSection: FeedbackSection | null;
+  feedbackWorkspaceId?: string;
   error: Readonly<{ message: string; canRetry: boolean }> | null;
 }>;
 
@@ -52,6 +53,7 @@ export async function buildShellPresentation(
   const activeWorkspaceIndex = model.activeWorkspaceId === null
     ? null
     : model.workspaces.findIndex(({ id }) => id === model.activeWorkspaceId);
+  const removal = workspace ? model.memberRemovals[workspace.id] : undefined;
 
   return {
     activeWorkspaceIndex: activeWorkspaceIndex === -1 ? null : activeWorkspaceIndex,
@@ -68,8 +70,9 @@ export async function buildShellPresentation(
     loading: model.loading,
     notice: model.notice,
     membershipRefreshUnavailable: model.membershipRefreshUnavailable,
-    memberRemoval: workspace ? model.memberRemovals[workspace.id]?.outcome ?? null : null,
+    memberRemoval: workspace && removal ? { workspaceId: workspace.id, outcome: removal.outcome } : null,
     feedbackSection: model.feedbackSection,
+    feedbackWorkspaceId: model.feedbackWorkspaceId,
     // Retry reloads the Workspaces, which answers a load failure; a group's own action is retried from its control.
     error: model.error ? { message: errorMessage(model.error), canRetry: model.feedbackSection === null } : null,
   };

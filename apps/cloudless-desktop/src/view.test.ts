@@ -50,7 +50,7 @@ function model(change: Partial<ShellModel> = {}): ShellModel {
 }
 
 async function rendered(source: ShellModel, route: ShellRoute): Promise<string> {
-  return renderShell(await buildShellPresentation(source, route.kind === "workspace-chooser" ? null : workspace.id), route);
+  return renderShell(await buildShellPresentation(source, "workspaceId" in route ? route.workspaceId : null), route);
 }
 
 describe("Shell Workspace screens", () => {
@@ -629,6 +629,120 @@ describe("Workspace Person removal", () => {
   const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
   const target = membership.members[0]!;
   const rosterAfter = { ...membership, epoch: "3", members: membership.members.slice(1) };
+  const destination = { ...workspace, id: "f".repeat(32), name: "Second" };
+  const destinationRoster = { ...membership, workspaceId: destination.id };
+  const destinationRoute = { ...route, workspaceId: destination.id };
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R08, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R08
+  it.each([
+    { result: "success", message: "Member removed" },
+    { result: "denial", message: "Only the Workspace creator can remove a Person." },
+  ])("shows deferred removal $result only in the originating Workspace", async ({ result, message }) => {
+    const write = Promise.withResolvers<void>();
+    let originRoster = membership;
+    const remove = vi.fn(() => write.promise);
+    const controller = new ShellController(fakeBridge({
+      listWorkspaces: async () => [workspace, destination],
+      currentMembership: async (id) => id === workspace.id ? originRoster : destinationRoster,
+      removeWorkspaceMember: remove,
+    }), () => undefined);
+    await controller.load();
+    const removal = controller.removeMember(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    controller.selectWorkspace(destination.id);
+    if (result === "success") {
+      originRoster = rosterAfter;
+      write.resolve();
+    } else {
+      write.reject({ code: "member_removal_forbidden", retryable: false } satisfies BridgeError);
+    }
+    await removal;
+    expect(controller.snapshot().activeWorkspaceId).toBe(destination.id);
+    expect(controller.snapshot().memberships).toEqual({ [workspace.id]: originRoster, [destination.id]: destinationRoster });
+    expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain(message);
+    const originPresentation = await buildShellPresentation(controller.snapshot(), workspace.id);
+    // A redraw can reuse the previous presentation before the destination presentation is ready.
+    expect(renderShell(originPresentation, destinationRoute)).not.toContain(message);
+    controller.selectWorkspace(workspace.id);
+    expect(await rendered(controller.snapshot(), route)).toContain(message);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R08, TEAM.SYS.MEM-R06
+  it.each([
+    { code: "uncertain_storage_outcome", roster: rosterAfter, message: "This Person is no longer a Workspace Member" },
+    { code: "uncertain_storage_outcome", roster: membership, message: "This Person is still on the current roster." },
+    { code: "member_not_removable", roster: rosterAfter, message: "This Person can no longer be removed from the Workspace." },
+  ] as const)("scopes $code feedback across a switch during the roster read ($message)", async ({ code, roster, message }) => {
+    const read = Promise.withResolvers<Membership>();
+    const reading = Promise.withResolvers<void>();
+    let removing = false;
+    const remove = vi.fn(async () => {
+      removing = true;
+      throw { code, retryable: false } satisfies BridgeError;
+    });
+    const controller = new ShellController(fakeBridge({
+      listWorkspaces: async () => [workspace, destination],
+      currentMembership: async (id) => {
+        if (id !== workspace.id) return destinationRoster;
+        if (!removing) return membership;
+        reading.resolve();
+        return read.promise;
+      },
+      removeWorkspaceMember: remove,
+    }), () => undefined);
+    await controller.load();
+    const removal = controller.removeMember(workspace.id, target.identity);
+    await reading.promise;
+    controller.selectWorkspace(destination.id);
+    read.resolve(roster);
+    await removal;
+    expect(controller.snapshot().memberships).toEqual({ [workspace.id]: roster, [destination.id]: destinationRoster });
+    expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain(message);
+    controller.selectWorkspace(workspace.id);
+    expect(await rendered(controller.snapshot(), route)).toContain(message);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R08, TEAM.SYS.MEM-R06
+  it("scopes feedback from a deferred removal recovery read without changing ordinary Members feedback", async () => {
+    const recovery = Promise.withResolvers<Membership>();
+    const remove = vi.fn(async () => {
+      throw { code: "uncertain_storage_outcome", retryable: false } satisfies BridgeError;
+    });
+    let reads = 0;
+    const controller = new ShellController(fakeBridge({
+      listWorkspaces: async () => [workspace, destination],
+      currentMembership: async (id) => {
+        if (id !== workspace.id) return destinationRoster;
+        reads++;
+        if (reads === 1) return membership;
+        if (reads === 2) throw { code: "timeout", retryable: true } satisfies BridgeError;
+        return recovery.promise;
+      },
+      removeWorkspaceMember: remove,
+    }), () => undefined);
+    await controller.load();
+    await controller.removeMember(workspace.id, target.identity);
+    const originPresentation = await buildShellPresentation(controller.snapshot(), workspace.id);
+    expect(renderShell(originPresentation, route)).toContain('id="retry-member-removal-refresh"');
+    expect(renderShell(originPresentation, destinationRoute)).not.toContain('id="retry-member-removal-refresh"');
+    const retry = controller.refreshMembership(workspace.id);
+    expect(reads).toBe(3);
+    controller.selectWorkspace(destination.id);
+    recovery.reject({ code: "timeout", retryable: true } satisfies BridgeError);
+    await retry;
+    expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain("role=\"alert\"");
+    expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain('id="retry-member-removal-refresh"');
+    controller.selectWorkspace(workspace.id);
+    expect(await rendered(controller.snapshot(), route)).toContain("role=\"alert\"");
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+
+    await controller.addAgent(destination.id, "Helper");
+    expect(await rendered(controller.snapshot(), destinationRoute)).toContain("Agent added");
+    expect(await rendered(controller.snapshot(), route)).toContain("Agent added");
+    await controller.refreshMembership(destination.id);
+    expect(await rendered(controller.snapshot(), route)).toContain("Membership refreshed");
+  });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
   it("shows the Person control only for other current non-manager Persons and only to the creator", async () => {
