@@ -49,41 +49,47 @@ describe("Backlog page", () => {
     ]);
     const row = q(".backlog-filter-row");
     expect(row.querySelector('[aria-label="View"]')).not.toBeNull();
-    for (const label of ["Find Tickets", "Epic filter", "Priority filter", "Assignee filter", "Status filter", "Show archived", "Clear filters"]) {
+    for (const label of ["Find Tickets", "Epic filter", "Priority filter", "Assignee filter", "Status filter", "Lanes", "Show archived", "Clear filters"]) {
       expect(row.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
     }
-    expect(all(".cloudless-panel-side").map((side) => [side.dataset.panelId, side.dataset.side])).toEqual([["list", "left"]]);
+    // A fresh Backlog opens on the Board, with the Ticket in a right Panel.
+    expect(all(".cloudless-panel-side").map((side) => [side.dataset.panelId, side.dataset.side])).toEqual([["board-ticket", "right"]]);
     expect(q('[data-panel-id="epics"]')).toBeNull();
-    expect(q(".cloudless-panels__main").classList.contains("ticket-detail")).toBe(true);
+    expect(q(".cloudless-panels__main").classList.contains("board")).toBe(true);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — Board and Ticket are placeholders until they are built
-  it("shows the List while the remembered view is not built yet, and remembers the choice as it is", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Board is the default; the Ticket view is a placeholder until it is built
+  it("opens on the Board, and shows the List while the remembered view is not built yet, remembering the choice as it is", async () => {
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     const viewButton = (label: string) => viewButtonOf(view.all<HTMLButtonElement>(".backlog-view-button"), label);
-    expect(viewButton("Board").disabled).toBe(true);
+    expect(viewButton("Board").disabled).toBe(false);
     expect(viewButton("Ticket").disabled).toBe(true);
     expect(viewButton("List").disabled).toBe(false);
-    expect(viewButton("List").getAttribute("aria-pressed")).toBe("true");
-    expect(viewButton("Board").getAttribute("aria-pressed")).toBe("false");
-    expect(view.panel("list")).not.toBeNull();
+    expect(viewButton("Board").getAttribute("aria-pressed")).toBe("true");
+    expect(view.panel("board-ticket")).not.toBeNull();
     view.choose("Priority filter", "High");
     await view.unmount();
-    // No view was chosen, so the default (Board) is remembered, not the List shown in its place.
     expect(backlog.remembered?.view).toBe("board");
 
+    backlog.remembered = { ...backlog.remembered!, view: "ticket" };
     const again = await mounted(backlog);
-    viewButtonOf(again.all<HTMLButtonElement>(".backlog-view-button"), "List").click();
+    const againButton = (label: string) => viewButtonOf(again.all<HTMLButtonElement>(".backlog-view-button"), label);
+    expect(againButton("List").getAttribute("aria-pressed")).toBe("true");
+    expect(again.panel("list")).not.toBeNull();
+    again.choose("Priority filter", "Medium");
     await again.unmount();
-    expect(backlog.remembered?.view).toBe("list");
+    // The Ticket view was chosen, so it is remembered, not the List shown in its place.
+    expect(backlog.remembered?.view).toBe("ticket");
   });
 
   it("never renders a native select", async () => {
-    const { root, labelled, backlog } = await mounted(createFakeBacklog(seed()));
+    const { root, labelled, backlog, all } = await mounted(createFakeBacklog(seed()));
     expect(document.querySelector("select")).toBeNull();
     expect(root.querySelector("select")).toBeNull();
+    labelled("Lanes").click();
     labelled("Show archived").click();
+    viewButtonOf(all<HTMLButtonElement>(".backlog-view-button"), "List").click();
     labelled("Actions for High ready").click();
     labelled("Epic filter").click();
     labelled("New Ticket").click();
@@ -92,7 +98,8 @@ describe("Backlog page", () => {
   });
 
   it("shows a refusal as an alert", async () => {
-    const { q, labelled, backlog } = await mounted(createFakeBacklog(seed()));
+    const { q, labelled, backlog, all } = await mounted(createFakeBacklog(seed()));
+    viewButtonOf(all<HTMLButtonElement>(".backlog-view-button"), "List").click();
     const ticket = [...backlog.tickets.values()].find((t) => t.title === "High ready")!;
     backlog.remoteChange(ticket.ticketId, { status: "done" });
     labelled("Actions for High ready").click();

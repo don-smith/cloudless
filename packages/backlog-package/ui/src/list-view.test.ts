@@ -30,7 +30,7 @@ function seed() {
   };
 }
 
-const { mounted } = backlogMounts();
+const { mounted } = backlogMounts({ view: "list" });
 
 function ticketOf(backlog: FakeBacklog, title: string) {
   return [...backlog.tickets.values()].find((ticket) => ticket.title === title)!;

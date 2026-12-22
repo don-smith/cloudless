@@ -208,8 +208,8 @@ describe("changes the Person makes before the remembered state loads", () => {
     releases.push(backlog.holdRemembered());
     const view = mounting(backlog);
     await tick();
-    view.panel("list").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     viewButton(view, "List").click();
+    view.panel("list").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     view.choose("Priority filter", "High");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toEqual([]);
@@ -312,18 +312,19 @@ describe("changes the Person makes before the remembered state loads", () => {
     backlog.refuseNext("backlog.draft.get", "backlog.unavailable");
     const view = mounting(backlog);
     await tick();
-    view.panel("list").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    // A fresh Backlog opens on the Board; the Person opens its Ticket Panel.
+    view.panel("board-ticket").querySelector<HTMLButtonElement>(".cloudless-panel-strip")!.click();
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toEqual([]);
     releases.shift()!();
     await view.ready;
     await backlog.publish();
     await settle();
-    expect(view.panel("list").dataset.collapsed).toBe("true");
+    expect(view.panel("board-ticket").dataset.collapsed).toBe("false");
     expect(view.labelled("Priority filter").textContent).not.toBe("Low");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(puts(backlog)).toHaveLength(1);
-    expect(backlog.remembered).toMatchObject({ view: "board", layout: { list: { collapsed: true } }, showArchived: false, drafts: {} });
+    expect(backlog.remembered).toMatchObject({ view: "board", layout: { "board-ticket": { collapsed: false } }, showArchived: false, drafts: {} });
     view.labelled("Show archived").click();
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(puts(backlog)).toHaveLength(2);

@@ -1,5 +1,6 @@
 import type { View } from "./controller";
 import type { BacklogController } from "./controller";
+import { BoardView } from "./board";
 import { KIT, button, icon } from "./dom";
 import { FilterRow } from "./filters";
 import { ListView } from "./list-view";
@@ -16,6 +17,7 @@ type ViewFactory = (host: HTMLElement, controller: BacklogController, follow: (h
 
 /** The views built so far. Each owns its SDK Panel layout, with Panel IDs unique across views. */
 const VIEW_PARTS: Partial<Record<View, ViewFactory>> = {
+  board: (host, controller, follow) => new BoardView(host, controller, follow),
   list: (host, controller, follow) => new ListView(host, controller, follow),
 };
 

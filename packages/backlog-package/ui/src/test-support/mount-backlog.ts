@@ -4,6 +4,8 @@
  */
 import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import { afterEach, vi } from "vitest";
+import type { View } from "../controller";
+import { VIEW_LABEL } from "../controller";
 import { mount } from "../index";
 import type { FakeBacklog } from "./fake-backend";
 
@@ -18,7 +20,11 @@ export async function settle(): Promise<void> {
   for (let round = 0; round < 4; round += 1) await tick();
 }
 
-export function backlogMounts() {
+/**
+ * `view`: the view `mounted` switches to once the first snapshot is shown, as a Person would with
+ * the view switch. A fresh Backlog opens on the Board.
+ */
+export function backlogMounts(options: Readonly<{ view?: View }> = {}) {
   let teardown: (() => Promise<void>)[] = [];
   afterEach(async () => {
     for (const step of teardown) await step();
@@ -67,8 +73,14 @@ export function backlogMounts() {
     const listed = () => texts(".ticket-list .ticket-title-text");
     const row = (title: string) => all(".ticket-row")
       .find((item) => item.querySelector(".ticket-title-text")?.textContent?.startsWith(title)) ?? null;
+    /** The Board card whose title starts with `title`. */
+    const card = (title: string) => all(".backlog-card")
+      .find((item) => item.querySelector(".card-title")?.textContent?.startsWith(title)) ?? null;
+    /** Selects a Ticket by its List row or, on the Board, its card. */
     const select = async (title: string) => {
-      row(title)!.querySelector<HTMLButtonElement>(".ticket-title")!.click();
+      const listed = row(title);
+      if (listed !== null) listed.querySelector<HTMLButtonElement>(".ticket-title")!.click();
+      else card(title)!.click();
       await settle();
     };
     const panel = (id: string) => q(`.cloudless-panel-side[data-panel-id="${id}"]`);
@@ -90,10 +102,11 @@ export function backlogMounts() {
       element.dispatchEvent(new Event("input", { bubbles: true }));
     };
     const area = () => q<HTMLTextAreaElement>("textarea.ticket-body-input");
-    const current = () => q(".ticket-title[aria-current=true]")?.textContent ?? null;
+    /** The selected Ticket's List row or Board card text. */
+    const current = () => q(".ticket-title[aria-current=true], .backlog-card[aria-current=true]")?.textContent ?? null;
     const operations = () => backlog.fake.calls.map((call) => call.operation);
     return {
-      root, backlog, ready, unmount, q, all, labelled, texts, options, choose, groups, listed, row, select, panel, epicMenu,
+      root, backlog, ready, unmount, q, all, labelled, texts, options, choose, groups, listed, row, card, select, panel, epicMenu,
       epicChoices, chooseEpic, detailButton, type, area, current, operations,
     };
   }
@@ -104,6 +117,13 @@ export function backlogMounts() {
     await view.ready;
     await backlog.publish();
     await settle();
+    if (options.view !== undefined) {
+      const choice = view.all<HTMLButtonElement>(".backlog-view-button").find((b) => b.textContent === VIEW_LABEL[options.view!])!;
+      if (choice.getAttribute("aria-pressed") !== "true") {
+        choice.click();
+        await settle();
+      }
+    }
     return view;
   }
 

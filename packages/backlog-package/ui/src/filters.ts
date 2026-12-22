@@ -1,13 +1,13 @@
 /**
  * The filter row above every view: the view switch, find, the Epic dropdown with the Epic actions,
- * Priority, Assignee, Status (List only), Show archived and Clear. Built once and patched, so a
+ * Priority, Assignee, Status (List only), Lanes (Board only), Show archived and Clear. Built once and patched, so a
  * remote change never discards what a Person is typing.
  */
 import type { Epic, Priority } from "./contract.generated";
 import {
-  MAX_FIND, MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED, UNASSIGNED_FILTER, VIEWS, VIEW_LABEL,
+  LANES, LANES_LABEL, MAX_FIND, MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED, UNASSIGNED_FILTER, VIEWS, VIEW_LABEL,
 } from "./controller";
-import type { BacklogController, StatusFilter, View } from "./controller";
+import type { BacklogController, Lanes, StatusFilter, View } from "./controller";
 import { KIT, button, icon, inlineForm, rebuildKeepingPlace, statusIcon, svgIcon, updateIcon } from "./dom";
 import { Listbox } from "./listbox";
 
@@ -35,6 +35,7 @@ export class FilterRow {
   private readonly priority: Listbox<FilterValue<Priority>>;
   private readonly assignee: Listbox<string>;
   private readonly status: Listbox<FilterValue<StatusFilter>>;
+  private readonly lanes: Listbox<Lanes>;
   private readonly archivedToggle: HTMLButtonElement;
   private readonly clear: HTMLButtonElement;
   private assigneeOptionsKey = "";
@@ -93,6 +94,12 @@ export class FilterRow {
       onChange: (value) => controller.setFilter({ status: value === "all" ? null : value }),
     });
 
+    this.lanes = new Listbox<Lanes>({
+      label: "Lanes", className: "lanes-choice", value: controller.state.lanes,
+      options: LANES.map((value) => ({ value, label: value === "none" ? "No lanes" : `Lanes by ${LANES_LABEL[value]}` })),
+      onChange: (value) => controller.setLanes(value),
+    });
+
     this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived(), true);
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
@@ -109,7 +116,7 @@ export class FilterRow {
       return group;
     };
     this.element.append(views, this.find, filter(this.epicMenu.element), filter(this.priority.element),
-      filter(this.assignee.element), filter(this.status.element), this.archivedToggle, this.clear);
+      filter(this.assignee.element), filter(this.status.element), filter(this.lanes.element), this.archivedToggle, this.clear);
   }
 
   render(): void {
@@ -124,6 +131,9 @@ export class FilterRow {
     this.status.setValue(filters.status ?? "all");
     // The Status filter applies to the List only.
     (this.status.element.parentElement as HTMLElement).hidden = shown !== "list";
+    // Lanes apply to the Board only.
+    this.lanes.setValue(this.controller.state.lanes);
+    (this.lanes.element.parentElement as HTMLElement).hidden = shown !== "board";
     updateIcon(this.archivedToggle, showArchived ? "eye" : "eyeOff", showArchived ? "Hide archived" : "Show archived");
     this.archivedToggle.setAttribute("aria-pressed", String(showArchived));
     this.clear.disabled = !this.controller.filtered;
@@ -134,6 +144,7 @@ export class FilterRow {
     this.priority.dispose();
     this.assignee.dispose();
     this.status.dispose();
+    this.lanes.dispose();
     this.element.remove();
   }
 

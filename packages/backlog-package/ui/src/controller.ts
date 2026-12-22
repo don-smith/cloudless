@@ -224,6 +224,37 @@ export function sortTickets(tickets: readonly TicketSummary[]): TicketSummary[] 
 }
 
 /**
+ * Card order within a Board column or lane: priority (high first), then Ticket Version, newest
+ * first. Versions are fixed-length hex Order Keys, so text order is causal order.
+ */
+export function compareCards(a: TicketSummary, b: TicketSummary): number {
+  return PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)
+    || byText(b.version, a.version) || byText(a.ticketId, b.ticketId);
+}
+
+/** Tickets in card order (`compareCards`). */
+export function sortCards(tickets: readonly TicketSummary[]): TicketSummary[] {
+  return [...tickets].sort(compareCards);
+}
+
+export const LANES: readonly Lanes[] = ["none", "epic", "assignee", "priority"];
+export const LANES_LABEL: Readonly<Record<Lanes, string>> = { none: "None", epic: "Epic", assignee: "Assignee", priority: "Priority" };
+
+/**
+ * One Board lane: the Tickets of one Epic, one assignee or one priority, or every Ticket when the
+ * Board has no lanes. `value` is the lane's field value: an Epic ID, a Principal ID (`null` for
+ * Unassigned), a priority, or `null` for the single lane.
+ */
+export type BoardLane = Readonly<{
+  /** Unique among the lanes of one kind, and stable while the group exists. */
+  key: string;
+  kind: Lanes;
+  value: string | null;
+  label: string;
+  tickets: readonly TicketSummary[];
+}>;
+
+/**
  * Holds the Backlog snapshot the Backend publishes and the UI's own navigation state, and turns
  * user actions into Package requests. Rendering is the view's job; the controller only announces
  * changes.
@@ -430,6 +461,52 @@ export class BacklogController {
     const chosen = this._state.filters.epicId;
     return sortEpics(this._state.snapshot.epics.filter((epic) => byEpic.has(epic.epicId) || epic.epicId === chosen))
       .map((epic) => ({ epic, tickets: byEpic.get(epic.epicId) ?? [] }));
+  }
+
+  /**
+   * The Board's lanes for the chosen lane kind, over the Tickets every filter but Status lets
+   * through, each lane's Tickets in card order:
+   * - None: one lane with every Ticket;
+   * - Epic: Epics alphabetically, as `ticketGroups` (the chosen Epic is listed even when empty);
+   * - Assignee: by name, then Unassigned last;
+   * - Priority: high to low, each priority the Priority filter lets through, even when empty.
+   */
+  boardLanes(): readonly BoardLane[] {
+    const kind = this._state.lanes;
+    if (kind === "epic") {
+      return this.ticketGroups({ status: false }).map(({ epic, tickets }) => ({
+        key: `epic:${epic.epicId}`, kind, value: epic.epicId,
+        label: epic.archived ? `${epic.title} (archived)` : epic.title, tickets: sortCards(tickets),
+      }));
+    }
+    const tickets = this.visibleTickets({ status: false });
+    if (kind === "priority") {
+      const { priority } = this._state.filters;
+      return PRIORITIES.filter((value) => priority === null || priority === value).map((value) => ({
+        key: `priority:${value}`, kind, value, label: PRIORITY_LABEL[value],
+        tickets: sortCards(tickets.filter((ticket) => ticket.priority === value)),
+      }));
+    }
+    if (kind === "assignee") {
+      const byAssignee = new Map<string | null, TicketSummary[]>();
+      for (const ticket of tickets) {
+        const list = byAssignee.get(ticket.assignee);
+        if (list === undefined) byAssignee.set(ticket.assignee, [ticket]);
+        else list.push(ticket);
+      }
+      const named = [...byAssignee.keys()].filter((id): id is string => id !== null)
+        .map((id) => ({ id, label: this.labelForAssignee(id) }))
+        .sort((a, b) => titleCollator.compare(a.label, b.label) || byText(a.id, b.id));
+      const lanes: BoardLane[] = named.map(({ id, label }) => ({
+        key: `assignee:${id}`, kind, value: id, label, tickets: sortCards(byAssignee.get(id)!),
+      }));
+      const unassigned = byAssignee.get(null);
+      if (unassigned !== undefined) {
+        lanes.push({ key: `assignee:${UNASSIGNED_FILTER}`, kind, value: null, label: "Unassigned", tickets: sortCards(unassigned) });
+      }
+      return lanes;
+    }
+    return [{ key: "none", kind, value: null, label: "All Tickets", tickets: sortCards(tickets) }];
   }
 
   /** Whether any filter, find text or Show archived differs from what Clear returns to. */
