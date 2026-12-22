@@ -4,12 +4,16 @@
  * `board-ticket`. The Panel collapses when no Ticket is selected and opens when one is, including
  * a Ticket opened by a link (TEAM.SYS.BACKLOG-R13).
  *
- * Lanes and cells are keyed and kept; each cell is a `CardList` that patches its cards in place.
- * A snapshot never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
+ * Each status column is one element the Board's full height, as in the Ticket view: its header,
+ * then its cell in every lane. The columns share the Board grid's rows (CSS subgrid), so a lane's
+ * cells line up across the columns, and each lane's header row spans the open columns. Lanes and
+ * cells are keyed and kept; each cell is a `CardList` that patches its cards in place. A snapshot
+ * never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
  *
  * Each column header has a `+` that creates a Ticket with the column's status, and a collapse
- * button. A collapsed column is a narrow strip with its name and count; clicking it opens the
- * column. Which columns are collapsed is remembered in the one `layout` map, under
+ * button. The New Ticket form shows at the top of the column's first cell, so it grows only its
+ * column. A collapsed column is one strip its full height with its name and count; clicking it
+ * opens the column. Which columns are collapsed is remembered in the one `layout` map, under
  * `BOARD_COLUMN_ID` (TEAM.SYS.BACKLOG-R07).
  *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
@@ -37,12 +41,16 @@ export const BOARD_TICKET_PANEL = { id: "board-ticket", defaultWidth: 440, minWi
 type Cell = { element: HTMLElement; list: CardList };
 
 type Lane = {
+  /** The lane's header row, spanning the open columns: its label and count. */
   element: HTMLElement;
   title: HTMLElement;
   count: HTMLElement;
+  /** The lane's cell in each column; each cell is in its column's element. */
   cells: ReadonlyMap<Status, Cell>;
   /** Whether no card can be moved into the lane (`BoardLane.closed`). */
   closed: boolean;
+  /** The lane's place, from 0, the last time the Board placed it in the grid. */
+  index: number;
 };
 
 /**
@@ -61,14 +69,27 @@ export const BOARD_COLUMN_ID: Readonly<Record<Status, string>> = {
 const OPEN_TRACK = "minmax(11rem, 1fr)";
 const COLLAPSED_TRACK = "2.5rem";
 
-type ColumnHeader = {
+/** The grid rows: the column headers, then each lane's header row and cell row. */
+function rowsFor(lanes: number): string {
+  return ["auto", ...Array<string>(lanes * 2).fill("auto")].join(" ");
+}
+
+/** A lane's header row and cell row in the grid, from its place. */
+function laneRows(index: number): { header: string; cells: string } {
+  return { header: String(2 + index * 2), cells: String(3 + index * 2) };
+}
+
+type Column = {
+  /** The whole column: its header, its strip and its cell in every lane. */
   element: HTMLElement;
+  /** The open column's header. */
+  header: HTMLElement;
   count: HTMLElement;
   add: HTMLButtonElement;
   collapse: HTMLButtonElement;
   strip: HTMLButtonElement;
   stripCount: HTMLElement;
-  /** Where the column's New Ticket form shows. */
+  /** Where the column's New Ticket form shows: at the top of its first cell. */
   create: HTMLElement;
 };
 
@@ -80,9 +101,12 @@ export class BoardView implements BacklogView {
   private readonly controller: BacklogController;
   private readonly board: HTMLElement;
   private readonly empty: HTMLElement;
-  private readonly lanesElement: HTMLElement;
-  private readonly columns: ReadonlyMap<Status, ColumnHeader>;
+  /** The grid: each column spans every row, and the lane header rows span the open columns. */
+  private readonly grid: HTMLElement;
+  private readonly columns: ReadonlyMap<Status, Column>;
   private readonly lanes = new Map<string, Lane>();
+  /** The lanes in the order the Board shows them. */
+  private order: Lane[] = [];
   private lanesKind: Lanes | null = null;
   private readonly layout: PanelLayout;
   /** The controller layout the Panels last showed; a different one (restored state) is applied. */
@@ -98,11 +122,7 @@ export class BoardView implements BacklogView {
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
-    this.newTicket = new NewTicketForm(controller, (cancelled) => {
-      const status = this.newTicket.status;
-      this.render();
-      if (cancelled && status !== undefined) this.columns.get(status)?.add.focus();
-    });
+    this.newTicket = new NewTicketForm(controller, () => this.render());
 
     this.board = document.createElement("section");
     this.board.className = "board";
@@ -111,17 +131,20 @@ export class BoardView implements BacklogView {
     this.empty.className = "backlog-empty board-empty";
     this.empty.hidden = true;
 
-    const header = document.createElement("div");
-    header.className = "board-row board-columns";
-    const columns = new Map<Status, ColumnHeader>();
-    for (const status of STATUSES) {
+    this.grid = document.createElement("div");
+    this.grid.className = "board-grid";
+    this.grid.style.setProperty("--board-rows", rowsFor(0));
+    const columns = new Map<Status, Column>();
+    for (const [index, status] of STATUSES.entries()) {
       const name = STATUS_LABEL[status];
-      const cell = document.createElement("div");
-      cell.className = "board-column";
-      cell.dataset.status = status;
-      const column = document.createElement("div");
-      column.className = "board-column-header";
-      column.dataset.status = status;
+      const element = document.createElement("section");
+      element.className = "board-column";
+      element.dataset.status = status;
+      element.setAttribute("aria-label", name);
+      element.style.gridColumn = String(index + 1);
+      const header = document.createElement("div");
+      header.className = "board-column-header";
+      header.dataset.status = status;
       const label = document.createElement("span");
       label.className = "board-column-title";
       label.textContent = name;
@@ -129,39 +152,45 @@ export class BoardView implements BacklogView {
       count.className = "board-count";
       const add = icon("plus", `New Ticket in ${name}`, () => this.newTicket.open(status));
       add.classList.add("board-column-add");
-      // The collapsed column: its name and count, and a click opens it.
+      // The collapsed column: one strip the column's full height, with its name and count.
       const strip = document.createElement("button");
       const collapse = icon("collapse", `Collapse ${name}`, () => {
         this.setCollapsed(status, true);
         strip.focus();
       });
       collapse.classList.add("board-column-collapse");
-      column.append(statusIcon(status), label, count, add, collapse);
+      header.append(statusIcon(status), label, count, add, collapse);
       strip.type = "button";
       strip.className = "board-column-strip";
       strip.setAttribute("aria-label", `Open ${name}`);
       strip.setAttribute("aria-expanded", "false");
       strip.hidden = true;
+      const stripLabel = document.createElement("span");
+      stripLabel.className = "board-column-strip-label";
       const stripName = document.createElement("span");
       stripName.className = "board-column-strip-title";
       stripName.textContent = name;
       const stripCount = document.createElement("span");
       stripCount.className = "board-count";
-      strip.append(stripName, stripCount);
-      strip.addEventListener("click", () => {
+      stripLabel.append(stripName, stripCount);
+      strip.append(stripLabel);
+      const open = () => {
         this.setCollapsed(status, false);
         this.columns.get(status)?.collapse.focus();
+      };
+      strip.addEventListener("click", open);
+      // A collapsed column's cells lie over its strip, so they stay drop targets; a click opens it.
+      element.addEventListener("click", (event) => {
+        if (event.target instanceof Element && event.target.closest(".board-cell.is-collapsed") !== null) open();
       });
       const create = document.createElement("div");
       create.className = "board-column-create";
-      cell.append(column, strip, create);
-      header.append(cell);
-      columns.set(status, { element: column, count, add, collapse, strip, stripCount, create });
+      element.append(header, strip);
+      this.grid.append(element);
+      columns.set(status, { element, header, count, add, collapse, strip, stripCount, create });
     }
     this.columns = columns;
-    this.lanesElement = document.createElement("div");
-    this.lanesElement.className = "board-lanes";
-    this.board.append(this.empty, header, this.lanesElement);
+    this.board.append(this.empty, this.grid);
 
     const ticket = document.createElement("section");
     ticket.className = "ticket-detail board-ticket";
@@ -190,8 +219,7 @@ export class BoardView implements BacklogView {
       targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]")),
       targetOf: (card) => this.cellTarget(card.closest<HTMLElement>(".board-cell[data-status]")),
       // Lanes top to bottom, each lane's cells in status order.
-      grid: () => [...this.lanesElement.children].map((lane) => [...lane.querySelectorAll<HTMLElement>(".board-cell[data-status]")]
-        .map((cell) => this.cellTarget(cell)!)),
+      grid: () => this.order.map((lane) => STATUSES.map((status) => this.cellTarget(lane.cells.get(status)!.element)!)),
       card: (ticketId) => this.card(ticketId),
       move: (ticketId, target) => {
         // A drop on a collapsed column opens it, so the card stays in view.
@@ -222,6 +250,7 @@ export class BoardView implements BacklogView {
     this.newTicket.dispose();
     for (const lane of this.lanes.values()) for (const cell of lane.cells.values()) cell.list.clear();
     this.lanes.clear();
+    this.order = [];
     this.detail.dispose();
     this.layout.dispose();
   }
@@ -241,18 +270,23 @@ export class BoardView implements BacklogView {
     this.controller.setLayout(next);
   }
 
-  /** Shows each column open or collapsed, and the New Ticket form in its column. */
+  /**
+   * Shows each column open or collapsed, and the New Ticket form in its column. The lane header
+   * rows start at the first open column, so a collapsed column's strip is never crossed by a label.
+   */
   private renderColumns(): void {
     const collapsed = this.collapsed();
     const key = STATUSES.filter((status) => collapsed.has(status)).join(",");
     if (key !== this.shownCollapsed) {
       this.shownCollapsed = key;
       this.board.style.setProperty("--board-columns", STATUSES.map((status) => collapsed.has(status) ? COLLAPSED_TRACK : OPEN_TRACK).join(" "));
+      const firstOpen = STATUSES.findIndex((status) => !collapsed.has(status));
+      this.grid.style.setProperty("--board-lane-start", String(firstOpen < 0 ? 1 : firstOpen + 1));
       for (const [status, column] of this.columns) {
         const shut = collapsed.has(status);
-        column.element.hidden = shut;
+        column.header.hidden = shut;
         column.strip.hidden = !shut;
-        column.element.parentElement?.classList.toggle("is-collapsed", shut);
+        column.element.classList.toggle("is-collapsed", shut);
       }
       for (const lane of this.lanes.values()) for (const [status, cell] of lane.cells) this.patchCell(cell, collapsed.has(status));
     }
@@ -291,7 +325,7 @@ export class BoardView implements BacklogView {
     const focusedTicket = focused instanceof HTMLElement && this.board.contains(focused) ? focused.dataset.ticketId : undefined;
 
     if (state.lanes !== this.lanesKind) {
-      for (const lane of this.lanes.values()) lane.element.remove();
+      for (const lane of this.lanes.values()) this.removeLane(lane);
       this.lanes.clear();
       this.lanesKind = state.lanes;
       this.board.dataset.lanes = state.lanes;
@@ -301,12 +335,12 @@ export class BoardView implements BacklogView {
     const keep = new Set(groups.map((group) => group.key));
     for (const [key, lane] of this.lanes) {
       if (!keep.has(key)) {
-        lane.element.remove();
+        this.removeLane(lane);
         this.lanes.delete(key);
       }
     }
-    let at: ChildNode | null = this.lanesElement.firstChild;
-    for (const group of groups) {
+    const order: Lane[] = [];
+    for (const [index, group] of groups.entries()) {
       let lane = this.lanes.get(group.key);
       if (lane === undefined) {
         lane = this.createLane(group);
@@ -315,9 +349,13 @@ export class BoardView implements BacklogView {
         for (const [status, cell] of lane.cells) this.patchCell(cell, collapsed.has(status));
       }
       this.patchLane(lane, group, counts);
-      if (at === lane.element) at = at.nextSibling;
-      else this.lanesElement.insertBefore(lane.element, at);
+      this.placeLane(lane, index, order.at(-1) ?? null);
+      order.push(lane);
     }
+    if (order.length !== this.order.length) this.grid.style.setProperty("--board-rows", rowsFor(order.length));
+    this.order = order;
+    this.placeCreate();
+
     let total = 0;
     for (const [status, column] of this.columns) {
       const count = counts.get(status) ?? 0;
@@ -338,6 +376,45 @@ export class BoardView implements BacklogView {
     }
   }
 
+  /**
+   * Puts a lane at `index`: its header row and cell row in the grid, and its cells after the
+   * previous lane's in each column, so the focus moves down a column in lane order. Elements
+   * already in place are left alone.
+   */
+  private placeLane(lane: Lane, index: number, previous: Lane | null): void {
+    if (lane.index !== index) {
+      lane.index = index;
+      const rows = laneRows(index);
+      lane.element.style.gridRow = rows.header;
+      lane.element.classList.toggle("is-first", index === 0);
+      for (const cell of lane.cells.values()) cell.element.style.gridRow = rows.cells;
+    }
+    // Lane header rows follow the columns in the grid, in lane order.
+    const after = previous?.element ?? this.columns.get(STATUSES.at(-1)!)!.element;
+    if (lane.element.previousElementSibling !== after) after.after(lane.element);
+    for (const [status, cell] of lane.cells) {
+      const column = this.columns.get(status)!;
+      const before = previous?.cells.get(status)?.element ?? column.strip;
+      if (cell.element.previousElementSibling !== before) before.after(cell.element);
+    }
+  }
+
+  /**
+   * Keeps each column's New Ticket slot at the top of its first cell, so an open form grows only
+   * its own column; with no lanes shown it goes under the column header.
+   */
+  private placeCreate(): void {
+    const first = this.order[0];
+    for (const [status, column] of this.columns) {
+      const cell = first?.cells.get(status)?.element;
+      if (cell !== undefined) {
+        if (cell.firstElementChild !== column.create) cell.prepend(column.create);
+      } else if (column.create.previousElementSibling !== column.header) {
+        column.header.after(column.create);
+      }
+    }
+  }
+
   /** The card showing a Ticket on the Board, if it is shown. */
   card(ticketId: string): HTMLElement | null {
     for (const lane of this.lanes.values()) {
@@ -355,24 +432,25 @@ export class BoardView implements BacklogView {
     const status = cell.dataset.status as Status;
     const kind = cell.dataset.laneKind as Lanes;
     const value = cell.dataset.laneValue ?? "";
-    const laneTitle = cell.closest(".board-lane")?.querySelector(".board-lane-title")?.textContent ?? "";
+    const lane = this.lanes.get(cell.dataset.laneKey ?? "");
+    const laneTitle = lane?.title.textContent ?? "";
     const move: MoveTarget = kind === "none" ? { status } : { status, lane: { kind, value: value === "" ? null : value } };
-    const laneKey = cell.closest<HTMLElement>(".board-lane")?.dataset.laneKey;
     return {
       key: `${kind}:${value}:${status}`,
       element: cell,
       label: kind === "none" ? STATUS_LABEL[status] : `${STATUS_LABEL[status]} · ${laneTitle}`,
       move,
-      closed: laneKey !== undefined && this.lanes.get(laneKey)?.closed === true,
+      closed: lane?.closed === true,
     };
   }
 
   private createLane(group: BoardLane): Lane {
-    const element = document.createElement("section");
+    const element = document.createElement("div");
     element.className = "board-lane";
     element.dataset.laneKey = group.key;
     element.dataset.laneKind = group.kind;
     element.dataset.laneValue = group.value ?? "";
+    element.hidden = group.kind === "none";
     const heading = document.createElement("h3");
     heading.className = "board-lane-header";
     heading.hidden = group.kind === "none";
@@ -381,22 +459,28 @@ export class BoardView implements BacklogView {
     const count = document.createElement("span");
     count.className = "board-count";
     heading.append(title, count);
-    const row = document.createElement("div");
-    row.className = "board-row board-lane-cells";
+    element.append(heading);
     const cells = new Map<Status, Cell>();
     for (const status of STATUSES) {
       const cell = document.createElement("div");
       cell.className = "board-cell";
       cell.dataset.status = status;
+      cell.dataset.laneKey = group.key;
       cell.dataset.laneKind = group.kind;
       cell.dataset.laneValue = group.value ?? "";
       const list = new CardList(this.controller, STATUS_LABEL[status]);
       cell.append(list.element);
-      row.append(cell);
       cells.set(status, { element: cell, list });
     }
-    element.append(heading, row);
-    return { element, title, count, cells, closed: group.closed };
+    return { element, title, count, cells, closed: group.closed, index: -1 };
+  }
+
+  private removeLane(lane: Lane): void {
+    lane.element.remove();
+    for (const cell of lane.cells.values()) {
+      cell.list.clear();
+      cell.element.remove();
+    }
   }
 
   private patchLane(lane: Lane, group: BoardLane, counts: Map<Status, number>): void {
@@ -407,7 +491,6 @@ export class BoardView implements BacklogView {
       lane.count.textContent = total;
       lane.count.title = countText(group.tickets.length);
     }
-    if (group.kind !== "none") lane.element.setAttribute("aria-label", group.label);
     const byStatus = new Map<Status, typeof group.tickets[number][]>(STATUSES.map((status) => [status, []]));
     for (const ticket of group.tickets) byStatus.get(ticket.status)?.push(ticket);
     for (const [status, cell] of lane.cells) {

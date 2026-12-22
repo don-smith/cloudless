@@ -140,8 +140,8 @@ describe("the filter row", () => {
     expect(/\.backlog-view-button \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/padding:\s*\.55rem/);
     // Show archived sits at the far right, and on hover or focus turns primary with a heavier stroke and no border.
     expect(/\.backlog-page \.archived-toggle \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/margin-left:\s*auto/);
-    expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible[^{]*\{[^}]*border-color:\s*transparent/);
-    expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible \{\s*color:\s*var\(--cloudless-color-accent\)/);
+    expect(backlogCss).toMatch(/:is\(\.archived-toggle[^)]*\):is\(:hover, :focus-visible[^)]*\) \{[^}]*border-color:\s*transparent/);
+    expect(backlogCss).toMatch(/:is\(\.archived-toggle[^)]*\):is\(:hover, :focus-visible\) \{\s*color:\s*var\(--cloudless-color-accent\)/);
     expect(backlogCss).toMatch(/\.archived-toggle:hover svg, [^{]*\{\s*stroke-width:\s*2\.6/);
     // Its focus ring is the one every Backlog button has.
     expect(backlogCss).toMatch(/\.backlog-page :is\(button[^)]*\):focus-visible \{\s*outline:\s*2px solid var\(--cloudless-color-focus\)/);

@@ -464,7 +464,7 @@ async function remoteV2(h: Awaited<ReturnType<typeof harness>>) {
 }
 function sameRow(h: Awaited<ReturnType<typeof harness>>) { h.root.querySelector<HTMLButtonElement>(`[data-ticket-id="${idA}"] .ticket-title`)!.click(); }
 function edit(h: Awaited<ReturnType<typeof harness>>) {
- click(h.root,'Edit'); const area=h.root.querySelector<HTMLTextAreaElement>('textarea.ticket-body-input')!;
+ click(h.root,'Edit Ticket'); const area=h.root.querySelector<HTMLTextAreaElement>('textarea.ticket-body-input')!;
  area.value='Unsaved local draft'; area.dispatchEvent(new Event('input',{bubbles:true}));
 }
 for (const draft of [false,true]) it(`CR007 desired same-row recovery after cancelled V2 read; draft=${draft}`,async()=>{

@@ -60,7 +60,7 @@ function field(label: string, control: HTMLElement, name: WriteField): HTMLEleme
  * The selected Ticket: its title, status, priority, assignee, Epic, attribution and rendered body,
  * and the edit form that replaces the title and body while a Person edits. Status, Priority,
  * Assignee and Epic save as soon as they are chosen, in or out of edit mode; Save covers the title
- * and body. Archive, or Restore for an archived Ticket, is beside Edit in every view
+ * and body. The Edit Ticket icon, and Archive Ticket (or Restore Ticket for an archived Ticket), are in its header in every view
  * (TEAM.SYS.BACKLOG-R02). Built once and patched, so a remote change never discards a draft or moves focus.
  */
 export class TicketDetailView {
@@ -116,10 +116,11 @@ export class TicketDetailView {
     this.titleSlot.append(this.heading);
     const titleGroup = element("div", "ticket-title-group");
     titleGroup.append(this.reference, this.titleSlot);
-    this.editButton = button("Edit", `${KIT.secondary} ticket-edit`, () => {
+    this.editButton = icon("pencil", "Edit Ticket", () => {
       controller.startEdit();
       this.bodyInput.focus();
     });
+    this.editButton.classList.add("ticket-edit");
     this.archiveButton = icon("archive", "Archive Ticket", () => void this.archiveOrRestore());
     this.archiveButton.classList.add("ticket-archive");
     header.append(titleGroup, this.editButton, this.archiveButton);

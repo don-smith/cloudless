@@ -96,7 +96,7 @@ export function backlogMounts(options: Readonly<{ view?: View }> = {}) {
       choice.click();
     };
     const detailButton = (text: string) => [...q(".ticket-detail").querySelectorAll<HTMLButtonElement>("button")]
-      .find((b) => b.textContent === text) ?? null;
+      .find((b) => b.textContent === text || b.getAttribute("aria-label") === text) ?? null;
     const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
       element.value = value;
       element.dispatchEvent(new Event("input", { bubbles: true }));

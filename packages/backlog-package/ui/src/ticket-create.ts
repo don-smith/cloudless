@@ -23,9 +23,12 @@ export class NewTicketForm {
   private readonly epic: Listbox<string>;
   /**
    * Called after the form opens or closes, for the view to place it; `cancelled` when the Person
-   * closed it without creating, so the view can return the focus to its trigger.
+   * closed it without creating. A column's form then returns the focus to the column's `+` itself;
+   * the List returns it to its own New Ticket.
    */
   private readonly changed: (cancelled: boolean) => void;
+  /** The status columns the form last rendered `+` in. */
+  private columns: ReadonlyMap<Status, ColumnCreate> = new Map();
   private opened = false;
   private _status: Status | undefined;
   /** Bumped when the form opens, closes or changes, so a late answer does not clear new text. */
@@ -71,11 +74,6 @@ export class NewTicketForm {
 
   get isOpen(): boolean {
     return this.opened;
-  }
-
-  /** The status the new Ticket gets, or `undefined` for the default. */
-  get status(): Status | undefined {
-    return this._status;
   }
 
   /** Whether a new Ticket has somewhere to go: the chosen Epic is open, or under All Epics any Epic is. */
@@ -133,6 +131,7 @@ export class NewTicketForm {
    */
   renderColumns(columns: ReadonlyMap<Status, ColumnCreate>, shown: (status: Status) => boolean = () => true): void {
     this.render();
+    this.columns = columns;
     const possible = this.possible;
     const creating = this.opened ? this._status : undefined;
     for (const [status, column] of columns) {
@@ -151,7 +150,9 @@ export class NewTicketForm {
   private finish(cancelled: boolean): void {
     this.generation++;
     this.opened = false;
+    const status = this._status;
     this.changed(cancelled);
+    if (cancelled && status !== undefined) this.columns.get(status)?.add.focus();
   }
 
   /** The Epic a new Ticket goes in: the chosen Epic, or the one picked in the form under All Epics. */

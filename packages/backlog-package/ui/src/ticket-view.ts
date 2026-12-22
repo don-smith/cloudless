@@ -82,11 +82,7 @@ export class TicketView implements BacklogView {
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
-    this.newTicket = new NewTicketForm(controller, (cancelled) => {
-      const status = this.newTicket.status;
-      this.render();
-      if (cancelled && status !== undefined) this.columns.get(status)?.add.focus();
-    });
+    this.newTicket = new NewTicketForm(controller, () => this.render());
 
     const main = document.createElement("section");
     main.className = "ticket-detail ticket-view-ticket";

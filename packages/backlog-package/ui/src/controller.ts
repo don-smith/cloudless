@@ -629,8 +629,9 @@ export class BacklogController {
   }
 
   /**
-   * A Ticket's Status, Priority, Assignee and Epic as they are now: the newest of the listing, the
-   * Ticket read for the detail pane, and what its last immediate save learned.
+   * A Ticket's Status, Priority, Assignee and Epic as they are now, with the `version` they belong
+   * to: the newest of the listing, the Ticket read for the detail pane, and what its last immediate
+   * save learned. Archive and Restore send that `version` as their base version.
    */
   fieldValues(ticketId: string): TicketBase | null {
     const listed = this.listedBase(ticketId);
@@ -1171,6 +1172,12 @@ export class BacklogController {
     }
   }
 
+  /**
+   * Applies `changes` to the state, remembers what the Person changed, and announces it. One rule:
+   * setting a string `error` without an `undo` key in the same `changes` ends the earlier change's
+   * Undo (`undo` and its record), because the error is about something else. Pass `undo` with the
+   * error to keep it, as a partial save does for the part that was saved.
+   */
   private update(changes: Partial<ControllerState>): void {
     if (this.disposed) return;
     if (typeof changes.error === "string" && !("undo" in changes) && this._state.undo !== null) {

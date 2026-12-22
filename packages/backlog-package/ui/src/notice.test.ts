@@ -180,11 +180,11 @@ describe("The header notice", () => {
     view.choose("Lanes", "Lanes by Assignee");
     await settle();
     view.backlog.refuseNext("backlog.ticket.assign", "backlog.assignee_invalid");
-    dragCard(view.card("Alpha ready")!, view.q(`.board-lane[data-lane-value="${ALICE.principalId}"] .board-cell[data-status="in_progress"]`));
+    dragCard(view.card("Alpha ready")!, view.q(`.board-cell[data-lane-value="${ALICE.principalId}"][data-status="in_progress"]`));
     await settle();
     expect(undoNotice(view).hidden).toBe(false);
     view.backlog.refuseNext("backlog.ticket.update", "backlog.unavailable");
-    dragCard(view.card("Alpha done")!, view.q(`.board-lane[data-lane-value="${ALICE.principalId}"] .board-cell[data-status="ready"]`));
+    dragCard(view.card("Alpha done")!, view.q(`.board-cell[data-lane-value="${ALICE.principalId}"][data-status="ready"]`));
     await settle();
     expect(alert(view).textContent).toBe("The Backlog is unavailable right now. Try again.");
     expect(undoNotice(view).hidden).toBe(true);
@@ -218,7 +218,7 @@ describe("The header notice", () => {
     await settle();
     view.backlog.refuseNext("backlog.ticket.assign", "backlog.assignee_invalid");
     const id = [...view.backlog.tickets.values()].find((ticket) => ticket.title === "Alpha ready")!.ticketId;
-    dragCard(view.card("Alpha ready")!, view.q(`.board-lane[data-lane-value="${ALICE.principalId}"] .board-cell[data-status="in_progress"]`));
+    dragCard(view.card("Alpha ready")!, view.q(`.board-cell[data-lane-value="${ALICE.principalId}"][data-status="in_progress"]`));
     await settle();
     expect(alert(view).hidden).toBe(false);
     expect(alert(view).textContent).toMatch(/^Only part of the change to #\w+ was saved: Assignee was not/);
@@ -233,5 +233,25 @@ describe("The header notice", () => {
     expect(view.backlog.tickets.get(id)!.status).toBe("ready");
     expect(alert(view).hidden).toBe(true);
     expect(undoNotice(view).hidden).toBe(true);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a partial save's notice never hides itself, even once its error is cleared
+  it("keeps a partial save's Undo until it is closed, after selecting a card clears its error", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Assignee");
+    await settle();
+    view.backlog.refuseNext("backlog.ticket.assign", "backlog.assignee_invalid");
+    dragCard(view.card("Alpha ready")!, view.q(`.board-cell[data-lane-value="${ALICE.principalId}"][data-status="in_progress"]`));
+    await settle();
+    expect(alert(view).hidden).toBe(false);
+    await view.select("Alpha done");
+    expect(alert(view).hidden).toBe(true);
+    expect(undoNotice(view).hidden).toBe(false);
+    expect(view.q(".backlog-notice-close").hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(NOTICE_HIDE_MS * 5);
+    expect(undoNotice(view).hidden).toBe(false);
+    view.q<HTMLButtonElement>(".backlog-notice-close").click();
+    expect(undoNotice(view).hidden).toBe(true);
+    expect(view.q(".backlog-notice-close").hidden).toBe(true);
   });
 });

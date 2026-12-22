@@ -5,7 +5,8 @@
  *   `NOTICE_HIDE_MS`; while the pointer is over it or the focus is inside it the time stops, and
  *   the full time starts again when both have left;
  * - an error, which stays until it is closed with its X (or something else clears it). For a change
- *   only part of which was saved, it offers Undo for the part that was.
+ *   only part of which was saved, it offers Undo for the part that was, and that Undo stays until
+ *   it is closed or undone, even once something else clears the error.
  */
 import type { BacklogController, UndoNotice } from "./controller";
 import { button, icon } from "./dom";
@@ -76,7 +77,9 @@ export class HeaderNotice {
     this.error.textContent = error ?? "";
     // One line in the header; the full text shows on hover.
     this.error.title = error ?? "";
-    this.close.hidden = !failed;
+    // A partial save's Undo never hides itself, so it closes with the X like an error.
+    const lasting = failed || undo?.partial === true;
+    this.close.hidden = !lasting;
     // An error about anything else has already ended the Undo, so with an error it is the partial
     // save's own.
     this.undo.hidden = undo === null;
@@ -84,7 +87,7 @@ export class HeaderNotice {
     this.undoText.textContent = undo?.text ?? "";
     this.undoText.title = undo?.text ?? "";
 
-    const change = failed ? null : undo;
+    const change = lasting ? null : undo;
     if (change === null) {
       this.timed = null;
       this.stopTimer();

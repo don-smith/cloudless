@@ -45,21 +45,15 @@ export function svgIcon(name: IconName): SVGSVGElement {
   return svg;
 }
 
-/** An icon-only button named by `label`, with an optional visible tooltip. */
-export function icon(name: IconName, label: string, onClick: () => void, tooltip = false): HTMLButtonElement {
+/**
+ * An icon-only button named by `label`. Its one tooltip is the platform's, from `title`, as on the
+ * Shell's own icon buttons; a second, drawn tooltip would show beside it.
+ */
+export function icon(name: IconName, label: string, onClick: () => void): HTMLButtonElement {
   const control = button("", "backlog-icon", onClick);
   control.setAttribute("aria-label", label);
   control.title = label;
   control.append(svgIcon(name));
-  if (tooltip) {
-    control.classList.add("backlog-tooltip-control");
-    const hint = document.createElement("span");
-    hint.className = "control-tooltip";
-    hint.setAttribute("role", "tooltip");
-    hint.setAttribute("aria-hidden", "true");
-    hint.textContent = label;
-    control.append(hint);
-  }
   return control;
 }
 
@@ -67,8 +61,6 @@ export function updateIcon(control: HTMLButtonElement, name: IconName, label: st
   control.setAttribute("aria-label", label);
   control.title = label;
   control.querySelector("path")?.setAttribute("d", ICON_PATHS[name]);
-  const hint = control.querySelector(".control-tooltip");
-  if (hint) hint.textContent = label;
 }
 
 /** What each status icon draws inside its circle. */

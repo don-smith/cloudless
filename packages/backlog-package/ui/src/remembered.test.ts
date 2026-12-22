@@ -70,7 +70,7 @@ describe("remembered state across a Package switch", () => {
     first.type(first.labelled<HTMLInputElement>("Find Tickets"), "guide");
     first.labelled("Show archived").click();
     await first.select("Write the guide");
-    first.detailButton("Edit")!.click();
+    first.detailButton("Edit Ticket")!.click();
     first.type(first.area(), "Half-written body");
     first.q('.cloudless-panel-handle[data-panel-id="list"]')
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
@@ -125,7 +125,7 @@ describe("remembered state across a Package switch", () => {
     const backlog = createFakeBacklog(seed());
     const first = await mounted(backlog);
     await first.select("Write the guide");
-    first.detailButton("Edit")!.click();
+    first.detailButton("Edit Ticket")!.click();
     first.type(first.area(), "My body");
     await first.unmount();
 
@@ -148,7 +148,7 @@ describe("remembered state across a Package switch", () => {
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     await view.select("Write the guide");
-    view.detailButton("Edit")!.click();
+    view.detailButton("Edit Ticket")!.click();
     view.type(view.area(), "Guide draft");
     await view.select("Fix the build");
     expect(view.area()).toBeNull();
@@ -167,7 +167,7 @@ describe("remembered state is sent debounced", () => {
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     const puts = () => view.operations().filter((operation) => operation === "backlog.draft.put").length;
     const before = puts();
-    view.detailButton("Edit")!.click();
+    view.detailButton("Edit Ticket")!.click();
     for (const text of ["H", "He", "Hel", "Hell", "Hello"]) {
       view.type(view.area(), text);
       await vi.advanceTimersByTimeAsync(100);
@@ -462,10 +462,10 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
     const guide = ticketId(backlog, "Write the guide");
     const build = ticketId(backlog, "Fix the build");
     await view.select("Fix the build");
-    view.detailButton("Edit")!.click();
+    view.detailButton("Edit Ticket")!.click();
     view.type(view.area(), "Build draft");
     await view.select("Write the guide");
-    view.detailButton("Edit")!.click();
+    view.detailButton("Edit Ticket")!.click();
     view.type(view.area(), "Guide draft");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(Object.keys(backlog.remembered!.drafts).sort()).toEqual([guide, build].sort());
@@ -500,7 +500,7 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
     const view = await mounted(backlog);
     const guide = ticketId(backlog, "Write the guide");
     await view.select("Write the guide");
-    view.detailButton("Edit")!.click();
+    view.detailButton("Edit Ticket")!.click();
     view.type(view.area(), "Mine");
     backlog.remoteChange(guide, { status: "done" });
     view.detailButton("Save")!.click();

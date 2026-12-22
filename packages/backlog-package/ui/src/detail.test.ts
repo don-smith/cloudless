@@ -3,6 +3,7 @@
 import { createTestMountContext } from "@cloudless/package-ui-sdk/testing";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it } from "vitest";
+import backlogCss from "./styles.css?raw";
 import { mount } from "./index";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
@@ -70,7 +71,7 @@ async function opened(title: string, backlog: FakeBacklog = createFakeBacklog(se
     if (!option) throw new Error(`no option ${label} in ${name}`);
     option.click();
   };
-  const button = (text: string) => [...detail().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text) ?? null;
+  const button = (text: string) => [...detail().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text || b.getAttribute("aria-label") === text) ?? null;
   const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     element.value = value;
     element.dispatchEvent(new Event("input", { bubbles: true }));
@@ -104,9 +105,37 @@ describe("Ticket detail", () => {
     expect(detail().querySelector("select")).toBeNull();
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R02, TEAM.SYS.BACKLOG-R05 — Edit Ticket and Archive Ticket are icons side by side, each with one tooltip
+  it("offers Edit Ticket as a pencil icon beside Archive Ticket, each with one tooltip, and Edit Ticket opens the editor", async () => {
+    const { q, root, detail, button } = await opened("Write the guide");
+    const header = q(".ticket-detail-header");
+    const edit = button("Edit Ticket")!;
+    const archive = button("Archive Ticket")!;
+    expect(edit.parentElement).toBe(header);
+    expect(edit.nextElementSibling).toBe(archive);
+    expect(edit.textContent).toBe("");
+    expect(edit.querySelector("svg")).not.toBeNull();
+    // Every icon control has its name as its one tooltip: no drawn tooltip beside the platform's.
+    expect(root.querySelector(".control-tooltip, [role=tooltip]")).toBeNull();
+    for (const control of root.querySelectorAll<HTMLButtonElement>(".backlog-icon")) {
+      expect(control.title).toBe(control.getAttribute("aria-label"));
+    }
+    // Hover: primary-coloured, with no border or background.
+    expect(backlogCss).toMatch(/:is\([^)]*\.ticket-edit, \.ticket-archive\):is\(:hover, :focus-visible[^)]*\) \{[^}]*border-color: transparent; background: transparent;/);
+    expect(backlogCss).toMatch(/:is\([^)]*\.ticket-edit, \.ticket-archive\):is\(:hover, :focus-visible\) \{ color: var\(--cloudless-color-accent\);/);
+
+    edit.click();
+    expect(q("textarea.ticket-body-input")).not.toBeNull();
+    expect(root.activeElement).toBe(q("textarea.ticket-body-input"));
+    expect([edit.hidden, archive.hidden]).toEqual([true, true]);
+    button("Cancel")!.click();
+    expect(detail().querySelector("textarea")).toBeNull();
+    expect(root.activeElement).toBe(edit);
+  });
+
   it("swaps in a raw Markdown text area on Edit, and Cancel discards the draft", async () => {
     const { q, labelled, detail, button, type, writes, ticket } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     const area = q<HTMLTextAreaElement>("textarea.ticket-body-input");
     expect(area.classList.contains("cloudless-input")).toBe(true);
     expect(area.value).toBe(ticket.body);
@@ -118,7 +147,7 @@ describe("Ticket detail", () => {
     expect(q(".ticket-body").textContent).toContain("Steps");
     expect(writes()).toEqual([]);
     // Edit starts again from the stored body.
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     expect(q<HTMLTextAreaElement>("textarea.ticket-body-input").value).toBe(ticket.body);
   });
 
@@ -126,7 +155,7 @@ describe("Ticket detail", () => {
   it("saves status and assignee at once during an edit, then Save sends only the body on the advanced version", async () => {
     const { q, labelled, button, type, choose, writes, ticket, detail, backlog } = await opened("Write the guide");
     const base = ticket.version;
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(q<HTMLTextAreaElement>("textarea.ticket-body-input"), "New body with **bold**");
     choose("Status", "In progress");
     await settle();
@@ -165,7 +194,7 @@ describe("Ticket detail", () => {
     expect(writes()).toEqual([{ operation: "backlog.ticket.update",
       payload: { ticketId: ticket.ticketId, baseVersion: expect.any(String), priority: "low" } }]);
     expect(labelled("Priority").textContent).toBe("Low");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(labelled<HTMLInputElement>("Ticket title"), "  Write the user guide ");
     button("Save")!.click();
     await settle();
@@ -267,12 +296,12 @@ describe("Ticket detail", () => {
 
   it("saves nothing when nothing changed, and refuses an empty title", async () => {
     const { labelled, button, type, writes, root, detail } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     button("Save")!.click();
     await settle();
     expect(writes()).toEqual([]);
     expect(detail().querySelector("textarea")).toBeNull();
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(labelled<HTMLInputElement>("Ticket title"), "   ");
     button("Save")!.click();
     await settle();
@@ -291,7 +320,7 @@ describe("Live changes", () => {
     expect(q(".ticket-body strong")?.textContent).toBe("body");
     expect(q(".ticket-changed").textContent).toContain("Last changed by Bob");
 
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(q<HTMLTextAreaElement>("textarea.ticket-body-input"), "Draft text");
     backlog.remoteChange(ticket.ticketId, { priority: "low", lastEditor: ALICE.identity });
     await backlog.publish();
@@ -342,7 +371,7 @@ describe("Ticket assignee", () => {
 describe("Stale saves", () => {
   it("keep the draft, show the current values, and Use latest reapplies the draft on the new version", async () => {
     const { q, labelled, button, type, writes, backlog, ticket, detail } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(q<HTMLTextAreaElement>("textarea.ticket-body-input"), "My careful rewrite");
     // Another Installation (or an Agent) changes the status first.
     backlog.remoteChange(ticket.ticketId, { status: "done", title: "Write the guide v2" });
@@ -378,7 +407,7 @@ describe("Stale saves", () => {
   it("reads the body when the refusal left it out", async () => {
     const { q, button, type, backlog, ticket } = await opened("Write the guide");
     backlog.omitStaleBody = true;
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     type(q<HTMLTextAreaElement>("textarea.ticket-body-input"), "Mine");
     backlog.remoteChange(ticket.ticketId, { body: "Theirs" });
     button("Save")!.click();
@@ -418,7 +447,7 @@ function typeKeys(root: ShadowRoot, element: HTMLInputElement | HTMLTextAreaElem
 describe("Typing in edit mode", () => {
   it("keeps focus, text and caret in the body text area on every key", async () => {
     const { root, q, button, ticket } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     const area = q<HTMLTextAreaElement>("textarea.ticket-body-input");
     expect(root.activeElement).toBe(area);
     // Type in the middle of the body, so a moved caret would show.
@@ -429,7 +458,7 @@ describe("Typing in edit mode", () => {
 
   it("keeps focus, text and caret in the title input on every key", async () => {
     const { root, labelled, button } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     const title = labelled<HTMLInputElement>("Ticket title");
     title.focus();
     title.setSelectionRange(5, 5);
@@ -439,7 +468,7 @@ describe("Typing in edit mode", () => {
 
   it("keeps focus, text and caret when a remote change arrives mid-typing", async () => {
     const { root, q, button, backlog, ticket } = await opened("Write the guide");
-    button("Edit")!.click();
+    button("Edit Ticket")!.click();
     const area = q<HTMLTextAreaElement>("textarea.ticket-body-input");
     area.setSelectionRange(0, 0);
     typeKeys(root, area, "ab");

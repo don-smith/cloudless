@@ -2,6 +2,7 @@
 
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import backlogCss from "./styles.css?raw";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
@@ -92,6 +93,19 @@ describe("Ticket view", () => {
     expect(view.labelled("Lanes").closest<HTMLElement>(".backlog-filter")!.hidden).toBe(true);
     await view.select("Low ready");
     expect(view.q(".ticket-detail-title").textContent).toBe("Low ready");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column with more cards than fit scrolls, so every card is reachable
+  it("scrolls each column on its own, inside a Panel body that does not scroll", async () => {
+    const view = await ticketView();
+    const column = view.q('.cloudless-panel-side[data-panel-id="col-ready"] .cloudless-panel-side__body > .ticket-column');
+    expect(column).not.toBeNull();
+    // The Panel body clips; the column fills it and scrolls vertically.
+    expect(backlogCss).toMatch(/\.backlog-shell \.cloudless-panel-side__body \{[^}]*overflow: hidden;/);
+    const rule = /\.ticket-column \{([^}]*)\}/.exec(backlogCss)?.[1] ?? "";
+    expect(rule).toMatch(/flex: 1;/);
+    expect(rule).toMatch(/min-height: 0;/);
+    expect(rule).toMatch(/overflow-y: auto;/);
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R08 — exactly one column Panel is open after every strip click and collapse

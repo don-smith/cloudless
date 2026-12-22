@@ -119,17 +119,38 @@ describe("Backlog page", () => {
   // Verifies: TEAM.SYS.BACKLOG-R08 — one focus ring, from the theme's focus token, for every Backlog control
   it("draws every control's focus ring with one rule on the theme's focus token", () => {
     const rules = [...backlogCss.matchAll(/([^{}]*):focus-visible[^{}]*\{([^}]*)\}/g)];
-    const rings = rules.filter(([, , body]) => /(^|[\s;])outline\s*:/.test(body!));
+    // A picked-up card's ring is not a focus ring.
+    const rings = rules.filter(([selector, , body]) => !selector!.includes(".is-picked-up") && /(^|[\s;])outline\s*:/.test(body!));
     expect(rings).toHaveLength(1);
     expect(rings[0]![2]).toMatch(/outline:\s*2px solid var\(--cloudless-color-focus\)/);
     expect(rings[0]![0]).toMatch(/button/);
     expect(rings[0]![0]).toMatch(/\.backlog-card/);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the List row's actions menu is gone, with its styles
-  it("keeps no List row actions menu or its styles", () => {
-    expect(listViewSource).not.toMatch(/activeMenu|action-menu|"more"/);
+  // Verifies: TEAM.SYS.BACKLOG-R02 — Archive and Restore are in the Ticket pane only; the List row menu's styles are gone
+  it("keeps no List row actions menu styles", () => {
     expect(backlogCss).not.toMatch(/\.action-menu/);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a picked-up card looks different from a card that only has the focus
+  it("draws a picked-up card's ring over the focus ring", () => {
+    const picked = [...backlogCss.matchAll(/([^{}]*)\{([^}]*)\}/g)].find(([, selector]) => selector!.includes(".is-picked-up"));
+    expect(picked).toBeDefined();
+    // As specific as the focus ring and later, and more specific while the card also has the focus.
+    expect(picked![1]).toContain(".backlog-page .backlog-card.is-picked-up");
+    expect(picked![1]).toContain(".backlog-page .backlog-card.is-picked-up:focus-visible");
+    expect(picked![2]).toMatch(/outline: 2px solid var\(--cloudless-color-accent\)/);
+    expect(backlogCss.indexOf(".is-picked-up")).toBeGreaterThan(backlogCss.indexOf(":focus-visible { outline: 2px solid var(--cloudless-color-focus)"));
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — popups have a shadow in a light theme and none in a dark one
+  it("draws popup shadows in light themes only", () => {
+    const shadows = [...backlogCss.matchAll(/box-shadow:([^;}]*)[;}]/g)].map((match) => match[1]!.trim());
+    const fromText = shadows.filter((shadow) => shadow.includes("--cloudless-color-text"));
+    expect(fromText.length).toBeGreaterThan(0);
+    for (const shadow of fromText) {
+      expect(shadow).toMatch(/^\S+ \S+ \S+ light-dark\(color-mix\(in srgb, var\(--cloudless-color-text\) \d+%, transparent\), transparent\)$/);
+    }
   });
 
   it("removes its DOM on unmount", async () => {

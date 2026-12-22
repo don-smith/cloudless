@@ -221,7 +221,8 @@ const PACKAGE_UI_KIT_CSS = `
     top: 0;
     bottom: 0;
     max-width: calc(100% - 2.5rem);
-    box-shadow: 0 0 1.25rem color-mix(in srgb, var(--cloudless-color-text) 22%, transparent);
+    /* Light themes only: built from the text colour, the shadow would glow in a dark theme. */
+    box-shadow: 0 0 1.25rem light-dark(color-mix(in srgb, var(--cloudless-color-text) 22%, transparent), transparent);
   }
   .cloudless-panels[data-layout="overlay"] > .cloudless-panel-side[data-side="left"][data-collapsed="false"] {
     inset-inline-start: 0;

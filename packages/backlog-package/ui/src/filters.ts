@@ -87,7 +87,7 @@ export class FilterRow {
       onChange: (value) => controller.setLanes(value),
     });
 
-    this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived(), true);
+    this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived());
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
     this.clear = button("Clear", "backlog-link backlog-clear", () => {
