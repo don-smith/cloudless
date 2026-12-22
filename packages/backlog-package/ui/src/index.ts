@@ -11,8 +11,9 @@ import { BacklogView } from "./view";
 export type { BacklogContract };
 
 /**
- * Mounts the Backlog: the Epic tree with its filters, and the selected Ticket with its attribution.
- * Selection, filters, expansion and drafts are restored from the Backend's remembered state.
+ * Mounts the Backlog: the filter row, the current view, and the selected Ticket with its
+ * attribution. The view, lanes, filters, selection, Panel layout and drafts are restored from the
+ * Backend's remembered state.
  */
 export async function mount(context: PackageMountContext): Promise<PackageUnmount> {
   const client = typedPackageClient<BacklogContract>(context.client);

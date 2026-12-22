@@ -1,6 +1,7 @@
 import type { Priority, Status, Ticket } from "./contract.generated";
 import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED } from "./controller";
 import type { AssigneeOption, BacklogController, WriteField } from "./controller";
+import { statusIcon } from "./dom";
 import { Listbox } from "./listbox";
 import { renderMarkdownInto } from "./markdown";
 import type { FieldValues } from "./writes";
@@ -12,6 +13,8 @@ const KIT = {
   input: "cloudless-input",
   notice: "cloudless-notice",
 } as const;
+
+const PLACEHOLDER = "Select a Ticket to see it here.";
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -92,7 +95,7 @@ export class TicketDetailView {
 
   constructor(section: HTMLElement, controller: BacklogController, private readonly follow: (href: string) => void = () => undefined) {
     this.controller = controller;
-    this.placeholder = element("p", "ticket-detail-placeholder", "Select a Ticket in the tree to see it here.");
+    this.placeholder = element("p", "ticket-detail-placeholder", PLACEHOLDER);
     this.content = element("div", "ticket-detail-content");
 
     const header = element("div", "ticket-detail-header");
@@ -120,7 +123,7 @@ export class TicketDetailView {
 
     this.status = new Listbox<Status>({
       label: "Status", className: "ticket-status", value: null,
-      options: STATUSES.map((value) => ({ value, label: STATUS_LABEL[value] })),
+      options: STATUSES.map((value) => ({ value, label: STATUS_LABEL[value], icon: () => statusIcon(value) })),
       onChange: (status) => this.change("status", status),
     });
     this.priority = new Listbox<Priority>({
@@ -184,7 +187,7 @@ export class TicketDetailView {
     const { detail, busy, error } = this.controller.state;
     const summary = this.controller.selectedTicket;
     const failed = error !== null && !detail?.ticket;
-    this.placeholder.textContent = failed ? error : "Select a Ticket in the tree to see it here.";
+    this.placeholder.textContent = failed ? error : PLACEHOLDER;
     this.placeholder.hidden = detail !== null && !failed;
     this.content.hidden = detail === null || failed;
     if (detail === null || failed) {

@@ -1,6 +1,7 @@
 /**
  * Remembered UI state: what the Backlog keeps in the Backend's memory so a Package switch does not
- * lose selection, filters, the panel layout or an unsaved draft. The whole state is one blob
+ * lose the view, the lanes, the filters, the selection, the panel layout or an unsaved title or
+ * body draft. The whole state is one blob
  * (`backlog.draft.put`); a saved or cancelled draft is also removed at once with `backlog.draft.clear`.
  */
 import type { TypedPackageClient } from "@cloudless/package-ui-sdk";
@@ -15,11 +16,16 @@ export const MAX_DRAFTS = 64;
 export const REMEMBERED_BUDGET = 262_144 - 1024;
 /** Draft titles are bounded like Ticket titles (`draft.title.maxLength`). */
 const MAX_DRAFT_TITLE = 256;
+/** The longest find text, in characters (`filters.text.maxLength`). */
+export const MAX_FIND = 256;
 
-/**
- * The fields a draft holds. The contract still allows `status`, `priority` and `assignee` in a
- * draft, but those fields save at once, so a draft never carries them and restoring ignores them.
- */
+/** Cuts find text to {@link MAX_FIND} characters. */
+export function boundFind(text: string): string {
+  const characters = [...text];
+  return characters.length > MAX_FIND ? characters.slice(0, MAX_FIND).join("") : text;
+}
+
+/** The fields a draft holds. Status, Priority, Assignee and Epic save at once, so no draft holds them. */
 const FIELDS = ["title", "body"] as const;
 
 /** An edit as remembered: only the title and body the Person changed, and the version they started from. */
@@ -56,15 +62,18 @@ function byteLength(value: unknown): number {
 }
 
 /**
- * Fits a state to the Backend's bounds. The oldest drafts (first in `drafts`) go first, never the
- * one under `keep`; titles longer than a Ticket title can be are cut to that length.
+ * Fits a state to the contract's and the Backend's bounds. The oldest drafts (first in `drafts`) go
+ * first, never the one under `keep`; titles longer than a Ticket title can be, and find text longer
+ * than its bound, are cut to that length.
  */
 export function boundState(state: RememberedState, keep: string | null): RememberedState {
   const entries = Object.entries(state.drafts).map(([key, draft]): [string, Draft] => [key,
     draft.title !== undefined && [...draft.title].length > MAX_DRAFT_TITLE
       ? { ...draft, title: [...draft.title].slice(0, MAX_DRAFT_TITLE).join("") } : draft]);
+  const filters = { ...state.filters, text: boundFind(state.filters.text) };
   const build = (): RememberedState => ({
     ...state,
+    filters,
     drafts: Object.fromEntries(entries),
   });
   let bounded = build();

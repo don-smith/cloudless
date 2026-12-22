@@ -13,7 +13,7 @@ button, input, textarea { font: inherit; }
 .backlog-page .backlog-undo { display: flex; flex: none; align-items: center; gap: .6rem; margin: .6rem 1.4rem 0; padding: .4rem .5rem .4rem .75rem; }
 .backlog-undo-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .backlog-undo-action { flex: none; }
-/* The SDK panel layout (Epics, Tickets, then the Ticket) fills the rest of the page. */
+/* The current view's SDK panel layout fills the rest of the page. */
 .backlog-shell { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
 .backlog-shell .cloudless-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
 .backlog-icon { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border: 1px solid transparent; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .3rem; }
@@ -26,30 +26,65 @@ button, input, textarea { font: inherit; }
 
 .backlog-icon:disabled { cursor: default; opacity: .5; }
 
-/* Filters */
-.backlog-filters { display: flex; flex: none; flex-wrap: wrap; gap: .4rem; padding: .5rem .55rem; border-bottom: 1px solid var(--cloudless-color-border); }
-.backlog-filter { display: flex; flex: 1 1 8rem; align-items: center; gap: .15rem; min-width: 0; }
-.backlog-filter .backlog-listbox { flex: 1; min-width: 0; }
+/* The filter row: view switch, find, Epic, Priority, Assignee, Status, Show archived and Clear. */
+.backlog-filter-row { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 1.4rem; border-bottom: 1px solid var(--cloudless-color-border); }
+.backlog-filter { display: flex; flex: 0 1 11rem; align-items: center; min-width: 7rem; }
+.backlog-filter > * { flex: 1; min-width: 0; }
+.backlog-find { flex: 1 1 12rem; min-width: 8rem; }
+.backlog-clear { flex: none; }
+.backlog-view-switch { display: inline-flex; flex: none; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); overflow: hidden; }
+.backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .35rem .75rem; }
+.backlog-view-button + .backlog-view-button { border-left: 1px solid var(--cloudless-color-border); }
+.backlog-view-button[aria-pressed="true"] { background: var(--cloudless-color-background); color: var(--cloudless-color-accent); font-weight: 700; }
+.backlog-view-button:disabled { cursor: default; opacity: .5; }
 
-/* Lists: Epics, and the current Epic's Tickets */
-.epic-list, .ticket-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: .5rem; }
-.tickets-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.tickets-epic { flex: none; margin: 0; padding: .55rem .8rem 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.epic-group { position: relative; }
-.tree-row, .ticket-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
-.tree-row:hover, .ticket-row:hover { background: var(--cloudless-color-background); }
-.epic-button, .ticket-title { display: flex; flex: 1; align-items: center; gap: .3rem; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .55rem .25rem; }
-.epic-button { padding-left: .5rem; }
-.epic-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; }
+/* The Epic dropdown: a popup of choices with each Epic's actions, and New Epic. */
+.backlog-epic-menu { position: relative; }
+.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
+.epic-choices { max-height: 18rem; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.epic-choice-row { display: flex; align-items: center; gap: .1rem; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
+.epic-choice-row:hover { background: var(--cloudless-color-background); }
+.epic-choice { display: flex; flex: 1; align-items: center; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .4rem .6rem; }
+.epic-choice[aria-pressed="true"] { color: var(--cloudless-color-accent); font-weight: 700; }
+.epic-choice-row .epic-create, .epic-choice-row .epic-rename { flex: 1; }
+.epic-new { display: inline-flex; align-items: center; gap: .3rem; align-self: flex-start; }
+.epic-new svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+/* The List view: the filtered Tickets grouped by Epic. */
+.list-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.ticket-create-slot:empty { display: none; }
+.ticket-create-slot { flex: none; padding: .5rem .5rem 0; }
+.ticket-create { flex-wrap: wrap; }
+.ticket-create .ticket-create-epic { flex: 1 1 100%; }
+.ticket-create .backlog-listbox-button[aria-invalid="true"] { border-color: var(--cloudless-color-danger, var(--cloudless-color-accent)); }
+.ticket-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: .5rem; }
+.ticket-group + .ticket-group { margin-top: .5rem; }
+.ticket-group-title { display: flex; align-items: center; gap: .3rem; margin: 0; padding: .35rem .3rem; font-size: .8rem; font-weight: 700; color: var(--cloudless-color-text-muted); }
+.ticket-group-list { list-style: none; margin: 0; padding: 0; }
+.ticket-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
+.ticket-row:hover { background: var(--cloudless-color-background); }
+.ticket-title { display: flex; flex: 1; align-items: center; gap: .3rem; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .55rem .25rem; }
+.epic-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 400; }
 .epic-title, .ticket-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ticket-title { font-size: .92rem; }
 .ticket-ref { flex: none; color: var(--cloudless-color-text-muted); font-family: var(--cloudless-font-mono, ui-monospace, monospace); font-size: .75rem; }
 .ticket-meta { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; }
 .ticket-meta.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
-/* The current Epic and the selected Ticket. */
-.epic-button:hover, .epic-button[aria-current="true"], .ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
+/* The selected Ticket. */
+.ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
 .is-archived .epic-title, .is-archived .ticket-title-text { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
 .backlog-empty { padding: .5rem; color: var(--cloudless-color-text-muted); font-size: .85rem; }
+/* Status icons: in rows, and in the Status filter and field. */
+.status-icon { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--cloudless-color-text-muted); }
+.status-icon.status-not-ready circle { stroke-dasharray: 3 2.3; }
+.status-icon.status-ready { color: var(--cloudless-color-text); }
+.status-icon.status-in-progress { color: var(--cloudless-color-accent); }
+.status-icon.status-in-progress path { fill: currentColor; stroke: none; }
+.status-icon.status-done { color: var(--cloudless-color-success, var(--cloudless-color-accent)); }
+.backlog-listbox-value, .backlog-listbox-option { display: flex; align-items: center; gap: .4rem; }
+.backlog-listbox-value { display: block; }
+.backlog-listbox-value:has(.status-icon) { display: flex; }
+
 .epic-create, .ticket-create, .epic-rename { display: flex; gap: .25rem; align-items: center; margin: .3rem 0; }
 .epic-create .cloudless-input, .ticket-create .cloudless-input, .epic-rename .cloudless-input { flex: 1; min-width: 0; }
 .action-menu { position: absolute; z-index: 5; right: .4rem; top: 100%; display: flex; flex-direction: column; align-items: stretch; gap: .2rem; width: min(14rem, 90%); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }

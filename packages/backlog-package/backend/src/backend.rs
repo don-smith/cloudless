@@ -1841,9 +1841,10 @@ mod tests {
 
     fn remembered(drafts: JsonValue) -> JsonValue {
         json!({
-            "selectedTicketId": hex(64, 1), "editing": true,
-            "filters": { "priority": "high", "status": null }, "showArchived": false,
-            "expandedEpicIds": [hex(64, 2)], "drafts": drafts,
+            "view": "list", "lanes": "none", "selectedTicketId": hex(64, 1),
+            "filters": { "epicId": hex(64, 3), "priority": "high", "assignee": null,
+                         "status": null, "text": "" },
+            "showArchived": false, "drafts": drafts,
         })
     }
 
@@ -1858,10 +1859,10 @@ mod tests {
             json!({ "state": null })
         );
         let ticket_key = hex(64, 1);
-        let new_key = format!("new:{}", hex(64, 2));
+        let other_key = hex(64, 2);
         let state = remembered(json!({
             ticket_key.clone(): { "body": SENTINEL, "baseVersion": hex(82, 5) },
-            new_key.clone(): { "title": "New", "baseVersion": "" },
+            other_key.clone(): { "title": "Other", "baseVersion": hex(82, 6) },
         }));
         request(&mut session, "backlog.draft.put", json!({ "state": state })).await;
         assert_eq!(
@@ -1879,15 +1880,15 @@ mod tests {
         let cleared = request(&mut session, "backlog.draft.get", json!({})).await["state"].clone();
         assert_eq!(
             cleared["drafts"],
-            json!({ new_key: { "title": "New", "baseVersion": "" } })
+            json!({ other_key: { "title": "Other", "baseVersion": hex(82, 6) } })
         );
         assert_eq!(cleared["filters"], state["filters"]);
 
         let oversized = remembered(json!({
-            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": "" },
+            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": hex(82, 1) },
+            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": hex(82, 2) },
+            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": hex(82, 3) },
+            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": hex(82, 4) },
         }));
         let failure = refusal(
             &mut session,

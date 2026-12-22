@@ -1,7 +1,7 @@
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { BacklogContract, Epic, TicketSummary } from "./contract.generated";
-import { BacklogController, UNDO_UNAVAILABLE, describeError, sortEpics, sortTickets } from "./controller";
+import { BacklogController, UNDO_UNAVAILABLE, describeError, matchesFind, sortEpics, sortTickets } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 
 function epic(n: number, title: string, archived = false): Epic {
@@ -69,92 +69,97 @@ const seed = () => ({
   ],
 });
 
+/** The titles of the Tickets the filters show in one Epic, in list order. */
+function titles(controller: BacklogController, epicId: string): string[] {
+  return controller.visibleTickets().filter((t) => t.epicId === epicId).map((t) => t.title);
+}
+
 describe("BacklogController", () => {
   it("hides archived Epics and Tickets until show archived is on", () => {
     const { controller } = setup(seed());
-    controller.setStatusFilter(null);
+    controller.setFilter({ status: null });
     expect(controller.visibleEpics.map((e) => e.title)).toEqual(["Alpha", "beta"]);
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A high done", "A low ready"]);
+    expect(titles(controller, A)).toEqual(["A high ready", "A high done", "A low ready"]);
+    // A Ticket in an archived Epic is hidden too.
+    expect(titles(controller, C)).toEqual([]);
     controller.toggleArchived();
     expect(controller.visibleEpics.map((e) => e.title)).toEqual(["Alpha", "beta", "Closed"]);
-    expect(controller.visibleTickets(A).map((t) => t.title))
-      .toEqual(["A high ready", "A archived high ready", "A high done", "A low ready"]);
+    expect(titles(controller, A)).toEqual(["A high ready", "A archived high ready", "A high done", "A low ready"]);
+    expect(titles(controller, C)).toEqual(["C high ready"]);
   });
 
-  it("lists the chosen Epic, else the selected Ticket's Epic, else the first Epic", () => {
-    const { backlog, controller } = setup(seed());
-    expect(controller.currentEpic?.epicId).toBe(A);
-    const inB = backlog.snapshot().tickets.find((t) => t.epicId === B)!;
-    controller.selectTicket(inB.ticketId);
-    expect(controller.state.selectedEpicId).toBe(B);
-    expect(controller.currentEpic?.epicId).toBe(B);
-    controller.selectEpic(A);
-    expect(controller.currentEpic?.epicId).toBe(A);
-    // Choosing an Epic keeps the Ticket in the detail pane.
-    expect(controller.state.selectedTicketId).toBe(inB.ticketId);
-    // An Epic hidden by the archive toggle falls back to the first listed Epic.
-    controller.toggleArchived();
-    controller.selectEpic(C);
-    controller.toggleArchived();
-    expect(controller.currentEpic?.epicId).toBe(B);
-    expect(controller.rememberedState().state.selectedEpicId).toBe(C);
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the defaults with nothing remembered
+  it("starts on the Board with no lanes, All Epics and open work", () => {
+    const { controller } = setup(seed());
+    expect(controller.state.view).toBe("board");
+    expect(controller.state.lanes).toBe("none");
+    expect(controller.state.filters).toEqual({ epicId: null, priority: null, assignee: null, status: "not_done", text: "" });
+    expect(controller.filtered).toBe(false);
+    expect(controller.chosenEpic).toBeNull();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Tickets grouped by Epic
+  it("groups the shown Tickets by Epic, alphabetically, and always lists the chosen Epic", () => {
+    const { controller } = setup(seed());
+    expect(controller.ticketGroups().map(({ epic, tickets }) => [epic.title, tickets.map((t) => t.title)])).toEqual([
+      ["Alpha", ["A high ready", "A low ready"]],
+      ["beta", ["B medium not ready"]],
+    ]);
+    controller.setFilter({ epicId: B, priority: "high" });
+    expect(controller.ticketGroups().map(({ epic, tickets }) => [epic.title, tickets.length])).toEqual([["beta", 0]]);
+    // An archived Epic chosen on purpose shows its open Tickets.
+    controller.setFilter({ epicId: C, priority: null });
+    expect(controller.chosenEpic?.title).toBe("Closed");
+    expect(controller.epicChoices.map((e) => e.title)).toEqual(["Alpha", "beta", "Closed"]);
+    expect(titles(controller, C)).toEqual(["C high ready"]);
+  });
+
+  it("finds Tickets by reference, with or without #, and by title, ignoring case", () => {
+    const ticket = { ticketId: "72c17a49".padEnd(64, "0"), ref: "72c1", title: "Write the Guide" };
+    expect(matchesFind(ticket, "")).toBe(true);
+    expect(matchesFind(ticket, "#72c1")).toBe(true);
+    expect(matchesFind(ticket, "72C1")).toBe(true);
+    expect(matchesFind(ticket, "#72c17a")).toBe(true);
+    expect(matchesFind(ticket, "guide")).toBe(true);
+    expect(matchesFind(ticket, " the GUIDE ")).toBe(true);
+    expect(matchesFind(ticket, "#guide")).toBe(false);
+    expect(matchesFind(ticket, "72c2")).toBe(false);
   });
 
   it("shows only open work until a status filter is chosen, and Cancelled counts as done", () => {
     const { backlog, controller } = setup(seed());
-    expect(controller.state.filters).toEqual({ priority: null, status: "not_done" });
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A low ready"]);
-    const ready = controller.visibleTickets(A)[1]!;
+    expect(titles(controller, A)).toEqual(["A high ready", "A low ready"]);
+    const ready = controller.visibleTickets().find((t) => t.title === "A low ready")!;
     backlog.tickets.get(ready.ticketId)!.status = "cancelled";
     controller.applySnapshot(backlog.snapshot());
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready"]);
-    controller.setStatusFilter("cancelled");
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A low ready"]);
-    controller.setStatusFilter(null);
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A high done", "A low ready"]);
+    expect(titles(controller, A)).toEqual(["A high ready"]);
+    controller.setFilter({ status: "cancelled" });
+    expect(titles(controller, A)).toEqual(["A low ready"]);
+    // The Board ignores the Status filter.
+    expect(controller.visibleTickets({ status: false }).filter((t) => t.epicId === A)).toHaveLength(3);
+    controller.setFilter({ status: null });
+    expect(titles(controller, A)).toEqual(["A high ready", "A high done", "A low ready"]);
   });
 
-  it("remembers the panel layout, and reads a remembered rail width as the Tickets panel's width", () => {
+  it("remembers every view's panel layout in one map", () => {
     const { controller } = setup(seed());
     expect(controller.state.layout).toBeNull();
     expect(controller.rememberedState().state.layout).toBeUndefined();
-    const layout = { epics: { width: 200, collapsed: true }, tickets: { width: 400, collapsed: false } };
+    const layout = { list: { width: 400, collapsed: false }, "board-ticket": { width: 300, collapsed: true } };
     controller.setLayout(layout);
     expect(controller.rememberedState().state.layout).toEqual(layout);
-    const base = { filters: { priority: null, status: null }, showArchived: false, drafts: {} };
-    // A layout the Person set before restore stays (CR-004).
-    controller.restore({ ...base, navWidth: 512 });
-    expect(controller.state.layout).toEqual(layout);
-    const fromWidth = setup(seed()).controller;
-    fromWidth.restore({ ...base, navWidth: 512 });
-    expect(fromWidth.state.layout).toEqual({ tickets: { width: 512, collapsed: false } });
-    expect(fromWidth.rememberedState().state).not.toHaveProperty("navWidth");
-    expect(fromWidth.rememberedState().state).not.toHaveProperty("expandedEpicIds");
-    const fromLayout = setup(seed()).controller;
-    fromLayout.restore({ ...base, navWidth: 512, layout });
-    expect(fromLayout.state.layout).toEqual(layout);
-  });
-
-  it("combines filters, keeps every Epic and clears each filter on its own", () => {
-    const { controller } = setup(seed());
-    controller.setStatusFilter(null);
-    controller.setPriorityFilter("high");
-    expect(controller.visibleEpics.map((e) => e.title)).toEqual(["Alpha", "beta"]);
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A high done"]);
-    expect(controller.visibleTickets(B)).toEqual([]);
-    controller.setStatusFilter("ready");
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready"]);
-    controller.setPriorityFilter(null);
-    expect(controller.state.filters).toEqual({ priority: null, status: "ready" });
-    expect(controller.visibleTickets(A).map((t) => t.title)).toEqual(["A high ready", "A low ready"]);
-    controller.setStatusFilter(null);
-    expect(controller.visibleTickets(A)).toHaveLength(3);
+    const restored = setup(seed()).controller;
+    restored.restore({ ...controller.rememberedState().state });
+    expect(restored.state.layout).toEqual(layout);
+    expect(restored.rememberedState().state).not.toHaveProperty("navWidth");
+    expect(restored.rememberedState().state).not.toHaveProperty("selectedEpicId");
+    expect(restored.rememberedState().state).not.toHaveProperty("editing");
   });
 
   it("sends each Ticket's current version as baseVersion", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
-    await controller.moveTicket(target.ticketId, B);
+    const target = controller.visibleTickets()[0]!;
+    await controller.setField(target.ticketId, "epicId", B);
     expect(backlog.requests().at(-1)).toEqual({
       operation: "backlog.ticket.move", payload: { ticketId: target.ticketId, baseVersion: target.version, epicId: B },
     });
@@ -173,19 +178,20 @@ describe("BacklogController", () => {
 
   it("shows a stale refusal as an error", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     backlog.remoteChange(target.ticketId, { status: "done" });
     expect(await controller.archiveTicket(target.ticketId)).toBe(false);
     expect(controller.state.error).toMatch(/changed since you saw it/);
   });
 
-  it("sends Epic requests with trimmed titles and lists a new Epic once listed", async () => {
+  it("sends Epic requests with trimmed titles and chooses a new Epic once listed", async () => {
     const { backlog, controller } = setup(seed());
     expect(await controller.createEpic("  Roadmap ")).toBe(true);
     expect(backlog.requests().at(-1)).toEqual({ operation: "backlog.epic.create", payload: { title: "Roadmap" } });
     controller.applySnapshot(backlog.snapshot());
     const created = controller.visibleEpics.find((e) => e.title === "Roadmap")!;
-    expect(controller.currentEpic?.epicId).toBe(created.epicId);
+    expect(controller.state.filters.epicId).toBe(created.epicId);
+    expect(controller.chosenEpic?.epicId).toBe(created.epicId);
     await controller.renameEpic(A, " Apex ");
     expect(backlog.requests().at(-1)).toEqual({ operation: "backlog.epic.rename", payload: { epicId: A, title: "Apex" } });
     await controller.archiveEpic(A);
@@ -203,18 +209,14 @@ describe("BacklogController", () => {
     expect(controller.selectedTicket?.title).toBe("Write docs");
     expect(controller.selectedTicket?.status).toBe("not_ready");
     expect(controller.selectedTicket?.priority).toBe("medium");
-  });
-
-  it("offers every other non-archived Epic as a move destination", () => {
-    const { controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
-    expect(controller.moveDestinations(target).map((e) => e.epicId)).toEqual([B]);
+    // Creating a Ticket changes no filter.
+    expect(controller.state.filters.epicId).toBeNull();
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R05 — an immediate save moves the open edit's base forward
   it("saves a status change at once while a title edit is open, then the title Save succeeds", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     controller.selectTicket(target.ticketId);
     await flush();
     controller.editDraft({ title: "Renamed by me" });
@@ -235,7 +237,7 @@ describe("BacklogController", () => {
   // Verifies: TEAM.SYS.BACKLOG-R04 — someone else's change still makes the open edit stale
   it("keeps the edit's base when someone else changed the Ticket first, so Save still shows the stale notice", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     controller.selectTicket(target.ticketId);
     await flush();
     controller.editDraft({ body: "Mine" });
@@ -250,7 +252,7 @@ describe("BacklogController", () => {
   // Verifies: TEAM.SYS.BACKLOG-R05 — the edit is title and body only
   it("holds only title and body in an edit, and remembers no other field", async () => {
     const { controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     controller.selectTicket(target.ticketId);
     await flush();
     controller.startEdit();
@@ -264,7 +266,7 @@ describe("BacklogController", () => {
 
   it("starts a title Save after the Ticket's queued immediate saves", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     controller.selectTicket(target.ticketId);
     await flush();
     controller.editDraft({ title: "Mine" });
@@ -284,7 +286,7 @@ describe("BacklogController", () => {
   // Verifies: TEAM.SYS.BACKLOG-R05 — busy guards Epic actions and Save only
   it("keeps Epic actions behind busy while immediate saves still go out", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     const release = backlog.hold();
     const creating = controller.createEpic("Roadmap");
     expect(controller.state.busy).toBe(true);
@@ -301,7 +303,7 @@ describe("BacklogController", () => {
   // Verifies: TEAM.SYS.BACKLOG-R05 — Undo covers the latest immediate change only
   it("undoes only the latest immediate change, and refuses once the Ticket changed", async () => {
     const { backlog, controller } = setup(seed());
-    const target = controller.visibleTickets(A)[0]!;
+    const target = controller.visibleTickets()[0]!;
     await controller.setField(target.ticketId, "status", "done");
     await controller.setField(target.ticketId, "priority", "low");
     expect(controller.state.undo?.text).toBe(`Changed Priority from High to Low on #${target.ref}.`);

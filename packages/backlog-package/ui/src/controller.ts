@@ -3,19 +3,42 @@ import type { CurrentResource, LinkTarget, PanelLayoutState, TypedPackageClient 
 import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";
-import { MAX_DRAFTS, draftOf, hasChanges, restoreEdit } from "./remembered";
+import { MAX_DRAFTS, boundFind, draftOf, hasChanges, restoreEdit } from "./remembered";
 import { TicketWrites, writesFor } from "./writes";
 import type { FieldValues, TicketBase, UndoRecord, WriteField, WriteResult } from "./writes";
 
 export type { WriteField } from "./writes";
+export { MAX_FIND } from "./remembered";
 
 /** A status filter: one status, every status not yet resolved, or `null` for all statuses. */
 export type StatusFilter = Status | "not_done";
 
-export type Filters = Readonly<{ priority: Priority | null; status: StatusFilter | null }>;
+/** Which view shows the Tickets: the Board, the Ticket view or the List. */
+export type View = RememberedState["view"];
 
-/** The filters with nothing remembered: open work at every priority (ADR 0048). */
-export const DEFAULT_FILTERS: Filters = { priority: null, status: "not_done" };
+/** How the Board groups its cards into lanes. */
+export type Lanes = RememberedState["lanes"];
+
+/**
+ * The filter row: the Epic (`null` for All Epics), Priority, Assignee (a Principal ID,
+ * `"unassigned"`, or `null` for anyone), Status (List only) and the find text.
+ */
+export type Filters = RememberedState["filters"];
+
+/** The Assignee filter's value for Tickets nobody is assigned to. */
+export const UNASSIGNED_FILTER = "unassigned";
+
+/** The filters with nothing remembered, and what Clear returns to: All Epics, open work (ADR 0048). */
+export const DEFAULT_FILTERS: Filters = { epicId: null, priority: null, assignee: null, status: "not_done", text: "" };
+
+/** The view with nothing remembered. */
+export const DEFAULT_VIEW: View = "board";
+
+/** The lanes with nothing remembered. */
+export const DEFAULT_LANES: Lanes = "none";
+
+export const VIEWS: readonly View[] = ["board", "ticket", "list"];
+export const VIEW_LABEL: Readonly<Record<View, string>> = { board: "Board", ticket: "Ticket", list: "List" };
 
 /** The statuses "Not done" keeps: work that is neither done nor cancelled. */
 export const NOT_DONE: ReadonlySet<Status> = new Set<Status>(["not_ready", "ready", "in_progress"]);
@@ -25,17 +48,21 @@ export function matchesStatus(filter: StatusFilter | null, status: Status): bool
   return filter === null || (filter === "not_done" ? NOT_DONE.has(status) : filter === status);
 }
 
-/** The Tickets panel's id in the remembered layout. A remembered `navWidth` becomes its width. */
-export const TICKETS_PANEL_ID = "tickets";
-
 /**
- * The panel layout to restore: the remembered `layout`, or else the `navWidth` remembered before
- * panels (the width of the old Epic and Ticket rail) as the Tickets panel's width.
+ * Whether a Ticket matches the find text: its reference, with or without `#`, or its title,
+ * ignoring case. Empty text matches every Ticket.
  */
-export function layoutOf(state: RememberedState): PanelLayoutState | null {
-  if (state.layout !== undefined) return state.layout;
-  if (state.navWidth !== undefined) return { [TICKETS_PANEL_ID]: { width: state.navWidth, collapsed: false } };
-  return null;
+export function matchesFind(ticket: Pick<TicketSummary, "ticketId" | "ref" | "title">, text: string): boolean {
+  const needle = text.trim().toLowerCase();
+  if (needle === "") return true;
+  const reference = needle.startsWith("#") ? needle.slice(1) : needle;
+  if (reference !== "" && (ticket.ref.toLowerCase().startsWith(reference) || ticket.ticketId.startsWith(reference))) return true;
+  return ticket.title.toLowerCase().includes(needle);
+}
+
+/** Whether a Ticket's assignee passes the Assignee filter. */
+export function matchesAssignee(filter: Filters["assignee"], assignee: string | null): boolean {
+  return filter === null || (filter === UNASSIGNED_FILTER ? assignee === null : filter === assignee);
 }
 
 /**
@@ -130,11 +157,13 @@ export type ControllerState = Readonly<{
   loaded: boolean;
   showArchived: boolean;
   filters: Filters;
-  /** The Epic chosen in the Epics panel, or `null` to follow the selected Ticket (see `currentEpic`). */
-  selectedEpicId: string | null;
-  /** The panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
+  /** The view the Person chose. A view not built yet shows as the List (see the view shell). */
+  view: View;
+  /** How the Board groups its cards. */
+  lanes: Lanes;
+  /** Every view's panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
   layout: PanelLayoutState | null;
-  /** The Ticket chosen in the Tickets panel; the detail pane shows it. */
+  /** The Ticket chosen in any view; the detail pane shows it. */
   selectedTicketId: string | null;
   /** The selected Ticket in full, with any edit in progress. */
   detail: DetailState | null;
@@ -152,11 +181,15 @@ export type ControllerState = Readonly<{
  */
 const REMEMBERED_PARTS = {
   layout: (before, after) => before.layout !== after.layout,
+  view: (before, after) => before.view !== after.view,
+  lanes: (before, after) => before.lanes !== after.lanes,
+  epicFilter: (before, after) => before.filters.epicId !== after.filters.epicId,
   priorityFilter: (before, after) => before.filters.priority !== after.filters.priority,
+  assigneeFilter: (before, after) => before.filters.assignee !== after.filters.assignee,
   statusFilter: (before, after) => before.filters.status !== after.filters.status,
+  textFilter: (before, after) => before.filters.text !== after.filters.text,
   showArchived: (before, after) => before.showArchived !== after.showArchived,
-  selection: (before, after) => before.selectedTicketId !== after.selectedTicketId
-    || before.selectedEpicId !== after.selectedEpicId,
+  selection: (before, after) => before.selectedTicketId !== after.selectedTicketId,
 } satisfies Record<string, (before: ControllerState, after: ControllerState) => boolean>;
 
 export type RememberedPart = keyof typeof REMEMBERED_PARTS;
@@ -203,7 +236,8 @@ export class BacklogController {
     loaded: false,
     showArchived: false,
     filters: DEFAULT_FILTERS,
-    selectedEpicId: null,
+    view: DEFAULT_VIEW,
+    lanes: DEFAULT_LANES,
     layout: null,
     selectedTicketId: null,
     detail: null,
@@ -219,7 +253,7 @@ export class BacklogController {
   private undoRecord: UndoRecord | null = null;
   /** Fields with an immediate save queued or in flight, by Ticket, with how many. */
   private readonly pendingFields = new Map<string, Map<WriteField, number>>();
-  /** An Epic this Installation just created, selected once its record is listed. */
+  /** An Epic this Installation just created, chosen in the Epic filter once its record is listed. */
   private pendingEpicId: string | null = null;
   /** A Ticket this Installation just created, selected once its record is listed. */
   private pendingTicketId: string | null = null;
@@ -228,7 +262,6 @@ export class BacklogController {
   /** Orders `backlog.ticket.get` answers; only the latest request may fill the detail pane. */
   private loadSequence = 0;
   private navigationSignal: AbortSignal | undefined;
-  private linkedTicketId: string | null = null;
   /** The listed version the newest `backlog.ticket.get` was sent for. */
   private requestedVersion: string | null = null;
   /** Drafts of Tickets not open in the pane (or not loaded yet), oldest first, by Ticket ID. */
@@ -251,10 +284,11 @@ export class BacklogController {
   }
 
   /**
-   * Restores remembered state: filters, show-archived, the panel layout, the drafts, and, unless a
-   * link is being opened, the selected Epic and Ticket. The selected Ticket's draft reopens in edit
-   * mode once the Ticket is read. A part the Person already changed stays as they set it, and so
-   * do their own drafts and open edit. Restore then settles, and held changes may be sent.
+   * Restores remembered state: the view, the lanes, every filter, show-archived, the panel layout,
+   * the drafts, and, unless a link is being opened, the selected Ticket. The selected Ticket's
+   * draft reopens in edit mode once the Ticket is read. A part the Person already changed stays as
+   * they set it, and so do their own drafts and open edit. Restore then settles, and held changes
+   * may be sent.
    */
   restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
@@ -262,15 +296,21 @@ export class BacklogController {
     const untouched = (part: RememberedPart) => !this.touched.has(part);
     this.restoreDrafts(state.drafts);
     const { filters } = this._state;
+    const remembered = state.filters;
+    const pick = <K extends keyof Filters>(key: K, part: RememberedPart): Filters[K] => untouched(part) ? remembered[key] : filters[key];
     const selection = restoreSelection && untouched("selection");
     this.update({
+      ...(untouched("view") ? { view: state.view } : {}),
+      ...(untouched("lanes") ? { lanes: state.lanes } : {}),
       ...(untouched("showArchived") ? { showArchived: state.showArchived } : {}),
       filters: {
-        priority: untouched("priorityFilter") ? state.filters.priority : filters.priority,
-        status: untouched("statusFilter") ? state.filters.status : filters.status,
+        epicId: pick("epicId", "epicFilter"),
+        priority: pick("priority", "priorityFilter"),
+        assignee: pick("assignee", "assigneeFilter"),
+        status: pick("status", "statusFilter"),
+        text: boundFind(pick("text", "textFilter")),
       },
-      ...(untouched("layout") ? { layout: layoutOf(state) } : {}),
-      ...(selection ? { selectedEpicId: state.selectedEpicId ?? null } : {}),
+      ...(untouched("layout") ? { layout: state.layout ?? null } : {}),
     });
     if (selection) this.selectTicket(state.selectedTicketId ?? null);
     this.reopenDraft();
@@ -295,7 +335,7 @@ export class BacklogController {
     const open = detail?.edit != null ? detail.ticketId : null;
     this.drafts.clear();
     for (const [key, draft] of Object.entries(remembered)) {
-      if (!key.startsWith("new:") && !mine.has(key) && key !== open && !this.forgotten.has(key)) this.drafts.set(key, draft);
+      if (!mine.has(key) && key !== open && !this.forgotten.has(key)) this.drafts.set(key, draft);
     }
     for (const [key, draft] of mine) this.drafts.set(key, draft);
     this.forgotten.clear();
@@ -317,16 +357,17 @@ export class BacklogController {
    * when they hold changes.
    */
   rememberedState(): { state: RememberedState; keep: string | null } {
-    const { detail, filters, showArchived, selectedEpicId, layout, selectedTicketId } = this._state;
+    const { detail, filters, showArchived, view, lanes, layout, selectedTicketId } = this._state;
     const drafts: Record<string, Draft> = Object.fromEntries(this.drafts);
     const edit = detail?.edit ?? null;
     if (detail !== null && edit !== null) drafts[detail.ticketId] = draftOf(edit);
     const state: RememberedState = {
-      ...(selectedTicketId === null ? {} : { selectedTicketId }),
-      ...(selectedEpicId === null ? {} : { selectedEpicId }),
-      editing: edit !== null,
-      filters: { priority: filters.priority, status: filters.status },
+      view,
+      lanes,
+      filters: { epicId: filters.epicId, priority: filters.priority, assignee: filters.assignee, status: filters.status,
+        text: boundFind(filters.text) },
       showArchived,
+      ...(selectedTicketId === null ? {} : { selectedTicketId }),
       ...(layout === null ? {} : { layout }),
       drafts,
     };
@@ -337,36 +378,88 @@ export class BacklogController {
     return this._state;
   }
 
-  /** Epics in list order, hiding archived ones unless asked for. Filters never hide an Epic. */
+  /** Epics alphabetically, hiding archived ones unless Show archived is on. */
   get visibleEpics(): readonly Epic[] {
     return sortEpics(this._state.snapshot.epics.filter((epic) => this._state.showArchived || !epic.archived));
   }
 
-  /** The Tickets of one Epic in list order, after the archive toggle and both filters. */
-  visibleTickets(epicId: string): readonly TicketSummary[] {
-    const { showArchived, filters } = this._state;
-    return sortTickets(this._state.snapshot.tickets.filter((ticket) => ticket.epicId === epicId
-      && (showArchived || !ticket.archived)
-      && (filters.priority === null || ticket.priority === filters.priority)
-      && matchesStatus(filters.status, ticket.status)));
+  /**
+   * The Epic dropdown's Epics: those `visibleEpics` lists, and the chosen Epic even when it is
+   * archived and hidden, so it shows as chosen.
+   */
+  get epicChoices(): readonly Epic[] {
+    const chosen = this.chosenEpic;
+    const epics = this.visibleEpics;
+    return chosen === null || epics.includes(chosen) ? epics : sortEpics([...epics, chosen]);
+  }
+
+  /** The Epic the Epic filter names, or `null` for All Epics (or an Epic not listed yet). */
+  get chosenEpic(): Epic | null {
+    const { epicId } = this._state.filters;
+    return epicId === null ? null : this._state.snapshot.epics.find((epic) => epic.epicId === epicId) ?? null;
   }
 
   /**
-   * The Epic whose Tickets the Tickets panel lists: the chosen Epic while it is listed, else the
-   * selected Ticket's Epic, else the first Epic listed.
+   * The Tickets every filter lets through, in list order: the Epic, Priority, Assignee, find text
+   * and Show archived, and the Status filter unless `status` is `false` (it applies to the List
+   * only). An archived Ticket, or one in an archived Epic, shows only with Show archived, except
+   * that choosing an archived Epic shows its open Tickets.
    */
-  get currentEpic(): Epic | null {
-    const epics = this.visibleEpics;
-    const ticketEpicId = this.selectedTicket?.epicId;
-    return epics.find((epic) => epic.epicId === this._state.selectedEpicId)
-      ?? epics.find((epic) => epic.epicId === ticketEpicId)
-      ?? epics[0] ?? null;
+  visibleTickets(options: Readonly<{ status?: boolean }> = {}): readonly TicketSummary[] {
+    const { showArchived, filters, snapshot } = this._state;
+    const archivedEpics = new Set(snapshot.epics.filter((epic) => epic.archived).map((epic) => epic.epicId));
+    return sortTickets(snapshot.tickets.filter((ticket) => (filters.epicId === null || ticket.epicId === filters.epicId)
+      && (showArchived || (!ticket.archived && (!archivedEpics.has(ticket.epicId) || ticket.epicId === filters.epicId)))
+      && (filters.priority === null || ticket.priority === filters.priority)
+      && matchesAssignee(filters.assignee, ticket.assignee)
+      && (options.status === false || matchesStatus(filters.status, ticket.status))
+      && matchesFind(ticket, filters.text)));
   }
 
-  /** Lists an Epic's Tickets in the Tickets panel. The Ticket shown in the detail pane stays. */
-  selectEpic(epicId: string): void {
-    if (epicId === this._state.selectedEpicId) return;
-    this.update({ selectedEpicId: epicId });
+  /**
+   * `visibleTickets` grouped by Epic, Epics alphabetically. Only Epics with Tickets to show are
+   * listed, except that the chosen Epic is always listed.
+   */
+  ticketGroups(options: Readonly<{ status?: boolean }> = {}): readonly Readonly<{ epic: Epic; tickets: readonly TicketSummary[] }>[] {
+    const byEpic = new Map<string, TicketSummary[]>();
+    for (const ticket of this.visibleTickets(options)) {
+      const list = byEpic.get(ticket.epicId);
+      if (list === undefined) byEpic.set(ticket.epicId, [ticket]);
+      else list.push(ticket);
+    }
+    const chosen = this._state.filters.epicId;
+    return sortEpics(this._state.snapshot.epics.filter((epic) => byEpic.has(epic.epicId) || epic.epicId === chosen))
+      .map((epic) => ({ epic, tickets: byEpic.get(epic.epicId) ?? [] }));
+  }
+
+  /** Whether any filter, find text or Show archived differs from what Clear returns to. */
+  get filtered(): boolean {
+    const { filters, showArchived } = this._state;
+    return showArchived || (Object.keys(DEFAULT_FILTERS) as (keyof Filters)[]).some((key) => filters[key] !== DEFAULT_FILTERS[key]);
+  }
+
+  /** Changes some filters; the others stay. Find text is cut to `MAX_FIND` characters. */
+  setFilter(changes: Partial<Filters>): void {
+    const next: Filters = { ...this._state.filters, ...changes };
+    const filters = changes.text === undefined ? next : { ...next, text: boundFind(changes.text) };
+    const current = this._state.filters;
+    if ((Object.keys(filters) as (keyof Filters)[]).every((key) => filters[key] === current[key])) return;
+    this.update({ filters });
+  }
+
+  /** Clears the filters, the Epic, find and Show archived. The view and the lanes stay. */
+  clearFilters(): void {
+    this.update({ filters: DEFAULT_FILTERS, showArchived: false });
+  }
+
+  /** Shows another view. The selected Ticket stays. */
+  setView(view: View): void {
+    if (view !== this._state.view) this.update({ view });
+  }
+
+  /** Groups the Board's cards another way. */
+  setLanes(lanes: Lanes): void {
+    if (lanes !== this._state.lanes) this.update({ lanes });
   }
 
   /** Applies a panel layout the person changed. */
@@ -400,23 +493,9 @@ export class BacklogController {
     this.loadSequence++;
     this.requestedVersion = null;
     this.navigationSignal = signal;
-    this.linkedTicketId = id;
+    // The linked Ticket opens whatever the filters, and the filters stay (TEAM.SYS.BACKLOG-R13).
     this.update({ selectedTicketId: id, detail: { ticketId: id, ticket: null, edit: null }, error: null });
-    this.revealLinkedTicket();
     void this.loadTicket(id, this.ticket(id)?.version ?? null);
-  }
-
-  /** Lists the linked Ticket's Epic, once the Ticket is listed. */
-  private revealLinkedTicket(): void {
-    const id = this.linkedTicketId;
-    if (id === null || this.navigationSignal?.aborted) return;
-    const epicId = this.ticket(id)?.epicId;
-    if (epicId !== undefined && this.visibleEpics.some((epic) => epic.epicId === epicId)) this.selectEpic(epicId);
-  }
-
-  /** Epics a Ticket may move to: every Epic not archived, except its own. */
-  moveDestinations(ticket: TicketSummary): readonly Epic[] {
-    return sortEpics(this._state.snapshot.epics.filter((epic) => !epic.archived && epic.epicId !== ticket.epicId));
   }
 
   /**
@@ -506,9 +585,9 @@ export class BacklogController {
 
   applySnapshot(snapshot: Snapshot): void {
     if (this.disposed) return;
-    let selectedEpicId = this._state.selectedEpicId;
+    let { filters } = this._state;
     if (this.pendingEpicId !== null && snapshot.epics.some((epic) => epic.epicId === this.pendingEpicId)) {
-      selectedEpicId = this.pendingEpicId;
+      filters = { ...filters, epicId: this.pendingEpicId };
       this.pendingEpicId = null;
     }
     let selectedTicketId = this._state.selectedTicketId;
@@ -517,12 +596,10 @@ export class BacklogController {
     if (created !== undefined) {
       this.pendingTicketId = null;
       selectedTicketId = created.ticketId;
-      selectedEpicId = created.epicId;
     }
-    this.update({ snapshot, loaded: true, selectedEpicId });
+    this.update({ snapshot, loaded: true, filters });
     if (selectedTicketId !== this._state.selectedTicketId) this.selectTicket(selectedTicketId);
     else this.refreshDetail();
-    this.revealLinkedTicket();
   }
 
   /** Applies a roster event, reassembling multi-part rosters by cursor and part order. */
@@ -598,14 +675,6 @@ export class BacklogController {
     this.update({ showArchived: !this._state.showArchived });
   }
 
-  setPriorityFilter(priority: Priority | null): void {
-    this.update({ filters: { ...this._state.filters, priority } });
-  }
-
-  setStatusFilter(status: StatusFilter | null): void {
-    this.update({ filters: { ...this._state.filters, status } });
-  }
-
   /**
    * Selects a Ticket and reads it in full. An unsaved edit with changes on the Ticket left behind
    * is kept as its draft and reopens when that Ticket is selected again.
@@ -617,7 +686,6 @@ export class BacklogController {
       this.requestedVersion = null;
     }
     this.navigationSignal = undefined;
-    this.linkedTicketId = null;
     if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail?.ticket != null)) {
       this.refreshDetail();
       this.update({ error: null });
@@ -626,10 +694,8 @@ export class BacklogController {
     this.stashEdit();
     this.loadSequence++;
     this.requestedVersion = null;
-    const epicId = ticketId === null ? undefined : this.ticket(ticketId)?.epicId;
     this.update({
       selectedTicketId: ticketId,
-      ...(epicId === undefined ? {} : { selectedEpicId: epicId }),
       detail: ticketId === null ? null : { ticketId, ticket: null, edit: null },
       error: null,
     });
@@ -736,10 +802,11 @@ export class BacklogController {
     return true;
   }
 
+  /** Creates an Epic and chooses it in the Epic filter once it is listed. */
   async createEpic(title: string): Promise<boolean> {
     const created = await this.perform(() => this.client.request("backlog.epic.create", { title: title.trim() }));
     if (created === null) return false;
-    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.selectEpic(created.epicId);
+    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.setFilter({ epicId: created.epicId });
     else this.pendingEpicId = created.epicId;
     return true;
   }
@@ -764,11 +831,6 @@ export class BacklogController {
     if (listed) this.selectTicket(created.ticketId);
     else this.pendingTicketId = created.ticketId;
     return true;
-  }
-
-  /** Moves a Ticket to another Epic: an immediate Epic field save, with Undo. */
-  moveTicket(ticketId: string, epicId: string): Promise<boolean> {
-    return this.setField(ticketId, "epicId", epicId);
   }
 
   async archiveTicket(ticketId: string): Promise<boolean> {
@@ -951,7 +1013,7 @@ export class BacklogController {
       }
     }
     if (before.showArchived !== after.showArchived || before.filters !== after.filters
-      || before.selectedEpicId !== after.selectedEpicId || before.layout !== after.layout
+      || before.view !== after.view || before.lanes !== after.lanes || before.layout !== after.layout
       || before.selectedTicketId !== after.selectedTicketId
       || before.detail?.edit !== after.detail?.edit) this.remember?.changed();
     this.announce();

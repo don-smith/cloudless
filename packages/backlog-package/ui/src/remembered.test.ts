@@ -9,6 +9,8 @@ import { mount } from "./index";
 import { MAX_DRAFTS, REMEMBER_DELAY_MS, REMEMBERED_BUDGET, RememberedStateSync, boundState, draftOf, restoreEdit } from "./remembered";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
+import { backlogMounts, settle, tick } from "./test-support/mount-backlog";
+import type { MountedBacklog } from "./test-support/mount-backlog";
 
 const ALPHA = recordId(1);
 const BETA = recordId(2);
@@ -27,128 +29,82 @@ function seed() {
   };
 }
 
-let teardown: (() => Promise<void>)[] = [];
+const ALICE = "a".repeat(64);
 
+const { mounting, mounted } = backlogMounts();
+
+/** Held `backlog.draft.get` answers, released after each test so no mount waits forever. */
+let releases: (() => void)[] = [];
+/** Mounts a test made itself, unmounted after it. */
+let unmounts: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  for (const step of teardown) await step();
-  teardown = [];
-  vi.useRealTimers();
+  for (const release of releases) release();
+  releases = [];
+  for (const unmount of unmounts) await unmount();
+  unmounts = [];
 });
-
-/** One zero-delay turn; under fake timers it is a fake turn, so it cannot hang. */
-async function tick(): Promise<void> {
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
-  else await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-async function settle(): Promise<void> {
-  for (let round = 0; round < 4; round += 1) await tick();
-}
 
 function ticketId(backlog: FakeBacklog, title: string): string {
   return [...backlog.tickets.values()].find((ticket) => ticket.title === title)!.ticketId;
 }
 
-/** Mounts the Backlog against `backlog` and delivers its first snapshot. */
-async function mounted(backlog: FakeBacklog) {
-  const view = mounting(backlog);
-  await view.ready;
-  await backlog.publish();
-  await settle();
-  return view;
+/** A remembered state with nothing chosen: the defaults. */
+function emptyState(changes: Partial<RememberedState> = {}): RememberedState {
+  return {
+    view: "board", lanes: "none", filters: { epicId: null, priority: null, assignee: null, status: "not_done", text: "" },
+    showArchived: false, drafts: {}, ...changes,
+  };
 }
 
-/**
- * Starts mounting the Backlog against `backlog` without waiting: the page is built at once, while
- * the mount still waits for the remembered state. `ready` resolves when the mount does.
- */
-function mounting(backlog: FakeBacklog) {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = host.attachShadow({ mode: "open" });
-  const mounted = mount(createTestMountContext({ client: backlog.client, root, displayName: "Backlog" }));
-  const ready = mounted.then(() => undefined);
-  let unmounted = false;
-  const close = async () => {
-    if (unmounted) return;
-    unmounted = true;
-    await (await mounted)();
-    host.remove();
-  };
-  teardown.push(close);
-  const q = <E extends Element = HTMLElement>(selector: string) => root.querySelector(selector) as E;
-  const labelled = <E extends Element = HTMLButtonElement>(label: string) => q<E>(`[aria-label="${label}"]`);
-  const choose = (name: string, label: string) => {
-    labelled(name).click();
-    const popup = root.getElementById(labelled(name).getAttribute("aria-controls")!)!;
-    const option = [...popup.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === label);
-    if (!option) throw new Error(`no option ${label} in ${name}`);
-    option.click();
-  };
-  const select = async (title: string) => {
-    [...root.querySelectorAll<HTMLButtonElement>(".ticket-title")].find((b) => b.querySelector(".ticket-title-text")?.textContent?.startsWith(title))!.click();
-    await settle();
-  };
-  const epicButton = (title: string) => [...root.querySelectorAll<HTMLButtonElement>(".epic-button")]
-    .find((b) => b.querySelector(".epic-title")?.textContent === title)!;
-  const panel = (id: string) => q(`.cloudless-panel-side[data-panel-id="${id}"]`);
-  const button = (text: string) => [...q(".ticket-detail").querySelectorAll<HTMLButtonElement>("button")]
-    .find((b) => b.textContent === text) ?? null;
-  const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
-    element.value = value;
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  const area = () => q<HTMLTextAreaElement>("textarea.ticket-body-input");
-  const current = () => q(".ticket-title[aria-current=true]")?.textContent ?? null;
-  const operations = () => backlog.fake.calls.map((call) => call.operation);
-  return { root, ready, q, labelled, choose, select, epicButton, panel, button, type, area, current, operations, unmount: close };
-}
+const viewButton = (view: MountedBacklog, label: string) => view.all<HTMLButtonElement>(".backlog-view-button").find((b) => b.textContent === label)!;
 
 describe("remembered state across a Package switch", () => {
-  it("restores selection, edit mode, draft text, filters, show-archived, the Epic and the panel layout", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the new shape round-trips through a Package switch
+  it("restores the view, filters, show-archived, selection, edit mode, draft text and the panel layout", async () => {
     const backlog = createFakeBacklog(seed());
     const first = await mounted(backlog);
+    viewButton(first, "List").click();
     first.choose("Priority filter", "High");
     first.choose("Status filter", "Ready");
+    first.chooseEpic("Alpha");
+    first.type(first.labelled<HTMLInputElement>("Find Tickets"), "guide");
     first.labelled("Show archived").click();
     await first.select("Write the guide");
-    first.button("Edit")!.click();
+    first.detailButton("Edit")!.click();
     first.type(first.area(), "Half-written body");
-    // Listing another Epic keeps the Ticket and its draft in the detail pane.
-    first.epicButton("Beta").click();
-    first.q('.cloudless-panel-handle[data-panel-id="tickets"]')
+    first.q('.cloudless-panel-handle[data-panel-id="list"]')
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    first.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     // Unmounting before the debounce elapses still sends the state.
     await first.unmount();
 
     const id = ticketId(backlog, "Write the guide");
     const old = backlog.tickets.get(id)!;
     expect(backlog.remembered).toEqual({
-      selectedTicketId: id,
-      selectedEpicId: BETA,
-      editing: true,
-      filters: { priority: "high", status: "ready" },
+      view: "list",
+      lanes: "none",
+      filters: { epicId: ALPHA, priority: "high", assignee: null, status: "ready", text: "guide" },
       showArchived: true,
-      layout: { epics: { width: 220, collapsed: true }, tickets: { width: 336, collapsed: false } },
+      selectedTicketId: id,
+      layout: { list: { width: 356, collapsed: false } },
       drafts: { [id]: { body: "Half-written body", baseVersion: old.version } },
     });
 
     const second = await mounted(backlog);
+    expect(viewButton(second, "List").getAttribute("aria-pressed")).toBe("true");
     expect(second.labelled("Priority filter").textContent).toBe("High");
     expect(second.labelled("Status filter").textContent).toBe("Ready");
+    expect(second.labelled("Epic filter").textContent).toBe("Alpha");
+    expect(second.labelled<HTMLInputElement>("Find Tickets").value).toBe("guide");
     expect(second.labelled("Hide archived").getAttribute("aria-pressed")).toBe("true");
-    expect(second.panel("epics").dataset.collapsed).toBe("true");
-    expect(second.panel("tickets").dataset.collapsed).toBe("false");
-    expect(second.panel("tickets").style.getPropertyValue("--cloudless-panel-width")).toBe("336px");
-    expect(second.epicButton("Beta").getAttribute("aria-current")).toBe("true");
-    expect(second.q(".tickets-epic").textContent).toBe("Beta");
+    expect(second.panel("list").dataset.collapsed).toBe("false");
+    expect(second.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("356px");
+    expect(second.current()).toContain("Write the guide");
     expect(second.q<HTMLInputElement>(".ticket-title-input").value).toBe("Write the guide");
     expect(second.area().value).toBe("Half-written body");
-    expect(second.button("Save")?.hidden).toBe(false);
+    expect(second.detailButton("Save")?.hidden).toBe(false);
     expect(second.q(".ticket-stale").hidden).toBe(true);
     // Save sends only the remembered change, against the version the draft started from.
-    second.button("Save")!.click();
+    second.detailButton("Save")!.click();
     await settle();
     expect(backlog.tickets.get(id)!.body).toBe("Half-written body");
     expect(backlog.tickets.get(id)!.title).toBe("Write the guide");
@@ -169,7 +125,7 @@ describe("remembered state across a Package switch", () => {
     const backlog = createFakeBacklog(seed());
     const first = await mounted(backlog);
     await first.select("Write the guide");
-    first.button("Edit")!.click();
+    first.detailButton("Edit")!.click();
     first.type(first.area(), "My body");
     await first.unmount();
 
@@ -178,11 +134,11 @@ describe("remembered state across a Package switch", () => {
     const second = await mounted(backlog);
     expect(second.area().value).toBe("My body");
     expect(second.q(".ticket-stale").hidden).toBe(false);
-    second.button("Use latest")!.click();
+    second.detailButton("Use latest")!.click();
     await settle();
     expect(second.q(".ticket-stale").hidden).toBe(true);
     expect(second.area().value).toBe("My body");
-    second.button("Save")!.click();
+    second.detailButton("Save")!.click();
     await settle();
     // The other change stays; only the Person's body is written.
     expect(backlog.tickets.get(id)).toMatchObject({ title: "Renamed elsewhere", status: "done", body: "My body" });
@@ -192,7 +148,7 @@ describe("remembered state across a Package switch", () => {
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     await view.select("Write the guide");
-    view.button("Edit")!.click();
+    view.detailButton("Edit")!.click();
     view.type(view.area(), "Guide draft");
     await view.select("Fix the build");
     expect(view.area()).toBeNull();
@@ -211,7 +167,7 @@ describe("remembered state is sent debounced", () => {
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     const puts = () => view.operations().filter((operation) => operation === "backlog.draft.put").length;
     const before = puts();
-    view.button("Edit")!.click();
+    view.detailButton("Edit")!.click();
     for (const text of ["H", "He", "Hel", "Hell", "Hello"]) {
       view.type(view.area(), text);
       await vi.advanceTimersByTimeAsync(100);
@@ -236,71 +192,113 @@ describe("changes the Person makes before the remembered state loads", () => {
   function staleState(backlog: FakeBacklog): RememberedState {
     const guide = ticketId(backlog, "Write the guide");
     return {
-      selectedTicketId: guide, selectedEpicId: BETA, editing: true,
-      filters: { priority: "low", status: "ready" }, showArchived: true,
-      layout: { epics: { width: 260, collapsed: false }, tickets: { width: 300, collapsed: true } },
+      view: "board", lanes: "epic", selectedTicketId: guide,
+      filters: { epicId: BETA, priority: "low", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
+      layout: { list: { width: 300, collapsed: true }, "board-ticket": { width: 420, collapsed: false } },
       drafts: { [guide]: { baseVersion: backlog.tickets.get(guide)!.version, body: "Remembered body" } },
     };
   }
 
-  // Verifies: TEAM.SYS.BACKLOG-R07 — a layout or filter changed before restore is kept (CR-004)
-  it("keeps the Person's layout and filter, restores the rest, and sends one put after restore", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a layout, view or filter changed before restore is kept (CR-004)
+  it("keeps the Person's layout, view and filter, restores the rest, and sends one put after restore", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
     const guide = ticketId(backlog, "Write the guide");
     backlog.remembered = staleState(backlog);
-    const release = backlog.holdRemembered();
-    teardown.push(async () => release());
+    releases.push(backlog.holdRemembered());
     const view = mounting(backlog);
     await tick();
-    view.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    view.panel("list").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    viewButton(view, "List").click();
     view.choose("Priority filter", "High");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toEqual([]);
 
     // The remembered state, now stale, arrives after the Person's changes.
-    release();
+    releases.shift()!();
     await view.ready;
     await backlog.publish();
     await settle();
-    expect(view.panel("epics").dataset.collapsed).toBe("true");
-    expect(view.panel("tickets").dataset.collapsed).toBe("false");
+    expect(view.panel("list").dataset.collapsed).toBe("true");
+    expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("340px");
+    expect(viewButton(view, "List").getAttribute("aria-pressed")).toBe("true");
     expect(view.labelled("Priority filter").textContent).toBe("High");
     expect(view.labelled("Status filter").textContent).toBe("Ready");
+    expect(view.labelled("Assignee filter").textContent).toBe("Unassigned");
+    expect(view.labelled("Epic filter").textContent).toBe("Beta");
     expect(view.labelled("Hide archived").getAttribute("aria-pressed")).toBe("true");
-    expect(view.epicButton("Beta").getAttribute("aria-current")).toBe("true");
     expect(view.area().value).toBe("Remembered body");
 
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(puts(backlog)).toHaveLength(1);
-    expect(backlog.remembered).toMatchObject({
-      selectedTicketId: guide, selectedEpicId: BETA, editing: true,
-      filters: { priority: "high", status: "ready" }, showArchived: true,
-      layout: { epics: { collapsed: true } },
-      drafts: { [guide]: { body: "Remembered body" } },
+    expect(backlog.remembered).toEqual({
+      // The Person's view, and the remembered lanes they did not change.
+      view: "list", lanes: "epic", selectedTicketId: guide,
+      filters: { epicId: BETA, priority: "high", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
+      // The Person's layout wins whole, as before.
+      layout: { list: { width: 340, collapsed: true } },
+      drafts: { [guide]: { baseVersion: backlog.tickets.get(guide)!.version, body: "Remembered body" } },
     });
-    expect(backlog.remembered!.layout!.tickets?.collapsed).not.toBe(true);
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toHaveLength(1);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — every remembered part the Person changed before restore is kept (CR-004)
+  it("keeps the view, the lanes and each filter the Person changed, and restores the others", () => {
+    const backlog = createFakeBacklog(seed());
+    const stale = staleState(backlog);
+    const fresh = () => {
+      const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+      controller.applySnapshot(backlog.snapshot());
+      return controller;
+    };
+    const untouched = fresh();
+    untouched.restore(stale);
+    expect(untouched.state).toMatchObject({ view: "board", lanes: "epic", filters: stale.filters, showArchived: true, layout: stale.layout });
+
+    const changed = fresh();
+    changed.setView("list");
+    changed.setLanes("priority");
+    changed.setFilter({ assignee: ALICE, text: "guide" });
+    changed.restore(stale);
+    expect(changed.state).toMatchObject({
+      view: "list", lanes: "priority", showArchived: true, layout: stale.layout,
+      filters: { epicId: BETA, priority: "low", assignee: ALICE, status: "ready", text: "guide" },
+    });
+
+    // Clear changed nothing away from the defaults, so everything restores.
+    const cleared = fresh();
+    cleared.clearFilters();
+    cleared.restore(stale);
+    expect(cleared.state.filters).toEqual(stale.filters);
+    expect(cleared.state.showArchived).toBe(true);
+
+    // Show archived turned on and off again was still changed by the Person.
+    const chosen = fresh();
+    chosen.setFilter({ epicId: ALPHA, status: null });
+    chosen.toggleArchived();
+    chosen.toggleArchived();
+    chosen.restore(stale);
+    expect(chosen.state.filters).toEqual({ ...stale.filters, epicId: ALPHA, status: null });
+    expect(chosen.state.showArchived).toBe(false);
+    expect(chosen.state.view).toBe("board");
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R07 — an untouched layout still restores
   it("restores an untouched layout and filter beside a filter the Person changed", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
-    backlog.remembered = staleState(backlog);
-    const release = backlog.holdRemembered();
-    teardown.push(async () => release());
+    backlog.remembered = { ...staleState(backlog), view: "list" };
+    releases.push(backlog.holdRemembered());
     const view = mounting(backlog);
     await tick();
     view.choose("Status filter", "Done");
-    release();
+    releases.shift()!();
     await view.ready;
     await backlog.publish();
     await settle();
-    expect(view.panel("epics").dataset.collapsed).toBe("false");
-    expect(view.panel("epics").style.getPropertyValue("--cloudless-panel-width")).toBe("260px");
-    expect(view.panel("tickets").dataset.collapsed).toBe("true");
+    expect(view.panel("list").dataset.collapsed).toBe("true");
+    expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
     expect(view.labelled("Status filter").textContent).toBe("Done");
     expect(view.labelled("Priority filter").textContent).toBe("Low");
   });
@@ -310,23 +308,22 @@ describe("changes the Person makes before the remembered state loads", () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
     backlog.remembered = staleState(backlog);
-    const release = backlog.holdRemembered();
-    teardown.push(async () => release());
+    releases.push(backlog.holdRemembered());
     backlog.refuseNext("backlog.draft.get", "backlog.unavailable");
     const view = mounting(backlog);
     await tick();
-    view.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    view.panel("list").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
     expect(puts(backlog)).toEqual([]);
-    release();
+    releases.shift()!();
     await view.ready;
     await backlog.publish();
     await settle();
-    expect(view.panel("epics").dataset.collapsed).toBe("true");
+    expect(view.panel("list").dataset.collapsed).toBe("true");
     expect(view.labelled("Priority filter").textContent).not.toBe("Low");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(puts(backlog)).toHaveLength(1);
-    expect(backlog.remembered).toMatchObject({ layout: { epics: { collapsed: true } }, showArchived: false, drafts: {} });
+    expect(backlog.remembered).toMatchObject({ view: "board", layout: { list: { collapsed: true } }, showArchived: false, drafts: {} });
     view.labelled("Show archived").click();
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(puts(backlog)).toHaveLength(2);
@@ -379,7 +376,7 @@ describe("changes the Person makes before the remembered state loads", () => {
   it("holds puts and clears until released, and a sync closed while held sends no put", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
-    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: true, drafts: {} };
+    const state = emptyState({ showArchived: true });
     const client = typedPackageClient<BacklogContract>(backlog.client);
     const sync = new RememberedStateSync(client, () => ({ state, keep: null }));
     sync.hold();
@@ -414,10 +411,10 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
     const guide = ticketId(backlog, "Write the guide");
     const build = ticketId(backlog, "Fix the build");
     await view.select("Fix the build");
-    view.button("Edit")!.click();
+    view.detailButton("Edit")!.click();
     view.type(view.area(), "Build draft");
     await view.select("Write the guide");
-    view.button("Edit")!.click();
+    view.detailButton("Edit")!.click();
     view.type(view.area(), "Guide draft");
     await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
     expect(Object.keys(backlog.remembered!.drafts).sort()).toEqual([guide, build].sort());
@@ -426,19 +423,18 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
 
   it("Cancel clears the open Ticket's draft and keeps the other", async () => {
     const { backlog, view, guide, build } = await twoDrafts();
-    view.button("Cancel")!.click();
+    view.detailButton("Cancel")!.click();
     await settle();
     const clears = backlog.fake.calls.filter((call) => call.operation === "backlog.draft.clear");
     expect(clears.map((call) => call.payload)).toEqual([{ key: guide }]);
     expect(Object.keys(backlog.remembered!.drafts)).toEqual([build]);
     await view.unmount();
     expect(Object.keys(backlog.remembered!.drafts)).toEqual([build]);
-    expect(backlog.remembered!.editing).toBe(false);
   });
 
   it("Save clears the saved Ticket's draft and keeps the other", async () => {
     const { backlog, view, guide, build } = await twoDrafts();
-    view.button("Save")!.click();
+    view.detailButton("Save")!.click();
     await settle();
     const clears = backlog.fake.calls.filter((call) => call.operation === "backlog.draft.clear");
     expect(clears.map((call) => call.payload)).toEqual([{ key: guide }]);
@@ -453,10 +449,10 @@ describe("Save and Cancel clear the Ticket's draft only", () => {
     const view = await mounted(backlog);
     const guide = ticketId(backlog, "Write the guide");
     await view.select("Write the guide");
-    view.button("Edit")!.click();
+    view.detailButton("Edit")!.click();
     view.type(view.area(), "Mine");
     backlog.remoteChange(guide, { status: "done" });
-    view.button("Save")!.click();
+    view.detailButton("Save")!.click();
     await settle();
     expect(backlog.fake.calls.some((call) => call.operation === "backlog.draft.clear")).toBe(false);
     await view.unmount();
@@ -490,7 +486,7 @@ describe("remembered helpers", () => {
   it("drops the oldest drafts first to stay within the count and size bounds, keeping the open one", () => {
     const drafts: Record<string, Draft> = {};
     for (let n = 1; n <= MAX_DRAFTS + 2; n += 1) drafts[recordId(n)] = { baseVersion: order(n), body: "x" };
-    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: false, drafts };
+    const state = emptyState({ drafts });
     const counted = boundState(state, recordId(1));
     expect(Object.keys(counted.drafts)).toHaveLength(MAX_DRAFTS);
     expect(counted.drafts[recordId(1)]).toBeDefined();
@@ -507,21 +503,48 @@ describe("remembered helpers", () => {
     expect([...sized.drafts[recordId(8)]!.title!]).toHaveLength(256);
   });
 
-  it("restoring before the first listing keeps the remembered Epic", () => {
+  it("keeps the open Ticket's draft when trimming the state the controller remembers", async () => {
     const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
     const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
-    controller.restore({ filters: { priority: null, status: null }, showArchived: false, selectedEpicId: BETA, drafts: {} });
     controller.applySnapshot(backlog.snapshot());
-    expect(controller.currentEpic?.epicId).toBe(BETA);
+    const drafts: Record<string, Draft> = {};
+    for (let n = 100; n < 100 + MAX_DRAFTS; n += 1) drafts[recordId(n)] = { baseVersion: order(n), body: "older" };
+    controller.restore(emptyState({ drafts }));
+    controller.selectTicket(guide);
+    await settle();
+    controller.editDraft({ body: "Open draft" });
+    const { state, keep } = controller.rememberedState();
+    expect(keep).toBe(guide);
+    expect(Object.keys(state.drafts)).toHaveLength(MAX_DRAFTS + 1);
+    const bounded = boundState(state, keep);
+    expect(Object.keys(bounded.drafts)).toHaveLength(MAX_DRAFTS);
+    expect(bounded.drafts[guide]?.body).toBe("Open draft");
+    expect(bounded.drafts[recordId(100)]).toBeUndefined();
   });
 
-  it("a link the mount opens wins over the remembered Epic and Ticket, but not the layout", async () => {
+  it("bounds remembered find text to 256 characters", () => {
+    const bounded = boundState(emptyState({ filters: { ...emptyState().filters, text: "x".repeat(300) } }), null);
+    expect(bounded.filters.text).toHaveLength(256);
+  });
+
+  it("restoring before the first listing keeps the remembered Epic filter", () => {
+    const backlog = createFakeBacklog(seed());
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+    controller.restore(emptyState({ filters: { ...emptyState().filters, epicId: BETA } }));
+    expect(controller.chosenEpic).toBeNull();
+    controller.applySnapshot(backlog.snapshot());
+    expect(controller.chosenEpic?.epicId).toBe(BETA);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R13 — a link wins over the remembered Ticket; the filters and layout restore
+  it("a link the mount opens wins over the remembered Ticket, but not the filters or the layout", async () => {
     const backlog = createFakeBacklog(seed());
     const linked = ticketId(backlog, "Write the guide");
-    await backlog.client.request("backlog.draft.put", { state: {
-      selectedTicketId: ticketId(backlog, "Beta work"), selectedEpicId: BETA, filters: { priority: null, status: null },
-      showArchived: false, layout: { epics: { width: 300, collapsed: true } }, drafts: {},
-    } });
+    await backlog.client.request("backlog.draft.put", { state: emptyState({
+      view: "list", selectedTicketId: ticketId(backlog, "Beta work"), filters: { ...emptyState().filters, epicId: BETA },
+      layout: { list: { width: 300, collapsed: true } },
+    }) });
     const host = document.createElement("div");
     document.body.append(host);
     const root = host.attachShadow({ mode: "open" });
@@ -530,20 +553,22 @@ describe("remembered helpers", () => {
     const links = { initialTarget: target, onNavigate: (handler: typeof navigate) => { navigate = handler; return () => undefined; },
       setCurrentResource: () => undefined, follow: () => undefined, copyLink: async () => ({ ok: true as const }) };
     const unmount = await mount(createTestMountContext({ client: backlog.client, root, links }));
-    teardown.push(async () => { await unmount(); host.remove(); });
+    unmounts.push(async () => { await unmount(); host.remove(); });
     await backlog.publish();
     await navigate!(target, new AbortController().signal);
     await settle();
-    const epics = root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="epics"]')!;
-    expect(epics.dataset.collapsed).toBe("true");
-    expect(epics.style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
+    const list = root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="list"]')!;
+    expect(list.dataset.collapsed).toBe("true");
+    expect(list.style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
     expect(root.querySelector(".ticket-detail-title")?.textContent).toBe("Write the guide");
-    expect(root.querySelector('.epic-button[aria-current="true"] .epic-title')?.textContent).toBe("Alpha");
+    // The linked Ticket opens whatever the filters, and the filters stay.
+    expect(root.querySelector('[aria-label="Epic filter"]')?.textContent).toBe("Beta");
+    expect(root.querySelector('.ticket-title[aria-current="true"]')).toBeNull();
   });
 
   it("a closed sync sends nothing more", async () => {
     const backlog = createFakeBacklog(seed());
-    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: true, drafts: {} };
+    const state = emptyState({ showArchived: true });
     const sync = new RememberedStateSync(typedPackageClient<BacklogContract>(backlog.client), () => ({ state, keep: null }));
     await sync.close();
     sync.changed();

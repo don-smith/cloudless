@@ -18,7 +18,7 @@ describe("Backlog mount", () => {
     expect(root.querySelector("[role=status]")?.textContent).toBe("Catching up");
 
     await backlog.publish();
-    expect(root.querySelector(".epic-title")?.textContent).toBe("Launch");
+    expect(root.querySelector(".backlog-empty")?.textContent).toBe("No Tickets yet.");
     expect(root.querySelector("[role=status]")?.textContent).toBe("Up to date");
     expect(root.querySelector("select")).toBeNull();
 
@@ -35,7 +35,7 @@ describe("Backlog mount", () => {
     const root = document.createElement("div").attachShadow({ mode: "open" });
     const unmount = await mount(createTestMountContext({ root, client: backlog.client }));
     await backlog.publish();
-    expect(root.querySelector(".backlog-empty")?.textContent).toBe("No Epics yet.");
+    expect(root.querySelector(".backlog-empty")?.textContent).toBe("Create an Epic to add Tickets.");
     await unmount();
   });
 });
