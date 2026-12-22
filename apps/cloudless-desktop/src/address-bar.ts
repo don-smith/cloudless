@@ -19,7 +19,7 @@ export type AddressLocation = Readonly<{
 /** The Workspace chooser's name: its page heading, its title in the address bar and its Workspace menu item. */
 export const WORKSPACE_CHOOSER_TITLE = "Join or create a Workspace";
 
-export type AddressIcon = "package" | "home" | "settings" | "members" | "workspaces" | "link" | "recent";
+export type AddressIcon = "package" | "home" | "settings" | "members" | "workspaces" | "link" | "recent" | "team" | "personal";
 
 /** A visible Package the launcher can open. `id` is the Shell's own key for it. */
 export type LauncherPackage = Readonly<{ id: string; name: string; tier: PackageTier }>;
@@ -67,6 +67,8 @@ export const ADDRESS_ICONS: Readonly<Record<AddressIcon, string>> = {
   workspaces: `<svg ${SVG}><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><path d="M11.5 9v5M9 11.5h5"/></svg>`,
   link: `<svg ${SVG}><path d="M6.5 9.5 9.5 6.5M7 4.5 8.5 3a2.5 2.5 0 0 1 3.5 3.5L10.5 8M9 11.5 7.5 13A2.5 2.5 0 0 1 4 9.5L5.5 8"/></svg>`,
   recent: `<svg ${SVG}><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.5"/></svg>`,
+  team: `<svg ${SVG}><circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13.5c.5-2.5 2.2-3.6 4.2-3.6s3.7 1.1 4.2 3.6"/><circle cx="11.5" cy="6" r="1.8"/><path d="M11 9.8c1.7 0 2.9.9 3.3 3"/></svg>`,
+  personal: `<svg ${SVG}><circle cx="8" cy="5" r="2.6"/><path d="M3 14c.6-3 2.6-4.4 5-4.4s4.4 1.4 5 4.4"/></svg>`,
 };
 
 /** The Workspace pages, named and addressed exactly as the address bar and Copy link name them. */
@@ -282,10 +284,11 @@ export class AddressBar {
     }
     const needle = query.toLocaleLowerCase();
     const matches = (...values: readonly (string | null)[]): boolean => !needle || values.some((value) => value?.toLocaleLowerCase().includes(needle));
+    // Team Packages first, then Personal ones on their own line; the tier shows as the icon, not a tag.
     const packages: Row[] = [...model.packages]
-      .sort((left, right) => left.name.localeCompare(right.name))
+      .sort((left, right) => Number(left.tier === "personal") - Number(right.tier === "personal") || left.name.localeCompare(right.name))
       .filter(({ name }) => matches(name))
-      .map(({ id, name, tier }) => ({ section: "open", label: name, detail: null, tier: tier === "personal" ? tier : null, icon: "package", url: false, action: { kind: "package", id } }));
+      .map(({ id, name, tier }) => ({ section: "open", label: name, detail: null, tier, icon: tier, url: false, action: { kind: "package", id } }));
     const pages: Row[] = model.workspacePages
       ? WORKSPACE_PAGES.filter(({ label, detail }) => matches(label, detail))
         .map(({ label, detail, address, icon }) => ({ section: "workspace", label, detail, tier: null, icon, url: false, action: { kind: "address", address } }))
@@ -307,8 +310,9 @@ export class AddressBar {
         section = row.section;
         html += `<div class="address-bar__group address-bar__group--${section}" role="group" aria-labelledby="${LISTBOX_ID}-${section}"><div class="address-bar__section" id="${LISTBOX_ID}-${section}" role="presentation">${SECTION_LABELS[section]}</div>`;
       }
-      const tag = row.tier ? tierTag(row.tier) : "";
-      html += `<div class="address-bar__option" role="option" id="${OPTION_PREFIX}${index}" data-address-row="${index}" aria-selected="${index === this.active}"><span class="address-bar__icon${row.tier ? ` address-bar__icon--${row.tier}` : ""}">${ADDRESS_ICONS[row.icon]}</span><span class="address-bar__option-text"><span>${escape(row.label)}</span>${row.detail ? `<small${row.url ? ' class="address-bar__url"' : ""}>${escape(row.detail)}</small>` : ""}</span>${tag}</div>`;
+      const tierStart = row.tier === "personal" && this.rows[index - 1]?.tier !== "personal" ? " address-bar__option--tier-start" : "";
+      const name = row.tier ? ` aria-label="${escape(`${row.label}, ${row.tier === "team" ? "Team" : "Personal"} Package`)}" title="${row.tier === "team" ? "Team" : "Personal"} Package"` : "";
+      html += `<div class="address-bar__option${tierStart}" role="option" id="${OPTION_PREFIX}${index}" data-address-row="${index}" aria-selected="${index === this.active}"${name}><span class="address-bar__icon${row.tier === "personal" ? " address-bar__icon--personal" : ""}">${ADDRESS_ICONS[row.icon]}</span><span class="address-bar__option-text"><span>${escape(row.label)}</span>${row.detail ? `<small${row.url ? ' class="address-bar__url"' : ""}>${escape(row.detail)}</small>` : ""}</span></div>`;
     });
     if (section !== null) html += "</div>";
     if (this.rows.length === 0) html = '<div class="address-bar__empty" role="presentation">No matches</div>';
@@ -317,6 +321,7 @@ export class AddressBar {
     this.errorSlot.textContent = this.error ?? "";
     this.popup.hidden = !this.open;
     this.input.setAttribute("aria-expanded", String(this.open));
+    this.fitColumns();
     if (this.open && this.active >= 0) {
       this.input.setAttribute("aria-activedescendant", `${OPTION_PREFIX}${this.active}`);
       const option = this.listbox.querySelector<HTMLElement>(`#${OPTION_PREFIX}${this.active}`);
@@ -325,6 +330,25 @@ export class AddressBar {
       this.input.removeAttribute("aria-activedescendant");
     }
   }
+
+  /**
+   * Sizes each grid group's columns to its widest row, so a narrower window shows fewer columns
+   * instead of cutting names short. Text is clipped only when one column is still too wide.
+   */
+  private fitColumns(): void {
+    if (!this.open) return;
+    for (const group of this.listbox.querySelectorAll<HTMLElement>(".address-bar__group--open, .address-bar__group--workspace")) {
+      let widest = 0;
+      for (const option of group.querySelectorAll<HTMLElement>(":scope > .address-bar__option")) {
+        const text = option.querySelector<HTMLElement>(".address-bar__option-text");
+        if (!text) continue;
+        const needed = Math.max(0, ...[...text.children].map((line) => line.scrollWidth));
+        widest = Math.max(widest, option.offsetWidth - text.clientWidth + needed);
+      }
+      if (widest > 0) group.style.setProperty("--address-column", `${Math.ceil(widest) + 1}px`);
+    }
+  }
+
 }
 
 /** A history or Recent entry as one line: the Package name, then the resource, unless they are the same. */

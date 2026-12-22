@@ -60,17 +60,20 @@ describe("Address bar", () => {
     expect(input.value).toBe("");
   });
 
-  it("on focus selects the raw URL and lists Open (alphabetical, Personal tagged), Workspace and Recent", () => {
-    const { root, input, labels } = setup();
+  it("on focus selects the raw URL and lists Open (Team then Personal, each alphabetical), Workspace and Recent", () => {
+    const { root, input, labels } = setup({ packages: [...model().packages, { id: "3", name: "Archive", tier: "personal" }] });
     input.focus();
     expect(root.classList.contains("is-editing")).toBe(true);
     expect(input.getAttribute("aria-expanded")).toBe("true");
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(WIDGET.length);
     expect([...root.querySelectorAll(".address-bar__section")].map((section) => section.textContent)).toEqual(["Open", "Workspace", "Recent"]);
-    expect(labels()).toEqual(["Backlog", "Documents", "Zed notes", "Home", "Workspace settings", "Members", "Packages", "Workspace settings", "One › Widget one"]);
-    const tags = [...root.querySelectorAll(".address-bar__group--open .tier-tag")].map((tag) => tag.textContent);
-    expect(tags).toEqual(["Personal"]);
+    expect(labels()).toEqual(["Backlog", "Documents", "Archive", "Zed notes", "Home", "Workspace settings", "Members", "Packages", "Workspace settings", "One › Widget one"]);
+    expect(root.querySelector(".address-bar__group--open .tier-tag")).toBeNull();
+    const open = [...root.querySelectorAll<HTMLElement>(".address-bar__group--open [role=\"option\"]")];
+    expect(open.map((option) => option.getAttribute("aria-label"))).toEqual(["Backlog, Team Package", "Documents, Team Package", "Archive, Personal Package", "Zed notes, Personal Package"]);
+    expect(open.map((option) => option.querySelector(".address-bar__icon--personal") !== null)).toEqual([false, false, true, true]);
+    expect(open.map((option) => option.classList.contains("address-bar__option--tier-start"))).toEqual([false, false, true, false]);
     expect(input.hasAttribute("aria-activedescendant")).toBe(false);
   });
 

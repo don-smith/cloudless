@@ -233,7 +233,7 @@ button.toolbar-theme[aria-checked="true"] { color: var(--cloudless-color-backgro
 .address-bar.is-editing .address-bar__display { visibility: hidden; }
 .address-bar__icon { display: grid; flex: none; width: 1.35rem; height: 1.35rem; place-items: center; color: var(--cloudless-color-text-muted); }
 .address-bar__icon--team { color: var(--cloudless-color-accent); }
-.address-bar__icon--personal { color: var(--cloudless-color-focus); }
+.address-bar__icon--personal { color: var(--cloudless-color-accent); }
 .address-bar__icon svg { width: 1rem; height: 1rem; }
 .tier-tag { flex: none; padding: 0 0.3rem; font-size: 0.62rem; font-weight: 700; line-height: 1.5; letter-spacing: 0.06em; text-transform: uppercase; border: 1px solid currentColor; }
 .tier-tag--team { color: var(--cloudless-color-accent); }
@@ -254,9 +254,10 @@ button.toolbar-theme[aria-checked="true"] { color: var(--cloudless-color-backgro
 }
 .address-bar__section { padding: 0.45rem 0.5rem 0.2rem; color: var(--cloudless-color-text-muted); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .address-bar__group--open,
-.address-bar__group--workspace { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.15rem; }
+.address-bar__group--workspace { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--address-column, 12rem), 100%), 1fr)); gap: 0.15rem; }
 .address-bar__group--open > .address-bar__section,
 .address-bar__group--workspace > .address-bar__section { grid-column: 1 / -1; }
+.address-bar__option--tier-start { grid-column-start: 1; }
 .address-bar__option { display: flex; align-items: center; gap: 0.55rem; padding: 0.4rem 0.5rem; cursor: pointer; }
 .address-bar__option:hover,
 .address-bar__option[aria-selected="true"] { background: color-mix(in srgb, var(--cloudless-color-accent) 10%, transparent); }
