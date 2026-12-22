@@ -8,15 +8,18 @@
  * A snapshot never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
  *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
- * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane).
+ * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
+ * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Status } from "./contract.generated";
 import { STATUSES, STATUS_LABEL } from "./controller";
-import type { BacklogController, BoardLane, ControllerState, DetailState, Lanes } from "./controller";
+import type { BacklogController, BoardLane, ControllerState, DetailState, Lanes, MoveTarget } from "./controller";
 import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
+import { CardMover } from "./drag";
+import type { DropTarget } from "./drag";
 import { statusIcon } from "./dom";
 import type { BacklogViewPart } from "./list-view";
 
@@ -53,6 +56,7 @@ export class BoardView implements BacklogViewPart {
   /** The selection and detail the Ticket Panel last followed. */
   private shownSelection: string | null;
   private shownDetail: DetailState | null;
+  private readonly mover: CardMover;
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
@@ -107,6 +111,16 @@ export class BoardView implements BacklogViewPart {
       },
     });
     this.followSelection(true);
+    this.mover = new CardMover({
+      root: this.layout.element,
+      targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]")),
+      targetOf: (card) => this.cellTarget(card.closest<HTMLElement>(".board-cell[data-status]")),
+      // Lanes top to bottom, each lane's cells in status order.
+      grid: () => [...this.lanesElement.children].map((lane) => [...lane.querySelectorAll<HTMLElement>(".board-cell[data-status]")]
+        .map((cell) => this.cellTarget(cell)!)),
+      card: (ticketId) => this.card(ticketId),
+      move: (ticketId, target) => this.controller.moveCard(ticketId, target.move),
+    });
   }
 
   render(): void {
@@ -120,9 +134,11 @@ export class BoardView implements BacklogViewPart {
     this.followSelection(restored);
     this.renderBoard(state);
     this.detail.render();
+    this.mover.refresh();
   }
 
   dispose(): void {
+    this.mover.dispose();
     for (const lane of this.lanes.values()) for (const cell of lane.cells.values()) cell.list.clear();
     this.lanes.clear();
     this.detail.dispose();
@@ -207,6 +223,22 @@ export class BoardView implements BacklogViewPart {
       }
     }
     return null;
+  }
+
+  /** A cell as a drop target: its status, and its lane's field unless the Board has no lanes. */
+  private cellTarget(cell: HTMLElement | null): DropTarget | null {
+    if (cell === null || !this.board.contains(cell)) return null;
+    const status = cell.dataset.status as Status;
+    const kind = cell.dataset.laneKind as Lanes;
+    const value = cell.dataset.laneValue ?? "";
+    const laneTitle = cell.closest(".board-lane")?.querySelector(".board-lane-title")?.textContent ?? "";
+    const move: MoveTarget = kind === "none" ? { status } : { status, lane: { kind, value: value === "" ? null : value } };
+    return {
+      key: `${kind}:${value}:${status}`,
+      element: cell,
+      label: kind === "none" ? STATUS_LABEL[status] : `${STATUS_LABEL[status]} · ${laneTitle}`,
+      move,
+    };
   }
 
   private createLane(group: BoardLane): Lane {

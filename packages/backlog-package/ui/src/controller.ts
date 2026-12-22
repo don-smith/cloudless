@@ -5,7 +5,7 @@ import type {
 } from "./contract.generated";
 import { MAX_DRAFTS, boundFind, draftOf, hasChanges, restoreEdit } from "./remembered";
 import { TicketWrites, writesFor } from "./writes";
-import type { FieldValues, TicketBase, UndoRecord, WriteField, WriteResult } from "./writes";
+import type { FieldChanges, FieldValues, TicketBase, UndoRecord, WriteField, WriteResult } from "./writes";
 
 export type { WriteField } from "./writes";
 export { MAX_FIND } from "./remembered";
@@ -253,6 +253,26 @@ export type BoardLane = Readonly<{
   label: string;
   tickets: readonly TicketSummary[];
 }>;
+
+/**
+ * Where a card is moved: a status column and, on a Board with lanes, a lane. The lane's `value` is
+ * as `BoardLane` has it: an Epic ID, a Principal ID (`null` for Unassigned) or a priority.
+ */
+export type MoveTarget = Readonly<{
+  status?: Status;
+  lane?: Readonly<{ kind: Exclude<Lanes, "none">; value: string | null }>;
+}>;
+
+/** The field changes a move makes, against a Ticket's current values; empty when it is already there. */
+export function moveChanges(current: FieldValues, target: MoveTarget): FieldChanges {
+  const changes: { status?: Status; priority?: Priority; assignee?: string | null; epicId?: string } = {};
+  if (target.status !== undefined && target.status !== current.status) changes.status = target.status;
+  const lane = target.lane;
+  if (lane?.kind === "priority" && lane.value !== null && lane.value !== current.priority) changes.priority = lane.value as Priority;
+  if (lane?.kind === "assignee" && lane.value !== current.assignee) changes.assignee = lane.value;
+  if (lane?.kind === "epic" && lane.value !== null && lane.value !== current.epicId) changes.epicId = lane.value;
+  return changes;
+}
 
 /**
  * Holds the Backlog snapshot the Backend publishes and the UI's own navigation state, and turns
@@ -614,13 +634,36 @@ export class BacklogController {
     const current = this.fieldValues(ticketId);
     if (current === null) return false;
     if (current[field] === value && !this.pending(ticketId)) return true;
+    return this.save(ticketId, { [field]: value });
+  }
+
+  /**
+   * Moves a card to another status column and, on a Board with lanes, another lane
+   * (TEAM.SYS.BACKLOG-R08). One job of writes, in order: `ticket.update` with the status (and the
+   * priority for a priority lane), then `ticket.assign` for an assignee lane or `ticket.move` for an
+   * Epic lane. A move to where the card already is writes nothing. When a later write fails, the
+   * earlier one stands, the failure is reported, and Undo reverts what was written
+   * (TEAM.SYS.BACKLOG-R05). Resolves `true` when the whole move is saved.
+   */
+  async moveCard(ticketId: string, target: MoveTarget): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.fieldValues(ticketId);
+    if (current === null) return false;
+    const changes = moveChanges(current, target);
+    if (Object.keys(changes).length === 0) return true;
+    return this.save(ticketId, changes);
+  }
+
+  /** Queues `changes` as one job, shows its fields pending, and offers the job for Undo. */
+  private async save(ticketId: string, changes: FieldChanges): Promise<boolean> {
+    const fields = Object.keys(changes) as WriteField[];
     const before = this.ticket(ticketId);
-    this.trackPending(ticketId, field, 1);
+    for (const field of fields) this.trackPending(ticketId, field, 1);
     let result: WriteResult;
     try {
-      result = await this.writes.enqueue(ticketId, writesFor({ [field]: value }));
+      result = await this.writes.enqueue(ticketId, writesFor(changes));
     } finally {
-      this.trackPending(ticketId, field, -1);
+      for (const field of fields) this.trackPending(ticketId, field, -1);
     }
     if (this.disposed) return false;
     this.advanceEdit(ticketId, result);
@@ -1035,8 +1078,12 @@ export class BacklogController {
   /** The notice for a refused immediate save: the field someone else changed, or the error. */
   private describeRefusal(ticketId: string, result: WriteResult): string {
     const failure = result.failure!;
-    if (!failure.stale) return describeError(failure.error);
     const ref = this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
+    if (result.outcome === "partial") {
+      const reason = failure.stale ? `someone else changed ${FIELD_LABEL[failure.field]}` : describeError(failure.error);
+      return `Only part of the change to #${ref} was saved: ${FIELD_LABEL[failure.field]} was not (${reason.replace(/\.$/, "")}).`;
+    }
+    if (!failure.stale) return describeError(failure.error);
     return `Someone else changed ${FIELD_LABEL[failure.field]} on #${ref}, so your change was not saved.`;
   }
 

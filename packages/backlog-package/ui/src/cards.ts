@@ -6,7 +6,7 @@
  * (TEAM.SYS.BACKLOG-R08).
  *
  * A card is focusable (`tabindex=0`, `role=button`) and carries `data-ticket-id`, so drag and the
- * keyboard move can find it. A click, Enter or Space selects its Ticket.
+ * keyboard move (`drag.ts`) can find it. A click or Enter selects its Ticket; Space picks it up.
  */
 import type { TicketSummary } from "./contract.generated";
 import { PRIORITY_LABEL, STATUS_LABEL, sortCards } from "./controller";
@@ -151,7 +151,7 @@ export class CardList {
     card.dataset.ticketId = ticketId;
     card.addEventListener("click", () => this.controller.selectTicket(ticketId));
     card.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       this.controller.selectTicket(ticketId);
     });

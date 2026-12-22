@@ -11,6 +11,8 @@
  * Each column is a keyed `CardList`, patched in place, so focus and scroll are kept
  * (TEAM.SYS.BACKLOG-R08). Drop targets for moving cards are the column Panels and their strips:
  * both carry `data-status` (`.cloudless-panel-side[data-status]`, `.cloudless-panel-strip[data-status]`).
+ * A card dragged or moved by keyboard (`drag.ts`) to another column changes its status, and that
+ * column opens so the card stays in view (and keeps the focus after a keyboard move).
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutEntry, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -20,6 +22,8 @@ import type { BacklogController } from "./controller";
 import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
 import { statusIcon } from "./dom";
+import { CardMover } from "./drag";
+import type { DropTarget } from "./drag";
 import type { BacklogViewPart } from "./list-view";
 
 /** Each status column's Panel id in the remembered layout. */
@@ -60,6 +64,9 @@ export class TicketView implements BacklogViewPart {
   /** The column open now, or last open when a narrow frame has none open. */
   private open: Status;
   private shownSelection: string | null;
+  private readonly mover: CardMover;
+  /** A Ticket moved by keyboard: its card takes the focus once it shows in the open column. */
+  private refocus: string | null = null;
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
@@ -108,6 +115,18 @@ export class TicketView implements BacklogViewPart {
       columns.set(status, { section, strip, chevron, list, count });
     }
     this.columns = columns;
+
+    this.mover = new CardMover({
+      root: this.layout.element,
+      targetAt: (element) => {
+        const column = element.closest<HTMLElement>(".cloudless-panel-side[data-status], .cloudless-panel-strip[data-status]");
+        return column === null || !this.layout.element.contains(column) ? null : this.columnTarget(column.dataset.status as Status);
+      },
+      targetOf: (card) => this.columnTarget(card.dataset.status as Status),
+      grid: () => [STATUSES.map((status) => this.columnTarget(status))],
+      card: (ticketId) => this.card(ticketId),
+      move: (ticketId, target, by) => this.move(ticketId, target, by),
+    });
   }
 
   render(): void {
@@ -120,9 +139,12 @@ export class TicketView implements BacklogViewPart {
     this.followSelection();
     this.renderColumns();
     this.detail.render();
+    this.mover.refresh();
   }
 
   dispose(): void {
+    this.mover.dispose();
+    this.refocus = null;
     for (const column of this.columns.values()) column.list.clear();
     this.detail.dispose();
     this.layout.dispose();
@@ -135,6 +157,27 @@ export class TicketView implements BacklogViewPart {
       if (card !== null) return card;
     }
     return null;
+  }
+
+  /** A column as a drop target: its Panel when open, else its strip. */
+  private columnTarget(status: Status): DropTarget {
+    const column = this.columns.get(status)!;
+    return {
+      key: status,
+      element: column.section.dataset.collapsed === "true" ? column.strip : column.section,
+      label: STATUS_LABEL[status],
+      move: { status },
+    };
+  }
+
+  /** Opens the target column, then moves the card there. */
+  private async move(ticketId: string, target: DropTarget, by: "pointer" | "keyboard"): Promise<boolean> {
+    const status = target.move.status!;
+    if (by === "keyboard") this.refocus = ticketId;
+    if (this.columns.get(status)!.section.dataset.collapsed === "true") this.layout.setCollapsed(COLUMN_PANEL_ID[status], false);
+    const saved = await this.controller.moveCard(ticketId, target.move);
+    if (!saved && this.refocus === ticketId) this.refocus = null;
+    return saved;
   }
 
   /** The column open when nothing is remembered: the selected Ticket's, or Ready. */
@@ -218,6 +261,15 @@ export class TicketView implements BacklogViewPart {
       }
     }
 
+    // A card moved by keyboard takes the focus once its column shows it.
+    if (this.refocus !== null) {
+      const card = this.card(this.refocus);
+      if (card !== null && card.closest<HTMLElement>(".cloudless-panel-side__body")?.hidden === false) {
+        this.refocus = null;
+        card.focus({ preventScroll: true });
+        return;
+      }
+    }
     // A card that moved to another column is a new element there; keep the focus on its Ticket.
     if (focusedTicket !== undefined && !(root.activeElement instanceof HTMLElement && root.activeElement.dataset.ticketId === focusedTicket)) {
       const card = this.card(focusedTicket);

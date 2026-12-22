@@ -131,6 +131,17 @@ button, input, textarea { font: inherit; }
 .card-priority.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
 .card-assignee { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Moving cards by drag and by keyboard (drag.ts). Theme tokens only. */
+.backlog-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.is-moving-card, .is-moving-card * { cursor: grabbing; user-select: none; }
+.backlog-card.is-dragging { opacity: .4; }
+.backlog-card.is-picked-up { border-color: var(--cloudless-color-accent); outline: 2px solid var(--cloudless-color-accent); outline-offset: 2px; }
+.backlog-drag-preview { position: fixed; left: 0; top: 0; z-index: 1000; margin: 0; pointer-events: none; opacity: .92; border-color: var(--cloudless-color-accent); box-shadow: 0 0 0 1px var(--cloudless-color-accent); animation: backlog-lift .12s ease-out; }
+@keyframes backlog-lift { from { opacity: .6; } to { opacity: .92; } }
+@media (prefers-reduced-motion: reduce) { .backlog-drag-preview { animation: none; } }
+.board-cell.is-drop-target, .cloudless-panel-side.is-drop-target, .cloudless-panel-strip.is-drop-target { outline: 2px dashed var(--cloudless-color-accent); outline-offset: -2px; }
+.board-cell.is-drop-target { background: var(--cloudless-color-panel); }
+
 /* The Ticket view: each status column is a left Panel; one is open. Theme tokens only. */
 .ticket-column { min-height: 100%; padding: .4rem; background: var(--cloudless-color-background); }
 .ticket-column-badge { display: inline-flex; align-items: center; gap: .3rem; padding-inline: .2rem; }

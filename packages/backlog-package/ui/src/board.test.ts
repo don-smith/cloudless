@@ -9,6 +9,7 @@ import { createFakeBacklog, order, recordId } from "./test-support/fake-backend"
 import type { FakeBacklog } from "./test-support/fake-backend";
 import { backlogMounts, settle } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
+import { dragCard } from "./test-support/pointer";
 
 const ALPHA = recordId(1);
 const BETA = recordId(2);
@@ -236,5 +237,78 @@ describe("Board view", () => {
     expect(scroller.scrollTop).toBe(80);
     // The card is a new element in its new cell, and the focus followed its Ticket.
     expect((view.root.activeElement as HTMLElement).dataset.ticketId).toBe(ticketId(view.backlog, "Alpha low ready"));
+  });
+});
+
+describe("Board drops", () => {
+  const cell = (view: MountedBacklog, lane: string, status: string) =>
+    view.q(`.board-lane[data-lane-value="${lane}"] .board-cell[data-status="${status}"]`);
+  /** Each request with its payload, less the Ticket ID and base version. */
+  const sent = (view: MountedBacklog) => view.backlog.requests().map((call) => [call.operation,
+    Object.fromEntries(Object.entries(call.payload as Record<string, unknown>).filter(([name]) => name !== "ticketId" && name !== "baseVersion"))]);
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a drop on a priority lane sends one update with status and priority
+  it("sends one ticket.update for a drop on another priority lane", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Priority");
+    dragCard(view.card("Alpha low ready")!, cell(view, "high", "in_progress"));
+    await settle();
+    expect(sent(view)).toEqual([["backlog.ticket.update", { status: "in_progress", priority: "high" }]]);
+    expect(cell(view, "high", "in_progress").textContent).toContain("Alpha low ready");
+    expect(view.q(".backlog-undo-text").textContent).toMatch(/^Changed Status from Ready to In progress, Priority from Low to High on #/);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — assignee and Epic lanes send the update first, then assign or move
+  it("sends ticket.update then ticket.assign, or ticket.update then ticket.move, for assignee and Epic lanes", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Assignee");
+    dragCard(view.card("Alpha low ready")!, cell(view, ALICE.principalId, "done"));
+    await settle();
+    expect(sent(view)).toEqual([
+      ["backlog.ticket.update", { status: "done" }],
+      ["backlog.ticket.assign", { assignee: ALICE.principalId }],
+    ]);
+    // Same status, other lane: only the lane's write.
+    dragCard(view.card("Alpha low ready")!, cell(view, "", "done"));
+    await settle();
+    expect(sent(view).slice(2)).toEqual([["backlog.ticket.assign", { assignee: null }]]);
+
+    view.choose("Lanes", "Lanes by Epic");
+    dragCard(view.card("Alpha low ready")!, cell(view, BETA, "in_progress"));
+    await settle();
+    expect(sent(view).slice(3)).toEqual([
+      ["backlog.ticket.update", { status: "in_progress" }],
+      ["backlog.ticket.move", { epicId: BETA }],
+    ]);
+    expect(cell(view, BETA, "in_progress").textContent).toContain("Alpha low ready");
+    // Each write is based on the version the one before it returned.
+    const [update, move] = view.backlog.requests().slice(3).map((call) => call.payload as { baseVersion: string });
+    expect(move!.baseVersion > update!.baseVersion).toBe(true);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08, TEAM.SYS.BACKLOG-R05 — a partial failure is reported and Undo reverts only what applied
+  it("reports a move whose second write fails, and Undo reverts only the write that applied", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Assignee");
+    view.backlog.refuseNext("backlog.ticket.assign", "backlog.assignee_invalid");
+    const id = ticketId(view.backlog, "Alpha low ready");
+    dragCard(view.card("Alpha low ready")!, cell(view, ALICE.principalId, "in_progress"));
+    await settle();
+    expect(sent(view)).toEqual([
+      ["backlog.ticket.update", { status: "in_progress" }],
+      ["backlog.ticket.assign", { assignee: ALICE.principalId }],
+    ]);
+    expect(view.backlog.tickets.get(id)).toMatchObject({ status: "in_progress", assignee: ZED.principalId });
+    expect(view.q('[role="alert"]').hidden).toBe(false);
+    expect(view.q('[role="alert"]').textContent).toBe(
+      `Only part of the change to ${view.card("Alpha low ready")!.querySelector(".card-ref")!.textContent} was saved: `
+      + "Assignee was not (Only a current Workspace Person can be assigned).");
+    expect(view.q(".backlog-undo-text").textContent).toMatch(/^Changed Status from Ready to In progress on #/);
+    expect(cell(view, ZED.principalId, "in_progress").textContent).toContain("Alpha low ready");
+
+    view.q<HTMLButtonElement>(".backlog-undo-action").click();
+    await settle();
+    expect(sent(view).slice(2)).toEqual([["backlog.ticket.update", { status: "ready" }]]);
+    expect(view.backlog.tickets.get(id)).toMatchObject({ status: "ready", assignee: ZED.principalId });
   });
 });
