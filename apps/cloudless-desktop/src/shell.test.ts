@@ -231,6 +231,7 @@ function model(activeWorkspaceId: string | null = workspace.id): ShellModel {
     error: null,
     notice: null,
     membershipRefreshUnavailable: null,
+    memberRemovals: {},
     feedbackSection: null,
   };
 }
@@ -336,6 +337,7 @@ function harness(
       addAgent: agentActions.addAgent ?? (async () => undefined),
       removeAgent: agentActions.removeAgent ?? (async () => undefined),
       renameAgent: agentActions.renameAgent ?? (async () => undefined),
+      removeMember: async (id: string, identity: string) => { calls.push(`remove-member:${id}:${identity}`); },
       copyInvitation: async () => undefined,
       refreshMembership: async (id) => { calls.push(`refresh:${id}`); },
       retry: async () => { calls.push("retry"); },
@@ -1066,6 +1068,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     renameWorkspacePrincipal: async () => undefined,
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
+    removeWorkspaceMember: async () => undefined,
   };
   const screen = new SettingsRegion();
   const frame: ShellFrame = {
@@ -1103,6 +1106,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
       deleteWorkspace: (id) => controller.deleteWorkspace(id),
       addAgent: (id, name) => controller.addAgent(id, name),
       removeAgent: (id, agent) => controller.removeAgent(id, agent),
+      removeMember: (id, identity) => controller.removeMember(id, identity),
       renameAgent: (id, agent, name) => controller.renameAgent(id, agent, name),
       copyInvitation: (id) => controller.copyInvitation(id),
       refreshMembership: (id) => controller.refreshMembership(id),
@@ -2248,6 +2252,121 @@ describe("Toolbar chrome (ADR 0055)", () => {
     test.shell.setApplicationUpdating(true);
     test.shell.focusAddressFromMenu();
     expect(document.activeElement?.getAttribute("role")).not.toBe("combobox");
+  });
+});
+
+describe("Members tab Person removal", () => {
+  const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
+  const target = membership.members[0]!;
+  const sameName = { ...target, identity: "2".repeat(64), principalId: "e".repeat(64) };
+  const roster = { ...membership, members: [...membership.members, sameName] };
+  const profiles = {
+    ...fixture.principals,
+    principals: [...fixture.principals.principals, { ...fixture.principals.principals[0]!, principalId: sameName.principalId, keys: [sameName.identity] }],
+  } as PrincipalsSnapshot;
+  const source = model();
+  const withRoster = (next: Membership): ShellModel => ({ ...source, memberships: { [workspace.id]: next }, principals: { [workspace.id]: profiles } });
+
+  async function membersPage() {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const test = harness(screen);
+    await test.shell.updateWorkspace(withRoster(roster));
+    await test.shell.navigate(route);
+    return { ...test, screen, writes: () => test.calls.filter((call) => call.startsWith("remove-member:")) };
+  }
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
+  it("warns in the chosen row, cancels without a write, and confirms the same Person after a reorder", async () => {
+    const { screen, shell, writes } = await membersPage();
+    const remove = () => screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!;
+    expect(screen.querySelectorAll("[data-remove-member]")).toHaveLength(2);
+    remove().click();
+    let prompt = screen.querySelector("[data-member-removal-confirmation]")!;
+    expect(prompt.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[0]);
+    expect(prompt.textContent).toContain("Remove Remote?");
+    expect(prompt.textContent).toContain("Removing this member does not erase data they already received.");
+    expect(screen.innerHTML).not.toContain(target.identity.slice(0, 12));
+    expect(writes()).toEqual([]);
+    prompt.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")!.click();
+    expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
+    expect(writes()).toEqual([]);
+
+    remove().click();
+    await shell.updateWorkspace(withRoster({ ...roster, members: [...roster.members].reverse() }));
+    prompt = screen.querySelector("[data-member-removal-confirmation]")!;
+    expect(prompt.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[2]);
+    const confirm = prompt.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!;
+    confirm.click();
+    confirm.click();
+    expect(writes()).toEqual([`remove-member:${workspace.id}:${target.identity}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it.each(["cancel", "confirm"])("restores %s focus after a reorder and lets Escape cancel without a write", async (button) => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    const selector = `[data-${button}-member-removal]`;
+    screen.querySelector<HTMLButtonElement>(selector)!.focus();
+    expect(document.activeElement).toBe(screen.querySelector(selector));
+
+    await shell.updateWorkspace(withRoster({ ...roster, members: [...roster.members].reverse() }));
+    expect(document.activeElement).toBe(screen.querySelector(selector));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
+    expect(document.activeElement).toBe(screen.querySelector('[data-remove-member="2"]'));
+    expect(writes()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("restores focus to Cancel when confirmation becomes unavailable on redraw", async () => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.focus();
+
+    await shell.updateWorkspace({ ...withRoster(roster), loading: true });
+    expect(screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")?.disabled).toBe(true);
+    expect(document.activeElement).toBe(screen.querySelector("[data-cancel-member-removal]"));
+    expect(writes()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("leaves focus outside the prompt alone and opens a different target on Cancel", async () => {
+    const { screen, shell, writes } = await membersPage();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]')!.click();
+    screen.querySelector<HTMLInputElement>("#agent-name")!.focus();
+    await shell.updateWorkspace(withRoster(roster));
+    expect(document.activeElement).toBe(screen.querySelector("#agent-name"));
+
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.focus();
+    screen.querySelector<HTMLButtonElement>('[data-remove-member="2"]')!.click();
+    expect(document.activeElement).toBe(screen.querySelector("[data-cancel-member-removal]"));
+    expect(document.activeElement?.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[2]);
+    expect(writes()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it.each(["the tab is left", "the target leaves", "the creator loses eligibility", "the target becomes an Agent"])("discards the pending choice when %s", async (change) => {
+    const { screen, shell, writes } = await membersPage();
+    const remove = screen.querySelector<HTMLButtonElement>('[data-remove-member="0"]');
+    expect(remove).not.toBeNull();
+    remove!.click();
+    const confirm = screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!;
+    expect(confirm).not.toBeNull();
+    if (change === "the tab is left") {
+      await shell.navigate({ ...route, tab: "packages" });
+      await shell.navigate(route);
+    } else {
+      const members = change === "the target leaves" ? roster.members.filter((row) => row !== target)
+        : roster.members.map((row) => change === "the creator loses eligibility" && row.identity === installation.identity
+          ? { ...row, role: "member" as const }
+          : change === "the target becomes an Agent" && row === target ? { ...row, kind: "agent" as const } : row);
+      const updating = shell.updateWorkspace(withRoster({ ...roster, members }));
+      confirm.click(); // An obsolete rendered control must not act, even before the render catches up.
+      await updating;
+    }
+    expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
+    confirm.click();
+    expect(writes()).toEqual([]);
   });
 });
 

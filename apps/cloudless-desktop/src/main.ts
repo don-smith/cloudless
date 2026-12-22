@@ -63,6 +63,7 @@ const shell = new Shell(frame, {
     deleteWorkspace: async (workspaceId) => { await controller.deleteWorkspace(workspaceId); },
     addAgent: async (workspaceId, name) => { await controller.addAgent(workspaceId, name); },
     removeAgent: async (workspaceId, agentId) => { await controller.removeAgent(workspaceId, agentId); },
+    removeMember: async (workspaceId, identity) => { await controller.removeMember(workspaceId, identity); },
     renameAgent: async (workspaceId, agentId, name) => { await controller.renameAgent(workspaceId, agentId, name); },
     copyInvitation: (workspaceId) => controller.copyInvitation(workspaceId),
     refreshMembership: async (workspaceId) => { await controller.refreshMembership(workspaceId); },

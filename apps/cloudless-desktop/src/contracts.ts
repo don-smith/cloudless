@@ -70,10 +70,13 @@ export type BridgeErrorCode =
   | "principal_not_bound"
   | "not_workspace_creator"
   | "workspace_has_members"
-  | "workspace_deletion_failed";
+  | "workspace_deletion_failed"
+  | "member_removal_forbidden"
+  | "member_not_removable"
+  | "member_removal_failed";
 
 /** A failure the Shell can show: a bridge code, or one raised by the webview itself. */
-export type ShellErrorCode = BridgeErrorCode | "clipboard_write";
+export type ShellErrorCode = BridgeErrorCode | "clipboard_write" | "member_removal_unconfirmed";
 
 export type BridgeError = Readonly<{
   code: BridgeErrorCode;
