@@ -9,6 +9,10 @@ button, input, textarea { font: inherit; }
 .availability { margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
 .backlog-warnings:empty, .backlog-page [hidden] { display: none; }
 .backlog-warnings .cloudless-notice, .backlog-page .cloudless-notice--danger { margin: .6rem 1.4rem 0; }
+/* The Undo notification: the kit notice (panel background, never blue), the change, Undo and a close X. */
+.backlog-page .backlog-undo { display: flex; flex: none; align-items: center; gap: .6rem; margin: .6rem 1.4rem 0; padding: .4rem .5rem .4rem .75rem; }
+.backlog-undo-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.backlog-undo-action { flex: none; }
 /* The SDK panel layout (Epics, Tickets, then the Ticket) fills the rest of the page. */
 .backlog-shell { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
 .backlog-shell .cloudless-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
@@ -77,6 +81,8 @@ button, input, textarea { font: inherit; }
 .ticket-archived-note { margin: 0; color: var(--cloudless-color-text-muted); font-size: .85rem; }
 .ticket-fields { display: flex; flex-wrap: wrap; gap: .6rem; }
 .ticket-field { display: flex; flex: 1 1 10rem; flex-direction: column; gap: .2rem; min-width: 0; margin: 0; }
+/* A field whose immediate save is still in flight shows its current value, dimmed. */
+.ticket-field.is-pending .backlog-listbox-button { opacity: .7; cursor: progress; }
 .ticket-field-label { color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .ticket-attribution { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; color: var(--cloudless-color-text-muted); font-size: .82rem; }
 .ticket-attribution p { margin: 0; }

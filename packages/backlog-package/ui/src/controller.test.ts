@@ -1,7 +1,7 @@
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { BacklogContract, Epic, TicketSummary } from "./contract.generated";
-import { BacklogController, describeError, sortEpics, sortTickets } from "./controller";
+import { BacklogController, UNDO_UNAVAILABLE, describeError, sortEpics, sortTickets } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 
 function epic(n: number, title: string, archived = false): Epic {
@@ -39,6 +39,11 @@ describe("tree ordering", () => {
     ]);
   });
 });
+
+/** Lets pending requests answer without any timer. */
+async function flush(): Promise<void> {
+  for (let round = 0; round < 20; round += 1) await Promise.resolve();
+}
 
 /** A controller fed from the in-memory Backend, with the first snapshot applied. */
 function setup(seed: Parameters<typeof createFakeBacklog>[0]) {
@@ -199,6 +204,114 @@ describe("BacklogController", () => {
     const { controller } = setup(seed());
     const target = controller.visibleTickets(A)[0]!;
     expect(controller.moveDestinations(target).map((e) => e.epicId)).toEqual([B]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — an immediate save moves the open edit's base forward
+  it("saves a status change at once while a title edit is open, then the title Save succeeds", async () => {
+    const { backlog, controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    controller.selectTicket(target.ticketId);
+    await flush();
+    controller.editDraft({ title: "Renamed by me" });
+    expect(await controller.setField(target.ticketId, "status", "in_progress")).toBe(true);
+    const afterStatus = backlog.tickets.get(target.ticketId)!.version;
+    expect(controller.state.detail?.edit?.base).toMatchObject({ status: "in_progress", version: afterStatus });
+    expect(controller.state.detail?.edit?.draft).toEqual({ title: "Renamed by me", body: "" });
+    expect(await controller.saveEdit()).toBe(true);
+    expect(backlog.requests().filter((call) => call.operation.startsWith("backlog.ticket.")).map((call) => call.payload)).toEqual([
+      { ticketId: target.ticketId, baseVersion: target.version, status: "in_progress" },
+      { ticketId: target.ticketId, baseVersion: afterStatus, title: "Renamed by me" },
+    ]);
+    expect(controller.state.detail?.edit).toBeNull();
+    expect(controller.state.error).toBeNull();
+    expect(backlog.tickets.get(target.ticketId)).toMatchObject({ status: "in_progress", title: "Renamed by me" });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R04 — someone else's change still makes the open edit stale
+  it("keeps the edit's base when someone else changed the Ticket first, so Save still shows the stale notice", async () => {
+    const { backlog, controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    controller.selectTicket(target.ticketId);
+    await flush();
+    controller.editDraft({ body: "Mine" });
+    backlog.remoteChange(target.ticketId, { title: "Theirs" });
+    // The status save is retried on the current version, since the title is another field.
+    expect(await controller.setField(target.ticketId, "status", "done")).toBe(true);
+    expect(controller.state.detail?.edit?.base.version).toBe(target.version);
+    expect(await controller.saveEdit()).toBe(false);
+    expect(controller.state.detail?.edit?.stale).toMatchObject({ title: "Theirs", status: "done" });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — the edit is title and body only
+  it("holds only title and body in an edit, and remembers no other field", async () => {
+    const { controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    controller.selectTicket(target.ticketId);
+    await flush();
+    controller.startEdit();
+    expect(Object.keys(controller.state.detail!.edit!.draft).sort()).toEqual(["body", "title"]);
+    await controller.setField(target.ticketId, "priority", "low");
+    controller.editDraft({ body: "Changed" });
+    expect(controller.rememberedState().state.drafts[target.ticketId]).toEqual({
+      baseVersion: controller.state.detail!.edit!.base.version, body: "Changed",
+    });
+  });
+
+  it("starts a title Save after the Ticket's queued immediate saves", async () => {
+    const { backlog, controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    controller.selectTicket(target.ticketId);
+    await flush();
+    controller.editDraft({ title: "Mine" });
+    const release = backlog.hold();
+    const status = controller.setField(target.ticketId, "status", "done");
+    const save = controller.saveEdit();
+    await flush();
+    expect(controller.pending(target.ticketId)).toBe(true);
+    expect(controller.pending(target.ticketId, "status")).toBe(true);
+    release();
+    expect(await status).toBe(true);
+    expect(await save).toBe(true);
+    expect(controller.pending(target.ticketId)).toBe(false);
+    expect(backlog.tickets.get(target.ticketId)).toMatchObject({ status: "done", title: "Mine" });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — busy guards Epic actions and Save only
+  it("keeps Epic actions behind busy while immediate saves still go out", async () => {
+    const { backlog, controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    const release = backlog.hold();
+    const creating = controller.createEpic("Roadmap");
+    expect(controller.state.busy).toBe(true);
+    expect(await controller.renameEpic(A, "Other")).toBe(false);
+    const saving = controller.setField(target.ticketId, "priority", "low");
+    await flush();
+    expect(backlog.requests().map((call) => call.operation)).toEqual(["backlog.epic.create", "backlog.ticket.update"]);
+    release();
+    expect(await creating).toBe(true);
+    expect(await saving).toBe(true);
+    expect(controller.state.busy).toBe(false);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — Undo covers the latest immediate change only
+  it("undoes only the latest immediate change, and refuses once the Ticket changed", async () => {
+    const { backlog, controller } = setup(seed());
+    const target = controller.visibleTickets(A)[0]!;
+    await controller.setField(target.ticketId, "status", "done");
+    await controller.setField(target.ticketId, "priority", "low");
+    expect(controller.state.undo?.text).toBe(`Changed Priority from High to Low on #${target.ref}.`);
+    expect(await controller.undo()).toBe(true);
+    expect(backlog.tickets.get(target.ticketId)).toMatchObject({ status: "done", priority: "high" });
+    expect(controller.state.undo).toBeNull();
+    expect(await controller.undo()).toBe(false);
+
+    await controller.setField(target.ticketId, "assignee", null);
+    expect(controller.state.undo).toBeNull();
+    await controller.setField(target.ticketId, "status", "ready");
+    backlog.remoteChange(target.ticketId, { title: "Elsewhere" });
+    expect(await controller.undo()).toBe(false);
+    expect(controller.state.error).toBe(UNDO_UNAVAILABLE);
+    expect(backlog.tickets.get(target.ticketId)!.status).toBe("ready");
   });
 
   it("describes Backlog error codes", () => {

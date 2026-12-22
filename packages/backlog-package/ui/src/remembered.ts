@@ -5,7 +5,7 @@
  */
 import type { TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";
-import type { EditState, TicketFields } from "./controller";
+import type { EditFields, EditState } from "./controller";
 
 /** How long typing must pause before the state is sent. */
 export const REMEMBER_DELAY_MS = 300;
@@ -16,9 +16,13 @@ export const REMEMBERED_BUDGET = 262_144 - 1024;
 /** Draft titles are bounded like Ticket titles (`draft.title.maxLength`). */
 const MAX_DRAFT_TITLE = 256;
 
-const FIELDS = ["title", "body", "status", "priority", "assignee"] as const;
+/**
+ * The fields a draft holds. The contract still allows `status`, `priority` and `assignee` in a
+ * draft, but those fields save at once, so a draft never carries them and restoring ignores them.
+ */
+const FIELDS = ["title", "body"] as const;
 
-/** An edit as remembered: only the fields the Person changed, and the version they started from. */
+/** An edit as remembered: only the title and body the Person changed, and the version they started from. */
 export function draftOf(edit: EditState): Draft {
   const draft: { -readonly [K in keyof Draft]: Draft[K] } = { baseVersion: edit.base.version };
   for (const key of FIELDS) {
@@ -39,12 +43,9 @@ export function hasChanges(draft: Draft): boolean {
  * Person sees the newer values and chooses "Use latest" before a save can succeed.
  */
 export function restoreEdit(stored: Draft, latest: Ticket): EditState {
-  const draft: TicketFields = {
+  const draft: EditFields = {
     title: stored.title ?? latest.title,
     body: stored.body ?? latest.body,
-    status: stored.status ?? latest.status,
-    priority: stored.priority ?? latest.priority,
-    assignee: stored.assignee !== undefined ? stored.assignee : latest.assignee,
   };
   if (stored.baseVersion === latest.version || !hasChanges(stored)) return { base: latest, draft, stale: null };
   return { base: { ...latest, version: stored.baseVersion }, draft, stale: latest };

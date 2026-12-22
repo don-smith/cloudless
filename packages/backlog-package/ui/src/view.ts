@@ -158,6 +158,8 @@ export class BacklogView {
   private readonly status: HTMLElement;
   private readonly warnings: HTMLElement;
   private readonly error: HTMLElement;
+  private readonly undoNotice: HTMLElement;
+  private readonly undoText: HTMLElement;
   private readonly epicList: HTMLUListElement;
   private readonly ticketList: HTMLUListElement;
   private readonly ticketsHeading: HTMLElement;
@@ -220,6 +222,17 @@ export class BacklogView {
     this.error.className = KIT.noticeDanger;
     this.error.setAttribute("role", "alert");
     this.error.hidden = true;
+
+    // The latest immediate change, with Undo and a close X (never "Dismiss").
+    this.undoNotice = document.createElement("div");
+    this.undoNotice.className = `${KIT.notice} backlog-undo`;
+    this.undoNotice.setAttribute("role", "status");
+    this.undoNotice.hidden = true;
+    this.undoText = document.createElement("span");
+    this.undoText.className = "backlog-undo-text";
+    const close = icon("x", "Close", () => controller.closeUndo());
+    close.classList.add("backlog-undo-close");
+    this.undoNotice.append(this.undoText, button("Undo", `${KIT.secondary} backlog-undo-action`, () => void controller.undo()), close);
 
     const shell = document.createElement("div");
     shell.className = "backlog-shell";
@@ -333,7 +346,7 @@ export class BacklogView {
     detail.setAttribute("aria-label", "Ticket");
     this.detail = new TicketDetailView(detail, controller, follow);
 
-    this.page.append(header, this.warnings, this.error, shell);
+    this.page.append(header, this.warnings, this.error, this.undoNotice, shell);
     this.layout = createPanelLayout({
       root: shell,
       left: [
@@ -363,6 +376,9 @@ export class BacklogView {
     }));
     this.error.hidden = error === null;
     this.error.textContent = error ?? "";
+    const { undo } = this.controller.state;
+    this.undoNotice.hidden = undo === null;
+    this.undoText.textContent = undo?.text ?? "";
     this.priorityFilter.setValue(filters.priority ?? "all");
     this.statusFilter.setValue(filters.status ?? "all");
     if (this.controller.state.layout !== this.shownLayout) {

@@ -283,15 +283,15 @@ describe("remembered helpers", () => {
     archived: false, version: order(9), creator: "c", createdAt: 1, lastEditor: "c", lastAt: 1,
   };
 
-  it("remembers only changed fields, including a cleared assignee", () => {
-    const base = { ...ticket, assignee: "a".repeat(32) };
-    expect(draftOf({ base, draft: { title: "T", body: "New", status: "ready", priority: "low", assignee: null }, stale: null }))
-      .toEqual({ baseVersion: order(9), body: "New", priority: "low", assignee: null });
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a draft holds only the title and body; other fields save at once
+  it("remembers only the changed title and body", () => {
+    expect(draftOf({ base: ticket, draft: { title: "T", body: "New" }, stale: null })).toEqual({ baseVersion: order(9), body: "New" });
+    expect(draftOf({ base: ticket, draft: { title: "T2", body: "B" }, stale: null })).toEqual({ baseVersion: order(9), title: "T2" });
   });
 
   it("restores onto the current Ticket, stale only when it changed and the draft has changes", () => {
     const stored: Draft = { baseVersion: order(9), body: "Mine" };
-    expect(restoreEdit(stored, ticket)).toEqual({ base: ticket, draft: { title: "T", body: "Mine", status: "ready", priority: "high", assignee: null }, stale: null });
+    expect(restoreEdit(stored, ticket)).toEqual({ base: ticket, draft: { title: "T", body: "Mine" }, stale: null });
     const latest = { ...ticket, title: "Other", version: order(10) };
     const restored = restoreEdit(stored, latest);
     expect(restored.stale).toBe(latest);

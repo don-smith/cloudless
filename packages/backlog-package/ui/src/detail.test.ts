@@ -75,7 +75,7 @@ async function opened(title: string, backlog: FakeBacklog = createFakeBacklog(se
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
   const writes = () => backlog.requests().filter((call) => call.operation === "backlog.ticket.update"
-    || call.operation === "backlog.ticket.assign");
+    || call.operation === "backlog.ticket.assign" || call.operation === "backlog.ticket.move");
   return { root, backlog, q, labelled, detail, ticket, options, choose, button, type, writes };
 }
 
@@ -121,39 +121,148 @@ describe("Ticket detail", () => {
     expect(q<HTMLTextAreaElement>("textarea.ticket-body-input").value).toBe(ticket.body);
   });
 
-  it("saves only the changed fields, then the assignee, each with its base version", async () => {
-    const { q, labelled, button, type, choose, writes, ticket, detail } = await opened("Write the guide");
+  // Verifies: TEAM.SYS.BACKLOG-R05 — fields save at once during an edit; Save sends only the body
+  it("saves status and assignee at once during an edit, then Save sends only the body on the advanced version", async () => {
+    const { q, labelled, button, type, choose, writes, ticket, detail, backlog } = await opened("Write the guide");
     const base = ticket.version;
     button("Edit")!.click();
     type(q<HTMLTextAreaElement>("textarea.ticket-body-input"), "New body with **bold**");
     choose("Status", "In progress");
-    choose("Assignee", "Bob");
-    button("Save")!.click();
     await settle();
-    const [update, assign] = writes();
-    expect(update).toEqual({ operation: "backlog.ticket.update",
-      payload: { ticketId: ticket.ticketId, baseVersion: base, body: "New body with **bold**", status: "in_progress" } });
-    expect(assign?.operation).toBe("backlog.ticket.assign");
-    const afterUpdate = (assign!.payload as { baseVersion: string }).baseVersion;
-    expect(afterUpdate > base).toBe(true);
-    expect(assign!.payload).toEqual({ ticketId: ticket.ticketId, baseVersion: afterUpdate, assignee: BOB.principalId });
-    expect(writes()).toHaveLength(2);
-    expect(detail().querySelector("textarea")).toBeNull();
-    expect(q(".ticket-body strong")?.textContent).toBe("bold");
+    choose("Assignee", "Bob");
+    await settle();
+    const [status, assign] = writes();
+    expect(status).toEqual({ operation: "backlog.ticket.update",
+      payload: { ticketId: ticket.ticketId, baseVersion: base, status: "in_progress" } });
+    const afterStatus = (assign!.payload as { baseVersion: string }).baseVersion;
+    expect(afterStatus > base).toBe(true);
+    expect(assign).toEqual({ operation: "backlog.ticket.assign",
+      payload: { ticketId: ticket.ticketId, baseVersion: afterStatus, assignee: BOB.principalId } });
+    // The edit stays open with the draft, and the fields show the saved values.
+    expect(q<HTMLTextAreaElement>("textarea.ticket-body-input").value).toBe("New body with **bold**");
     expect(labelled("Status").textContent).toBe("In progress");
     expect(labelled("Assignee").textContent).toBe("Bob");
+    const afterAssign = backlog.tickets.get(ticket.ticketId)!.version;
+    button("Save")!.click();
+    await settle();
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]).toEqual({ operation: "backlog.ticket.update",
+      payload: { ticketId: ticket.ticketId, baseVersion: afterAssign, body: "New body with **bold**" } });
+    expect(detail().querySelector("textarea")).toBeNull();
+    expect(q(".ticket-stale").hidden).toBe(true);
+    expect(q(".ticket-body strong")?.textContent).toBe("bold");
   });
 
-  it("changes title and priority alone, trimming the title, and sends no assign", async () => {
-    const { labelled, button, type, choose, writes, ticket } = await opened("Write the guide");
-    // Choosing from a dropdown starts an edit.
+  // Verifies: TEAM.SYS.BACKLOG-R05 — dropdowns save outside edit mode
+  it("saves a dropdown choice at once outside edit mode, and Save sends the trimmed title alone", async () => {
+    const { labelled, button, type, choose, writes, ticket, detail } = await opened("Write the guide");
     choose("Priority", "Low");
-    expect(button("Save")).not.toBeNull();
+    // Choosing from a dropdown no longer starts an edit.
+    expect(detail().querySelector("textarea")).toBeNull();
+    expect(button("Save")?.closest<HTMLElement>(".ticket-edit-actions")?.hidden).toBe(true);
+    await settle();
+    expect(writes()).toEqual([{ operation: "backlog.ticket.update",
+      payload: { ticketId: ticket.ticketId, baseVersion: expect.any(String), priority: "low" } }]);
+    expect(labelled("Priority").textContent).toBe("Low");
+    button("Edit")!.click();
     type(labelled<HTMLInputElement>("Ticket title"), "  Write the user guide ");
     button("Save")!.click();
     await settle();
-    expect(writes()).toEqual([{ operation: "backlog.ticket.update",
-      payload: { ticketId: ticket.ticketId, baseVersion: expect.any(String), title: "Write the user guide", priority: "low" } }]);
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toEqual({ operation: "backlog.ticket.update",
+      payload: { ticketId: ticket.ticketId, baseVersion: expect.any(String), title: "Write the user guide" } });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — the Epic field moves the Ticket at once
+  it("lists only non-archived Epics in the Epic field, and choosing one moves the Ticket at once", async () => {
+    const fake = createFakeBacklog({
+      ...seed(),
+      epics: [...seed().epics,
+        { epicId: recordId(2), title: "Archive me", archived: true, createdOrder: order(2) },
+        { epicId: recordId(3), title: "Roadmap", archived: false, createdOrder: order(3) }],
+    });
+    const { labelled, options, choose, writes, ticket, backlog: shown } = await opened("Write the guide", fake);
+    expect(labelled("Epic").textContent).toBe("Launch");
+    labelled("Epic").click();
+    expect(options("Epic").map((option) => option.textContent)).toEqual(["Launch", "Roadmap"]);
+    labelled("Epic").click();
+    choose("Epic", "Roadmap");
+    await settle();
+    expect(writes()).toEqual([{ operation: "backlog.ticket.move",
+      payload: { ticketId: ticket.ticketId, baseVersion: expect.any(String), epicId: recordId(3) } }]);
+    expect(shown.tickets.get(ticket.ticketId)!.epicId).toBe(recordId(3));
+    expect(labelled("Epic").textContent).toBe("Roadmap");
+  });
+
+  it("shows the Ticket's own archived Epic as chosen", async () => {
+    const { labelled, options, backlog: fake } = await opened("Write the guide");
+    fake.epics.get(EPIC)!.archived = true;
+    await fake.publish();
+    await settle();
+    expect(labelled("Epic").textContent).toBe("Launch (archived)");
+    labelled("Epic").click();
+    expect(options("Epic").map((option) => option.textContent)).toEqual(["Launch (archived)"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — the Undo notification's Undo and X
+  it("offers Undo after an immediate change; Undo reverts it and X closes the notification", async () => {
+    const { root, labelled, choose, writes, ticket, backlog: fake } = await opened("Write the guide");
+    const notice = root.querySelector<HTMLElement>(".backlog-undo")!;
+    expect(notice.hidden).toBe(true);
+    expect(notice.classList.contains("cloudless-notice")).toBe(true);
+    choose("Status", "Done");
+    await settle();
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toContain("Changed Status from Ready to Done");
+    const buttons = [...notice.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Close"]);
+    expect(notice.textContent).not.toContain("Dismiss");
+    const done = fake.tickets.get(ticket.ticketId)!.version;
+    buttons[0]!.click();
+    await settle();
+    expect(writes().at(-1)).toEqual({ operation: "backlog.ticket.update",
+      payload: { ticketId: ticket.ticketId, baseVersion: done, status: "ready" } });
+    expect(fake.tickets.get(ticket.ticketId)!.status).toBe("ready");
+    expect(labelled("Status").textContent).toBe("Ready");
+    expect(notice.hidden).toBe(true);
+
+    // The next change replaces the notification, and X closes it without writing.
+    choose("Priority", "Low");
+    await settle();
+    expect(notice.textContent).toContain("Changed Priority from High to Low");
+    const count = writes().length;
+    labelled("Close").click();
+    expect(notice.hidden).toBe(true);
+    expect(writes()).toHaveLength(count);
+    expect(fake.tickets.get(ticket.ticketId)!.priority).toBe("low");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R04 — a refused field save names the field and keeps the current value
+  it("names the field someone else changed when an immediate save is refused", async () => {
+    const { q, labelled, choose, writes, ticket, backlog: fake } = await opened("Write the guide");
+    fake.remoteChange(ticket.ticketId, { status: "cancelled" });
+    choose("Status", "Done");
+    await settle();
+    expect(writes()).toHaveLength(1);
+    expect(fake.tickets.get(ticket.ticketId)!.status).toBe("cancelled");
+    expect(q("[role=alert]").hidden).toBe(false);
+    expect(q("[role=alert]").textContent).toMatch(/Someone else changed Status/);
+    expect(labelled("Status").textContent).toBe("Cancelled");
+    expect(q<HTMLElement>(".backlog-undo").hidden).toBe(true);
+  });
+
+  it("shows the current value, marked pending, while a save is in flight", async () => {
+    const { q, labelled, choose, backlog: fake } = await opened("Write the guide");
+    const release = fake.hold();
+    choose("Status", "Done");
+    await settle();
+    const wrapper = q('.ticket-field[data-field="status"]');
+    expect(wrapper.getAttribute("aria-busy")).toBe("true");
+    expect(labelled("Status").textContent).toBe("Ready");
+    release();
+    await settle();
+    expect(wrapper.hasAttribute("aria-busy")).toBe(false);
+    expect(labelled("Status").textContent).toBe("Done");
   });
 
   it("saves nothing when nothing changed, and refuses an empty title", async () => {
@@ -188,8 +297,8 @@ describe("Live changes", () => {
     await backlog.publish();
     await settle();
     expect(q<HTMLTextAreaElement>("textarea.ticket-body-input").value).toBe("Draft text");
-    // The draft still shows the values it started from; attribution follows the latest read.
-    expect(labelled("Priority").textContent).toBe("High");
+    // The draft holds only title and body; the fields and attribution follow the latest Ticket.
+    expect(labelled("Priority").textContent).toBe("Low");
     expect(q(".ticket-changed").textContent).toContain("Last changed by Alice");
   });
 });
@@ -202,7 +311,7 @@ describe("Ticket assignee", () => {
   });
 
   it("shows a missing assignee as a former member and lets it be reassigned", async () => {
-    const { labelled, options, choose, button, writes, ticket, q } = await opened("Old work");
+    const { labelled, options, choose, writes, ticket, q } = await opened("Old work");
     const base = ticket.version;
     expect(labelled("Assignee").textContent).toBe(`Former member · ${FORMER.slice(0, 12)}`);
     labelled("Assignee").click();
@@ -211,8 +320,8 @@ describe("Ticket assignee", () => {
     labelled("Assignee").click();
     // An unknown signer is also shown by its short identity.
     expect(q(".ticket-created").textContent).toContain(`Former member · ${"9".repeat(12)}`);
+    // The choice saves at once.
     choose("Assignee", "Unassigned");
-    button("Save")!.click();
     await settle();
     expect(writes()).toEqual([{ operation: "backlog.ticket.assign",
       payload: { ticketId: ticket.ticketId, baseVersion: base, assignee: null } }]);

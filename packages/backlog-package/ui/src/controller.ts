@@ -4,6 +4,10 @@ import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";
 import { MAX_DRAFTS, draftOf, hasChanges, restoreEdit } from "./remembered";
+import { TicketWrites, writesFor } from "./writes";
+import type { FieldValues, TicketBase, UndoRecord, WriteField, WriteResult } from "./writes";
+
+export type { WriteField } from "./writes";
 
 /** A status filter: one status, every status not yet resolved, or `null` for all statuses. */
 export type StatusFilter = Status | "not_done";
@@ -34,20 +38,23 @@ export function layoutOf(state: RememberedState): PanelLayoutState | null {
   return null;
 }
 
-/** The Ticket fields a Person edits in the detail pane. */
-export type TicketFields = Readonly<{
+/**
+ * The Ticket fields an edit holds until Save. Status, Priority, Assignee and Epic are not among
+ * them: they save at once (`setField`).
+ */
+export type EditFields = Readonly<{
   title: string;
   body: string;
-  status: Status;
-  priority: Priority;
-  assignee: string | null;
 }>;
 
 /** An edit in progress on the selected Ticket. */
 export type EditState = Readonly<{
-  /** The Ticket the draft starts from. Save sends the fields that differ from it, with its version. */
+  /**
+   * The Ticket the draft starts from. Save sends the fields that differ from it, with its version.
+   * The Person's own immediate saves move it forward, so they never make Save stale.
+   */
   base: Ticket;
-  draft: TicketFields;
+  draft: EditFields;
   /** The current Ticket after a stale refusal, shown until the Person chooses "Use latest". */
   stale: Ticket | null;
 }>;
@@ -83,31 +90,37 @@ export const MAX_TITLE = 256;
 /** Characters of a Principal ID or identity shown when no name is known. */
 const SHORT_ID = 12;
 
-export function fieldsOf(ticket: Ticket): TicketFields {
-  return { title: ticket.title, body: ticket.body, status: ticket.status, priority: ticket.priority, assignee: ticket.assignee };
+export function fieldsOf(ticket: Ticket): EditFields {
+  return { title: ticket.title, body: ticket.body };
 }
 
-/** What Save must send: the changed `ticket.update` fields, and the new assignee if it changed. */
-export function changedFields(base: Ticket, draft: TicketFields): {
-  update: Partial<Pick<TicketFields, "title" | "body" | "status" | "priority">>;
-  assignee?: string | null;
-} {
-  const update: { title?: string; body?: string; status?: Status; priority?: Priority } = {};
+/** What Save must send to `ticket.update`: the title and body fields that changed. */
+export function changedFields(base: Ticket, draft: EditFields): Partial<EditFields> {
+  const update: { title?: string; body?: string } = {};
   if (draft.title !== base.title) update.title = draft.title;
   if (draft.body !== base.body) update.body = draft.body;
-  if (draft.status !== base.status) update.status = draft.status;
-  if (draft.priority !== base.priority) update.priority = draft.priority;
-  return draft.assignee === base.assignee ? { update } : { update, assignee: draft.assignee };
+  return update;
 }
 
 /**
  * Moves a draft onto a newer Ticket: a field the Person changed keeps the draft value, and a field
  * they left alone takes the newer value, so Save never reverts someone else's change by accident.
  */
-export function rebaseDraft(draft: TicketFields, oldBase: Ticket, latest: Ticket): TicketFields {
-  const keep = <K extends keyof TicketFields>(key: K): TicketFields[K] => draft[key] === oldBase[key] ? latest[key] : draft[key];
-  return { title: keep("title"), body: keep("body"), status: keep("status"), priority: keep("priority"), assignee: keep("assignee") };
+export function rebaseDraft(draft: EditFields, oldBase: Ticket, latest: Ticket): EditFields {
+  const keep = <K extends keyof EditFields>(key: K): EditFields[K] => draft[key] === oldBase[key] ? latest[key] : draft[key];
+  return { title: keep("title"), body: keep("body") };
 }
+
+/** The latest immediate change that can be undone, as the notification shows it. */
+export type UndoNotice = Readonly<{ ticketId: string; text: string }>;
+
+/** How a field is named in notices. */
+export const FIELD_LABEL: Readonly<Record<WriteField, string>> = {
+  status: "Status", priority: "Priority", assignee: "Assignee", epicId: "Epic",
+};
+
+/** Shown when Undo is refused because the Ticket changed after the change being undone. */
+export const UNDO_UNAVAILABLE = "This Ticket changed since; Undo is no longer available.";
 
 export type ControllerState = Readonly<{
   snapshot: Snapshot;
@@ -124,8 +137,11 @@ export type ControllerState = Readonly<{
   /** The selected Ticket in full, with any edit in progress. */
   detail: DetailState | null;
   names: NamesState;
+  /** An Epic action or a title and body Save is in flight. Immediate field saves never set it. */
   busy: boolean;
   error: string | null;
+  /** The latest immediate change, offered for Undo until the next one or until closed. */
+  undo: UndoNotice | null;
 }>;
 
 export const PRIORITIES: readonly Priority[] = ["high", "medium", "low"];
@@ -177,8 +193,15 @@ export class BacklogController {
     names: { available: false, cursor: "0", principals: [] },
     busy: false,
     error: null,
+    undo: null,
   };
   private disposed = false;
+  /** Immediate field saves, queued per Ticket. */
+  private readonly writes: TicketWrites;
+  /** The writes behind `state.undo`. */
+  private undoRecord: UndoRecord | null = null;
+  /** Fields with an immediate save queued or in flight, by Ticket, with how many. */
+  private readonly pendingFields = new Map<string, Map<WriteField, number>>();
   /** An Epic this Installation just created, selected once its record is listed. */
   private pendingEpicId: string | null = null;
   /** A Ticket this Installation just created, selected once its record is listed. */
@@ -199,6 +222,9 @@ export class BacklogController {
     this.client = client;
     this.announce = announce;
     this.remember = remember;
+    this.writes = new TicketWrites(client, (ticketId) => this.listedBase(ticketId), () => {
+      if (!this.disposed) this.announce();
+    });
   }
 
   /**
@@ -327,6 +353,91 @@ export class BacklogController {
   /** Epics a Ticket may move to: every Epic not archived, except its own. */
   moveDestinations(ticket: TicketSummary): readonly Epic[] {
     return sortEpics(this._state.snapshot.epics.filter((epic) => !epic.archived && epic.epicId !== ticket.epicId));
+  }
+
+  /**
+   * The Epic field's choices: every Epic not archived, alphabetically, and the Ticket's own Epic
+   * even when it is archived, so it shows as chosen.
+   */
+  epicOptions(current: string | null): readonly Epic[] {
+    const epics = this._state.snapshot.epics;
+    const open = epics.filter((epic) => !epic.archived);
+    const own = epics.find((epic) => epic.epicId === current && epic.archived);
+    return sortEpics(own === undefined ? open : [...open, own]);
+  }
+
+  /**
+   * A Ticket's Status, Priority, Assignee and Epic as they are now: the newest of the listing, the
+   * Ticket read for the detail pane, and what its last immediate save learned.
+   */
+  fieldValues(ticketId: string): FieldValues | null {
+    const listed = this.listedBase(ticketId);
+    const written = this.writes.latest(ticketId);
+    if (written === null) return listed;
+    return listed === null || written.version > listed.version ? written : listed;
+  }
+
+  /** Whether a Ticket (or one of its fields) has an immediate save queued or in flight. */
+  pending(ticketId: string, field?: WriteField): boolean {
+    if (field === undefined) return this.writes.pending(ticketId);
+    return (this.pendingFields.get(ticketId)?.get(field) ?? 0) > 0;
+  }
+
+  /**
+   * Saves one field at once (TEAM.SYS.BACKLOG-R05), in or out of an edit: Status and Priority with
+   * `ticket.update`, Assignee with `ticket.assign`, Epic with `ticket.move`. A stale refusal about
+   * other fields is sent again once; one about this field writes nothing and names it. The change
+   * becomes the one Undo offers. Resolves `true` when the value is saved.
+   */
+  async setField<F extends WriteField>(ticketId: string, field: F, value: FieldValues[F]): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.fieldValues(ticketId);
+    if (current === null) return false;
+    if (current[field] === value && !this.pending(ticketId)) return true;
+    const before = this.ticket(ticketId);
+    this.trackPending(ticketId, field, 1);
+    let result: WriteResult;
+    try {
+      result = await this.writes.enqueue(ticketId, writesFor({ [field]: value }));
+    } finally {
+      this.trackPending(ticketId, field, -1);
+    }
+    if (this.disposed) return false;
+    this.advanceEdit(ticketId, result);
+    if (result.undo !== null) {
+      this.undoRecord = result.undo;
+      this.update({ undo: { ticketId, text: this.describeChange(ticketId, result, before?.ref) } });
+    }
+    if (result.failure !== null) this.update({ error: this.describeRefusal(ticketId, result) });
+    else this.announce();
+    return result.outcome === "applied";
+  }
+
+  /**
+   * Reverts the latest immediate change: its inverse writes in reverse order, from the version it
+   * produced. Refused, with nothing written, when the Ticket changed since.
+   */
+  async undo(): Promise<boolean> {
+    const record = this.undoRecord;
+    if (record === null || this.disposed) return false;
+    this.undoRecord = null;
+    this.update({ undo: null, error: null });
+    const result = await this.writes.undo(record);
+    if (this.disposed) return false;
+    this.advanceEdit(record.ticketId, result);
+    if (result.failure === null) {
+      this.announce();
+      return true;
+    }
+    this.update({ error: result.failure.stale ? UNDO_UNAVAILABLE : describeError(result.failure.error) });
+    return false;
+  }
+
+  /** Closes the Undo notification; the change stays. */
+  closeUndo(): void {
+    if (this._state.undo === null) return;
+    this.undoRecord = null;
+    this.update({ undo: null });
   }
 
   applySnapshot(snapshot: Snapshot): void {
@@ -469,7 +580,7 @@ export class BacklogController {
   }
 
   /** Changes the draft, starting an edit first if none is in progress. */
-  editDraft(changes: Partial<TicketFields>): void {
+  editDraft(changes: Partial<EditFields>): void {
     this.startEdit();
     const detail = this._state.detail;
     if (detail?.edit == null) return;
@@ -485,9 +596,9 @@ export class BacklogController {
   }
 
   /**
-   * Saves the draft: `backlog.ticket.update` with only the changed fields, then
-   * `backlog.ticket.assign` if the assignee changed, each with the version it is based on. A stale
-   * refusal keeps the draft and records the current Ticket for the notice.
+   * Saves the draft: `backlog.ticket.update` with only the changed title and body, on the version
+   * the edit is based on. A stale refusal keeps the draft and records the current Ticket for the
+   * notice.
    */
   async saveEdit(): Promise<boolean> {
     const detail = this._state.detail;
@@ -499,18 +610,23 @@ export class BacklogController {
       return false;
     }
     const { ticketId } = detail;
-    const changes = changedFields(edit.base, { ...edit.draft, title });
     this.update({ busy: true, error: null });
     let base = edit.base;
     try {
-      if (Object.keys(changes.update).length > 0) {
-        const { version } = await this.client.request("backlog.ticket.update", { ticketId, baseVersion: base.version, ...changes.update });
-        base = { ...base, ...changes.update, version };
-      }
-      if (changes.assignee !== undefined) {
-        const assignee = changes.assignee;
-        const { version } = await this.client.request("backlog.ticket.assign", { ticketId, baseVersion: base.version, assignee });
-        base = { ...base, assignee, version };
+      // After the Ticket's queued immediate saves, which move the edit's base forward.
+      const saved = await this.writes.serialize(ticketId, async () => {
+        const open = this._state.detail;
+        if (open?.ticketId !== ticketId || open.edit === null) return false;
+        base = open.edit.base;
+        const changes = changedFields(base, { ...open.edit.draft, title });
+        if (Object.keys(changes).length === 0) return true;
+        const { version } = await this.client.request("backlog.ticket.update", { ticketId, baseVersion: base.version, ...changes });
+        base = { ...base, ...changes, version };
+        return true;
+      });
+      if (!saved) {
+        this.update({ busy: false });
+        return false;
       }
     } catch (error) {
       if (isAbortError(error) || this.disposed) return false;
@@ -518,7 +634,7 @@ export class BacklogController {
       const current = this._state.detail;
       if (current?.ticketId === ticketId && current.edit !== null) {
         this.update({
-          detail: { ticketId, ticket: stale ?? current.ticket, edit: { ...current.edit, base, stale } },
+          detail: { ticketId, ticket: stale ?? current.ticket, edit: { ...current.edit, stale } },
           busy: false,
           error: stale === null ? describeError(error) : null,
         });
@@ -586,11 +702,9 @@ export class BacklogController {
     return true;
   }
 
-  async moveTicket(ticketId: string, epicId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.move",
-      { ticketId, baseVersion: ticket.version, epicId }))) !== null;
+  /** Moves a Ticket to another Epic: an immediate Epic field save, with Undo. */
+  moveTicket(ticketId: string, epicId: string): Promise<boolean> {
+    return this.setField(ticketId, "epicId", epicId);
   }
 
   async archiveTicket(ticketId: string): Promise<boolean> {
@@ -657,6 +771,70 @@ export class BacklogController {
       // Without the body, show the other current values and keep the body the draft started from.
       return { ...ticket, body: base.body };
     }
+  }
+
+  /** A Ticket's immediate fields and version from the listing, or the detail pane's read when newer. */
+  private listedBase(ticketId: string): TicketBase | null {
+    const listed = this.ticket(ticketId);
+    const detail = this._state.detail;
+    const read = detail?.ticketId === ticketId ? detail.ticket : null;
+    const newest = read !== null && (listed === null || read.version > listed.version) ? read : listed;
+    if (newest === null) return null;
+    return { status: newest.status, priority: newest.priority, assignee: newest.assignee, epicId: newest.epicId, version: newest.version };
+  }
+
+  private trackPending(ticketId: string, field: WriteField, delta: 1 | -1): void {
+    const fields = this.pendingFields.get(ticketId) ?? new Map<WriteField, number>();
+    const count = (fields.get(field) ?? 0) + delta;
+    if (count > 0) fields.set(field, count);
+    else fields.delete(field);
+    if (fields.size > 0) this.pendingFields.set(ticketId, fields);
+    else this.pendingFields.delete(ticketId);
+  }
+
+  /**
+   * Moves an open edit's base past the Person's own accepted writes, so a later Save is not refused
+   * because of them. Only a write based on the edit's own version moves it: when someone else's
+   * change came between, the base stays and Save still shows the stale notice.
+   */
+  private advanceEdit(ticketId: string, result: WriteResult): void {
+    const detail = this._state.detail;
+    const edit = detail?.edit;
+    if (detail?.ticketId !== ticketId || edit == null) return;
+    let base = edit.base;
+    for (const step of result.steps) {
+      if (step.baseVersion !== base.version) break;
+      base = { ...base, ...step.write.changes, version: step.version };
+    }
+    if (base !== edit.base) this.update({ detail: { ...detail, edit: { ...edit, base } } });
+  }
+
+  /** "Changed Status from Ready to Done on #ref." for what a job wrote. */
+  private describeChange(ticketId: string, result: WriteResult, ref: string | undefined): string {
+    const parts = result.steps.flatMap((step) => (Object.keys(step.write.changes) as WriteField[]).map((field) => {
+      const from = this.describeValue(field, step.before[field]);
+      const to = this.describeValue(field, (step.write.changes as Partial<FieldValues>)[field]);
+      return `${FIELD_LABEL[field]} from ${from} to ${to}`;
+    }));
+    const reference = ref ?? this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
+    return `Changed ${parts.join(", ")} on #${reference}.`;
+  }
+
+  private describeValue(field: WriteField, value: FieldValues[WriteField] | undefined): string {
+    switch (field) {
+      case "status": return STATUS_LABEL[value as Status];
+      case "priority": return PRIORITY_LABEL[value as Priority];
+      case "assignee": return this.labelForAssignee((value ?? null) as string | null);
+      case "epicId": return this._state.snapshot.epics.find((epic) => epic.epicId === value)?.title ?? "another Epic";
+    }
+  }
+
+  /** The notice for a refused immediate save: the field someone else changed, or the error. */
+  private describeRefusal(ticketId: string, result: WriteResult): string {
+    const failure = result.failure!;
+    if (!failure.stale) return describeError(failure.error);
+    const ref = this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
+    return `Someone else changed ${FIELD_LABEL[failure.field]} on #${ref}, so your change was not saved.`;
   }
 
   /** Keeps the open edit, when it changes anything, as the draft of the Ticket being left. */

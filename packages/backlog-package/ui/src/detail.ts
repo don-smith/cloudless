@@ -1,8 +1,9 @@
 import type { Priority, Status, Ticket } from "./contract.generated";
 import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED } from "./controller";
-import type { AssigneeOption, BacklogController, TicketFields } from "./controller";
+import type { AssigneeOption, BacklogController, WriteField } from "./controller";
 import { Listbox } from "./listbox";
 import { renderMarkdownInto } from "./markdown";
+import type { FieldValues } from "./writes";
 
 const KIT = {
   primary: "cloudless-control cloudless-control--primary",
@@ -45,16 +46,18 @@ function show(slot: HTMLElement, node: HTMLElement): void {
   slot.replaceChildren(node);
 }
 
-function field(label: string, control: HTMLElement): HTMLElement {
+function field(label: string, control: HTMLElement, name: WriteField): HTMLElement {
   const wrapper = element("div", `${KIT.field} ticket-field`);
+  wrapper.dataset.field = name;
   wrapper.append(element("span", "ticket-field-label", label), control);
   return wrapper;
 }
 
 /**
- * The selected Ticket: its title, status, priority, assignee, attribution and rendered body, and
- * the edit form that replaces the title and body while a Person edits. Built once and patched, so
- * a remote change never discards a draft or moves focus.
+ * The selected Ticket: its title, status, priority, assignee, Epic, attribution and rendered body,
+ * and the edit form that replaces the title and body while a Person edits. Status, Priority,
+ * Assignee and Epic save as soon as they are chosen, in or out of edit mode; Save covers the title
+ * and body. Built once and patched, so a remote change never discards a draft or moves focus.
  */
 export class TicketDetailView {
   private readonly controller: BacklogController;
@@ -69,6 +72,8 @@ export class TicketDetailView {
   private readonly status: Listbox<Status>;
   private readonly priority: Listbox<Priority>;
   private readonly assignee: Listbox<string>;
+  private readonly epic: Listbox<string>;
+  private readonly fieldWrappers: readonly HTMLElement[];
   private readonly created: HTMLElement;
   private readonly changed: HTMLElement;
   private readonly stale: HTMLElement;
@@ -83,6 +88,7 @@ export class TicketDetailView {
   private cleanupLinks: (() => void) | undefined;
   private renderedBody: string | null = null;
   private assigneeOptionsKey = "";
+  private epicOptionsKey = "";
 
   constructor(section: HTMLElement, controller: BacklogController, private readonly follow: (href: string) => void = () => undefined) {
     this.controller = controller;
@@ -115,21 +121,26 @@ export class TicketDetailView {
     this.status = new Listbox<Status>({
       label: "Status", className: "ticket-status", value: null,
       options: STATUSES.map((value) => ({ value, label: STATUS_LABEL[value] })),
-      onChange: (status) => this.change({ status }),
+      onChange: (status) => this.change("status", status),
     });
     this.priority = new Listbox<Priority>({
       label: "Priority", className: "ticket-priority", value: null,
       options: PRIORITIES.map((value) => ({ value, label: PRIORITY_LABEL[value] })),
-      onChange: (priority) => this.change({ priority }),
+      onChange: (priority) => this.change("priority", priority),
     });
     this.assignee = new Listbox<string>({
       label: "Assignee", className: "ticket-assignee", value: UNASSIGNED,
       options: [{ value: UNASSIGNED, label: "Unassigned" }],
-      onChange: (value) => this.change({ assignee: value === UNASSIGNED ? null : value }),
+      onChange: (value) => this.change("assignee", value === UNASSIGNED ? null : value),
     });
+    this.epic = new Listbox<string>({
+      label: "Epic", className: "ticket-epic", value: null, options: [],
+      onChange: (epicId) => this.change("epicId", epicId),
+    });
+    this.fieldWrappers = [field("Status", this.status.element, "status"), field("Priority", this.priority.element, "priority"),
+      field("Assignee", this.assignee.element, "assignee"), field("Epic", this.epic.element, "epicId")];
     const fields = element("div", "ticket-fields");
-    fields.append(field("Status", this.status.element), field("Priority", this.priority.element),
-      field("Assignee", this.assignee.element));
+    fields.append(...this.fieldWrappers);
 
     const attributionLines = element("div", "ticket-attribution");
     this.created = element("p", "ticket-created");
@@ -183,8 +194,6 @@ export class TicketDetailView {
       return;
     }
     const { ticket, edit } = detail;
-    const shown: TicketFields | null = edit?.draft
-      ?? (ticket ?? (summary && { ...summary, body: "" })) ?? null;
     const editing = edit !== null;
 
     this.heading.textContent = ticket?.title ?? summary?.title ?? "";
@@ -197,12 +206,22 @@ export class TicketDetailView {
     this.editButton.disabled = ticket === null;
     this.archivedNote.hidden = !(ticket?.archived ?? summary?.archived ?? false);
 
-    this.status.setValue(shown?.status ?? null);
-    this.priority.setValue(shown?.priority ?? null);
-    const assignee = shown?.assignee ?? null;
+    // The current values, never a choice still saving: a refused choice must not look saved.
+    const values = this.controller.fieldValues(detail.ticketId);
+    this.status.setValue(values?.status ?? null);
+    this.priority.setValue(values?.priority ?? null);
+    const assignee = values?.assignee ?? null;
     this.setAssigneeOptions(this.controller.assigneeOptions(assignee));
     this.assignee.setValue(assignee ?? UNASSIGNED);
-    for (const listbox of [this.status, this.priority, this.assignee]) listbox.disabled = busy || ticket === null;
+    this.setEpicOptions(values?.epicId ?? null);
+    this.epic.setValue(values?.epicId ?? null);
+    for (const listbox of [this.status, this.priority, this.assignee, this.epic]) listbox.disabled = values === null;
+    for (const wrapper of this.fieldWrappers) {
+      const pending = this.controller.pending(detail.ticketId, wrapper.dataset.field as WriteField);
+      wrapper.classList.toggle("is-pending", pending);
+      if (pending) wrapper.setAttribute("aria-busy", "true");
+      else wrapper.removeAttribute("aria-busy");
+    }
 
     this.created.hidden = ticket === null;
     this.changed.hidden = ticket === null;
@@ -228,10 +247,14 @@ export class TicketDetailView {
     this.status.dispose();
     this.priority.dispose();
     this.assignee.dispose();
+    this.epic.dispose();
   }
 
-  private change(changes: Partial<TicketFields>): void {
-    this.controller.editDraft(changes);
+  /** Saves a field of the shown Ticket at once. */
+  private change<F extends WriteField>(name: F, value: FieldValues[F]): void {
+    const detail = this.controller.state.detail;
+    if (detail === null) return;
+    void this.controller.setField(detail.ticketId, name, value);
   }
 
   private async save(): Promise<void> {
@@ -244,6 +267,15 @@ export class TicketDetailView {
     if (key === this.assigneeOptionsKey) return;
     this.assigneeOptionsKey = key;
     this.assignee.setOptions(options);
+  }
+
+  private setEpicOptions(current: string | null): void {
+    const options = this.controller.epicOptions(current)
+      .map((epic) => ({ value: epic.epicId, label: epic.archived ? `${epic.title} (archived)` : epic.title }));
+    const key = JSON.stringify(options);
+    if (key === this.epicOptionsKey) return;
+    this.epicOptionsKey = key;
+    this.epic.setOptions(options);
   }
 
   private renderBody(ticket: Ticket | null): void {

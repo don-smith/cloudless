@@ -110,8 +110,12 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
     return { version: ticket.version };
   };
 
-  const mutate = <T extends PackageValue>(apply: (payload: Payload) => T) => async (payload: PackageValue): Promise<T> => {
+  /** One-shot actions run as the next request of an operation starts, after any hold. */
+  const beforeNext = new Map<string, (() => void)[]>();
+
+  const mutate = <T extends PackageValue>(operation: string, apply: (payload: Payload) => T) => async (payload: PackageValue): Promise<T> => {
     if (gate) await gate;
+    beforeNext.get(operation)?.shift()?.();
     const result = apply(payload as Payload);
     await publish();
     return result;
@@ -120,16 +124,16 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
   const fake = createFakePackageClient({
     contract: uiContract,
     requests: {
-      "backlog.epic.create": mutate((payload) => {
+      "backlog.epic.create": mutate("backlog.epic.create", (payload) => {
         const n = next();
         const epic = { epicId: recordId(n), title: String(payload.title), archived: false, createdOrder: order(n) };
         epics.set(epic.epicId, epic);
         return { epicId: epic.epicId };
       }),
-      "backlog.epic.rename": mutate((payload) => { epicOf(payload).title = String(payload.title); return {}; }),
-      "backlog.epic.archive": mutate((payload) => { epicOf(payload).archived = true; return {}; }),
-      "backlog.epic.restore": mutate((payload) => { epicOf(payload).archived = false; return {}; }),
-      "backlog.ticket.create": mutate((payload) => {
+      "backlog.epic.rename": mutate("backlog.epic.rename", (payload) => { epicOf(payload).title = String(payload.title); return {}; }),
+      "backlog.epic.archive": mutate("backlog.epic.archive", (payload) => { epicOf(payload).archived = true; return {}; }),
+      "backlog.epic.restore": mutate("backlog.epic.restore", (payload) => { epicOf(payload).archived = false; return {}; }),
+      "backlog.ticket.create": mutate("backlog.ticket.create", (payload) => {
         const epic = epicOf(payload);
         if (epic.archived) throw failure("backlog.epic_archived", { epicId: epic.epicId });
         const n = next();
@@ -142,22 +146,22 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
         tickets.set(ticket.ticketId, ticket);
         return { ticketId: ticket.ticketId, version: ticket.version };
       }),
-      "backlog.ticket.update": mutate((payload) => changeTicket(payload, (ticket) => {
+      "backlog.ticket.update": mutate("backlog.ticket.update", (payload) => changeTicket(payload, (ticket) => {
         if (payload.title !== undefined) ticket.title = String(payload.title);
         if (payload.body !== undefined) ticket.body = String(payload.body);
         if (payload.status !== undefined) ticket.status = payload.status as Status;
         if (payload.priority !== undefined) ticket.priority = payload.priority as Priority;
       })),
-      "backlog.ticket.assign": mutate((payload) => changeTicket(payload, (ticket) => {
+      "backlog.ticket.assign": mutate("backlog.ticket.assign", (payload) => changeTicket(payload, (ticket) => {
         ticket.assignee = payload.assignee === null ? null : String(payload.assignee);
       })),
-      "backlog.ticket.move": mutate((payload) => changeTicket(payload, (ticket) => {
+      "backlog.ticket.move": mutate("backlog.ticket.move", (payload) => changeTicket(payload, (ticket) => {
         const epic = epicOf(payload);
         if (epic.archived) throw failure("backlog.epic_archived", { epicId: epic.epicId });
         ticket.epicId = epic.epicId;
       })),
-      "backlog.ticket.archive": mutate((payload) => changeTicket(payload, (ticket) => { ticket.archived = true; })),
-      "backlog.ticket.restore": mutate((payload) => changeTicket(payload, (ticket) => { ticket.archived = false; })),
+      "backlog.ticket.archive": mutate("backlog.ticket.archive", (payload) => changeTicket(payload, (ticket) => { ticket.archived = true; })),
+      "backlog.ticket.restore": mutate("backlog.ticket.restore", (payload) => changeTicket(payload, (ticket) => { ticket.archived = false; })),
       "backlog.ticket.get": (payload) => {
         const ticket = tickets.get(String((payload as Payload).ticketId));
         if (!ticket) throw failure("backlog.not_found", { id: String((payload as Payload).ticketId) });
@@ -199,6 +203,17 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
       const ticket = tickets.get(ticketId);
       if (!ticket) throw new Error(`no Ticket ${ticketId}`);
       Object.assign(ticket, change, { version: order(next()) });
+    },
+    /**
+     * Runs `action` when the next `operation` request starts, after any hold. An action that throws
+     * (see `refuseNext`) refuses that request; one that calls `remoteChange` races it.
+     */
+    beforeNext(operation: string, action: () => void): void {
+      beforeNext.set(operation, [...beforeNext.get(operation) ?? [], action]);
+    },
+    /** Refuses the next `operation` request with `code`, changing nothing. */
+    refuseNext(operation: string, code: string): void {
+      beforeNext.set(operation, [...beforeNext.get(operation) ?? [], () => { throw failure(code); }]);
     },
     /** Holds every mutating request until the returned release is called. */
     hold(): () => void {
