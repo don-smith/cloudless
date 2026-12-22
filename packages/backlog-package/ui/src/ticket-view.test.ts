@@ -215,9 +215,8 @@ describe("Ticket view", () => {
     // Every layout but the one shown was disposed; the shown one is the Ticket view's.
     expect(layouts.filter((layout) => !layout.disconnected)).toHaveLength(1);
     expect(open(view)).toHaveLength(1);
-    // The List's document listeners came off when it was disposed.
+    // Any document listener a view added came off when it was disposed.
     const count = (spy: typeof added, type: string) => spy.mock.calls.filter(([name]) => name === type).length;
-    expect(count(added, "click")).toBeGreaterThan(0);
     expect(count(removed, "click")).toBe(count(added, "click"));
     await view.unmount();
     expect(layouts.every((layout) => layout.disconnected)).toBe(true);
@@ -244,5 +243,21 @@ describe("New Ticket in a Ticket-view column", () => {
     expect(view.q(".ticket-create")).toBeNull();
     expect(view.q(".ticket-view-ticket .ticket-detail-title").textContent).toBe("Ready to go");
     expect(titles(view, "col-ready")).toContain("Ready to go");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column's New Ticket opens empty after a Ticket was created
+  it("opens a column's New Ticket empty after a create, so Enter creates no second Ticket", async () => {
+    const view = await ticketView();
+    view.chooseEpic("Alpha");
+    const add = () => view.panel("col-ready").querySelector<HTMLButtonElement>('[aria-label="New Ticket in Ready"]')!;
+    add().click();
+    view.type(view.labelled<HTMLInputElement>("New Ticket title in Alpha"), "Only once");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    add().click();
+    expect(view.labelled<HTMLInputElement>("New Ticket title in Alpha").value).toBe("");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    expect(view.backlog.requests().filter((request) => request.operation === "backlog.ticket.create")).toHaveLength(1);
   });
 });

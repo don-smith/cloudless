@@ -1,6 +1,6 @@
 /**
- * The notice in the Backlog header, centred between the title and the availability, so showing or
- * hiding it never moves the page (TEAM.SYS.BACKLOG-R05):
+ * The notice in the Backlog header, centred between the title and the availability, and one line
+ * high, so showing or hiding it never moves the page (TEAM.SYS.BACKLOG-R05):
  * - the latest immediate change, with a link-style Undo. It hides itself after
  *   `NOTICE_HIDE_MS`; while the pointer is over it or the focus is inside it the time stops, and
  *   the full time starts again when both have left;
@@ -74,11 +74,15 @@ export class HeaderNotice {
     const failed = error !== null;
     this.error.hidden = !failed;
     this.error.textContent = error ?? "";
+    // One line in the header; the full text shows on hover.
+    this.error.title = error ?? "";
     this.close.hidden = !failed;
-    // With an error, Undo shows only for the change the error is about.
-    this.undo.hidden = undo === null || (failed && undo.partial !== true);
+    // An error about anything else has already ended the Undo, so with an error it is the partial
+    // save's own.
+    this.undo.hidden = undo === null;
     this.undoText.hidden = failed;
     this.undoText.textContent = undo?.text ?? "";
+    this.undoText.title = undo?.text ?? "";
 
     const change = failed ? null : undo;
     if (change === null) {

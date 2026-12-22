@@ -25,7 +25,6 @@ export function button(label: string, className: string, onClick: () => void): H
 
 const ICON_PATHS = {
   plus: "M12 5v14 M5 12h14", x: "M5 5l14 14 M19 5L5 19",
-  more: "M5 12h.01 M12 12h.01 M19 12h.01",
   pencil: "M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4",
   archive: "M3 5h18v4H3z M5 9v10h14V9 M10 13h4",
   restore: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5",
@@ -148,11 +147,11 @@ export function inlineForm(options: {
 }
 
 /** Rebuilds a list, keeping where it was scrolled to and the focus (by its `data-focus-key`). */
-export function rebuildKeepingPlace(list: HTMLElement, focusFallback: string | undefined, rebuild: () => void): void {
+export function rebuildKeepingPlace(list: HTMLElement, rebuild: () => void): void {
   const root = list.getRootNode() as ShadowRoot | Document;
   const focused = root.activeElement;
   const inList = focused !== null && list.contains(focused);
-  const focusKey = inList ? (focused as HTMLElement).dataset.focusKey ?? focusFallback : undefined;
+  const focusKey = inList ? (focused as HTMLElement).dataset.focusKey : undefined;
   const selection = inList && focused instanceof HTMLInputElement
     ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
   const { scrollTop } = list;

@@ -632,7 +632,7 @@ export class BacklogController {
    * A Ticket's Status, Priority, Assignee and Epic as they are now: the newest of the listing, the
    * Ticket read for the detail pane, and what its last immediate save learned.
    */
-  fieldValues(ticketId: string): FieldValues | null {
+  fieldValues(ticketId: string): TicketBase | null {
     const listed = this.listedBase(ticketId);
     const written = this.writes.latest(ticketId);
     if (written === null) return listed;
@@ -990,18 +990,23 @@ export class BacklogController {
     return true;
   }
 
+  /** Archives a Ticket after its queued immediate saves, on the version they produced. */
   async archiveTicket(ticketId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.archive",
-      { ticketId, baseVersion: ticket.version }))) !== null;
+    return this.archiveOrRestore("backlog.ticket.archive", ticketId);
   }
 
+  /** Restores a Ticket after its queued immediate saves, on the version they produced. */
   async restoreTicket(ticketId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.restore",
-      { ticketId, baseVersion: ticket.version }))) !== null;
+    return this.archiveOrRestore("backlog.ticket.restore", ticketId);
+  }
+
+  private async archiveOrRestore(operation: "backlog.ticket.archive" | "backlog.ticket.restore", ticketId: string): Promise<boolean> {
+    if (this.ticket(ticketId) === null) return false;
+    return (await this.perform(() => this.writes.serialize(ticketId, () => {
+      const current = this.fieldValues(ticketId);
+      if (current === null) return Promise.reject({ code: "backlog.not_found" });
+      return this.client.request(operation, { ticketId, baseVersion: current.version });
+    }))) !== null;
   }
 
   dispose(): void {
@@ -1168,6 +1173,12 @@ export class BacklogController {
 
   private update(changes: Partial<ControllerState>): void {
     if (this.disposed) return;
+    if (typeof changes.error === "string" && !("undo" in changes) && this._state.undo !== null) {
+      // An error about something else ends the earlier change's Undo, so clearing the error never
+      // brings it back. Only a partial save's own error comes with its Undo.
+      this.undoRecord = null;
+      changes = { ...changes, undo: null };
+    }
     const before = this._state;
     this._state = { ...before, ...changes };
     const after = this._state;

@@ -339,7 +339,7 @@ export class EpicMenu {
     const inputs = [snapshot.epics, busy, filters.epicId, epics.length, this.creating, this.renameTarget];
     if (inputs.length === this.listInputs.length && inputs.every((value, index) => value === this.listInputs[index])) return;
     this.listInputs = inputs;
-    rebuildKeepingPlace(this.list, undefined, () => {
+    rebuildKeepingPlace(this.list, () => {
       const all = document.createElement("li");
       all.className = "epic-choice-row";
       all.append(this.choice(null, "All Epics", filters.epicId === null));

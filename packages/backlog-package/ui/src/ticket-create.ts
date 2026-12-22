@@ -1,9 +1,9 @@
 /**
  * The New Ticket form: the title, and under All Epics the Epic to put the Ticket in. The List's New
- * Ticket and each status column's `+` in the Board and Ticket views use it; a column's form creates
- * the Ticket with that column's status (TEAM.SYS.BACKLOG-R08). The created Ticket is selected, so
- * it opens in the view's Ticket pane. Built once and patched, so a remote change never discards
- * what a Person is typing.
+ * Ticket and each open status column's `+` in the Board and Ticket views use it; a column's form
+ * creates the Ticket with that column's status (TEAM.SYS.BACKLOG-R08). The created Ticket is
+ * selected, so it opens in the view's Ticket pane. Built once and patched, so a remote change never
+ * discards what a Person is typing.
  */
 import type { Epic, Status } from "./contract.generated";
 import { MAX_TITLE } from "./controller";
@@ -11,9 +11,12 @@ import type { BacklogController } from "./controller";
 import { icon, inlineForm } from "./dom";
 import { Listbox } from "./listbox";
 
+/** A status column's `+` and the place its New Ticket form shows. */
+export type ColumnCreate = Readonly<{ add: HTMLButtonElement; create: HTMLElement }>;
+
 export class NewTicketForm {
-  readonly form: HTMLFormElement;
-  readonly input: HTMLInputElement;
+  private readonly form: HTMLFormElement;
+  private readonly input: HTMLInputElement;
   private readonly controller: BacklogController;
   private readonly fields: ReturnType<typeof inlineForm>;
   /** Asks for the new Ticket's Epic when All Epics is chosen. */
@@ -51,7 +54,11 @@ export class NewTicketForm {
         }
         const generation = this.generation;
         const ok = await controller.createTicket(epicId, value, this._status);
-        if (ok && generation === this.generation && this.opened) this.finish(false);
+        if (ok && generation === this.generation && this.opened) {
+          // The form is kept and opens again; a reopened form must not hold the created title.
+          this.input.value = "";
+          this.finish(false);
+        }
         return ok;
       },
     });
@@ -117,6 +124,22 @@ export class NewTicketForm {
       if (slot.childNodes.length !== 1 || slot.firstChild !== this.form) slot.replaceChildren(this.form);
     } else if (slot.firstChild !== null) {
       slot.replaceChildren();
+    }
+  }
+
+  /**
+   * Patches the form, offers `+` in each status column, and shows the form in the column it was
+   * opened from while `shown(status)` (a column that is not collapsed).
+   */
+  renderColumns(columns: ReadonlyMap<Status, ColumnCreate>, shown: (status: Status) => boolean = () => true): void {
+    this.render();
+    const possible = this.possible;
+    const creating = this.opened ? this._status : undefined;
+    for (const [status, column] of columns) {
+      column.add.hidden = !possible;
+      column.add.setAttribute("aria-expanded", String(creating === status));
+      if (creating === status && shown(status)) this.place(column.create);
+      else if (column.create.firstChild !== null) column.create.replaceChildren();
     }
   }
 

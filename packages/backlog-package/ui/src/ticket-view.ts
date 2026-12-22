@@ -159,7 +159,8 @@ export class TicketView implements BacklogView {
     }
     this.followSelection();
     this.renderColumns();
-    this.renderCreate();
+    // `+` in each column, and the New Ticket form in the column it was opened from.
+    this.newTicket.renderColumns(this.columns);
     this.detail.render();
     this.mover.refresh();
   }
@@ -180,19 +181,6 @@ export class TicketView implements BacklogView {
       if (card !== null) return card;
     }
     return null;
-  }
-
-  /** Offers `+` in each column, and shows the New Ticket form in the column it was opened from. */
-  private renderCreate(): void {
-    this.newTicket.render();
-    const possible = this.newTicket.possible;
-    const creating = this.newTicket.isOpen ? this.newTicket.status : undefined;
-    for (const [status, column] of this.columns) {
-      column.add.hidden = !possible;
-      column.add.setAttribute("aria-expanded", String(creating === status));
-      if (creating === status) this.newTicket.place(column.create);
-      else if (column.create.firstChild !== null) column.create.replaceChildren();
-    }
   }
 
   /** A column as a drop target: its Panel when open, else its strip. */

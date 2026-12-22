@@ -1,7 +1,8 @@
 /**
  * The List view: the filtered Tickets grouped by Epic in the left Panel `list`, and the selected
  * Ticket as the main view. Selecting a Ticket patches the rows in place, so the list keeps its
- * rows, scroll position and focus (TEAM.SYS.BACKLOG-R08).
+ * rows, scroll position and focus (TEAM.SYS.BACKLOG-R08). A row only selects its Ticket; Archive
+ * and Restore are in the Ticket pane (TEAM.SYS.BACKLOG-R02).
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -9,7 +10,7 @@ import type { Epic, TicketSummary } from "./contract.generated";
 import { PRIORITY_LABEL, STATUS_LABEL } from "./controller";
 import type { BacklogController, ControllerState } from "./controller";
 import { TicketDetailView } from "./detail";
-import { KIT, button, icon, rebuildKeepingPlace, statusIcon } from "./dom";
+import { button, icon, rebuildKeepingPlace, statusIcon } from "./dom";
 import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
@@ -18,7 +19,6 @@ export const LIST_PANEL = { id: "list", defaultWidth: 340, minWidth: 220, maxWid
 
 export class ListView implements BacklogView {
   private readonly controller: BacklogController;
-  private readonly root: Node;
   private readonly layout: PanelLayout;
   /** The controller layout the Panel last showed; a different one (restored state) is applied. */
   private shownLayout: PanelLayoutState | null;
@@ -29,25 +29,9 @@ export class ListView implements BacklogView {
   private readonly newTicket: NewTicketForm;
   /** The state the list was last built from; selecting or typing in the Ticket leaves it alone. */
   private listInputs: readonly unknown[] = [];
-  private activeMenu: HTMLElement | null = null;
-  private activeMenuButton: HTMLButtonElement | null = null;
-
-  private readonly onOutsideClick = (event: Event): void => {
-    if (this.activeMenu && !event.composedPath().includes(this.activeMenu)
-      && !event.composedPath().includes(this.activeMenuButton as EventTarget)) this.dismissMenu();
-  };
-  private readonly onEscape = (event: Event): void => {
-    if ((event as KeyboardEvent).key === "Escape" && this.activeMenu) {
-      const trigger = this.activeMenuButton;
-      this.dismissMenu();
-      trigger?.focus();
-      (event as KeyboardEvent).preventDefault();
-    }
-  };
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
-    this.root = host.getRootNode();
 
     this.newTicket = new NewTicketForm(controller, (cancelled) => {
       this.render();
@@ -83,9 +67,6 @@ export class ListView implements BacklogView {
         this.controller.setLayout(merged);
       },
     });
-    this.root.addEventListener("click", this.onOutsideClick);
-    this.root.addEventListener("keydown", this.onEscape);
-    document.addEventListener("click", this.onOutsideClick);
   }
 
   render(): void {
@@ -101,13 +82,9 @@ export class ListView implements BacklogView {
   }
 
   dispose(): void {
-    this.dismissMenu();
     this.newTicket.dispose();
     this.detail.dispose();
     this.layout.dispose();
-    this.root.removeEventListener("click", this.onOutsideClick);
-    this.root.removeEventListener("keydown", this.onEscape);
-    document.removeEventListener("click", this.onOutsideClick);
   }
 
   private renderCreate(): void {
@@ -121,7 +98,7 @@ export class ListView implements BacklogView {
   private listChanged(state: ControllerState): boolean {
     // Ticket selection is patched in place by `markSelected`, so choosing a Ticket keeps the list,
     // its scroll position and its focus as they are.
-    const inputs = [state.snapshot, state.loaded, state.showArchived, state.filters, state.busy];
+    const inputs = [state.snapshot, state.loaded, state.showArchived, state.filters];
     const same = inputs.length === this.listInputs.length && inputs.every((value, index) => value === this.listInputs[index]);
     this.listInputs = inputs;
     return !same;
@@ -137,9 +114,7 @@ export class ListView implements BacklogView {
   }
 
   private renderList(state: ControllerState): void {
-    const menuFocus = this.activeMenuButton?.dataset.focusKey;
-    this.dismissMenu();
-    rebuildKeepingPlace(this.list, menuFocus, () => {
+    rebuildKeepingPlace(this.list, () => {
       const groups = this.controller.ticketGroups();
       this.list.replaceChildren(...groups.map(({ epic, tickets }) => this.group(epic, tickets)));
       if (groups.every((group) => group.tickets.length === 0)) {
@@ -177,7 +152,7 @@ export class ListView implements BacklogView {
   }
 
   private row(ticket: TicketSummary): HTMLLIElement {
-    const { busy, selectedTicketId } = this.controller.state;
+    const { selectedTicketId } = this.controller.state;
     const row = document.createElement("li");
     row.className = "ticket-row";
     row.dataset.ticketId = ticket.ticketId;
@@ -199,41 +174,7 @@ export class ListView implements BacklogView {
     select.append(reference, status, label, meta);
     select.dataset.focusKey = `ticket:select:${ticket.ticketId}`;
     if (selectedTicketId === ticket.ticketId) select.setAttribute("aria-current", "true");
-    const trigger = icon("more", `Actions for ${ticket.title}`, () => {});
-    trigger.dataset.focusKey = `ticket:actions:${ticket.ticketId}`;
-    const actions = document.createElement("div");
-    actions.className = "ticket-actions action-menu";
-    actions.setAttribute("role", "group");
-    actions.setAttribute("aria-label", `Actions for ${ticket.title}`);
-    const archive = button(ticket.archived ? "Restore" : "Archive", KIT.secondary, () => {
-      this.dismissMenu();
-      if (trigger.isConnected) trigger.focus();
-      void (ticket.archived ? this.controller.restoreTicket(ticket.ticketId) : this.controller.archiveTicket(ticket.ticketId));
-    });
-    archive.disabled = busy;
-    actions.append(archive);
-    this.menu(row, trigger, actions);
-    row.append(select, trigger);
+    row.append(select);
     return row;
-  }
-
-  private dismissMenu(): void {
-    this.activeMenu?.remove();
-    this.activeMenuButton?.setAttribute("aria-expanded", "false");
-    this.activeMenu = null;
-    this.activeMenuButton = null;
-  }
-
-  private menu(row: HTMLElement, trigger: HTMLButtonElement, actions: HTMLElement): void {
-    trigger.setAttribute("aria-expanded", "false");
-    trigger.addEventListener("click", () => {
-      if (this.activeMenuButton === trigger) { this.dismissMenu(); return; }
-      this.dismissMenu();
-      row.append(actions);
-      this.activeMenu = actions;
-      this.activeMenuButton = trigger;
-      trigger.setAttribute("aria-expanded", "true");
-      (actions.querySelector("button") as HTMLButtonElement | null)?.focus();
-    });
   }
 }

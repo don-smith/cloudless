@@ -89,7 +89,6 @@ describe("Backlog page", () => {
     labelled("Lanes").click();
     labelled("Show archived").click();
     viewButtonOf(all<HTMLButtonElement>(".backlog-view-button"), "List").click();
-    labelled("Actions for High ready").click();
     labelled("Epic filter").click();
     labelled("New Ticket").click();
     expect(root.querySelector("select")).toBeNull();
@@ -97,12 +96,12 @@ describe("Backlog page", () => {
   });
 
   it("shows a refusal as an alert", async () => {
-    const { q, labelled, backlog, all } = await mounted(createFakeBacklog(seed()));
+    const { q, labelled, backlog, all, select } = await mounted(createFakeBacklog(seed()));
     viewButtonOf(all<HTMLButtonElement>(".backlog-view-button"), "List").click();
     const ticket = [...backlog.tickets.values()].find((t) => t.title === "High ready")!;
+    await select("High ready");
     backlog.remoteChange(ticket.ticketId, { status: "done" });
-    labelled("Actions for High ready").click();
-    [...q(".ticket-actions").querySelectorAll("button")].find((b) => b.textContent === "Archive")!.click();
+    labelled("Archive Ticket").click();
     await settle();
     expect(q("[role=alert]").hidden).toBe(false);
     expect(q("[role=alert]").textContent).toMatch(/changed since you saw it/);
@@ -115,6 +114,22 @@ describe("Backlog page", () => {
       }
     }
     expect(backlogCss).not.toMatch(/col-resize|epic-rail|epic-list/);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — one focus ring, from the theme's focus token, for every Backlog control
+  it("draws every control's focus ring with one rule on the theme's focus token", () => {
+    const rules = [...backlogCss.matchAll(/([^{}]*):focus-visible[^{}]*\{([^}]*)\}/g)];
+    const rings = rules.filter(([, , body]) => /(^|[\s;])outline\s*:/.test(body!));
+    expect(rings).toHaveLength(1);
+    expect(rings[0]![2]).toMatch(/outline:\s*2px solid var\(--cloudless-color-focus\)/);
+    expect(rings[0]![0]).toMatch(/button/);
+    expect(rings[0]![0]).toMatch(/\.backlog-card/);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the List row's actions menu is gone, with its styles
+  it("keeps no List row actions menu or its styles", () => {
+    expect(listViewSource).not.toMatch(/activeMenu|action-menu|"more"/);
+    expect(backlogCss).not.toMatch(/\.action-menu/);
   });
 
   it("removes its DOM on unmount", async () => {

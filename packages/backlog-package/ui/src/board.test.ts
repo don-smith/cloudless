@@ -2,6 +2,7 @@
 
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import backlogCss from "./styles.css?raw";
 import { BoardView } from "./board";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
@@ -80,6 +81,9 @@ describe("Board view", () => {
     expect(headers.map((header) => header.querySelector(".status-icon")!.getAttribute("data-status")))
       .toEqual(["not_ready", "ready", "in_progress", "done", "cancelled"]);
     expect(headers.map((header) => header.querySelector(".board-count")!.textContent)).toEqual(["1", "3", "1", "1", "1"]);
+    // The column tracks are set by the Board alone.
+    expect(view.q(".board").style.getPropertyValue("--board-columns")).toBe(Array(5).fill("minmax(11rem, 1fr)").join(" "));
+    expect(backlogCss).not.toMatch(/minmax\(11rem/);
     expect(columns(view)).toEqual({
       not_ready: ["Beta medium not ready"],
       ready: ["Beta high ready", "Alpha high ready", "Alpha low ready"],
@@ -370,6 +374,32 @@ describe("Board columns", () => {
     expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha high ready"))!.status).toBe("in_progress");
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R07, TEAM.SYS.BACKLOG-R08 — collapsing or opening a column leaves the Ticket Panel as the Person left it
+  it("keeps a Ticket Panel the Person collapsed collapsed when a column collapses or opens, including by a drop", async () => {
+    const view = await board();
+    await view.select("Alpha low ready");
+    const ticketPanel = view.panel("board-ticket");
+    expect(ticketPanel.dataset.collapsed).toBe("false");
+    ticketPanel.querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    expect(ticketPanel.dataset.collapsed).toBe("true");
+    view.labelled("Collapse Done").click();
+    await settle();
+    expect(shut(view)).toEqual(["done"]);
+    expect(ticketPanel.dataset.collapsed).toBe("true");
+    view.labelled("Open Done").click();
+    await settle();
+    expect(shut(view)).toEqual([]);
+    expect(ticketPanel.dataset.collapsed).toBe("true");
+    view.labelled("Collapse Done").click();
+    dragCard(view.card("Alpha high ready")!, view.q('.board-cell[data-status="done"]'));
+    await settle();
+    expect(shut(view)).toEqual([]);
+    expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha high ready"))!.status).toBe("done");
+    expect(ticketPanel.dataset.collapsed).toBe("true");
+    await view.unmount();
+    expect(view.backlog.remembered?.layout?.["board-ticket"]?.collapsed).toBe(true);
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R08 — a column's + creates a Ticket with that status in the chosen Epic, opened in the Ticket Panel
   it("creates a Ticket with the column's status in the chosen Epic, and opens it in the Ticket Panel", async () => {
     const view = await board();
@@ -390,6 +420,21 @@ describe("Board columns", () => {
     expect(view.panel("board-ticket").dataset.collapsed).toBe("false");
     expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Started at once");
     expect(columns(view).in_progress).toContain("Started at once");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column's New Ticket opens empty after a Ticket was created
+  it("opens a column's New Ticket empty after a create, so Enter creates no second Ticket", async () => {
+    const view = await board();
+    view.chooseEpic("Alpha");
+    view.labelled("New Ticket in Ready").click();
+    view.type(view.labelled<HTMLInputElement>("New Ticket title in Alpha"), "Only once");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    view.labelled("New Ticket in Ready").click();
+    expect(view.labelled<HTMLInputElement>("New Ticket title in Alpha").value).toBe("");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    expect(view.backlog.requests().filter((request) => request.operation === "backlog.ticket.create")).toHaveLength(1);
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R08 — under All Epics a column's + asks for the Epic; Cancel returns the focus
@@ -441,5 +486,24 @@ describe("Archive and Restore in the Ticket pane", () => {
     // Not offered while editing.
     view.detailButton("Edit")!.click();
     expect(view.labelled("Archive Ticket").hidden).toBe(true);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R02, TEAM.SYS.BACKLOG-R05 — Archive right after a field change waits for it, and is not refused as stale
+  it("archives the shown Ticket after a field change still saving, on the version that change produced", async () => {
+    const view = await board();
+    await view.select("Alpha low ready");
+    const id = ticketId(view.backlog, "Alpha low ready");
+    const release = view.backlog.hold();
+    view.choose("Status", "Done");
+    await settle();
+    view.labelled("Archive Ticket").click();
+    await settle();
+    release();
+    await settle();
+    const [update, archive] = view.backlog.requests();
+    expect(update).toMatchObject({ operation: "backlog.ticket.update", payload: { status: "done" } });
+    expect(archive).toMatchObject({ operation: "backlog.ticket.archive", payload: { ticketId: id } });
+    expect(view.backlog.tickets.get(id)).toMatchObject({ status: "done", archived: true });
+    expect(view.q('[role="alert"]').hidden).toBe(true);
   });
 });

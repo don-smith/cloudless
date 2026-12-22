@@ -157,6 +157,60 @@ describe("The header notice", () => {
     expect(close.hidden).toBe(true);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — an error about something else ends the earlier change's Undo
+  it("does not bring back an earlier change's Undo when an unrelated error is cleared", async () => {
+    const view = await board();
+    await move(view);
+    view.backlog.refuseNext("backlog.ticket.update", "backlog.unavailable");
+    dragCard(view.card("Alpha done")!, cell(view, "ready"));
+    await settle();
+    expect(alert(view).hidden).toBe(false);
+    // Selecting a card clears the error.
+    view.card("Alpha done")!.click();
+    await settle();
+    expect(alert(view).hidden).toBe(true);
+    expect(undoNotice(view).hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(NOTICE_HIDE_MS * 2);
+    expect(undoNotice(view).hidden).toBe(true);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a partial save's Undo is not offered beside a later, unrelated error
+  it("drops a partial save's Undo when a later, unrelated error shows", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Assignee");
+    await settle();
+    view.backlog.refuseNext("backlog.ticket.assign", "backlog.assignee_invalid");
+    dragCard(view.card("Alpha ready")!, view.q(`.board-lane[data-lane-value="${ALICE.principalId}"] .board-cell[data-status="in_progress"]`));
+    await settle();
+    expect(undoNotice(view).hidden).toBe(false);
+    view.backlog.refuseNext("backlog.ticket.update", "backlog.unavailable");
+    dragCard(view.card("Alpha done")!, view.q(`.board-lane[data-lane-value="${ALICE.principalId}"] .board-cell[data-status="ready"]`));
+    await settle();
+    expect(alert(view).textContent).toBe("The Backlog is unavailable right now. Try again.");
+    expect(undoNotice(view).hidden).toBe(true);
+    view.q<HTMLButtonElement>(".backlog-notice-close").click();
+    expect(undoNotice(view).hidden).toBe(true);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a long notice stays on one line, so the header keeps its height
+  it("keeps a long notice to one line, with the full text in its title", async () => {
+    const view = await board();
+    await move(view);
+    const text = undoNotice(view).querySelector<HTMLElement>(".backlog-undo-text")!;
+    expect(text.title).toBe(text.textContent);
+    view.backlog.refuseNext("backlog.ticket.update", "backlog.unavailable");
+    dragCard(view.card("Alpha done")!, cell(view, "ready"));
+    await settle();
+    expect(alert(view).title).toBe("The Backlog is unavailable right now. Try again.");
+    for (const selector of [".backlog-error", ".backlog-undo-text"]) {
+      const rule = new RegExp(`\\n[^{}]*\\${selector}[^{}]*\\{([^}]*)\\}`).exec(backlogCss)?.[1] ?? "";
+      expect(rule, selector).toMatch(/white-space:\s*nowrap/);
+      expect(rule, selector).toMatch(/overflow:\s*hidden/);
+      expect(rule, selector).toMatch(/text-overflow:\s*ellipsis/);
+    }
+    expect(backlogCss).not.toMatch(/\.backlog-error[^{}]*\{[^}]*overflow-wrap/);
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R05 — a partial save stays, with Undo for the part that was saved
   it("keeps a partial save's notice, with Undo for the part that was saved, until it is closed or undone", async () => {
     const view = await board();

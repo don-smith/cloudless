@@ -57,7 +57,7 @@ export const BOARD_COLUMN_ID: Readonly<Record<Status, string>> = {
   cancelled: "board-col-cancelled",
 };
 
-/** An open column's track, and a collapsed column's. */
+/** An open and a collapsed column's grid track; only the Board sets `--board-columns`. */
 const OPEN_TRACK = "minmax(11rem, 1fr)";
 const COLLAPSED_TRACK = "2.5rem";
 
@@ -65,6 +65,7 @@ type ColumnHeader = {
   element: HTMLElement;
   count: HTMLElement;
   add: HTMLButtonElement;
+  collapse: HTMLButtonElement;
   strip: HTMLButtonElement;
   stripCount: HTMLElement;
   /** Where the column's New Ticket form shows. */
@@ -92,8 +93,8 @@ export class BoardView implements BacklogView {
   private shownDetail: DetailState | null;
   private readonly mover: CardMover;
   private readonly newTicket: NewTicketForm;
-  /** The collapsed columns the Board last showed. */
-  private shownCollapsed = "";
+  /** The collapsed columns the Board last showed, or `null` before the first render. */
+  private shownCollapsed: string | null = null;
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
@@ -149,13 +150,13 @@ export class BoardView implements BacklogView {
       strip.append(stripName, stripCount);
       strip.addEventListener("click", () => {
         this.setCollapsed(status, false);
-        this.columns.get(status)?.element.querySelector<HTMLButtonElement>(".board-column-collapse")?.focus();
+        this.columns.get(status)?.collapse.focus();
       });
       const create = document.createElement("div");
       create.className = "board-column-create";
       cell.append(column, strip, create);
       header.append(cell);
-      columns.set(status, { element: column, count, add, strip, stripCount, create });
+      columns.set(status, { element: column, count, add, collapse, strip, stripCount, create });
     }
     this.columns = columns;
     this.lanesElement = document.createElement("div");
@@ -234,7 +235,10 @@ export class BoardView implements BacklogView {
   /** Collapses or opens a column, as the Person did: remembered with the layout. */
   private setCollapsed(status: Status, collapsed: boolean): void {
     if (this.collapsed().has(status) === collapsed) return;
-    this.controller.setLayout({ ...this.controller.state.layout, [BOARD_COLUMN_ID[status]]: { width: 0, collapsed } });
+    const next = { ...this.controller.state.layout, [BOARD_COLUMN_ID[status]]: { width: 0, collapsed } };
+    // Shown already: the Ticket Panel is not restored, so it stays as the Person left it.
+    this.shownLayout = next;
+    this.controller.setLayout(next);
   }
 
   /** Shows each column open or collapsed, and the New Ticket form in its column. */
@@ -252,15 +256,7 @@ export class BoardView implements BacklogView {
       }
       for (const lane of this.lanes.values()) for (const [status, cell] of lane.cells) this.patchCell(cell, collapsed.has(status));
     }
-    this.newTicket.render();
-    const possible = this.newTicket.possible;
-    const creating = this.newTicket.isOpen ? this.newTicket.status : undefined;
-    for (const [status, column] of this.columns) {
-      column.add.hidden = !possible;
-      column.add.setAttribute("aria-expanded", String(creating === status));
-      if (creating === status && !collapsed.has(status)) this.newTicket.place(column.create);
-      else if (column.create.firstChild !== null) column.create.replaceChildren();
-    }
+    this.newTicket.renderColumns(this.columns, (status) => !collapsed.has(status));
   }
 
   /** A collapsed column's cell shows no cards. */

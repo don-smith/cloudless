@@ -143,7 +143,8 @@ describe("the filter row", () => {
     expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible[^{]*\{[^}]*border-color:\s*transparent/);
     expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible \{\s*color:\s*var\(--cloudless-color-accent\)/);
     expect(backlogCss).toMatch(/\.archived-toggle:hover svg, [^{]*\{\s*stroke-width:\s*2\.6/);
-    expect(backlogCss).toMatch(/\.archived-toggle:focus-visible \{\s*outline:\s*2px solid var\(--cloudless-color-focus\)/);
+    // Its focus ring is the one every Backlog button has.
+    expect(backlogCss).toMatch(/\.backlog-page :is\(button[^)]*\):focus-visible \{\s*outline:\s*2px solid var\(--cloudless-color-focus\)/);
   });
 
   it("shows status icons in the Status filter", async () => {

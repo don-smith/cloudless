@@ -146,6 +146,21 @@ describe("List view", () => {
     expect(q(".ticket-detail-title").textContent).toBe("First step");
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — New Ticket opens empty after a Ticket was created
+  it("opens New Ticket empty after a create, so Enter creates no second Ticket", async () => {
+    const { q, labelled, backlog, chooseEpic } = await mounted(createFakeBacklog(seed()));
+    chooseEpic("beta");
+    labelled("New Ticket").click();
+    labelled<HTMLInputElement>("New Ticket title in beta").value = "Only once";
+    q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    labelled("New Ticket").click();
+    expect(labelled<HTMLInputElement>("New Ticket title in beta").value).toBe("");
+    q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    expect(backlog.requests().filter((request) => request.operation === "backlog.ticket.create")).toHaveLength(1);
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R08 — New Ticket under All Epics asks for the Epic
   it("asks for an Epic when New Ticket is used under All Epics", async () => {
     const { root, q, labelled, backlog, choose, options, groups } = await mounted(createFakeBacklog(seed()));
@@ -180,13 +195,15 @@ describe("List view", () => {
     expect(labelled("New Ticket").hidden).toBe(false);
   });
 
-  it("archives and restores a Ticket with its current baseVersion, and offers no Move", async () => {
-    const { q, labelled, backlog, listed } = await mounted(createFakeBacklog(seed()));
+  // Verifies: TEAM.SYS.BACKLOG-R02 — in the List, Archive and Restore are in the Ticket pane only, with the current baseVersion
+  it("archives and restores a Ticket from its pane, and its row offers no actions menu", async () => {
+    const { q, all, labelled, backlog, listed, select } = await mounted(createFakeBacklog(seed()));
+    expect(all(".ticket-row button:not(.ticket-title)")).toEqual([]);
+    expect(q('[aria-label^="Actions for"]')).toBeNull();
     const ticket = ticketOf(backlog, "Low ready");
     const first = ticket.version;
-    labelled("Actions for Low ready").click();
-    expect([...q(".ticket-actions").querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Archive"]);
-    [...q(".ticket-actions").querySelectorAll("button")].find((b) => b.textContent === "Archive")!.click();
+    await select("Low ready");
+    labelled("Archive Ticket").click();
     await settle();
     expect(backlog.requests().at(-1)).toEqual({
       operation: "backlog.ticket.archive", payload: { ticketId: ticket.ticketId, baseVersion: first },
@@ -194,25 +211,11 @@ describe("List view", () => {
     expect(listed()).not.toContain("Low ready");
     const second = ticket.version;
     labelled("Show archived").click();
-    labelled("Actions for Low ready").click();
-    [...q(".ticket-actions").querySelectorAll("button")].find((b) => b.textContent === "Restore")!.click();
+    labelled("Restore Ticket").click();
     await settle();
     expect(backlog.requests().at(-1)).toEqual({
       operation: "backlog.ticket.restore", payload: { ticketId: ticket.ticketId, baseVersion: second },
     });
-  });
-
-  it("closes a Ticket's action menu on Escape and an outside click", async () => {
-    const { root, q, labelled } = await mounted(createFakeBacklog(seed()));
-    const trigger = labelled("Actions for High ready");
-    trigger.click();
-    expect(q(".ticket-actions")).not.toBeNull();
-    (root.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
-    expect(q(".ticket-actions")).toBeNull();
-    expect(root.activeElement).toBe(trigger);
-    trigger.click();
-    document.body.click();
-    expect(q(".ticket-actions")).toBeNull();
   });
 
   it("keeps focus, text and caret in New Ticket through a remote change", async () => {
