@@ -455,10 +455,10 @@ describe("persistent Shell frame", () => {
       expect(test.frame.toolbar.innerHTML).not.toContain(removed);
     }
     expect(control(test.frame, "[data-workspace-settings]").getAttribute("aria-current")).toBe("page");
-    // One alphabetical list of Packages; Personal ones are tagged. Other Workspaces' Packages stay out.
+    // Team Packages, then Personal ones on their own line marked by a person icon. Other Workspaces' Packages stay out.
     expect(launcherLabels(test.frame).slice(0, 2)).toEqual(["One", "Private One"]);
     control(test.frame, '[role="combobox"]').focus();
-    expect([...test.frame.toolbar.querySelectorAll(".address-bar__group--open .tier-tag")].map((tag) => tag.textContent)).toEqual(["Personal"]);
+    expect([...test.frame.toolbar.querySelectorAll(".address-bar__group--open .address-bar__icon--personal")]).toHaveLength(1);
     // Workspace settings rows keep their source and Installation markers.
     expect(test.frame.shellScreen.innerHTML).toContain("Package source: Team");
     expect(test.frame.shellScreen.innerHTML).toContain("Package source: Personal");
