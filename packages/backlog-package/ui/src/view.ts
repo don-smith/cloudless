@@ -4,6 +4,7 @@ import { BoardView } from "./board";
 import { KIT, button, icon } from "./dom";
 import { FilterRow } from "./filters";
 import { ListView } from "./list-view";
+import { TicketView } from "./ticket-view";
 import type { BacklogViewPart } from "./list-view";
 
 const AVAILABILITY_LABEL = {
@@ -18,6 +19,7 @@ type ViewFactory = (host: HTMLElement, controller: BacklogController, follow: (h
 /** The views built so far. Each owns its SDK Panel layout, with Panel IDs unique across views. */
 const VIEW_PARTS: Partial<Record<View, ViewFactory>> = {
   board: (host, controller, follow) => new BoardView(host, controller, follow),
+  ticket: (host, controller, follow) => new TicketView(host, controller, follow),
   list: (host, controller, follow) => new ListView(host, controller, follow),
 };
 

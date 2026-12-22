@@ -1,0 +1,225 @@
+// @vitest-environment happy-dom
+
+import { typedPackageClient } from "@cloudless/package-ui-sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BacklogContract } from "./contract.generated";
+import { BacklogController } from "./controller";
+import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
+import type { FakeBacklog } from "./test-support/fake-backend";
+import { backlogMounts, settle } from "./test-support/mount-backlog";
+import type { MountedBacklog } from "./test-support/mount-backlog";
+import { TicketView } from "./ticket-view";
+
+const ALPHA = recordId(1);
+const COLUMNS = ["col-not-ready", "col-ready", "col-in-progress", "col-done", "col-cancelled"];
+
+function seed() {
+  return {
+    epics: [{ epicId: ALPHA, title: "Alpha", archived: false, createdOrder: order(1) }],
+    tickets: [
+      { epicId: ALPHA, title: "Low ready", priority: "low" as const, status: "ready" as const },
+      { epicId: ALPHA, title: "High ready", priority: "high" as const, status: "ready" as const },
+      { epicId: ALPHA, title: "Started", priority: "medium" as const, status: "in_progress" as const },
+      { epicId: ALPHA, title: "Finished", priority: "medium" as const, status: "done" as const },
+      { epicId: ALPHA, title: "Waiting", priority: "medium" as const, status: "not_ready" as const },
+    ],
+  };
+}
+
+/** A ResizeObserver stand-in the test drives by hand, counting the layouts disposed. */
+class StubResizeObserver {
+  static instances: StubResizeObserver[] = [];
+  disconnected = false;
+  constructor(private readonly callback: ResizeObserverCallback) {
+    StubResizeObserver.instances.push(this);
+  }
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {
+    this.disconnected = true;
+  }
+  resize(width: number): void {
+    this.callback([{ contentRect: { width, height: 600 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+  }
+}
+
+beforeEach(() => {
+  StubResizeObserver.instances = [];
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+const { mounted } = backlogMounts({ view: "ticket" });
+
+async function ticketView(backlog: FakeBacklog = createFakeBacklog(seed())) {
+  vi.useFakeTimers();
+  return mounted(backlog);
+}
+
+/** The column Panels that are open. */
+const open = (view: MountedBacklog) => COLUMNS.filter((id) => view.panel(id).dataset.collapsed === "false");
+const strip = (view: MountedBacklog, id: string) => view.panel(id).querySelector<HTMLButtonElement>(".cloudless-panel-strip")!;
+const chevron = (view: MountedBacklog, id: string) => view.panel(id).querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!;
+const handle = (view: MountedBacklog, id: string) => view.q(`.cloudless-panel-handle[data-panel-id="${id}"]`);
+const viewButton = (view: MountedBacklog, label: string) => view.all<HTMLButtonElement>(".backlog-view-button").find((b) => b.textContent === label)!;
+const titles = (view: MountedBacklog, id: string) => [...view.panel(id).querySelectorAll(".card-title")].map((title) => title.textContent);
+
+describe("Ticket view", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — each status column is a left Panel with its cards; the Ticket is the main view
+  it("shows each status column as a left Panel with its cards, Ready open, and the Ticket as the main view", async () => {
+    const view = await ticketView();
+    expect(viewButton(view, "Ticket").disabled).toBe(false);
+    expect(viewButton(view, "Ticket").getAttribute("aria-pressed")).toBe("true");
+    expect(view.all(".cloudless-panel-side").map((side) => [side.dataset.panelId, side.dataset.side, side.dataset.status])).toEqual([
+      ["col-not-ready", "left", "not_ready"], ["col-ready", "left", "ready"], ["col-in-progress", "left", "in_progress"],
+      ["col-done", "left", "done"], ["col-cancelled", "left", "cancelled"],
+    ]);
+    expect(view.all(".cloudless-panel-side__title").map((title) => title.textContent))
+      .toEqual(["Not ready", "Ready", "In progress", "Done", "Cancelled"]);
+    expect(view.all(".ticket-column-count").map((count) => count.textContent)).toEqual(["1", "2", "1", "1", "0"]);
+    // Each strip is a drop target named by its status.
+    expect(COLUMNS.map((id) => strip(view, id).dataset.status)).toEqual(["not_ready", "ready", "in_progress", "done", "cancelled"]);
+    expect(open(view)).toEqual(["col-ready"]);
+    expect(titles(view, "col-ready")).toEqual(["High ready", "Low ready"]);
+    expect(view.q(".cloudless-panels__main").classList.contains("ticket-view-ticket")).toBe(true);
+    expect(view.q(".ticket-detail-placeholder").textContent).toBe("Select a Ticket to see it here.");
+    // The Status filter is the List's only.
+    expect(view.labelled("Status filter").closest<HTMLElement>(".backlog-filter")!.hidden).toBe(true);
+    expect(view.labelled("Lanes").closest<HTMLElement>(".backlog-filter")!.hidden).toBe(true);
+    await view.select("Low ready");
+    expect(view.q(".ticket-detail-title").textContent).toBe("Low ready");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — exactly one column Panel is open after every strip click and collapse
+  it("keeps exactly one column open after every strip click and collapse, and keeps the Ticket", async () => {
+    const view = await ticketView();
+    await view.select("High ready");
+    for (const id of ["col-done", "col-not-ready", "col-cancelled", "col-in-progress", "col-ready"]) {
+      strip(view, id).click();
+      await settle();
+      expect(open(view)).toEqual([id]);
+      expect(view.q(".ticket-detail-title").textContent).toBe("High ready");
+    }
+    // Collapsing the only open column opens it again, with the focus on its header.
+    chevron(view, "col-ready").click();
+    await settle();
+    expect(open(view)).toEqual(["col-ready"]);
+    expect(view.root.activeElement).toBe(chevron(view, "col-ready"));
+    expect(view.q(".ticket-detail-title").textContent).toBe("High ready");
+    await view.select("Started");
+    // Selecting a card leaves the columns alone.
+    expect(open(view)).toEqual(["col-ready"]);
+    await view.unmount();
+    const remembered = view.backlog.remembered!.layout;
+    expect(COLUMNS.filter((id) => remembered?.[id]?.collapsed === false)).toEqual(["col-ready"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — each column's width round-trips through the remembered layout
+  it("remembers each column's own width and which column is open", async () => {
+    const view = await ticketView();
+    const key = (id: string, keyName: string, times: number) => {
+      for (let i = 0; i < times; i += 1) handle(view, id).dispatchEvent(new KeyboardEvent("keydown", { key: keyName, bubbles: true }));
+    };
+    key("col-ready", "ArrowRight", 2);
+    strip(view, "col-done").click();
+    key("col-done", "ArrowLeft", 3);
+    await settle();
+    await view.unmount();
+    expect(view.backlog.remembered!.layout).toMatchObject({
+      "col-ready": { width: 352, collapsed: true },
+      "col-done": { width: 272, collapsed: false },
+      "col-not-ready": { width: 320, collapsed: true },
+    });
+
+    const again = await ticketView(view.backlog);
+    expect(open(again)).toEqual(["col-done"]);
+    expect(again.panel("col-done").style.getPropertyValue("--cloudless-panel-width")).toBe("272px");
+    expect(again.panel("col-ready").style.getPropertyValue("--cloudless-panel-width")).toBe("352px");
+    strip(again, "col-ready").click();
+    expect(open(again)).toEqual(["col-ready"]);
+    expect(handle(again, "col-ready").getAttribute("aria-valuenow")).toBe("352");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — with no remembered layout, the selected Ticket's column opens
+  it("opens the selected Ticket's column when no layout is remembered", async () => {
+    const backlog = createFakeBacklog(seed());
+    const board = await mounted(backlog);
+    // Start on the Board with a Ticket selected, then switch to the Ticket view.
+    viewButton(board, "Board").click();
+    await settle();
+    await board.select("Finished");
+    expect(Object.keys(board.backlog.remembered?.layout ?? {}).some((id) => id.startsWith("col-"))).toBe(false);
+    viewButton(board, "Ticket").click();
+    await settle();
+    expect(open(board)).toEqual(["col-done"]);
+    expect(board.q(".ticket-detail-title").textContent).toBe("Finished");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R13 — a linked Ticket opens in the Ticket view's main view, without a view switch
+  it("opens a linked Ticket in the main view and keeps the open column", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    let view: TicketView | null = null;
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => view?.render());
+    controller.applySnapshot(backlog.snapshot());
+    const host = document.createElement("div");
+    document.body.append(host);
+    view = new TicketView(host, controller, () => undefined);
+    view.render();
+    const linked = [...backlog.tickets.values()].find((ticket) => ticket.title === "Finished")!.ticketId;
+    controller.navigate({ segments: ["tickets", linked] }, new AbortController().signal);
+    await settle();
+    expect(host.querySelector(".ticket-detail-title")!.textContent).toBe("Finished");
+    expect(host.querySelector('.cloudless-panel-side[data-collapsed="false"]')!.getAttribute("data-panel-id")).toBe("col-ready");
+    view.dispose();
+    expect(host.querySelector(".cloudless-panels")).toBeNull();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — in a narrow frame the open column may collapse to show the Ticket
+  it("lets the column collapse in a narrow frame, collapses it on a selection, and reopens it when wide", async () => {
+    const view = await ticketView();
+    const observer = StubResizeObserver.instances.at(-1)!;
+    observer.resize(600);
+    chevron(view, "col-ready").click();
+    await settle();
+    expect(open(view)).toEqual([]);
+    strip(view, "col-done").click();
+    strip(view, "col-ready").click();
+    expect(open(view)).toEqual(["col-ready"]);
+    await view.select("Low ready");
+    expect(open(view)).toEqual([]);
+    expect(view.q(".ticket-detail-title").textContent).toBe("Low ready");
+    observer.resize(1200);
+    await view.backlog.publish();
+    await settle();
+    expect(open(view)).toEqual(["col-ready"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — switching views disposes each layout, with no listener left behind
+  it("disposes each view's layout when switching views, leaving no listeners behind", async () => {
+    const view = await ticketView();
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
+    const before = StubResizeObserver.instances.length;
+    for (const label of ["Board", "Ticket", "List", "Ticket", "List", "Board", "Ticket"]) {
+      viewButton(view, label).click();
+      await settle();
+      expect(view.all(".cloudless-panels")).toHaveLength(1);
+    }
+    const layouts = StubResizeObserver.instances;
+    expect(layouts.length - before).toBe(7);
+    // Every layout but the one shown was disposed; the shown one is the Ticket view's.
+    expect(layouts.filter((layout) => !layout.disconnected)).toHaveLength(1);
+    expect(open(view)).toHaveLength(1);
+    // The List's document listeners came off when it was disposed.
+    const count = (spy: typeof added, type: string) => spy.mock.calls.filter(([name]) => name === type).length;
+    expect(count(added, "click")).toBeGreaterThan(0);
+    expect(count(removed, "click")).toBe(count(added, "click"));
+    await view.unmount();
+    expect(layouts.every((layout) => layout.disconnected)).toBe(true);
+  });
+});

@@ -58,29 +58,28 @@ describe("Backlog page", () => {
     expect(q(".cloudless-panels__main").classList.contains("board")).toBe(true);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the Board is the default; the Ticket view is a placeholder until it is built
-  it("opens on the Board, and shows the List while the remembered view is not built yet, remembering the choice as it is", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Board is the default; every view can be chosen and is remembered
+  it("opens on the Board, offers every view, and reopens on the remembered one", async () => {
     const backlog = createFakeBacklog(seed());
     const view = await mounted(backlog);
     const viewButton = (label: string) => viewButtonOf(view.all<HTMLButtonElement>(".backlog-view-button"), label);
     expect(viewButton("Board").disabled).toBe(false);
-    expect(viewButton("Ticket").disabled).toBe(true);
+    expect(viewButton("Ticket").disabled).toBe(false);
     expect(viewButton("List").disabled).toBe(false);
     expect(viewButton("Board").getAttribute("aria-pressed")).toBe("true");
     expect(view.panel("board-ticket")).not.toBeNull();
-    view.choose("Priority filter", "High");
+    viewButton("Ticket").click();
+    await settle();
+    expect(viewButton("Ticket").getAttribute("aria-pressed")).toBe("true");
+    expect(view.panel("col-ready")).not.toBeNull();
     await view.unmount();
-    expect(backlog.remembered?.view).toBe("board");
+    expect(backlog.remembered?.view).toBe("ticket");
 
-    backlog.remembered = { ...backlog.remembered!, view: "ticket" };
     const again = await mounted(backlog);
     const againButton = (label: string) => viewButtonOf(again.all<HTMLButtonElement>(".backlog-view-button"), label);
-    expect(againButton("List").getAttribute("aria-pressed")).toBe("true");
-    expect(again.panel("list")).not.toBeNull();
-    again.choose("Priority filter", "Medium");
-    await again.unmount();
-    // The Ticket view was chosen, so it is remembered, not the List shown in its place.
-    expect(backlog.remembered?.view).toBe("ticket");
+    expect(againButton("Ticket").getAttribute("aria-pressed")).toBe("true");
+    expect(again.panel("col-ready")).not.toBeNull();
+    expect(again.panel("list")).toBeNull();
   });
 
   it("never renders a native select", async () => {
