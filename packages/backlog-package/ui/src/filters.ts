@@ -1,7 +1,8 @@
 /**
- * The filter row above every view: the view switch, find, the Epic dropdown with the Epic actions,
- * Priority, Assignee, Status (List only), Lanes (Board only), Show archived and Clear. Built once and patched, so a
- * remote change never discards what a Person is typing.
+ * The filter row above every view, left to right: the view switch, find, the Epic dropdown with the
+ * Epic actions, Priority, Status (List only), Lanes (Board only), Assignee, a link-style Clear, and
+ * Show archived at the far right. Built once and patched, so a remote change never discards what a
+ * Person is typing.
  */
 import type { Epic, Priority } from "./contract.generated";
 import {
@@ -89,7 +90,7 @@ export class FilterRow {
     this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived(), true);
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
-    this.clear = button("Clear", `${KIT.secondary} backlog-clear`, () => {
+    this.clear = button("Clear", "backlog-link backlog-clear", () => {
       controller.clearFilters();
       this.find.focus();
     });
@@ -102,7 +103,7 @@ export class FilterRow {
       return group;
     };
     this.element.append(views, this.find, filter(this.epicMenu.element), filter(this.priority.element),
-      filter(this.assignee.element), filter(this.status.element), filter(this.lanes.element), this.archivedToggle, this.clear);
+      filter(this.status.element), filter(this.lanes.element), filter(this.assignee.element), this.clear, this.archivedToggle);
   }
 
   render(): void {
@@ -359,7 +360,7 @@ export class EpicMenu {
     text.textContent = label;
     control.append(text);
     control.dataset.epicId = epicId ?? "";
-    control.dataset.treeFocus = `epic:choose:${epicId ?? "all"}`;
+    control.dataset.focusKey = `epic:choose:${epicId ?? "all"}`;
     control.setAttribute("aria-pressed", String(chosen));
     return control;
   }
@@ -374,11 +375,11 @@ export class EpicMenu {
       return row;
     }
     const rename = icon("pencil", `Rename ${epic.title}`, () => this.startRename(epic));
-    rename.dataset.treeFocus = `epic:rename:${epic.epicId}`;
+    rename.dataset.focusKey = `epic:rename:${epic.epicId}`;
     const archive = icon(epic.archived ? "restore" : "archive", `${epic.archived ? "Restore" : "Archive"} ${epic.title}`, () => {
       void (epic.archived ? this.controller.restoreEpic(epic.epicId) : this.controller.archiveEpic(epic.epicId));
     });
-    archive.dataset.treeFocus = `epic:archive:${epic.epicId}`;
+    archive.dataset.focusKey = `epic:archive:${epic.epicId}`;
     rename.disabled = busy;
     archive.disabled = busy;
     row.append(this.choice(epic.epicId, epicTitle(epic), chosen), rename, archive);

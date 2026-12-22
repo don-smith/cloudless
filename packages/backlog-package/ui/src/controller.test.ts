@@ -142,6 +142,7 @@ describe("BacklogController", () => {
     expect(titles(controller, A)).toEqual(["A high ready", "A high done", "A low ready"]);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R07 — every view's Panel layout is remembered in one map
   it("remembers every view's panel layout in one map", () => {
     const { controller } = setup(seed());
     expect(controller.state.layout).toBeNull();
@@ -331,7 +332,7 @@ describe("BacklogController", () => {
       tickets: [{ epicId: A, title: "Moving", status: "ready" as const, assignee: ALICE, ...fields }],
     });
 
-    // Verifies: TEAM.SYS.BACKLOG-R08 — the last drop wins even when an earlier drop's writes are still pending (CR-001)
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the last drop wins even when an earlier drop's writes are still pending
     it("ends where the last drop put the card when the second drop equals what is already saved", async () => {
       const { backlog, controller } = one({});
       const id = controller.visibleTickets({ status: false })[0]!.ticketId;
@@ -350,7 +351,7 @@ describe("BacklogController", () => {
       expect(controller.state.undo?.text).toBe(`Changed Assignee from ${controller.labelForAssignee(BOB)} to ${controller.labelForAssignee(ALICE)} on #${controller.visibleTickets({ status: false })[0]!.ref}.`);
     });
 
-    // Verifies: TEAM.SYS.BACKLOG-R08 — a drop back to where the card was, while the first move is held, still wins (CR-001)
+    // Verifies: TEAM.SYS.BACKLOG-R08 — a drop back to where the card was, while the first move is held, still wins
     it("moves the card back when the second drop is where the card was before the first", async () => {
       const { backlog, controller } = one({});
       const id = controller.visibleTickets({ status: false })[0]!.ticketId;
@@ -368,7 +369,7 @@ describe("BacklogController", () => {
       expect(backlog.requests()).toHaveLength(count);
     });
 
-    // Verifies: TEAM.SYS.BACKLOG-R08 — the same holds for an Epic lane (CR-001)
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the same holds for an Epic lane
     it("ends in the last drop's Epic", async () => {
       const { backlog, controller } = one({});
       const id = controller.visibleTickets({ status: false })[0]!.ticketId;
@@ -385,7 +386,7 @@ describe("BacklogController", () => {
     });
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — lanes no card can move into: archived Epics and former members (CR-003)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — lanes no card can move into: archived Epics and former members
   it("marks archived-Epic lanes and lanes of assignees who are not current Persons as closed", () => {
     const ALICE = "a".repeat(64);
     const FORMER = "f".repeat(64);

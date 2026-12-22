@@ -3,7 +3,8 @@
  * cards, and the selected Ticket is the main view. Exactly one column Panel is open: opening a
  * column collapses the one that was open, and collapsing the last open column opens it again.
  * Clicking a strip opens that column and keeps the selected Ticket. Each column remembers its own
- * width in the one remembered `layout` map (TEAM.SYS.BACKLOG-R07).
+ * width in the one remembered `layout` map (TEAM.SYS.BACKLOG-R07). Each column's `+` creates a
+ * Ticket with the column's status, which opens as the main view.
  *
  * In a narrow frame the open column overlays the Ticket, so there it may be collapsed, and
  * selecting a card collapses it to show the Ticket.
@@ -21,9 +22,10 @@ import { STATUSES, STATUS_LABEL } from "./controller";
 import type { BacklogController } from "./controller";
 import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
-import { statusIcon } from "./dom";
+import { icon, statusIcon } from "./dom";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
+import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
 /** Each status column's Panel id in the remembered layout. */
@@ -38,7 +40,16 @@ export const COLUMN_PANEL_ID: Readonly<Record<Status, string>> = {
 /** A column Panel's widths in CSS pixels. */
 export const COLUMN_PANEL = { defaultWidth: 320, minWidth: 220, maxWidth: 720 } as const;
 
-type Column = { section: HTMLElement; strip: HTMLElement; chevron: HTMLElement; list: CardList; count: HTMLElement };
+type Column = {
+  section: HTMLElement;
+  strip: HTMLElement;
+  chevron: HTMLElement;
+  list: CardList;
+  count: HTMLElement;
+  add: HTMLButtonElement;
+  /** Where the column's New Ticket form shows. */
+  create: HTMLElement;
+};
 
 function countText(count: number): string {
   return `${count} ${count === 1 ? "Ticket" : "Tickets"}`;
@@ -67,29 +78,39 @@ export class TicketView implements BacklogView {
   private readonly mover: CardMover;
   /** A Ticket moved by keyboard: its card takes the focus once it shows in the open column. */
   private refocus: string | null = null;
+  private readonly newTicket: NewTicketForm;
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
+    this.newTicket = new NewTicketForm(controller, (cancelled) => {
+      const status = this.newTicket.status;
+      this.render();
+      if (cancelled && status !== undefined) this.columns.get(status)?.add.focus();
+    });
 
     const main = document.createElement("section");
     main.className = "ticket-detail ticket-view-ticket";
     main.setAttribute("aria-label", "Ticket");
     this.detail = new TicketDetailView(main, controller, follow);
 
-    const lists = new Map<Status, { list: CardList; count: HTMLElement }>();
+    const lists = new Map<Status, { list: CardList; count: HTMLElement; add: HTMLButtonElement; create: HTMLElement }>();
     const specs = STATUSES.map((status) => {
       const list = new CardList(controller, STATUS_LABEL[status]);
+      const create = document.createElement("div");
+      create.className = "ticket-column-create";
       const content = document.createElement("div");
       content.className = "ticket-column";
       content.dataset.status = status;
-      content.append(list.element);
+      content.append(create, list.element);
       const count = document.createElement("span");
       count.className = "board-count ticket-column-count";
       const badge = document.createElement("span");
       badge.className = "ticket-column-badge";
       badge.append(statusIcon(status), count);
-      lists.set(status, { list, count });
-      return { ...COLUMN_PANEL, id: COLUMN_PANEL_ID[status], title: STATUS_LABEL[status], content, actions: [badge] };
+      const add = icon("plus", `New Ticket in ${STATUS_LABEL[status]}`, () => this.newTicket.open(status));
+      add.classList.add("ticket-column-add");
+      lists.set(status, { list, count, add, create });
+      return { ...COLUMN_PANEL, id: COLUMN_PANEL_ID[status], title: STATUS_LABEL[status], content, actions: [badge, add] };
     });
 
     const { layout, selectedTicketId } = controller.state;
@@ -106,13 +127,13 @@ export class TicketView implements BacklogView {
     this.layout.element.classList.add("ticket-view");
 
     const columns = new Map<Status, Column>();
-    for (const [status, { list, count }] of lists) {
+    for (const [status, { list, count, add, create }] of lists) {
       const section = this.layout.element.querySelector<HTMLElement>(`.cloudless-panel-side[data-panel-id="${COLUMN_PANEL_ID[status]}"]`)!;
       const strip = section.querySelector<HTMLElement>(".cloudless-panel-strip")!;
       const chevron = section.querySelector<HTMLElement>(".cloudless-panel-chevron")!;
       section.dataset.status = status;
       strip.dataset.status = status;
-      columns.set(status, { section, strip, chevron, list, count });
+      columns.set(status, { section, strip, chevron, list, count, add, create });
     }
     this.columns = columns;
 
@@ -138,12 +159,14 @@ export class TicketView implements BacklogView {
     }
     this.followSelection();
     this.renderColumns();
+    this.renderCreate();
     this.detail.render();
     this.mover.refresh();
   }
 
   dispose(): void {
     this.mover.dispose();
+    this.newTicket.dispose();
     this.refocus = null;
     for (const column of this.columns.values()) column.list.clear();
     this.detail.dispose();
@@ -157,6 +180,19 @@ export class TicketView implements BacklogView {
       if (card !== null) return card;
     }
     return null;
+  }
+
+  /** Offers `+` in each column, and shows the New Ticket form in the column it was opened from. */
+  private renderCreate(): void {
+    this.newTicket.render();
+    const possible = this.newTicket.possible;
+    const creating = this.newTicket.isOpen ? this.newTicket.status : undefined;
+    for (const [status, column] of this.columns) {
+      column.add.hidden = !possible;
+      column.add.setAttribute("aria-expanded", String(creating === status));
+      if (creating === status) this.newTicket.place(column.create);
+      else if (column.create.firstChild !== null) column.create.replaceChildren();
+    }
   }
 
   /** A column as a drop target: its Panel when open, else its strip. */

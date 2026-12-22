@@ -199,7 +199,7 @@ describe("changes the Person makes before the remembered state loads", () => {
     };
   }
 
-  // Verifies: TEAM.SYS.BACKLOG-R07 — a layout, view or filter changed before restore is kept (CR-004)
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a layout, view or filter changed before restore is kept
   it("keeps the Person's layout, view and filter, restores the rest, and sends one put after restore", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
@@ -235,7 +235,7 @@ describe("changes the Person makes before the remembered state loads", () => {
       // The Person's view, and the remembered lanes they did not change.
       view: "list", lanes: "epic", selectedTicketId: guide,
       filters: { epicId: BETA, priority: "high", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
-      // The Person's Panel wins; other views' remembered Panels are kept (CR-002).
+      // The Person's Panel wins; other views' remembered Panels are kept.
       layout: { list: { width: 340, collapsed: true }, "board-ticket": { width: 420, collapsed: false } },
       drafts: { [guide]: { baseVersion: backlog.tickets.get(guide)!.version, body: "Remembered body" } },
     });
@@ -243,7 +243,7 @@ describe("changes the Person makes before the remembered state loads", () => {
     expect(puts(backlog)).toHaveLength(1);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R07 — a Panel changed before restore keeps the other views' remembered Panels (CR-002)
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Panel changed before restore keeps the other views' remembered Panels
   it("keeps the remembered List width when the Person collapses the Board's Ticket Panel before restore", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog(seed());
@@ -269,7 +269,31 @@ describe("changes the Person makes before the remembered state loads", () => {
     expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R07 — every remembered part the Person changed before restore is kept (CR-004)
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Board column collapsed before restore stays collapsed; remembered columns are restored
+  it("keeps a Board column the Person collapsed before restore, and restores the other remembered columns", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    backlog.remembered = { ...staleState(backlog), lanes: "none", selectedTicketId: undefined,
+      layout: { "board-col-ready": { width: 0, collapsed: true }, "board-col-done": { width: 0, collapsed: false } } };
+    releases.push(backlog.holdRemembered());
+    const view = mounting(backlog);
+    await tick();
+    view.labelled("Collapse Done").click();
+    expect(view.labelled("Open Done").hidden).toBe(false);
+
+    releases.shift()!();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.labelled("Open Done").hidden).toBe(false);
+    expect(view.labelled("Open Ready").hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered!.layout).toMatchObject({
+      "board-col-ready": { width: 0, collapsed: true }, "board-col-done": { width: 0, collapsed: true },
+    });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — every remembered part the Person changed before restore is kept
   it("keeps the view, the lanes and each filter the Person changed, and restores the others", () => {
     const backlog = createFakeBacklog(seed());
     const stale = staleState(backlog);

@@ -7,10 +7,16 @@
  * Lanes and cells are keyed and kept; each cell is a `CardList` that patches its cards in place.
  * A snapshot never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
  *
+ * Each column header has a `+` that creates a Ticket with the column's status, and a collapse
+ * button. A collapsed column is a narrow strip with its name and count; clicking it opens the
+ * column. Which columns are collapsed is remembered in the one `layout` map, under
+ * `BOARD_COLUMN_ID` (TEAM.SYS.BACKLOG-R07).
+ *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
  * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
  * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field. A
- * closed lane (an archived Epic, or a former member) takes only the cards already in it.
+ * closed lane (an archived Epic, or a former member) takes only the cards already in it. A
+ * collapsed column's cells stay targets: a drop there opens the column, so the card stays in view.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -21,7 +27,8 @@ import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
-import { statusIcon } from "./dom";
+import { icon, statusIcon } from "./dom";
+import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
 /** The Board's Ticket Panel: its id in the remembered layout, and its widths in CSS pixels. */
@@ -38,7 +45,31 @@ type Lane = {
   closed: boolean;
 };
 
-type ColumnHeader = { element: HTMLElement; count: HTMLElement };
+/**
+ * Each Board column's id in the remembered `layout` map. Only `collapsed` is used; the width is
+ * always 0, because a Board column takes its share of the Board.
+ */
+export const BOARD_COLUMN_ID: Readonly<Record<Status, string>> = {
+  not_ready: "board-col-not-ready",
+  ready: "board-col-ready",
+  in_progress: "board-col-in-progress",
+  done: "board-col-done",
+  cancelled: "board-col-cancelled",
+};
+
+/** An open column's track, and a collapsed column's. */
+const OPEN_TRACK = "minmax(11rem, 1fr)";
+const COLLAPSED_TRACK = "2.5rem";
+
+type ColumnHeader = {
+  element: HTMLElement;
+  count: HTMLElement;
+  add: HTMLButtonElement;
+  strip: HTMLButtonElement;
+  stripCount: HTMLElement;
+  /** Where the column's New Ticket form shows. */
+  create: HTMLElement;
+};
 
 function countText(count: number): string {
   return `${count} ${count === 1 ? "Ticket" : "Tickets"}`;
@@ -60,9 +91,17 @@ export class BoardView implements BacklogView {
   private shownSelection: string | null;
   private shownDetail: DetailState | null;
   private readonly mover: CardMover;
+  private readonly newTicket: NewTicketForm;
+  /** The collapsed columns the Board last showed. */
+  private shownCollapsed = "";
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
     this.controller = controller;
+    this.newTicket = new NewTicketForm(controller, (cancelled) => {
+      const status = this.newTicket.status;
+      this.render();
+      if (cancelled && status !== undefined) this.columns.get(status)?.add.focus();
+    });
 
     this.board = document.createElement("section");
     this.board.className = "board";
@@ -75,17 +114,48 @@ export class BoardView implements BacklogView {
     header.className = "board-row board-columns";
     const columns = new Map<Status, ColumnHeader>();
     for (const status of STATUSES) {
+      const name = STATUS_LABEL[status];
+      const cell = document.createElement("div");
+      cell.className = "board-column";
+      cell.dataset.status = status;
       const column = document.createElement("div");
       column.className = "board-column-header";
       column.dataset.status = status;
       const label = document.createElement("span");
       label.className = "board-column-title";
-      label.textContent = STATUS_LABEL[status];
+      label.textContent = name;
       const count = document.createElement("span");
       count.className = "board-count";
-      column.append(statusIcon(status), label, count);
-      header.append(column);
-      columns.set(status, { element: column, count });
+      const add = icon("plus", `New Ticket in ${name}`, () => this.newTicket.open(status));
+      add.classList.add("board-column-add");
+      // The collapsed column: its name and count, and a click opens it.
+      const strip = document.createElement("button");
+      const collapse = icon("collapse", `Collapse ${name}`, () => {
+        this.setCollapsed(status, true);
+        strip.focus();
+      });
+      collapse.classList.add("board-column-collapse");
+      column.append(statusIcon(status), label, count, add, collapse);
+      strip.type = "button";
+      strip.className = "board-column-strip";
+      strip.setAttribute("aria-label", `Open ${name}`);
+      strip.setAttribute("aria-expanded", "false");
+      strip.hidden = true;
+      const stripName = document.createElement("span");
+      stripName.className = "board-column-strip-title";
+      stripName.textContent = name;
+      const stripCount = document.createElement("span");
+      stripCount.className = "board-count";
+      strip.append(stripName, stripCount);
+      strip.addEventListener("click", () => {
+        this.setCollapsed(status, false);
+        this.columns.get(status)?.element.querySelector<HTMLButtonElement>(".board-column-collapse")?.focus();
+      });
+      const create = document.createElement("div");
+      create.className = "board-column-create";
+      cell.append(column, strip, create);
+      header.append(cell);
+      columns.set(status, { element: column, count, add, strip, stripCount, create });
     }
     this.columns = columns;
     this.lanesElement = document.createElement("div");
@@ -122,7 +192,12 @@ export class BoardView implements BacklogView {
       grid: () => [...this.lanesElement.children].map((lane) => [...lane.querySelectorAll<HTMLElement>(".board-cell[data-status]")]
         .map((cell) => this.cellTarget(cell)!)),
       card: (ticketId) => this.card(ticketId),
-      move: (ticketId, target) => this.controller.moveCard(ticketId, target.move),
+      move: (ticketId, target) => {
+        // A drop on a collapsed column opens it, so the card stays in view.
+        const status = target.move.status;
+        if (status !== undefined && this.collapsed().has(status)) this.setCollapsed(status, false);
+        return this.controller.moveCard(ticketId, target.move);
+      },
     });
   }
 
@@ -135,6 +210,7 @@ export class BoardView implements BacklogView {
       restored = true;
     }
     this.followSelection(restored);
+    this.renderColumns();
     this.renderBoard(state);
     this.detail.render();
     this.mover.refresh();
@@ -142,10 +218,55 @@ export class BoardView implements BacklogView {
 
   dispose(): void {
     this.mover.dispose();
+    this.newTicket.dispose();
     for (const lane of this.lanes.values()) for (const cell of lane.cells.values()) cell.list.clear();
     this.lanes.clear();
     this.detail.dispose();
     this.layout.dispose();
+  }
+
+  /** The collapsed columns, from the remembered layout. */
+  private collapsed(): ReadonlySet<Status> {
+    const { layout } = this.controller.state;
+    return new Set(STATUSES.filter((status) => layout?.[BOARD_COLUMN_ID[status]]?.collapsed === true));
+  }
+
+  /** Collapses or opens a column, as the Person did: remembered with the layout. */
+  private setCollapsed(status: Status, collapsed: boolean): void {
+    if (this.collapsed().has(status) === collapsed) return;
+    this.controller.setLayout({ ...this.controller.state.layout, [BOARD_COLUMN_ID[status]]: { width: 0, collapsed } });
+  }
+
+  /** Shows each column open or collapsed, and the New Ticket form in its column. */
+  private renderColumns(): void {
+    const collapsed = this.collapsed();
+    const key = STATUSES.filter((status) => collapsed.has(status)).join(",");
+    if (key !== this.shownCollapsed) {
+      this.shownCollapsed = key;
+      this.board.style.setProperty("--board-columns", STATUSES.map((status) => collapsed.has(status) ? COLLAPSED_TRACK : OPEN_TRACK).join(" "));
+      for (const [status, column] of this.columns) {
+        const shut = collapsed.has(status);
+        column.element.hidden = shut;
+        column.strip.hidden = !shut;
+        column.element.parentElement?.classList.toggle("is-collapsed", shut);
+      }
+      for (const lane of this.lanes.values()) for (const [status, cell] of lane.cells) this.patchCell(cell, collapsed.has(status));
+    }
+    this.newTicket.render();
+    const possible = this.newTicket.possible;
+    const creating = this.newTicket.isOpen ? this.newTicket.status : undefined;
+    for (const [status, column] of this.columns) {
+      column.add.hidden = !possible;
+      column.add.setAttribute("aria-expanded", String(creating === status));
+      if (creating === status && !collapsed.has(status)) this.newTicket.place(column.create);
+      else if (column.create.firstChild !== null) column.create.replaceChildren();
+    }
+  }
+
+  /** A collapsed column's cell shows no cards. */
+  private patchCell(cell: Cell, collapsed: boolean): void {
+    cell.element.classList.toggle("is-collapsed", collapsed);
+    cell.list.element.hidden = collapsed;
   }
 
   /**
@@ -194,6 +315,8 @@ export class BoardView implements BacklogView {
       if (lane === undefined) {
         lane = this.createLane(group);
         this.lanes.set(group.key, lane);
+        const collapsed = this.collapsed();
+        for (const [status, cell] of lane.cells) this.patchCell(cell, collapsed.has(status));
       }
       this.patchLane(lane, group, counts);
       if (at === lane.element) at = at.nextSibling;
@@ -205,6 +328,8 @@ export class BoardView implements BacklogView {
       total += count;
       column.count.textContent = String(count);
       column.count.title = countText(count);
+      column.stripCount.textContent = String(count);
+      column.stripCount.title = countText(count);
     }
     this.empty.hidden = total > 0 && state.loaded;
     this.empty.textContent = !state.loaded ? "Loading…"

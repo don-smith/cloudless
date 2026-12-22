@@ -223,3 +223,26 @@ describe("Ticket view", () => {
     expect(layouts.every((layout) => layout.disconnected)).toBe(true);
   });
 });
+
+describe("New Ticket in a Ticket-view column", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column's + creates a Ticket with that status, opened as the main view
+  it("creates a Ticket with the column's status from its +, and opens it as the main view", async () => {
+    const view = await ticketView();
+    const add = view.panel("col-ready").querySelector<HTMLButtonElement>('[aria-label="New Ticket in Ready"]')!;
+    expect(add.closest(".cloudless-panel-side__header, .cloudless-panel-side")).not.toBeNull();
+    add.click();
+    // A single Epic exists, but All Epics is chosen: the form asks for it.
+    const form = view.panel("col-ready").querySelector<HTMLFormElement>(".ticket-column-create .ticket-create")!;
+    expect(form).not.toBeNull();
+    expect(view.root.activeElement).toBe(view.labelled("Epic for the new Ticket"));
+    view.choose("Epic for the new Ticket", "Alpha");
+    view.type(view.labelled<HTMLInputElement>("New Ticket title"), "Ready to go");
+    form.requestSubmit();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toMatchObject({ operation: "backlog.ticket.create",
+      payload: { epicId: ALPHA, title: "Ready to go", status: "ready" } });
+    expect(view.q(".ticket-create")).toBeNull();
+    expect(view.q(".ticket-view-ticket .ticket-detail-title").textContent).toBe("Ready to go");
+    expect(titles(view, "col-ready")).toContain("Ready to go");
+  });
+});

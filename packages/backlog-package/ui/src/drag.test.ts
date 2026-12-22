@@ -3,6 +3,7 @@
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BoardView } from "./board";
+import backlogCss from "./styles.css?raw";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import type { Lanes } from "./controller";
@@ -65,6 +66,37 @@ function build(kind: "board" | "ticket", lanes: Lanes = "none") {
 }
 
 describe("Pointer drag", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — pressing a card to drag it selects no text; a click still focuses and selects
+  it("selects no text from a press on a card until the drag ends, and a click still focuses and selects", () => {
+    const { root, controller, card, cell } = build("board");
+    const moving = card("Alpha low ready");
+    const select = (target: Element) => {
+      const event = new Event("selectstart", { bubbles: true, cancelable: true, composed: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    pointAt(root, cell("done"));
+    pointer(moving, "pointerdown", 10, 10);
+    expect(select(moving)).toBe(true);
+    pointer(moving, "pointermove", 40, 60);
+    expect(root.querySelector(".backlog-drag-preview")).not.toBeNull();
+    expect(select(cell("done"))).toBe(true);
+    pointer(moving, "pointerup", 40, 60);
+    // After the drag, and for a press elsewhere, text can be selected again.
+    expect(select(moving)).toBe(false);
+    const other = root.querySelector<HTMLElement>(".board-column-title")!;
+    pointer(moving, "pointerdown", 10, 10);
+    pointer(other, "pointerdown", 10, 10);
+    expect(select(other)).toBe(false);
+    // A click on a card still focuses it and selects its Ticket.
+    const clicked = card("Alpha high done");
+    clicked.focus();
+    clicked.click();
+    expect(root.activeElement).toBe(clicked);
+    expect(controller.state.selectedTicketId).toBe(clicked.dataset.ticketId);
+    expect(/\.backlog-card \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/(^|[ ;])user-select:\s*none/);
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R08 — a press that moves less than the threshold is a click and selects
   it("treats a press below the threshold as a click that selects", () => {
     const { root, controller, moveCard, card, cell } = build("board");
@@ -154,7 +186,7 @@ describe("Pointer drag", () => {
     expect(moveCard).not.toHaveBeenCalled();
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — a lost pointer capture ends the drag with no move (CR-005)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a lost pointer capture ends the drag with no move
   it("ends the drag with no move when the pointer capture is lost", () => {
     const { root, controller, moveCard, card, cell } = build("board");
     const moving = card("Alpha low ready");
@@ -174,7 +206,7 @@ describe("Pointer drag", () => {
     expect(controller.state.selectedTicketId).toBe(moving.dataset.ticketId);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — closed lanes (an archived Epic, a former member) take no other card (CR-003)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — closed lanes (an archived Epic, a former member) take no other card
   it("neither highlights nor drops on an archived Epic's lane or a former member's lane", () => {
     const epics = build("board", "epic");
     epics.backlog.epics.get(BETA)!.archived = true;
@@ -346,7 +378,7 @@ describe("Keyboard pick up and drop", () => {
     expect(view.backlog.requests()).toEqual([]);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — Up and Down pass over closed lanes (CR-003)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — Up and Down pass over closed lanes
   it("skips an archived Epic's lane and a former member's lane with Up and Down", () => {
     const people = build("board", "assignee");
     const root = people.root;
@@ -380,7 +412,7 @@ describe("Keyboard pick up and drop", () => {
     expect(epics.moveCard).not.toHaveBeenCalled();
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — Escape on a picked-up card in a narrow Ticket view cancels only the pick (CR-004)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — Escape on a picked-up card in a narrow Ticket view cancels only the pick
   it("cancels a pick with Escape in a narrow Ticket view without collapsing the column", async () => {
     const observers: ResizeObserverCallback[] = [];
     vi.stubGlobal("ResizeObserver", class {
@@ -407,7 +439,7 @@ describe("Keyboard pick up and drop", () => {
     expect(view.panel("col-ready").dataset.collapsed).toBe("true");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the focus leaving the picked-up card cancels the pick (CR-006)
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the focus leaving the picked-up card cancels the pick
   it("cancels a pick when the focus leaves the card", async () => {
     const view = await mountedBoard();
     const moving = view.card("Alpha low ready")!;

@@ -4,15 +4,24 @@
 button, input, textarea { font: inherit; }
 .backlog-page.cloudless-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; container-type: inline-size; }
 .backlog-page.cloudless-page > * + * { margin-top: 0; }
-.backlog-page .cloudless-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--cloudless-color-border); padding: .85rem 1.4rem; }
+/* The header: the title, the notice centred, and the availability on the right. */
+.backlog-page .cloudless-page-header { display: grid; flex: none; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; justify-content: space-between; gap: .35rem 1rem; border-bottom: 1px solid var(--cloudless-color-border); padding: .85rem 1.4rem; }
 .backlog-page .cloudless-page-title { margin: 0; font-size: 1.4rem; }
-.availability { margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
+.availability { justify-self: end; margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
 .backlog-warnings:empty, .backlog-page [hidden] { display: none; }
-.backlog-warnings .cloudless-notice, .backlog-page .cloudless-notice--danger { margin: .6rem 1.4rem 0; }
-/* The Undo notification: the kit notice (panel background, never blue), the change, Undo and a close X. */
-.backlog-page .backlog-undo { display: flex; flex: none; align-items: center; gap: .6rem; margin: .6rem 1.4rem 0; padding: .4rem .5rem .4rem .75rem; }
-.backlog-undo-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.backlog-undo-action { flex: none; }
+.backlog-warnings .cloudless-notice { margin: .6rem 1.4rem 0; }
+/* The header notice: text only, no background; a link-style Undo; an error closes with an X. */
+.backlog-notice { display: flex; align-items: center; justify-content: center; gap: .5rem; min-width: 0; max-width: 44rem; font-size: .85rem; line-height: 1.3; text-align: center; }
+.backlog-error, .backlog-undo { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.backlog-error { color: var(--cloudless-color-danger); }
+.backlog-undo { color: var(--cloudless-color-text); }
+.backlog-undo-text + .backlog-undo-action { margin-left: .5rem; }
+.backlog-notice-close.backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
+/* A link-style control: a real button that reads as a link. */
+.backlog-link { display: inline; border: 0; padding: 0; background: transparent; color: var(--cloudless-color-accent); cursor: pointer; text-decoration: underline; text-underline-offset: .15em; }
+.backlog-link:hover { text-decoration-thickness: 2px; }
+.backlog-page .backlog-link:focus-visible { outline: 2px solid var(--cloudless-color-focus); outline-offset: 2px; border-radius: 2px; }
+.backlog-link:disabled { color: var(--cloudless-color-text-muted); cursor: default; text-decoration: none; }
 /* The current view's SDK panel layout fills the rest of the page. */
 .backlog-shell { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
 .backlog-shell .cloudless-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
@@ -26,20 +35,29 @@ button, input, textarea { font: inherit; }
 
 .backlog-icon:disabled { cursor: default; opacity: .5; }
 
-/* The filter row: view switch, find, Epic, Priority, Assignee, Status, Show archived and Clear. */
+/* The filter row: view switch, find, Epic, Priority, Status, Lanes, Assignee, Clear, then Show archived at the far right. */
 .backlog-filter-row { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 1.4rem; border-bottom: 1px solid var(--cloudless-color-border); }
 .backlog-filter { display: flex; flex: 0 1 11rem; align-items: center; min-width: 7rem; }
 .backlog-filter > * { flex: 1; min-width: 0; }
 .backlog-find { flex: 1 1 12rem; min-width: 8rem; }
-.backlog-clear { flex: none; }
+.backlog-clear { flex: none; margin-inline: .4rem; }
+/* Show archived: no border; primary-coloured with a heavier stroke on hover, and a focus ring for keyboards. */
+.backlog-page .archived-toggle { margin-left: auto; }
+.backlog-page .archived-toggle:hover, .backlog-page .archived-toggle:focus-visible, .backlog-page .archived-toggle[aria-pressed="true"] { border-color: transparent; background: transparent; }
+.backlog-page .archived-toggle:hover, .backlog-page .archived-toggle:focus-visible { color: var(--cloudless-color-accent); }
+.backlog-page .archived-toggle:hover svg, .backlog-page .archived-toggle:focus-visible svg { stroke-width: 2.6; }
+.backlog-page .archived-toggle:focus-visible { outline: 2px solid var(--cloudless-color-focus); outline-offset: 1px; }
 .backlog-view-switch { display: inline-flex; flex: none; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); overflow: hidden; }
-.backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .35rem .75rem; }
+/* As tall as Find and the dropdowns: the same padding and line height inside a 1px border. */
+.backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .55rem .8rem; }
 .backlog-view-button + .backlog-view-button { border-left: 1px solid var(--cloudless-color-border); }
 .backlog-view-button[aria-pressed="true"] { background: var(--cloudless-color-background); color: var(--cloudless-color-accent); font-weight: 700; }
 
 /* The Epic dropdown: a popup of choices with each Epic's actions, and New Epic. */
 .backlog-epic-menu { position: relative; }
-.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); }
+/* Every popup: the Epic dropdown, a row's actions and the custom listbox. The shadow is built from a theme token. */
+.backlog-epic-popup, .action-menu, .backlog-listbox-popup { border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 .5rem 1.25rem color-mix(in srgb, var(--cloudless-color-text) 22%, transparent); }
+.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; }
 .epic-choices { max-height: 18rem; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
 .epic-choice-row { display: flex; align-items: center; gap: .1rem; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
 .epic-choice-row:hover { background: var(--cloudless-color-background); }
@@ -86,7 +104,7 @@ button, input, textarea { font: inherit; }
 
 .epic-create, .ticket-create, .epic-rename { display: flex; gap: .25rem; align-items: center; margin: .3rem 0; }
 .epic-create .cloudless-input, .ticket-create .cloudless-input, .epic-rename .cloudless-input { flex: 1; min-width: 0; }
-.action-menu { position: absolute; z-index: 5; right: .4rem; top: 100%; display: flex; flex-direction: column; align-items: stretch; gap: .2rem; width: min(14rem, 90%); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
+.action-menu { position: absolute; z-index: 5; right: .4rem; top: 100%; display: flex; flex-direction: column; align-items: stretch; gap: .2rem; width: min(14rem, 90%); padding: .3rem; }
 .action-menu button { text-align: left; }
 
 /* Custom dropdown (select-only combobox) */
@@ -97,16 +115,30 @@ button, input, textarea { font: inherit; }
 .backlog-listbox-value.is-placeholder { color: var(--cloudless-color-text-muted); }
 .backlog-listbox-chevron { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--cloudless-color-text-muted); }
 .backlog-listbox-button[aria-expanded="true"] .backlog-listbox-chevron { transform: rotate(180deg); }
-.backlog-listbox-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; min-width: 100%; max-height: 16rem; overflow-y: auto; list-style: none; margin: 0; padding: .25rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
+.backlog-listbox-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; min-width: 100%; max-height: 16rem; overflow-y: auto; list-style: none; margin: 0; padding: .25rem; }
 .backlog-listbox-option { padding: .4rem .6rem; border-radius: var(--cloudless-radius-control, 6px); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .backlog-listbox-option[aria-selected="true"] { font-weight: 700; }
 .backlog-listbox-option.is-active { background: color-mix(in srgb, var(--cloudless-color-accent) 18%, var(--cloudless-color-panel)); outline: 1px solid var(--cloudless-color-accent); outline-offset: -1px; }
 
 /* The Board: five status columns, split into lanes, with keyed cards. Theme tokens only. */
 .board { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem .75rem; }
-.board-row { display: grid; grid-template-columns: repeat(5, minmax(11rem, 1fr)); gap: .5rem; min-width: min-content; }
+/* `--board-columns` narrows each collapsed column (board.ts). */
+.board-row { display: grid; grid-template-columns: var(--board-columns, repeat(5, minmax(11rem, 1fr))); gap: .5rem; min-width: min-content; }
 .board-columns { position: sticky; z-index: 2; top: 0; padding: .6rem 0 .4rem; background: var(--cloudless-color-panel, var(--cloudless-color-background)); border-bottom: 1px solid var(--cloudless-color-border); }
+.board-column { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .board-column-header { display: flex; align-items: center; gap: .35rem; min-width: 0; padding: 0 .3rem; font-size: .85rem; font-weight: 700; }
+.board-column-header .backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
+.board-column-add { margin-left: auto; }
+.board-column-create:empty { display: none; }
+.board-column-create .ticket-create, .ticket-column-create .ticket-create { flex-wrap: wrap; margin: 0; }
+.board-column-create .ticket-create-epic, .ticket-column-create .ticket-create-epic { flex: 1 1 100%; }
+/* A collapsed column: a narrow strip with its name and count; a click opens it. */
+.board-column-strip { display: flex; flex-direction: column; align-items: center; gap: .4rem; width: 100%; padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
+.board-column-strip:hover { border-color: var(--cloudless-color-accent); }
+.board-column-strip-title { writing-mode: vertical-rl; white-space: nowrap; }
+.board-cell.is-collapsed { padding: 0; }
+.ticket-column-create:empty { display: none; }
+.ticket-column-create { margin-bottom: .4rem; }
 .board-column-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 400; }
 .board-empty { margin: .5rem 0 0; }
@@ -116,7 +148,8 @@ button, input, textarea { font: inherit; }
 .board-lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-cell { min-width: 0; min-height: 3rem; border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); padding: .3rem; }
 .card-list { display: flex; flex-direction: column; gap: .35rem; list-style: none; margin: 0; padding: 0; }
-.backlog-card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: pointer; font-size: .88rem; }
+/* A card selects no text, so pressing it to drag never starts a selection. */
+.backlog-card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: pointer; font-size: .88rem; -webkit-user-select: none; user-select: none; }
 .backlog-card:hover { border-color: var(--cloudless-color-accent); }
 .backlog-card:focus-visible { outline: 2px solid var(--cloudless-color-accent); outline-offset: -2px; }
 .backlog-card[aria-current="true"] { border-color: var(--cloudless-color-accent); box-shadow: inset 3px 0 0 var(--cloudless-color-accent); }
@@ -132,7 +165,7 @@ button, input, textarea { font: inherit; }
 
 /* Moving cards by drag and by keyboard (drag.ts). Theme tokens only. */
 .backlog-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.is-moving-card, .is-moving-card * { cursor: grabbing; user-select: none; }
+.is-moving-card, .is-moving-card * { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 .backlog-card.is-dragging { opacity: .4; }
 .backlog-card.is-picked-up { border-color: var(--cloudless-color-accent); outline: 2px solid var(--cloudless-color-accent); outline-offset: 2px; }
 .backlog-drag-preview { position: fixed; left: 0; top: 0; z-index: 1000; margin: 0; pointer-events: none; opacity: .92; border-color: var(--cloudless-color-accent); box-shadow: 0 0 0 1px var(--cloudless-color-accent); animation: backlog-lift .12s ease-out; }

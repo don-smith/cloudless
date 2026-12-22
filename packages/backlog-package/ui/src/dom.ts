@@ -10,7 +10,6 @@ export const KIT = {
   field: "cloudless-field",
   input: "cloudless-input",
   notice: "cloudless-notice",
-  noticeDanger: "cloudless-notice cloudless-notice--danger",
 } as const;
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -32,6 +31,7 @@ const ICON_PATHS = {
   restore: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   eyeOff: "M3 3l18 18 M10.5 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3.1 4.1 M6.1 6.1C3.4 8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1",
+  collapse: "M11 17l-5-5 5-5 M18 17l-5-5 5-5",
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;
@@ -147,19 +147,19 @@ export function inlineForm(options: {
   return { form, input, submit };
 }
 
-/** Rebuilds a list, keeping where it was scrolled to and the focus (by `data-tree-focus` key). */
+/** Rebuilds a list, keeping where it was scrolled to and the focus (by its `data-focus-key`). */
 export function rebuildKeepingPlace(list: HTMLElement, focusFallback: string | undefined, rebuild: () => void): void {
   const root = list.getRootNode() as ShadowRoot | Document;
   const focused = root.activeElement;
   const inList = focused !== null && list.contains(focused);
-  const focusKey = inList ? (focused as HTMLElement).dataset.treeFocus ?? focusFallback : undefined;
+  const focusKey = inList ? (focused as HTMLElement).dataset.focusKey ?? focusFallback : undefined;
   const selection = inList && focused instanceof HTMLInputElement
     ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
   const { scrollTop } = list;
   rebuild();
   if (inList) {
     const next = focused instanceof HTMLElement && list.contains(focused) ? focused
-      : [...list.querySelectorAll<HTMLElement>("[data-tree-focus]")].find((control) => control.dataset.treeFocus === focusKey);
+      : [...list.querySelectorAll<HTMLElement>("[data-focus-key]")].find((control) => control.dataset.focusKey === focusKey);
     next?.focus({ preventScroll: true });
     if (next === focused && selection && focused instanceof HTMLInputElement
       && selection.start !== null && selection.end !== null) {

@@ -3,6 +3,7 @@
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
+import backlogCss from "./styles.css?raw";
 import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import type { Filters } from "./controller";
@@ -123,6 +124,26 @@ describe("the filter row", () => {
     expect(listed()).toEqual(["Write the guide", "Ship the guide"]);
     chooseEpic("All Epics");
     expect(labelled("Epic filter").textContent).toBe("All Epics");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the row's order: views, Find, the dropdowns ending with Assignee, Clear, then Show archived
+  it("orders the row: view buttons, Find, the dropdowns ending with Assignee, a link-style Clear, and Show archived last", async () => {
+    const { q } = await mounted(createFakeBacklog(seed()));
+    const name = (element: Element) => element.getAttribute("aria-label") ?? element.querySelector("[aria-label]")?.getAttribute("aria-label");
+    expect([...q(".backlog-filter-row").children].map(name)).toEqual([
+      "View", "Find Tickets", "Epic filter", "Priority filter", "Status filter", "Lanes", "Assignee filter", "Clear filters", "Show archived",
+    ]);
+    const clear = q<HTMLButtonElement>('[aria-label="Clear filters"]');
+    expect(clear.tagName).toBe("BUTTON");
+    expect(clear.className).toBe("backlog-link backlog-clear");
+    // The view buttons are as tall as Find and the dropdowns: the kit input's vertical padding.
+    expect(/\.backlog-view-button \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/padding:\s*\.55rem/);
+    // Show archived sits at the far right, and on hover or focus turns primary with a heavier stroke and no border.
+    expect(/\.backlog-page \.archived-toggle \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/margin-left:\s*auto/);
+    expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible[^{]*\{[^}]*border-color:\s*transparent/);
+    expect(backlogCss).toMatch(/\.archived-toggle:hover, [^{]*\.archived-toggle:focus-visible \{\s*color:\s*var\(--cloudless-color-accent\)/);
+    expect(backlogCss).toMatch(/\.archived-toggle:hover svg, [^{]*\{\s*stroke-width:\s*2\.6/);
+    expect(backlogCss).toMatch(/\.archived-toggle:focus-visible \{\s*outline:\s*2px solid var\(--cloudless-color-focus\)/);
   });
 
   it("shows status icons in the Status filter", async () => {

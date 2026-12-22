@@ -5,7 +5,9 @@
  * Pointer drag uses pointer events only, never HTML5 drag-and-drop:
  * - it starts once a pressed pointer moves past `DRAG_THRESHOLD_PX`, so a click still selects;
  * - it captures the pointer, shows a floating preview and highlights the target under it;
- * - Escape, `pointercancel` and a lost pointer capture cancel it, and so does `dispose`.
+ * - Escape, `pointercancel` and a lost pointer capture cancel it, and so does `dispose`;
+ * - no text is selected from the press on a card until the drag ends (cards are also
+ *   `user-select: none` in the styles).
  *
  * Keyboard pick up and drop: Space on a focused card picks it up, ←/→ move it between status
  * columns, ↑/↓ between lanes, Space drops it, and Escape or the focus leaving the card cancels. A
@@ -111,6 +113,7 @@ export class CardMover {
     surface.root.addEventListener("pointerup", this.onPointerUp);
     surface.root.addEventListener("pointercancel", this.onPointerCancel);
     surface.root.addEventListener("click", this.onClick, true);
+    surface.root.addEventListener("selectstart", this.onSelectStart);
     // Escape on a picked-up card must reach the mover before a Panel's own Escape collapses it.
     surface.root.addEventListener("keydown", this.onPickEscape, true);
     surface.root.addEventListener("keydown", this.onKeyDown);
@@ -153,6 +156,7 @@ export class CardMover {
     root.removeEventListener("pointerup", this.onPointerUp);
     root.removeEventListener("pointercancel", this.onPointerCancel);
     root.removeEventListener("click", this.onClick, true);
+    root.removeEventListener("selectstart", this.onSelectStart);
     root.removeEventListener("keydown", this.onPickEscape, true);
     root.removeEventListener("keydown", this.onKeyDown);
     root.removeEventListener("focusout", this.onFocusOut);
@@ -182,6 +186,7 @@ export class CardMover {
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (this.picked !== null) this.cancelPick("Cancelled.");
     this.swallowClick = false;
+    if (this.drag === null) this.press = null;
     if (this.drag !== null || event.button !== 0 || !event.isPrimary || modified(event)) return;
     const card = cardOf(event.target);
     const ticketId = card?.dataset.ticketId;
@@ -221,6 +226,11 @@ export class CardMover {
       this.swallowTimer = null;
     }, 0);
     if (target !== null && target.key !== drag.origin?.key) void this.surface.move(drag.ticketId, target, "pointer");
+  };
+
+  /** A press on a card that may become a drag, or a drag, selects no text. */
+  private readonly onSelectStart = (event: Event): void => {
+    if (this.press !== null || this.drag !== null) event.preventDefault();
   };
 
   private readonly onPointerCancel = (event: PointerEvent): void => {
@@ -327,11 +337,6 @@ export class CardMover {
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const picked = this.picked;
     const card = cardOf(event.target);
-    if (picked !== null && card?.dataset.ticketId !== picked.ticketId) {
-      // The focus left the picked-up card.
-      this.cancelPick("Cancelled.");
-      return;
-    }
     if (modified(event) || card === null || event.target !== card || this.drag !== null) return;
     if (picked === null) {
       if (event.key !== " ") return;

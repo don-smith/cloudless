@@ -27,11 +27,12 @@ function seed() {
 const { mounted } = backlogMounts();
 
 describe("Backlog page", () => {
-  it("matches the Conversations page header: the title, then the status on the right", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R05 — the notice sits in the header, between the title and the status
+  it("matches the Conversations page header: the title, the notice in the middle, then the status on the right", async () => {
     const { q } = await mounted(createFakeBacklog(seed()));
     const header = q(".backlog-page > .cloudless-page-header");
     expect([...header.children].map((child) => child.tagName.toLowerCase() + "." + child.className))
-      .toEqual(["h1.cloudless-page-title", "p.availability"]);
+      .toEqual(["h1.cloudless-page-title", "div.backlog-notice", "p.availability"]);
     expect(header.lastElementChild?.getAttribute("role")).toBe("status");
     expect(header.lastElementChild?.textContent).toBe("Up to date");
     const rule = /\.backlog-page \.cloudless-page-header\s*\{([^}]*)\}/.exec(backlogCss)?.[1] ?? "";
@@ -39,13 +40,12 @@ describe("Backlog page", () => {
     expect(rule).toMatch(/border-bottom:\s*1px solid var\(--cloudless-color-border\)/);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the header, the notices, one filter row, then the view
-  it("puts one filter row between the notices and the current view, and no Epics panel", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the header, the warnings, one filter row, then the view; no notice row
+  it("puts one filter row between the header and the current view, with no notice row and no Epics panel", async () => {
     const { q, all } = await mounted(createFakeBacklog(seed()));
     const page = q(".backlog-page");
     expect([...page.children].map((child) => child.className)).toEqual([
-      "cloudless-page-header", "backlog-warnings", "cloudless-notice cloudless-notice--danger", "cloudless-notice backlog-undo",
-      "backlog-filter-row", "backlog-shell",
+      "cloudless-page-header", "backlog-warnings", "backlog-filter-row", "backlog-shell",
     ]);
     const row = q(".backlog-filter-row");
     expect(row.querySelector('[aria-label="View"]')).not.toBeNull();

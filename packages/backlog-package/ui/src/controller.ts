@@ -140,8 +140,11 @@ export function rebaseDraft(draft: EditFields, oldBase: Ticket, latest: Ticket):
   return { title: keep("title"), body: keep("body") };
 }
 
-/** The latest immediate change that can be undone, as the notification shows it. */
-export type UndoNotice = Readonly<{ ticketId: string; text: string }>;
+/**
+ * The latest immediate change that can be undone, as the notice shows it. `partial` marks a change
+ * only part of which was saved: the error notice names what was not, and offers this Undo.
+ */
+export type UndoNotice = Readonly<{ ticketId: string; text: string; partial?: true }>;
 
 /** How a field is named in notices. */
 export const FIELD_LABEL: Readonly<Record<WriteField, string>> = {
@@ -177,7 +180,7 @@ export type ControllerState = Readonly<{
 
 /**
  * The remembered parts a Person can change before the remembered state loads, each with how to
- * tell that an update changed it. Restore leaves a part the Person changed as they set it (CR-004).
+ * tell that an update changed it. Restore leaves a part the Person changed as they set it.
  */
 const REMEMBERED_PARTS = {
   layout: (before, after) => before.layout !== after.layout,
@@ -238,7 +241,7 @@ export function sortCards(tickets: readonly TicketSummary[]): TicketSummary[] {
 }
 
 export const LANES: readonly Lanes[] = ["none", "epic", "assignee", "priority"];
-export const LANES_LABEL: Readonly<Record<Lanes, string>> = { none: "None", epic: "Epic", assignee: "Assignee", priority: "Priority" };
+export const LANES_LABEL: Readonly<Record<Exclude<Lanes, "none">, string>> = { epic: "Epic", assignee: "Assignee", priority: "Priority" };
 
 /**
  * One Board lane: the Tickets of one Epic, one assignee or one priority, or every Ticket when the
@@ -379,8 +382,11 @@ export class BacklogController {
     this.remember?.release();
   }
 
-  /** Settles restore when the remembered state could not be read: what the Person sees is kept. */
-  restoreFailed(): void {
+  /**
+   * Settles restore when nothing is remembered or it could not be read: what the Person sees is
+   * kept, and held changes may be sent.
+   */
+  settleRestore(): void {
     if (this.disposed) return;
     this.restoreSettled = true;
     this.forgotten.clear();
@@ -684,11 +690,14 @@ export class BacklogController {
     }
     if (this.disposed) return false;
     this.advanceEdit(ticketId, result);
+    const notice: { undo?: UndoNotice; error?: string } = {};
     if (result.undo !== null) {
       this.undoRecord = result.undo;
-      this.update({ undo: { ticketId, text: this.describeChange(ticketId, result, before?.ref) } });
+      const text = this.describeChange(ticketId, result, before?.ref);
+      notice.undo = result.failure === null ? { ticketId, text } : { ticketId, text, partial: true };
     }
-    if (result.failure !== null) this.update({ error: this.describeRefusal(ticketId, result) });
+    if (result.failure !== null) notice.error = this.describeRefusal(ticketId, result);
+    if (notice.undo !== undefined || notice.error !== undefined) this.update(notice);
     else this.announce();
     return result.outcome === "applied";
   }
@@ -713,11 +722,18 @@ export class BacklogController {
     return false;
   }
 
-  /** Closes the Undo notification; the change stays. */
+  /** Hides the Undo notice; the change stays and can no longer be undone. */
   closeUndo(): void {
     if (this._state.undo === null) return;
     this.undoRecord = null;
     this.update({ undo: null });
+  }
+
+  /** Closes the notice: the error, and the Undo with it. Nothing is written. */
+  closeNotice(): void {
+    if (this._state.error === null && this._state.undo === null) return;
+    this.undoRecord = null;
+    this.update({ error: null, undo: null });
   }
 
   applySnapshot(snapshot: Snapshot): void {
@@ -960,9 +976,13 @@ export class BacklogController {
     return (await this.perform(() => this.client.request("backlog.epic.restore", { epicId }))) !== null;
   }
 
-  /** Creates a Ticket with the default status and priority and selects it once it is listed. */
-  async createTicket(epicId: string, title: string): Promise<boolean> {
-    const created = await this.perform(() => this.client.request("backlog.ticket.create", { epicId, title: title.trim() }));
+  /**
+   * Creates a Ticket with the default priority, and `status` or the default status, and selects it
+   * once it is listed.
+   */
+  async createTicket(epicId: string, title: string, status?: Status): Promise<boolean> {
+    const created = await this.perform(() => this.client.request("backlog.ticket.create",
+      { epicId, title: title.trim(), ...(status === undefined ? {} : { status }) }));
     if (created === null) return false;
     const listed = this._state.snapshot.tickets.some((ticket) => ticket.ticketId === created.ticketId);
     if (listed) this.selectTicket(created.ticketId);

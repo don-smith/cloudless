@@ -9,7 +9,7 @@ import { createFakeBacklog, order, recordId } from "./test-support/fake-backend"
 import type { FakeBacklog } from "./test-support/fake-backend";
 import { backlogMounts, settle } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
-import { dragCard } from "./test-support/pointer";
+import { dragCard, key } from "./test-support/pointer";
 
 const ALPHA = recordId(1);
 const BETA = recordId(2);
@@ -310,5 +310,136 @@ describe("Board drops", () => {
     await settle();
     expect(sent(view).slice(2)).toEqual([["backlog.ticket.update", { status: "ready" }]]);
     expect(view.backlog.tickets.get(id)).toMatchObject({ status: "ready", assignee: ZED.principalId });
+  });
+});
+
+describe("Board columns", () => {
+  const column = (view: MountedBacklog, status: string) => view.q(`.board-column[data-status="${status}"]`);
+  const shut = (view: MountedBacklog) => view.all(".board-column.is-collapsed").map((element) => element.dataset.status);
+
+  // Verifies: TEAM.SYS.BACKLOG-R08, TEAM.SYS.BACKLOG-R07 — a column collapses to a strip, opens from it, and is remembered
+  it("collapses a column to a strip with its name and count, opens it from the strip, and remembers it", async () => {
+    const view = await board();
+    view.labelled("Collapse Done").click();
+    expect(shut(view)).toEqual(["done"]);
+    expect(column(view, "done").querySelector<HTMLElement>(".board-column-header")!.hidden).toBe(true);
+    const strip = view.labelled("Open Done");
+    expect(strip.hidden).toBe(false);
+    expect(strip.textContent).toBe("Done1");
+    expect(view.root.activeElement).toBe(strip);
+    // Its cells show no cards, and its track is narrow.
+    const cell = view.q('.board-cell[data-status="done"]');
+    expect(cell.classList.contains("is-collapsed")).toBe(true);
+    expect(cell.querySelector<HTMLElement>(".card-list")!.hidden).toBe(true);
+    expect(view.q(".board").style.getPropertyValue("--board-columns").split(" ").filter((track) => track === "2.5rem")).toHaveLength(1);
+    // A new lane's cells are collapsed too.
+    view.choose("Lanes", "Lanes by Epic");
+    expect(view.all('.board-cell[data-status="done"]').every((element) => element.classList.contains("is-collapsed"))).toBe(true);
+
+    await view.unmount();
+    expect(view.backlog.remembered?.layout?.["board-col-done"]).toEqual({ width: 0, collapsed: true });
+    const again = await board(view.backlog);
+    expect(shut(again)).toEqual(["done"]);
+    again.labelled("Open Done").click();
+    expect(shut(again)).toEqual([]);
+    expect(again.labelled("Open Done").hidden).toBe(true);
+    expect(again.root.activeElement).toBe(again.labelled("Collapse Done"));
+    expect(again.q('.board-cell[data-status="done"] .card-list').hidden).toBe(false);
+    await again.unmount();
+    expect(again.backlog.remembered?.layout?.["board-col-done"]).toEqual({ width: 0, collapsed: false });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a drop on a collapsed column, by pointer or keyboard, opens it and moves the card
+  it("opens a collapsed column when a card is dropped on it, by pointer or by keyboard", async () => {
+    const view = await board();
+    view.labelled("Collapse Done").click();
+    dragCard(view.card("Alpha low ready")!, view.q('.board-cell[data-status="done"]'));
+    await settle();
+    expect(shut(view)).toEqual([]);
+    expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!.status).toBe("done");
+
+    view.labelled("Collapse In progress").click();
+    const card = view.card("Alpha high ready")!;
+    card.focus();
+    key(card, " ");
+    key(card, "ArrowRight");
+    expect(view.q('.board-cell[data-status="in_progress"]').classList.contains("is-drop-target")).toBe(true);
+    key(card, " ");
+    await settle();
+    expect(shut(view)).toEqual([]);
+    expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha high ready"))!.status).toBe("in_progress");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column's + creates a Ticket with that status in the chosen Epic, opened in the Ticket Panel
+  it("creates a Ticket with the column's status in the chosen Epic, and opens it in the Ticket Panel", async () => {
+    const view = await board();
+    view.chooseEpic("Alpha");
+    view.labelled("New Ticket in In progress").click();
+    const form = column(view, "in_progress").querySelector<HTMLFormElement>(".board-column-create .ticket-create")!;
+    expect(form).not.toBeNull();
+    expect(view.all(".ticket-create")).toHaveLength(1);
+    expect(form.querySelector<HTMLElement>(".ticket-create-epic")!.hidden).toBe(true);
+    const input = view.labelled<HTMLInputElement>("New Ticket title in Alpha");
+    expect(view.root.activeElement).toBe(input);
+    view.type(input, "Started at once");
+    form.requestSubmit();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toMatchObject({ operation: "backlog.ticket.create",
+      payload: { epicId: ALPHA, title: "Started at once", status: "in_progress" } });
+    expect(view.q(".ticket-create")).toBeNull();
+    expect(view.panel("board-ticket").dataset.collapsed).toBe("false");
+    expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Started at once");
+    expect(columns(view).in_progress).toContain("Started at once");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — under All Epics a column's + asks for the Epic; Cancel returns the focus
+  it("asks for the Epic under All Epics, and Cancel returns the focus to the column's +", async () => {
+    const view = await board();
+    view.labelled("New Ticket in Done").click();
+    const epic = view.labelled("Epic for the new Ticket");
+    expect(view.root.activeElement).toBe(epic);
+    const input = view.labelled<HTMLInputElement>("New Ticket title");
+    view.type(input, "Somewhere");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    expect(view.backlog.requests()).toEqual([]);
+    expect(epic.getAttribute("aria-invalid")).toBe("true");
+    view.choose("Epic for the new Ticket", "beta");
+    view.q<HTMLFormElement>(".ticket-create").requestSubmit();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toMatchObject({ operation: "backlog.ticket.create",
+      payload: { epicId: BETA, title: "Somewhere", status: "done" } });
+
+    view.labelled("New Ticket in Ready").click();
+    expect(view.labelled("New Ticket in Ready").getAttribute("aria-expanded")).toBe("true");
+    view.q(".ticket-create").querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
+    expect(view.q(".ticket-create")).toBeNull();
+    expect(view.root.activeElement).toBe(view.labelled("New Ticket in Ready"));
+  });
+});
+
+describe("Archive and Restore in the Ticket pane", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R02 — the Ticket pane archives and restores the shown Ticket
+  it("archives the shown Ticket from its pane, and restores it", async () => {
+    const view = await board();
+    await view.select("Alpha low ready");
+    const id = ticketId(view.backlog, "Alpha low ready");
+    const listed = view.backlog.tickets.get(id)!.version;
+    view.labelled("Archive Ticket").click();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toEqual({ operation: "backlog.ticket.archive", payload: { ticketId: id, baseVersion: listed } });
+    expect(view.backlog.tickets.get(id)!.archived).toBe(true);
+    expect(view.q(".ticket-archived-note").hidden).toBe(false);
+    const restore = view.labelled("Restore Ticket");
+    expect(restore).not.toBeNull();
+    const archived = view.backlog.tickets.get(id)!.version;
+    restore.click();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toEqual({ operation: "backlog.ticket.restore", payload: { ticketId: id, baseVersion: archived } });
+    expect(view.backlog.tickets.get(id)!.archived).toBe(false);
+    expect(view.labelled("Archive Ticket")).not.toBeNull();
+    // Not offered while editing.
+    view.detailButton("Edit")!.click();
+    expect(view.labelled("Archive Ticket").hidden).toBe(true);
   });
 });

@@ -205,18 +205,20 @@ describe("Ticket detail", () => {
     expect(options("Epic").map((option) => option.textContent)).toEqual(["Launch (archived)"]);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R05 — the Undo notification's Undo and X
-  it("offers Undo after an immediate change; Undo reverts it and X closes the notification", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R05 — the Undo notice's link-style Undo, and no close button
+  it("offers Undo after an immediate change, and Undo reverts it", async () => {
     const { root, labelled, choose, writes, ticket, backlog: fake } = await opened("Write the guide");
-    const notice = root.querySelector<HTMLElement>(".backlog-undo")!;
+    const notice = root.querySelector<HTMLElement>(".cloudless-page-header .backlog-undo")!;
     expect(notice.hidden).toBe(true);
-    expect(notice.classList.contains("cloudless-notice")).toBe(true);
+    expect(notice.classList.contains("cloudless-notice")).toBe(false);
     choose("Status", "Done");
     await settle();
     expect(notice.hidden).toBe(false);
     expect(notice.textContent).toContain("Changed Status from Ready to Done");
     const buttons = [...notice.querySelectorAll("button")];
-    expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Close"]);
+    expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo"]);
+    expect(buttons[0]!.classList.contains("backlog-link")).toBe(true);
+    expect(labelled("Close").hidden).toBe(true);
     expect(notice.textContent).not.toContain("Dismiss");
     const done = fake.tickets.get(ticket.ticketId)!.version;
     buttons[0]!.click();
@@ -227,14 +229,10 @@ describe("Ticket detail", () => {
     expect(labelled("Status").textContent).toBe("Ready");
     expect(notice.hidden).toBe(true);
 
-    // The next change replaces the notification, and X closes it without writing.
+    // The next change replaces the notice.
     choose("Priority", "Low");
     await settle();
     expect(notice.textContent).toContain("Changed Priority from High to Low");
-    const count = writes().length;
-    labelled("Close").click();
-    expect(notice.hidden).toBe(true);
-    expect(writes()).toHaveLength(count);
     expect(fake.tickets.get(ticket.ticketId)!.priority).toBe("low");
   });
 

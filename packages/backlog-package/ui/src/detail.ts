@@ -1,7 +1,7 @@
 import type { Priority, Status, Ticket } from "./contract.generated";
 import { MAX_TITLE, PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, UNASSIGNED } from "./controller";
 import type { AssigneeOption, BacklogController, WriteField } from "./controller";
-import { statusIcon } from "./dom";
+import { icon, statusIcon, updateIcon } from "./dom";
 import { Listbox } from "./listbox";
 import { renderMarkdownInto } from "./markdown";
 import type { FieldValues } from "./writes";
@@ -60,7 +60,8 @@ function field(label: string, control: HTMLElement, name: WriteField): HTMLEleme
  * The selected Ticket: its title, status, priority, assignee, Epic, attribution and rendered body,
  * and the edit form that replaces the title and body while a Person edits. Status, Priority,
  * Assignee and Epic save as soon as they are chosen, in or out of edit mode; Save covers the title
- * and body. Built once and patched, so a remote change never discards a draft or moves focus.
+ * and body. Archive, or Restore for an archived Ticket, is beside Edit in every view
+ * (TEAM.SYS.BACKLOG-R02). Built once and patched, so a remote change never discards a draft or moves focus.
  */
 export class TicketDetailView {
   private readonly controller: BacklogController;
@@ -71,6 +72,7 @@ export class TicketDetailView {
   private readonly titleInput: HTMLInputElement;
   private readonly titleSlot: HTMLElement;
   private readonly editButton: HTMLButtonElement;
+  private readonly archiveButton: HTMLButtonElement;
   private readonly archivedNote: HTMLElement;
   private readonly status: Listbox<Status>;
   private readonly priority: Listbox<Priority>;
@@ -118,7 +120,9 @@ export class TicketDetailView {
       controller.startEdit();
       this.bodyInput.focus();
     });
-    header.append(titleGroup, this.editButton);
+    this.archiveButton = icon("archive", "Archive Ticket", () => void this.archiveOrRestore());
+    this.archiveButton.classList.add("ticket-archive");
+    header.append(titleGroup, this.editButton, this.archiveButton);
     this.archivedNote = element("p", "ticket-archived-note", "This Ticket is archived.");
 
     this.status = new Listbox<Status>({
@@ -207,7 +211,11 @@ export class TicketDetailView {
     this.titleInput.readOnly = busy;
     this.editButton.hidden = editing;
     this.editButton.disabled = ticket === null;
-    this.archivedNote.hidden = !(ticket?.archived ?? summary?.archived ?? false);
+    const archived = ticket?.archived ?? summary?.archived ?? false;
+    this.archivedNote.hidden = !archived;
+    updateIcon(this.archiveButton, archived ? "restore" : "archive", archived ? "Restore Ticket" : "Archive Ticket");
+    this.archiveButton.hidden = editing;
+    this.archiveButton.disabled = busy || summary === null;
 
     // The current values, never a choice still saving: a refused choice must not look saved.
     const values = this.controller.fieldValues(detail.ticketId);
@@ -258,6 +266,14 @@ export class TicketDetailView {
     const detail = this.controller.state.detail;
     if (detail === null) return;
     void this.controller.setField(detail.ticketId, name, value);
+  }
+
+  /** Archives the shown Ticket, or restores it when it is archived, from its listed version. */
+  private async archiveOrRestore(): Promise<void> {
+    const summary = this.controller.selectedTicket;
+    if (summary === null) return;
+    if (summary.archived) await this.controller.restoreTicket(summary.ticketId);
+    else await this.controller.archiveTicket(summary.ticketId);
   }
 
   private async save(): Promise<void> {

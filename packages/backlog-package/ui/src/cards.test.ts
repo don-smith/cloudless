@@ -107,6 +107,7 @@ describe("Ticket cards", () => {
     expect(titles()).toEqual(["high old", "high new", "medium", "low new", "low old"]);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a card shows its Ticket's immediate save in flight
   it("marks a card pending while its Ticket has a save in flight", async () => {
     vi.useFakeTimers();
     const backlog = createFakeBacklog({
@@ -163,6 +164,7 @@ describe("Ticket cards", () => {
     expect(list.patch(next.map((ticket) => ({ ...ticket })))).toBe(0);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — patching cards keeps focus; nothing is rebuilt
   it("removes cards that left and keeps focus on a card that moved within the list", () => {
     const { list, cards, titles } = setup();
     const tickets = [summary(1, { priority: "high" }), summary(2), summary(3, { priority: "low" })];

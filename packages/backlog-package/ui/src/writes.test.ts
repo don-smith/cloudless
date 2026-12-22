@@ -38,6 +38,7 @@ function setup() {
 }
 
 describe("writesFor", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R05 — one job writes update, then assign, then move
   it("orders update (status and priority), then assign, then move", () => {
     expect(writesFor({ epicId: BETA, assignee: null, priority: "low", status: "done" })).toEqual([
       { kind: "update", changes: { status: "done", priority: "low" } },
@@ -175,6 +176,7 @@ describe("TicketWrites", () => {
     expect(backlog.tickets.get(first)).toMatchObject({ priority: "low", version: changed });
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — immediate saves chain from the newest version
   it("starts a later job from the newest version it learned, not an older listing", async () => {
     const { backlog, writes, first, ticketWrites, relist } = setup();
     const one = await writes.enqueue(first, writesFor({ status: "done" }));
@@ -187,6 +189,7 @@ describe("TicketWrites", () => {
     expect(backlog.tickets.get(first)!.priority).toBe("medium");
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R05 — a save for an unknown Ticket writes nothing
   it("refuses a Ticket it cannot find, sending nothing", async () => {
     const { writes, ticketWrites } = setup();
     const result = await writes.enqueue(recordId(99), writesFor({ status: "done" }));

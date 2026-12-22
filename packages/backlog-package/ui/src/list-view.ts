@@ -6,11 +6,11 @@
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Epic, TicketSummary } from "./contract.generated";
-import { MAX_TITLE, PRIORITY_LABEL, STATUS_LABEL } from "./controller";
+import { PRIORITY_LABEL, STATUS_LABEL } from "./controller";
 import type { BacklogController, ControllerState } from "./controller";
 import { TicketDetailView } from "./detail";
-import { KIT, button, icon, inlineForm, rebuildKeepingPlace, statusIcon } from "./dom";
-import { Listbox } from "./listbox";
+import { KIT, button, icon, rebuildKeepingPlace, statusIcon } from "./dom";
+import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
 /** The List view's Panel: its id in the remembered layout, and its widths in CSS pixels. */
@@ -26,12 +26,7 @@ export class ListView implements BacklogView {
   private readonly list: HTMLUListElement;
   private readonly addTicket: HTMLButtonElement;
   private readonly createSlot: HTMLElement;
-  private readonly ticketForm: ReturnType<typeof inlineForm>;
-  /** Asks for the new Ticket's Epic when All Epics is chosen. */
-  private readonly createEpic: Listbox<string>;
-  private creating = false;
-  private createGeneration = 0;
-  private createEpicKey = "";
+  private readonly newTicket: NewTicketForm;
   /** The state the list was last built from; selecting or typing in the Ticket leaves it alone. */
   private listInputs: readonly unknown[] = [];
   private activeMenu: HTMLElement | null = null;
@@ -54,49 +49,12 @@ export class ListView implements BacklogView {
     this.controller = controller;
     this.root = host.getRootNode();
 
-    this.addTicket = icon("plus", "New Ticket", () => {
-      this.createGeneration++;
-      this.creating = true;
+    this.newTicket = new NewTicketForm(controller, (cancelled) => {
       this.render();
-      if (this.controller.state.filters.epicId === null && this.createEpic.value === null) this.createEpic.button.focus();
-      else this.ticketForm.input.focus();
+      if (cancelled) this.addTicket.focus();
     });
+    this.addTicket = icon("plus", "New Ticket", () => this.newTicket.open());
     this.addTicket.classList.add("ticket-add");
-
-    this.createEpic = new Listbox<string>({
-      label: "Epic for the new Ticket", className: "ticket-create-epic", value: null, placeholder: "Choose an Epic…", options: [],
-      onChange: () => {
-        this.createGeneration++;
-        this.ticketForm.input.focus();
-      },
-    });
-    this.ticketForm = inlineForm({
-      label: "New Ticket title", placeholder: "New Ticket title", submitLabel: "Create",
-      maxLength: MAX_TITLE, className: "ticket-create", currentDraft: () => this.createGeneration,
-      onSubmit: async (value) => {
-        const epicId = this.createTarget();
-        if (epicId === null) {
-          this.createEpic.button.setAttribute("aria-invalid", "true");
-          this.createEpic.button.focus();
-          return false;
-        }
-        const generation = this.createGeneration;
-        const ok = await controller.createTicket(epicId, value);
-        if (ok && generation === this.createGeneration && this.creating) {
-          this.creating = false;
-          this.render();
-        }
-        return ok;
-      },
-    });
-    this.ticketForm.input.addEventListener("input", () => { this.createGeneration++; });
-    this.ticketForm.form.prepend(this.createEpic.element);
-    this.ticketForm.form.append(icon("x", "Cancel", () => {
-      this.createGeneration++;
-      this.creating = false;
-      this.render();
-      this.addTicket.focus();
-    }));
     this.createSlot = document.createElement("div");
     this.createSlot.className = "ticket-create-slot";
 
@@ -136,7 +94,7 @@ export class ListView implements BacklogView {
       this.shownLayout = state.layout;
       this.layout.restore(this.shownLayout);
     }
-    this.renderCreate(state);
+    this.renderCreate();
     if (this.listChanged(state)) this.renderList(state);
     this.markSelected(state.selectedTicketId);
     this.detail.render();
@@ -144,7 +102,7 @@ export class ListView implements BacklogView {
 
   dispose(): void {
     this.dismissMenu();
-    this.createEpic.dispose();
+    this.newTicket.dispose();
     this.detail.dispose();
     this.layout.dispose();
     this.root.removeEventListener("click", this.onOutsideClick);
@@ -152,45 +110,11 @@ export class ListView implements BacklogView {
     document.removeEventListener("click", this.onOutsideClick);
   }
 
-  /** The Epic a new Ticket goes in: the chosen Epic, or the one picked in the form under All Epics. */
-  private createTarget(): string | null {
-    const chosen = this.controller.state.filters.epicId;
-    if (chosen !== null) return chosen;
-    const picked = this.createEpic.value;
-    return picked !== null && this.openEpics().some((epic) => epic.epicId === picked) ? picked : null;
-  }
-
-  private openEpics(): readonly Epic[] {
-    return this.controller.visibleEpics.filter((epic) => !epic.archived);
-  }
-
-  private renderCreate(state: ControllerState): void {
-    const chosen = this.controller.chosenEpic;
-    const allEpics = state.filters.epicId === null;
-    // A new Ticket needs an Epic that is not archived.
-    const possible = allEpics ? this.openEpics().length > 0 : chosen !== null && !chosen.archived;
-    this.addTicket.hidden = !possible;
-    if (!possible && this.creating) {
-      this.creating = false;
-      this.createGeneration++;
-      this.ticketForm.input.value = "";
-    }
-    this.addTicket.setAttribute("aria-expanded", String(this.creating));
-    this.createEpic.element.hidden = !allEpics;
-    const options = this.openEpics().map((epic) => ({ value: epic.epicId, label: epic.title }));
-    const key = JSON.stringify(options);
-    if (key !== this.createEpicKey) {
-      this.createEpicKey = key;
-      this.createEpic.setOptions(options);
-    }
-    if (this.createEpic.value !== null) this.createEpic.button.removeAttribute("aria-invalid");
-    this.ticketForm.input.setAttribute("aria-label", allEpics || chosen === null ? "New Ticket title" : `New Ticket title in ${chosen.title}`);
-    this.ticketForm.submit.disabled = state.busy;
-    if (this.creating) {
-      if (this.createSlot.firstChild !== this.ticketForm.form) this.createSlot.replaceChildren(this.ticketForm.form);
-    } else if (this.createSlot.firstChild !== null) {
-      this.createSlot.replaceChildren();
-    }
+  private renderCreate(): void {
+    this.newTicket.render();
+    this.addTicket.hidden = !this.newTicket.possible;
+    this.addTicket.setAttribute("aria-expanded", String(this.newTicket.isOpen));
+    this.newTicket.place(this.createSlot);
   }
 
   /** Whether the list's inputs changed since it was last built. */
@@ -213,7 +137,7 @@ export class ListView implements BacklogView {
   }
 
   private renderList(state: ControllerState): void {
-    const menuFocus = this.activeMenuButton?.dataset.treeFocus;
+    const menuFocus = this.activeMenuButton?.dataset.focusKey;
     this.dismissMenu();
     rebuildKeepingPlace(this.list, menuFocus, () => {
       const groups = this.controller.ticketGroups();
@@ -273,10 +197,10 @@ export class ListView implements BacklogView {
     meta.className = `ticket-meta priority-${ticket.priority}`;
     meta.textContent = PRIORITY_LABEL[ticket.priority];
     select.append(reference, status, label, meta);
-    select.dataset.treeFocus = `ticket:select:${ticket.ticketId}`;
+    select.dataset.focusKey = `ticket:select:${ticket.ticketId}`;
     if (selectedTicketId === ticket.ticketId) select.setAttribute("aria-current", "true");
     const trigger = icon("more", `Actions for ${ticket.title}`, () => {});
-    trigger.dataset.treeFocus = `ticket:actions:${ticket.ticketId}`;
+    trigger.dataset.focusKey = `ticket:actions:${ticket.ticketId}`;
     const actions = document.createElement("div");
     actions.className = "ticket-actions action-menu";
     actions.setAttribute("role", "group");
