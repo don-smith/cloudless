@@ -84,6 +84,8 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
 
   /** Set by the test to hold every request until released. */
   let gate: Promise<void> | null = null;
+  /** Set by the test to hold `backlog.draft.get` until released. */
+  let rememberedGate: Promise<void> | null = null;
   let publish: () => Promise<void> = async () => undefined;
 
   const epicOf = (payload: Payload): FakeEpic => {
@@ -167,7 +169,11 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
         if (!ticket) throw failure("backlog.not_found", { id: String((payload as Payload).ticketId) });
         return full(ticket) as unknown as PackageValue;
       },
-      "backlog.draft.get": () => ({ state: remembered as unknown as PackageValue }),
+      "backlog.draft.get": async () => {
+        if (rememberedGate) await rememberedGate;
+        beforeNext.get("backlog.draft.get")?.shift()?.();
+        return { state: remembered as unknown as PackageValue };
+      },
       "backlog.draft.put": (payload) => { remembered = (payload as Payload).state as unknown as RememberedState; return {}; },
       "backlog.draft.clear": (payload) => {
         const key = String((payload as Payload).key);
@@ -221,7 +227,14 @@ export function createFakeBacklog(seed: { epics?: FakeEpic[]; tickets?: Partial<
       gate = new Promise((resolve) => { release = () => { gate = null; resolve(); }; });
       return release;
     },
+    /** Holds `backlog.draft.get` until the returned release is called; it then answers what is remembered then. */
+    holdRemembered(): () => void {
+      let release!: () => void;
+      rememberedGate = new Promise((resolve) => { release = () => { rememberedGate = null; resolve(); }; });
+      return release;
+    },
     get remembered() { return remembered; },
+    set remembered(state: RememberedState | null) { remembered = state; },
     get omitStaleBody() { return omitStaleBody; },
     set omitStaleBody(value: boolean) { omitStaleBody = value; },
   };

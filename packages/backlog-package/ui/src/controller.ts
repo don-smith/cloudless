@@ -79,6 +79,8 @@ export type RememberSink = {
   changed(): void;
   /** A Ticket's draft was saved or cancelled and must be forgotten at once. */
   clear(key: string): void;
+  /** Restore has settled: changes held until now may be sent. */
+  release(): void;
 };
 
 /** The value the assignee dropdown uses for "Unassigned". */
@@ -143,6 +145,21 @@ export type ControllerState = Readonly<{
   /** The latest immediate change, offered for Undo until the next one or until closed. */
   undo: UndoNotice | null;
 }>;
+
+/**
+ * The remembered parts a Person can change before the remembered state loads, each with how to
+ * tell that an update changed it. Restore leaves a part the Person changed as they set it (CR-004).
+ */
+const REMEMBERED_PARTS = {
+  layout: (before, after) => before.layout !== after.layout,
+  priorityFilter: (before, after) => before.filters.priority !== after.filters.priority,
+  statusFilter: (before, after) => before.filters.status !== after.filters.status,
+  showArchived: (before, after) => before.showArchived !== after.showArchived,
+  selection: (before, after) => before.selectedTicketId !== after.selectedTicketId
+    || before.selectedEpicId !== after.selectedEpicId,
+} satisfies Record<string, (before: ControllerState, after: ControllerState) => boolean>;
+
+export type RememberedPart = keyof typeof REMEMBERED_PARTS;
 
 export const PRIORITIES: readonly Priority[] = ["high", "medium", "low"];
 export const STATUSES: readonly Status[] = ["not_ready", "ready", "in_progress", "done", "cancelled"];
@@ -217,6 +234,12 @@ export class BacklogController {
   /** Drafts of Tickets not open in the pane (or not loaded yet), oldest first, by Ticket ID. */
   private readonly drafts = new Map<string, Draft>();
   private readonly remember: RememberSink | undefined;
+  /** Whether the remembered state was applied or could not be read. */
+  private restoreSettled = false;
+  /** Remembered parts the Person changed before restore settled. */
+  private readonly touched = new Set<RememberedPart>();
+  /** Drafts the Person saved or cancelled before restore settled; their remembered copies stay gone. */
+  private readonly forgotten = new Set<string>();
 
   constructor(client: TypedPackageClient<BacklogContract>, announce: () => void, remember?: RememberSink) {
     this.client = client;
@@ -230,21 +253,62 @@ export class BacklogController {
   /**
    * Restores remembered state: filters, show-archived, the panel layout, the drafts, and, unless a
    * link is being opened, the selected Epic and Ticket. The selected Ticket's draft reopens in edit
-   * mode once the Ticket is read.
+   * mode once the Ticket is read. A part the Person already changed stays as they set it, and so
+   * do their own drafts and open edit. Restore then settles, and held changes may be sent.
    */
   restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
-    this.drafts.clear();
-    for (const [key, draft] of Object.entries(state.drafts)) {
-      if (!key.startsWith("new:")) this.drafts.set(key, draft);
-    }
+    this.restoreSettled = true;
+    const untouched = (part: RememberedPart) => !this.touched.has(part);
+    this.restoreDrafts(state.drafts);
+    const { filters } = this._state;
+    const selection = restoreSelection && untouched("selection");
     this.update({
-      showArchived: state.showArchived,
-      filters: { priority: state.filters.priority, status: state.filters.status },
-      layout: layoutOf(state),
-      ...(restoreSelection ? { selectedEpicId: state.selectedEpicId ?? null } : {}),
+      ...(untouched("showArchived") ? { showArchived: state.showArchived } : {}),
+      filters: {
+        priority: untouched("priorityFilter") ? state.filters.priority : filters.priority,
+        status: untouched("statusFilter") ? state.filters.status : filters.status,
+      },
+      ...(untouched("layout") ? { layout: layoutOf(state) } : {}),
+      ...(selection ? { selectedEpicId: state.selectedEpicId ?? null } : {}),
     });
-    if (restoreSelection) this.selectTicket(state.selectedTicketId ?? null);
+    if (selection) this.selectTicket(state.selectedTicketId ?? null);
+    this.reopenDraft();
+    this.remember?.release();
+  }
+
+  /** Settles restore when the remembered state could not be read: what the Person sees is kept. */
+  restoreFailed(): void {
+    if (this.disposed) return;
+    this.restoreSettled = true;
+    this.forgotten.clear();
+    this.remember?.release();
+  }
+
+  /**
+   * Takes in remembered drafts. The Person's own drafts are newer, so they win and stay last; the
+   * open edit and drafts the Person saved or cancelled are not brought back.
+   */
+  private restoreDrafts(remembered: Readonly<Record<string, Draft>>): void {
+    const mine = new Map(this.drafts);
+    const detail = this._state.detail;
+    const open = detail?.edit != null ? detail.ticketId : null;
+    this.drafts.clear();
+    for (const [key, draft] of Object.entries(remembered)) {
+      if (!key.startsWith("new:") && !mine.has(key) && key !== open && !this.forgotten.has(key)) this.drafts.set(key, draft);
+    }
+    for (const [key, draft] of mine) this.drafts.set(key, draft);
+    this.forgotten.clear();
+  }
+
+  /** Opens the shown Ticket's remembered draft when the Ticket is already read and not in edit. */
+  private reopenDraft(): void {
+    const detail = this._state.detail;
+    if (detail?.ticket == null || detail.edit !== null) return;
+    const stored = this.drafts.get(detail.ticketId);
+    if (stored === undefined) return;
+    this.drafts.delete(detail.ticketId);
+    this.update({ detail: { ...detail, edit: restoreEdit(stored, detail.ticket) } });
   }
 
   /**
@@ -854,6 +918,7 @@ export class BacklogController {
 
   private forgetDraft(ticketId: string): void {
     this.drafts.delete(ticketId);
+    if (!this.restoreSettled) this.forgotten.add(ticketId);
     this.remember?.clear(ticketId);
   }
 
@@ -880,6 +945,11 @@ export class BacklogController {
     const before = this._state;
     this._state = { ...before, ...changes };
     const after = this._state;
+    if (!this.restoreSettled) {
+      for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
+        if (changed(before, after)) this.touched.add(part as RememberedPart);
+      }
+    }
     if (before.showArchived !== after.showArchived || before.filters !== after.filters
       || before.selectedEpicId !== after.selectedEpicId || before.layout !== after.layout
       || before.selectedTicketId !== after.selectedTicketId

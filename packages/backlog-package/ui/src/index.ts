@@ -32,6 +32,8 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
   let unregisterLinks: (() => void) | undefined;
   // The sync reads the controller only when it sends, after the controller exists.
   const remembered: RememberedStateSync = new RememberedStateSync(client, () => controller.rememberedState());
+  // Nothing is sent until restore settles: an earlier put would replace what is remembered.
+  remembered.hold();
   const controller: BacklogController = new BacklogController(client, () => {
     if (!disposed) {
       view?.render();
@@ -43,8 +45,10 @@ export async function mount(context: PackageMountContext): Promise<PackageUnmoun
     view.render();
     context.links?.setCurrentResource(null);
     unregisterLinks = context.links?.onNavigate((target, signal) => controller.navigate(target, signal));
-    const state = await loadRemembered(client);
-    if (state !== null && !disposed) controller.restore(state, !context.links?.initialTarget);
+    // What the Person changes meanwhile is kept; restore settles whether or not the read succeeds.
+    const state = await loadRemembered(client).catch(() => null);
+    if (state !== null) controller.restore(state, !context.links?.initialTarget);
+    else controller.restoreFailed();
     // The Backend sends the current snapshot at once, then a new one after every change.
     const subscription = await client.subscribe("backlog.changes", {}, (snapshot) => {
       if (!disposed) controller.applySnapshot(snapshot);

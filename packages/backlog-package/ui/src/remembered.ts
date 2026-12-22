@@ -90,6 +90,10 @@ export async function loadRemembered(client: TypedPackageClient<BacklogContract>
  * Sends remembered state to the Backend: `changed()` coalesces bursts of changes into one put
  * after {@link REMEMBER_DELAY_MS}; `flush()` sends a pending put at once. Puts and clears go out
  * one at a time, in order. Failures are ignored: remembering is a convenience.
+ *
+ * A held sync sends nothing until `release()`: a put before the remembered state is restored would
+ * replace it. While held, `changed()` only marks the state dirty and clears wait in order;
+ * `release()` sends the waiting clears, then one put once changes pause if anything changed.
  */
 export class RememberedStateSync {
   private readonly client: TypedPackageClient<BacklogContract>;
@@ -98,6 +102,9 @@ export class RememberedStateSync {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private dirty = false;
   private closed = false;
+  private held = false;
+  /** Draft keys cleared while held, in order. */
+  private heldClears: string[] = [];
   private queue: Promise<void> = Promise.resolve();
 
   constructor(client: TypedPackageClient<BacklogContract>, read: () => { state: RememberedState; keep: string | null },
@@ -107,10 +114,27 @@ export class RememberedStateSync {
     this.delayMs = delayMs;
   }
 
+  /** Sends nothing until `release()`. */
+  hold(): void {
+    if (!this.closed) this.held = true;
+  }
+
+  /** Ends a hold: sends the clears that waited, then one put once changes pause if anything changed. */
+  release(): void {
+    if (!this.held || this.closed) return;
+    this.held = false;
+    this.sendHeldClears();
+    if (this.dirty) this.schedule();
+  }
+
   /** Notes a change; the state is sent once changes pause. */
   changed(): void {
     if (this.closed) return;
     this.dirty = true;
+    if (!this.held) this.schedule();
+  }
+
+  private schedule(): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -121,11 +145,13 @@ export class RememberedStateSync {
   /** Removes one draft from the Backend's copy at once. */
   clear(key: string): void {
     if (this.closed) return;
-    this.enqueue(() => this.client.request("backlog.draft.clear", { key }));
+    if (this.held) this.heldClears.push(key);
+    else this.enqueue(() => this.client.request("backlog.draft.clear", { key }));
   }
 
-  /** Sends a pending change now and resolves once everything sent so far is answered. */
+  /** Sends a pending change now (unless held) and resolves once everything sent so far is answered. */
   flush(): Promise<void> {
+    if (this.held) return this.queue;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -138,11 +164,21 @@ export class RememberedStateSync {
     return this.queue;
   }
 
-  /** Flushes and stops: later changes are not sent. */
+  /**
+   * Flushes and stops: later changes are not sent. Closed while held, it sends the waiting clears
+   * but no put, because the state it would send never took in what was remembered.
+   */
   async close(): Promise<void> {
+    if (this.held && !this.closed) this.sendHeldClears();
     const flushed = this.flush();
     this.closed = true;
     await flushed;
+  }
+
+  private sendHeldClears(): void {
+    const keys = this.heldClears;
+    this.heldClears = [];
+    for (const key of keys) this.enqueue(() => this.client.request("backlog.draft.clear", { key }));
   }
 
   private enqueue(send: () => Promise<unknown>): void {

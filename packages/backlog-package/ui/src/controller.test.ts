@@ -122,12 +122,17 @@ describe("BacklogController", () => {
     controller.setLayout(layout);
     expect(controller.rememberedState().state.layout).toEqual(layout);
     const base = { filters: { priority: null, status: null }, showArchived: false, drafts: {} };
+    // A layout the Person set before restore stays (CR-004).
     controller.restore({ ...base, navWidth: 512 });
-    expect(controller.state.layout).toEqual({ tickets: { width: 512, collapsed: false } });
-    expect(controller.rememberedState().state).not.toHaveProperty("navWidth");
-    expect(controller.rememberedState().state).not.toHaveProperty("expandedEpicIds");
-    controller.restore({ ...base, navWidth: 512, layout });
     expect(controller.state.layout).toEqual(layout);
+    const fromWidth = setup(seed()).controller;
+    fromWidth.restore({ ...base, navWidth: 512 });
+    expect(fromWidth.state.layout).toEqual({ tickets: { width: 512, collapsed: false } });
+    expect(fromWidth.rememberedState().state).not.toHaveProperty("navWidth");
+    expect(fromWidth.rememberedState().state).not.toHaveProperty("expandedEpicIds");
+    const fromLayout = setup(seed()).controller;
+    fromLayout.restore({ ...base, navWidth: 512, layout });
+    expect(fromLayout.state.layout).toEqual(layout);
   });
 
   it("combines filters, keeps every Epic and clears each filter on its own", () => {

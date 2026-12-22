@@ -51,20 +51,31 @@ function ticketId(backlog: FakeBacklog, title: string): string {
 
 /** Mounts the Backlog against `backlog` and delivers its first snapshot. */
 async function mounted(backlog: FakeBacklog) {
+  const view = mounting(backlog);
+  await view.ready;
+  await backlog.publish();
+  await settle();
+  return view;
+}
+
+/**
+ * Starts mounting the Backlog against `backlog` without waiting: the page is built at once, while
+ * the mount still waits for the remembered state. `ready` resolves when the mount does.
+ */
+function mounting(backlog: FakeBacklog) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = host.attachShadow({ mode: "open" });
-  const unmount = await mount(createTestMountContext({ client: backlog.client, root, displayName: "Backlog" }));
+  const mounted = mount(createTestMountContext({ client: backlog.client, root, displayName: "Backlog" }));
+  const ready = mounted.then(() => undefined);
   let unmounted = false;
   const close = async () => {
     if (unmounted) return;
     unmounted = true;
-    await unmount();
+    await (await mounted)();
     host.remove();
   };
   teardown.push(close);
-  await backlog.publish();
-  await settle();
   const q = <E extends Element = HTMLElement>(selector: string) => root.querySelector(selector) as E;
   const labelled = <E extends Element = HTMLButtonElement>(label: string) => q<E>(`[aria-label="${label}"]`);
   const choose = (name: string, label: string) => {
@@ -90,7 +101,7 @@ async function mounted(backlog: FakeBacklog) {
   const area = () => q<HTMLTextAreaElement>("textarea.ticket-body-input");
   const current = () => q(".ticket-title[aria-current=true]")?.textContent ?? null;
   const operations = () => backlog.fake.calls.map((call) => call.operation);
-  return { root, q, labelled, choose, select, epicButton, panel, button, type, area, current, operations, unmount: close };
+  return { root, ready, q, labelled, choose, select, epicButton, panel, button, type, area, current, operations, unmount: close };
 }
 
 describe("remembered state across a Package switch", () => {
@@ -216,6 +227,182 @@ describe("remembered state is sent debounced", () => {
     await view.unmount();
     expect(puts()).toBe(before + 2);
     expect(Object.values(backlog.remembered!.drafts)[0]?.body).toBe("Hello there");
+  });
+});
+
+describe("changes the Person makes before the remembered state loads", () => {
+  const puts = (backlog: FakeBacklog) => backlog.fake.calls.filter((call) => call.operation === "backlog.draft.put");
+
+  function staleState(backlog: FakeBacklog): RememberedState {
+    const guide = ticketId(backlog, "Write the guide");
+    return {
+      selectedTicketId: guide, selectedEpicId: BETA, editing: true,
+      filters: { priority: "low", status: "ready" }, showArchived: true,
+      layout: { epics: { width: 260, collapsed: false }, tickets: { width: 300, collapsed: true } },
+      drafts: { [guide]: { baseVersion: backlog.tickets.get(guide)!.version, body: "Remembered body" } },
+    };
+  }
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a layout or filter changed before restore is kept (CR-004)
+  it("keeps the Person's layout and filter, restores the rest, and sends one put after restore", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    backlog.remembered = staleState(backlog);
+    const release = backlog.holdRemembered();
+    teardown.push(async () => release());
+    const view = mounting(backlog);
+    await tick();
+    view.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    view.choose("Priority filter", "High");
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
+    expect(puts(backlog)).toEqual([]);
+
+    // The remembered state, now stale, arrives after the Person's changes.
+    release();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.panel("epics").dataset.collapsed).toBe("true");
+    expect(view.panel("tickets").dataset.collapsed).toBe("false");
+    expect(view.labelled("Priority filter").textContent).toBe("High");
+    expect(view.labelled("Status filter").textContent).toBe("Ready");
+    expect(view.labelled("Hide archived").getAttribute("aria-pressed")).toBe("true");
+    expect(view.epicButton("Beta").getAttribute("aria-current")).toBe("true");
+    expect(view.area().value).toBe("Remembered body");
+
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(puts(backlog)).toHaveLength(1);
+    expect(backlog.remembered).toMatchObject({
+      selectedTicketId: guide, selectedEpicId: BETA, editing: true,
+      filters: { priority: "high", status: "ready" }, showArchived: true,
+      layout: { epics: { collapsed: true } },
+      drafts: { [guide]: { body: "Remembered body" } },
+    });
+    expect(backlog.remembered!.layout!.tickets?.collapsed).not.toBe(true);
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
+    expect(puts(backlog)).toHaveLength(1);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — an untouched layout still restores
+  it("restores an untouched layout and filter beside a filter the Person changed", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    backlog.remembered = staleState(backlog);
+    const release = backlog.holdRemembered();
+    teardown.push(async () => release());
+    const view = mounting(backlog);
+    await tick();
+    view.choose("Status filter", "Done");
+    release();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.panel("epics").dataset.collapsed).toBe("false");
+    expect(view.panel("epics").style.getPropertyValue("--cloudless-panel-width")).toBe("260px");
+    expect(view.panel("tickets").dataset.collapsed).toBe("true");
+    expect(view.labelled("Status filter").textContent).toBe("Done");
+    expect(view.labelled("Priority filter").textContent).toBe("Low");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a failed read still settles restore and lets puts go out
+  it("settles restore when the read fails, then sends the Person's changes once", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    backlog.remembered = staleState(backlog);
+    const release = backlog.holdRemembered();
+    teardown.push(async () => release());
+    backlog.refuseNext("backlog.draft.get", "backlog.unavailable");
+    const view = mounting(backlog);
+    await tick();
+    view.panel("epics").querySelector<HTMLButtonElement>(".cloudless-panel-chevron")!.click();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
+    expect(puts(backlog)).toEqual([]);
+    release();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.panel("epics").dataset.collapsed).toBe("true");
+    expect(view.labelled("Priority filter").textContent).not.toBe("Low");
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(puts(backlog)).toHaveLength(1);
+    expect(backlog.remembered).toMatchObject({ layout: { epics: { collapsed: true } }, showArchived: false, drafts: {} });
+    view.labelled("Show archived").click();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(puts(backlog)).toHaveLength(2);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the Person's open edit and forgotten drafts win over remembered drafts
+  it("keeps the Person's open edit and does not bring back a draft they cancelled", async () => {
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    const build = ticketId(backlog, "Fix the build");
+    const cleared: string[] = [];
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined,
+      { changed: () => undefined, clear: (key) => cleared.push(key), release: () => undefined });
+    controller.applySnapshot(backlog.snapshot());
+    controller.selectTicket(build);
+    await settle();
+    controller.editDraft({ body: "Build, cancelled" });
+    controller.cancelEdit();
+    controller.selectTicket(guide);
+    await settle();
+    controller.editDraft({ body: "Mine" });
+    const version = (id: string) => backlog.tickets.get(id)!.version;
+    controller.restore({ ...staleState(backlog), selectedTicketId: build, drafts: {
+      [guide]: { baseVersion: version(guide), body: "Remembered" },
+      [build]: { baseVersion: version(build), body: "Build remembered" },
+    } });
+    expect(cleared).toEqual([build]);
+    expect(controller.state.selectedTicketId).toBe(guide);
+    expect(controller.state.detail?.edit?.draft.body).toBe("Mine");
+    controller.selectTicket(build);
+    await settle();
+    expect(controller.state.detail?.edit).toBeNull();
+    expect(controller.rememberedState().state.drafts).toEqual({ [guide]: { baseVersion: version(guide), body: "Mine" } });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the selected Ticket's draft restores even when the Person chose that Ticket first
+  it("reopens the remembered draft of a Ticket the Person selected before restore", async () => {
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+    controller.applySnapshot(backlog.snapshot());
+    controller.selectTicket(guide);
+    await settle();
+    controller.restore({ ...staleState(backlog), selectedTicketId: ticketId(backlog, "Beta work") });
+    expect(controller.state.selectedTicketId).toBe(guide);
+    expect(controller.state.detail?.edit?.draft.body).toBe("Remembered body");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a held sync sends nothing until released, then clears in order and one put
+  it("holds puts and clears until released, and a sync closed while held sends no put", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const state: RememberedState = { filters: { priority: null, status: null }, showArchived: true, drafts: {} };
+    const client = typedPackageClient<BacklogContract>(backlog.client);
+    const sync = new RememberedStateSync(client, () => ({ state, keep: null }));
+    sync.hold();
+    sync.changed();
+    sync.clear(recordId(1));
+    sync.changed();
+    await sync.flush();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS * 4);
+    expect(backlog.fake.calls).toEqual([]);
+    sync.release();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    await sync.flush();
+    expect(backlog.fake.calls.map((call) => call.operation)).toEqual(["backlog.draft.clear", "backlog.draft.put"]);
+    sync.release();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.fake.calls).toHaveLength(2);
+
+    const held = new RememberedStateSync(client, () => ({ state, keep: null }));
+    held.hold();
+    held.changed();
+    held.clear(recordId(2));
+    await held.close();
+    expect(backlog.fake.calls.slice(2).map((call) => call.operation)).toEqual(["backlog.draft.clear"]);
   });
 });
 
