@@ -21,6 +21,7 @@ export interface CloudlessBridge {
   renameWorkspacePrincipal(workspaceId: string, principalId: string, name: string): Promise<void>;
   addWorkspaceAgent(workspaceId: string, name: string): Promise<void>;
   removeWorkspaceAgent(workspaceId: string, agentId: string): Promise<void>;
+  removeWorkspaceMember(workspaceId: string, memberIdentity: string): Promise<void>;
   principalsSnapshot(workspaceId: string): Promise<PrincipalsSnapshot>;
   subscribePrincipals(workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void): Promise<void>;
   currentMembership(workspaceId: string): Promise<Membership>;
@@ -38,6 +39,7 @@ export const bridge: CloudlessBridge = Object.freeze({
   renameWorkspacePrincipal: (workspaceId: string, principalId: string, name: string) => invoke<void>("rename_workspace_principal", { workspaceId, principalId, name }),
   addWorkspaceAgent: (workspaceId: string, name: string) => invoke<void>("add_workspace_agent", { workspaceId, name }),
   removeWorkspaceAgent: (workspaceId: string, agentId: string) => invoke<void>("remove_workspace_agent", { workspaceId, agentId }),
+  removeWorkspaceMember: (workspaceId: string, memberIdentity: string) => invoke<void>("remove_workspace_member", { workspaceId, memberIdentity }),
   principalsSnapshot: (workspaceId: string) => invoke<PrincipalsSnapshot>("principals_snapshot", { workspaceId }),
   subscribePrincipals: async (workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void) => {
     const onEvent = new Channel<{ kind: "snapshot"; snapshot: PrincipalsSnapshot } | { kind: "terminated" }>((event) => {

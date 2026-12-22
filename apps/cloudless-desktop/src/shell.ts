@@ -1,5 +1,6 @@
 import { createCopySuccessIndicator, formatInternalLink, formatInternalLinkMarkdown, type CurrentResource, type CopyLinkResult, type InternalLink, type PackageTier } from "@cloudless/package-ui-sdk";
 import { PackageLinksRouter, packageAdmissionTier, type PackageLinkRoute } from "./package-links";
+import type { Membership } from "./contracts";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
 import { parseCurrentResource, type NavigationOutcome } from "./package-frame/protocol";
 import type { PackageHostSnapshot, PackageInstanceKey, PackageManagementBridge, PackageUiView } from "./package-contracts";
@@ -18,7 +19,7 @@ import {
 import { renderStatusMessage, renderStatusMessageSlot, StatusMessageSlot, type StatusMessageTimers } from "./status-message";
 import { captureDrafts, restoreDrafts, type Draft } from "./form-drafts";
 import type { InstallationThemeController } from "./theme";
-import { renderShell, SETTINGS_TABS, type HomeInput, type ShellModel } from "./view";
+import { canRemoveMember, renderShell, SETTINGS_TABS, type HomeInput, type MemberRemovalTarget, type ShellModel } from "./view";
 import { formatShellAddress, formatShellLinkMarkdown, packageRootAddress, parseShellAddress, shellAddressLabel, unwrapLinkInput, type SettingsTab, type ShellAddress } from "./shell-address";
 import { ShellNavigation, type HistoryView, type NavigationEntry, type NavigationIntent } from "./shell-navigation";
 import { WORKSPACE_CHOOSER_TITLE, type AddressLocation } from "./address-bar";
@@ -81,6 +82,7 @@ type WorkspaceActions = Readonly<{
   deleteWorkspace(workspaceId: string): Promise<void>;
   addAgent(workspaceId: string, name: string): Promise<void>;
   removeAgent(workspaceId: string, agentId: string): Promise<void>;
+  removeMember(workspaceId: string, identity: string): Promise<void>;
   renameAgent(workspaceId: string, agentId: string, name: string): Promise<void>;
   /** Resolves `true` when the Invitation was copied. */
   copyInvitation(workspaceId: string): Promise<boolean | void>;
@@ -122,12 +124,15 @@ export class Shell {
   private selectedRoute: ShellRoute = { kind: "workspace-chooser" };
   private workspaceModel: ShellModel | null = null;
   private workspacePresentation: ShellPresentation | null = null;
+  /** The roster whose row indices the current presentation renders. */
+  private presentedMembership: Membership | null = null;
   private packageSnapshot: PackageHostSnapshot | null = null;
   private packageSnapshotFailed = false;
   /** The Person closed the snapshot failure notification; the next failure shows it again. */
   private packageSnapshotFailureDismissed = false;
   /** The Agent whose name is edited in place on Workspace settings, by Principal ID. */
   private editingAgentId: string | null = null;
+  private pendingMemberRemoval: MemberRemovalTarget | null = null;
   /** Set while the selected screen's markup is replaced, so a field losing focus to removal is not a save. */
   private replacingScreen = false;
   /** The route the selected screen was last rendered for, so drafts are kept only within one screen. */
@@ -603,6 +608,7 @@ export class Shell {
     this.presentationRevision += 1;
     this.options.packageShell.setBlocked(blocked);
     if (blocked) {
+      this.pendingMemberRemoval = null;
       this.toolbar.dismiss();
       for (const region of Object.values(this.shellFrame)) { region.innerHTML = ""; region.hidden = true; }
     } else {
@@ -628,6 +634,7 @@ export class Shell {
 
   public async updateWorkspace(model: ShellModel): Promise<void> {
     this.workspaceModel = model;
+    if (this.pendingMemberRemoval && !this.isCurrentMemberRemoval(this.pendingMemberRemoval)) this.pendingMemberRemoval = null;
     if (this.applicationUpdating) return;
     if (model.workspaces.length === 0) {
       if (this.selectedRoute.kind !== "workspace-chooser") {
@@ -870,6 +877,7 @@ export class Shell {
     }
     this.linkPending = false;
     this.selectedRoute = route;
+    if (this.pendingMemberRemoval && !this.isCurrentMemberRemoval(this.pendingMemberRemoval)) this.pendingMemberRemoval = null;
     this.renderChrome();
     this.options.onRouteChange?.(route);
   }
@@ -878,9 +886,11 @@ export class Shell {
     const model = this.workspaceModel;
     if (!model) return false;
     const revision = ++this.presentationRevision;
-    const presentation = await buildShellPresentation(model, routeWorkspaceId(this.selectedRoute));
+    const workspaceId = routeWorkspaceId(this.selectedRoute);
+    const presentation = await buildShellPresentation(model, workspaceId);
     if (this.applicationUpdating || revision !== this.presentationRevision) return false;
     this.workspacePresentation = presentation;
+    this.presentedMembership = workspaceId ? model.memberships[workspaceId] ?? null : null;
     return true;
   }
 
@@ -935,6 +945,8 @@ export class Shell {
       ? this.editingAgentId
       : null;
     this.editingAgentId = editingAgentId;
+    const membership = this.presentedMembership;
+    const pending = this.pendingMemberRemoval;
     this.replacingScreen = true;
     try {
       this.shellFrame.shellScreen.innerHTML = renderShell(
@@ -943,6 +955,9 @@ export class Shell {
         {
           packageSettings,
           editingAgentId,
+          pendingMemberRemovalIndex: pending && membership?.workspaceId === pending.workspaceId
+            ? membership.members.findIndex(({ identity }) => identity === pending.identity) : undefined,
+          hidePersonRemoval: membership?.workspaceId !== routeWorkspaceId(this.selectedRoute),
           packageInstallOpen: this.packageManagement.state().kind !== "closed",
           ...(this.selectedRoute.kind === "home" ? { home: this.homeInput() } : {}),
         },
@@ -1079,6 +1094,50 @@ export class Shell {
       ? '[data-package-install-action="open"]'
       : "[data-package-install-focus]";
     this.shellFrame.shellScreen.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  private isCurrentMemberRemoval(target: MemberRemovalTarget): boolean {
+    const route = this.selectedRoute;
+    const model = this.workspaceModel;
+    return !this.applicationUpdating && route.kind === "workspace-settings" && route.tab === "members"
+      && route.workspaceId === target.workspaceId && model?.activeWorkspaceId === target.workspaceId
+      && canRemoveMember(model, target);
+  }
+
+  private bindMemberRemoval(workspaceId: string): void {
+    const screen = this.shellFrame.shellScreen;
+    const membership = this.presentedMembership;
+    if (membership?.workspaceId !== workspaceId) return;
+    screen.querySelectorAll<HTMLButtonElement>("[data-remove-member]").forEach((button) => {
+      const identity = membership.members[Number(button.dataset.removeMember)]?.identity;
+      if (!identity) return;
+      const target = { workspaceId, identity };
+      button.addEventListener("click", () => {
+        if (this.workspaceModel?.loading || !screen.contains(button) || !this.isCurrentMemberRemoval(target)) return;
+        this.pendingMemberRemoval = target;
+        this.renderSelectedScreen();
+        screen.querySelector<HTMLElement>("[data-cancel-member-removal]")?.focus();
+      });
+    });
+    const target = this.pendingMemberRemoval;
+    if (!target) return;
+    const cancel = (): void => {
+      if (this.pendingMemberRemoval !== target) return;
+      this.pendingMemberRemoval = null;
+      this.renderSelectedScreen();
+      const index = this.presentedMembership?.members.findIndex(({ identity }) => identity === target.identity);
+      screen.querySelector<HTMLElement>(`[data-remove-member="${index}"]`)?.focus();
+    };
+    screen.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")?.addEventListener("click", cancel);
+    screen.querySelector<HTMLElement>("[data-member-removal-confirmation]")?.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.preventDefault(); cancel(); }
+    });
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")?.addEventListener("click", () => {
+      if (this.pendingMemberRemoval !== target || this.workspaceModel?.loading || !this.isCurrentMemberRemoval(target)) return;
+      this.pendingMemberRemoval = null;
+      this.renderSelectedScreen();
+      void this.options.workspaceActions.removeMember(target.workspaceId, target.identity);
+    });
   }
 
   private bindPackageManagement(): void {
@@ -1218,6 +1277,7 @@ export class Shell {
           if (added) added.value = "";
         });
       });
+      if (this.selectedRoute.kind === "workspace-settings" && this.selectedRoute.tab === "members") this.bindMemberRemoval(workspaceId);
       this.shellFrame.shellScreen.querySelectorAll<HTMLButtonElement>("[data-remove-agent]").forEach((button) => {
         button.addEventListener("click", () => {
           const member = this.workspacePresentation?.workspace?.members[Number(button.dataset.removeAgent)];
@@ -1264,7 +1324,7 @@ export class Shell {
           if (copied === true) this.confirmScreenCopy("#copy-invitation", `invitation:${workspaceId}`);
         });
       });
-      for (const selector of ["#refresh-membership", "#retry-membership-refresh"]) {
+      for (const selector of ["#refresh-membership", "#retry-membership-refresh", "#retry-member-removal-refresh"]) {
         this.shellFrame.shellScreen.querySelector<HTMLButtonElement>(selector)?.addEventListener("click", () => {
           void this.options.workspaceActions.refreshMembership(workspaceId);
         });

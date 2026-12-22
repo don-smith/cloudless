@@ -25,6 +25,7 @@ function fakeBridge(overrides: Partial<CloudlessBridge> = {}): CloudlessBridge {
     renameWorkspacePrincipal: async () => undefined,
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
+    removeWorkspaceMember: async () => undefined,
     principalsSnapshot: async (workspaceId): Promise<PrincipalsSnapshot> => ({ ...fixture.principals, workspaceId, cursor: "0" } as PrincipalsSnapshot),
     subscribePrincipals: async () => undefined,
     ...overrides,
@@ -42,6 +43,7 @@ function model(change: Partial<ShellModel> = {}): ShellModel {
     error: null,
     notice: null,
     membershipRefreshUnavailable: null,
+    memberRemovals: {},
     feedbackSection: null,
     ...change,
   };
@@ -623,6 +625,127 @@ describe("Shell Workspace screens", () => {
   });
 });
 
+describe("Workspace Person removal", () => {
+  const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
+  const target = membership.members[0]!;
+  const rosterAfter = { ...membership, epoch: "3", members: membership.members.slice(1) };
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("shows the Person control only for other current non-manager Persons and only to the creator", async () => {
+    const agent = { ...target, identity: "3".repeat(64), principalId: "e".repeat(64), kind: "agent" as const };
+    const roster = { ...membership, members: [...membership.members, agent] };
+    const html = (change: Partial<ShellModel> = {}, current: Membership = roster) =>
+      rendered(model({ memberships: { [workspace.id]: current }, ...change }), route);
+    const creator = await html();
+    expect(creator.match(/data-remove-member=/g)).toHaveLength(1);
+    expect(creator).toContain('data-remove-member="0"');
+    expect(creator).toContain('data-remove-agent="2"');
+    expect(creator).not.toContain(target.identity.slice(0, 12));
+    expect(await html({ installation: { ...installation, identity: target.identity } })).not.toContain("data-remove-member=");
+    expect(await html({ workspaces: [{ ...workspace, createdBy: target.identity }] })).not.toContain("data-remove-member=");
+    expect(await html({}, { ...roster, members: [target, agent] })).not.toContain("data-remove-member=");
+    expect(await html({}, { ...roster, workspaceId: "f".repeat(32) })).not.toContain("data-remove-member=");
+    for (const role of ["manager", "member"] as const) {
+      const members = [{ ...target, role: "manager" as const }, { ...membership.members[1]!, role }, agent];
+      expect(await html({}, { ...roster, members })).not.toContain("data-remove-member=");
+    }
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
+  it("acknowledges the commit, updates the roster, and does not repeat the removal", async () => {
+    let roster = membership;
+    const remove = vi.fn(async () => { roster = rosterAfter; });
+    const controller = new ShellController(fakeBridge({
+      currentMembership: async () => roster,
+      removeWorkspaceMember: remove,
+    }), () => undefined);
+    await controller.load();
+    await controller.removeMember(workspace.id, target.identity);
+    expect(controller.snapshot()).toMatchObject({ error: null, notice: "Member removed", feedbackSection: "members" });
+    expect(controller.snapshot().memberships[workspace.id]).toEqual(rosterAfter);
+    expect(await rendered(controller.snapshot(), route)).not.toContain("data-remove-member=");
+    await controller.removeMember(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
+  it.each(["committed", "uncertain"] as const)("reconciles the %s result before allowing another mutation", async (outcome) => {
+    let roster = membership;
+    let cannotRead = false;
+    const other = { ...target, identity: "4".repeat(64), principalId: "f".repeat(64) };
+    const remove = vi.fn(async () => {
+      roster = { ...rosterAfter, members: [...rosterAfter.members, other] };
+      if (outcome === "uncertain") throw { code: "uncertain_storage_outcome", retryable: false } satisfies BridgeError;
+    });
+    const controller = new ShellController(fakeBridge({
+      currentMembership: async () => {
+        if (cannotRead) throw { code: "timeout", retryable: true } satisfies BridgeError;
+        return roster;
+      },
+      removeWorkspaceMember: remove,
+    }), () => undefined);
+    roster = { ...membership, members: [...membership.members, other] };
+    await controller.load();
+    cannotRead = true;
+    await controller.removeMember(workspace.id, target.identity);
+    if (outcome === "committed") expect(controller.snapshot()).toMatchObject({ error: null, notice: "Member removed" });
+    const beforeRefresh = await rendered(controller.snapshot(), route);
+    expect(beforeRefresh).toContain(outcome === "committed" ? "Member removed, but" : "Cloudless could not confirm the removal");
+    expect(beforeRefresh).toContain('id="retry-member-removal-refresh"');
+    expect(beforeRefresh).not.toContain("data-remove-member=");
+    controller.dismissError();
+    await controller.removeMember(workspace.id, other.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+
+    cannotRead = false;
+    await controller.refreshMembership(workspace.id);
+    const afterRefresh = await rendered(controller.snapshot(), route);
+    expect(afterRefresh).not.toContain('id="retry-member-removal-refresh"');
+    expect(afterRefresh.match(/data-remove-member=/g)).toHaveLength(1);
+    expect(controller.snapshot().memberships[workspace.id]?.members).not.toContainEqual(target);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
+  it("does not offer to repeat a committed removal if a roster read still lists the Person", async () => {
+    const remove = vi.fn(async () => undefined);
+    const controller = new ShellController(fakeBridge({ removeWorkspaceMember: remove }), () => undefined);
+    await controller.load();
+    await controller.removeMember(workspace.id, target.identity);
+    const html = await rendered(controller.snapshot(), route);
+    expect(html).toContain("Member removed, but the roster could not be refreshed");
+    expect(html).not.toContain("data-remove-member=");
+    await controller.refreshMembership(workspace.id);
+    await controller.removeMember(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
+  it("reports uncertainty without automatic retry when the fresh roster still lists the Person", async () => {
+    const remove = vi.fn(async () => { throw { code: "uncertain_storage_outcome", retryable: false } satisfies BridgeError; });
+    const controller = new ShellController(fakeBridge({ removeWorkspaceMember: remove }), () => undefined);
+    await controller.load();
+    await controller.removeMember(workspace.id, target.identity);
+    const html = await rendered(controller.snapshot(), route);
+    expect(html).toContain("This Person is still on the current roster.");
+    expect(html).toContain("data-remove-member=");
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it.each(["member_removal_forbidden", "member_not_removable"] as const)("shows the typed %s refusal without recording a success", async (code) => {
+    const controller = new ShellController(fakeBridge({
+      removeWorkspaceMember: async () => { throw { code, retryable: false }; },
+    }), () => undefined);
+    await controller.load();
+    await controller.removeMember(workspace.id, target.identity);
+    expect(controller.snapshot()).toMatchObject({ error: code, notice: null, feedbackSection: "members" });
+    const html = await rendered(controller.snapshot(), route);
+    expect(html).toContain(code === "member_removal_forbidden" ? "Only the Workspace creator" : "This Person can no longer be removed");
+    expect(html).not.toContain('id="retry"');
+  });
+});
+
 describe("shared bridge fixture", () => {
   it("contains every stable public error and typed success shape", () => {
     expect(fixture.errors.map(({ code }) => code)).toEqual([
@@ -630,10 +753,12 @@ describe("shared bridge fixture", () => {
       "overload", "invalid_bootstrap", "local_conflict", "admission_no_longer_current",
       "uncertain_storage_outcome", "shutdown", "not_steward", "principal_not_bound",
       "not_workspace_creator", "workspace_has_members", "workspace_deletion_failed",
+      "member_removal_forbidden", "member_not_removable", "member_removal_failed",
     ]);
     expect(fixture.workspace.id).toMatch(/^[0-9a-f]{32}$/);
     expect(fixture.membership.version).toMatch(/^[0-9a-f]{64}$/);
     expect(fixture.agentMutationResponses).toEqual({ addWorkspaceAgent: null, removeWorkspaceAgent: null });
+    expect(fixture.memberMutationResponses).toEqual({ removeWorkspaceMember: null });
   });
 });
 

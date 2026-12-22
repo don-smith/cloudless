@@ -36,6 +36,9 @@ pub enum BridgeErrorCode {
     WorkspaceHasMembers,
     /// Package Instances could not be stopped, so nothing was deleted.
     WorkspaceDeletionFailed,
+    MemberRemovalForbidden,
+    MemberNotRemovable,
+    MemberRemovalFailed,
 }
 
 impl BridgeError {
@@ -49,6 +52,24 @@ impl BridgeError {
 
     pub const fn shutdown() -> Self {
         Self::new(BridgeErrorCode::Shutdown, true)
+    }
+
+    pub fn member_removal(error: MembershipError) -> Self {
+        let code = match error {
+            MembershipError::NotManager
+            | MembershipError::AuthorizationRejected
+            | MembershipError::AgentKeyCannotAuthor => BridgeErrorCode::MemberRemovalForbidden,
+            MembershipError::WorkspaceNotFound
+            | MembershipError::MemberNotFound
+            | MembershipError::CannotRevokeManager
+            | MembershipError::UnknownPersonGroup
+            | MembershipError::PersonNotAdmitted => BridgeErrorCode::MemberNotRemovable,
+            MembershipError::Storage(
+                StorageError::UncertainOutcome | StorageError::RuntimePoisoned,
+            ) => BridgeErrorCode::UncertainStorageOutcome,
+            _ => BridgeErrorCode::MemberRemovalFailed,
+        };
+        Self::new(code, false)
     }
 
     /// Reports a Package Host failure that stopped a Workspace deletion; nothing was deleted.
@@ -208,6 +229,9 @@ mod tests {
                 BridgeError::from(cloudless_core::WorkspaceError::NotWorkspaceCreator),
                 BridgeError::from(cloudless_core::WorkspaceError::WorkspaceHasOtherMembers),
                 BridgeError::new(BridgeErrorCode::WorkspaceDeletionFailed, true),
+                BridgeError::member_removal(MembershipError::NotManager),
+                BridgeError::member_removal(MembershipError::UnknownPersonGroup),
+                BridgeError::member_removal(MembershipError::RuntimeUnavailable),
             ])
             .unwrap()
             .as_array()
@@ -215,6 +239,19 @@ mod tests {
             .as_slice(),
             &fixture["errors"].as_array().unwrap()[errors.len()..]
         );
+    }
+
+    #[test]
+    fn member_removal_storage_uncertainty_is_not_retryable() {
+        for error in [
+            StorageError::UncertainOutcome,
+            StorageError::RuntimePoisoned,
+        ] {
+            assert_eq!(
+                BridgeError::member_removal(MembershipError::Storage(error)),
+                BridgeError::new(BridgeErrorCode::UncertainStorageOutcome, false)
+            );
+        }
     }
 
     /// A reconcile failure that is not a Host shutdown must not tell the person

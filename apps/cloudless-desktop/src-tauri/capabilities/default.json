@@ -16,6 +16,7 @@
     "allow-rename-workspace-principal",
     "allow-add-workspace-agent",
     "allow-remove-workspace-agent",
+    "allow-remove-workspace-member",
     "allow-rename-workspace",
     "allow-delete-workspace",
     "allow-package-catalog-snapshot",

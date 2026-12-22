@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "rename_workspace_principal",
     "add_workspace_agent",
     "remove_workspace_agent",
+    "remove_workspace_member",
     "rename_workspace",
     "delete_workspace",
     "package_catalog_snapshot",

@@ -305,6 +305,7 @@ pub fn run() {
             commands::rename_workspace_principal,
             commands::add_workspace_agent,
             commands::remove_workspace_agent,
+            commands::remove_workspace_member,
             commands::rename_workspace,
             commands::delete_workspace,
             package_commands::package_catalog_snapshot,
@@ -455,14 +456,15 @@ mod tests {
                     .as_str()
                     .is_some_and(|name| name.starts_with("allow-")))
                 .count(),
-            39
+            40
         );
     }
 
-    /// Verifies: TEAM.SYS.SHELL-R05
+    /// Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R05
     #[test]
-    fn package_management_permissions_are_granted_only_to_the_main_shell() {
-        let management = [
+    fn management_permissions_are_granted_only_to_the_main_shell() {
+        let shell_only = [
+            "allow-remove-workspace-member",
             "allow-package-choose-directory",
             "allow-package-inspect-directory",
             "allow-package-install",
@@ -479,14 +481,14 @@ mod tests {
             let capability: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
             let permissions = capability["permissions"].as_array().unwrap();
-            let granted = management
+            let granted = shell_only
                 .iter()
                 .filter(|name| permissions.iter().any(|value| value == **name))
                 .count();
             if capability["identifier"] == "main-shell" {
                 main_shell += 1;
                 assert_eq!(capability["webviews"], serde_json::json!(["main"]));
-                assert_eq!(granted, management.len());
+                assert_eq!(granted, shell_only.len());
             } else {
                 assert_eq!(granted, 0, "{}", capability["identifier"]);
             }

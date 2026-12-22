@@ -4,7 +4,7 @@ use crate::test_temp_dir as tempfile;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use cloudless_core::{PrincipalId, WorkspaceId, WorkspaceInvitation};
+use cloudless_core::{PrincipalId, PublicIdentity, WorkspaceId, WorkspaceInvitation};
 use cloudless_package_host::{PackageHostCommand, ReconcileWorkspaces, WorkspaceDeletionFailure};
 use tauri::{State, ipc::Channel};
 
@@ -15,7 +15,7 @@ use crate::dto::{
 };
 use crate::error::BridgeError;
 
-pub const COMMAND_NAMES: [&str; 13] = [
+pub const COMMAND_NAMES: [&str; 14] = [
     "installation_details",
     "list_workspaces",
     "create_workspace",
@@ -27,6 +27,7 @@ pub const COMMAND_NAMES: [&str; 13] = [
     "rename_workspace_principal",
     "add_workspace_agent",
     "remove_workspace_agent",
+    "remove_workspace_member",
     "rename_workspace",
     "delete_workspace",
 ];
@@ -369,6 +370,39 @@ fn remove_agent_mutation(
 }
 
 #[tauri::command]
+pub async fn remove_workspace_member(
+    workspace_id: String,
+    member_identity: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let workspace =
+                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
+            let member = PublicIdentity::from_str(&member_identity)
+                .map_err(|_| BridgeError::invalid_input())?;
+            blocking(&state, move |runtime| {
+                remove_member_mutation(&runtime, workspace, member)
+            })
+            .await
+        })
+        .await?
+}
+
+fn remove_member_mutation(
+    runtime: &cloudless_core::CoreRuntime,
+    workspace: WorkspaceId,
+    member: PublicIdentity,
+) -> Result<(), BridgeError> {
+    runtime
+        .revoke_member(workspace, member)
+        .map(|_| ())
+        .map_err(BridgeError::member_removal)
+}
+
+#[tauri::command]
 pub async fn subscribe_principals(
     workspace_id: String,
     after_cursor: String,
@@ -495,6 +529,95 @@ async fn reconcile_packages(state: &DesktopState) -> Result<(), BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R08
+    #[tokio::test]
+    async fn remove_workspace_member_changes_the_roster_only_for_the_creator() {
+        use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+
+        let directory = tempfile::tempdir().unwrap();
+        let creator = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+            directory.path().join("creator"),
+        ))
+        .await
+        .unwrap();
+        let target = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+            directory.path().join("target"),
+        ))
+        .await
+        .unwrap();
+        let remaining = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+            directory.path().join("remaining"),
+        ))
+        .await
+        .unwrap();
+        let workspace = creator.create_workspace("Team").unwrap().id();
+        for person in [&target, &remaining] {
+            person.remember_loopback_peer_for_tests(&creator);
+            creator.remember_loopback_peer_for_tests(person);
+            let invitation = creator
+                .create_workspace_invitation(workspace)
+                .await
+                .unwrap();
+            person.join_workspace(&invitation).await.unwrap();
+        }
+        let member = target.public_identity();
+        let creator_before = roster(&creator, workspace).unwrap();
+        let remaining_before = roster(&remaining, workspace).unwrap();
+        assert_eq!(creator_before.members.len(), 3);
+        assert_eq!(remaining_before.version, creator_before.version);
+        assert_eq!(
+            serde_json::to_value(
+                remove_member_mutation(&remaining, workspace, member).unwrap_err()
+            )
+            .unwrap(),
+            serde_json::json!({"code":"member_removal_forbidden","retryable":false})
+        );
+        assert_eq!(
+            roster(&remaining, workspace).unwrap().version,
+            remaining_before.version
+        );
+        assert_eq!(
+            roster(&creator, workspace).unwrap().version,
+            creator_before.version
+        );
+        assert_eq!(
+            serde_json::to_value(
+                remove_member_mutation(&creator, workspace, creator.public_identity()).unwrap_err()
+            )
+            .unwrap(),
+            serde_json::json!({"code":"member_not_removable","retryable":false})
+        );
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../contracts/fixtures/bridge-contract.json"
+        ))
+        .unwrap();
+        remove_member_mutation(&creator, workspace, member).unwrap();
+        assert_eq!(
+            &serde_json::to_value(()).unwrap(),
+            fixture["memberMutationResponses"]
+                .get("removeWorkspaceMember")
+                .unwrap()
+        );
+        let after = roster(&creator, workspace).unwrap();
+        assert_eq!(after.members.len(), 2);
+        assert!(
+            after
+                .members
+                .iter()
+                .all(|row| row.identity != member.to_string())
+        );
+        assert_eq!(
+            serde_json::to_value(remove_member_mutation(&creator, workspace, member).unwrap_err())
+                .unwrap(),
+            serde_json::json!({"code":"member_not_removable","retryable":false})
+        );
+        assert_eq!(roster(&creator, workspace).unwrap().version, after.version);
+        for runtime in [&creator, &target, &remaining] {
+            runtime.shutdown().await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn roster_remains_consistent_when_an_agent_is_removed_between_reads() {
@@ -626,6 +749,7 @@ mod tests {
                 "rename_workspace_principal",
                 "add_workspace_agent",
                 "remove_workspace_agent",
+                "remove_workspace_member",
                 "rename_workspace",
                 "delete_workspace",
             ]

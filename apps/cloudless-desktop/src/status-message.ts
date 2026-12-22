@@ -75,8 +75,8 @@ export function renderStatusMessageSlot(
 }
 
 /** One notification, outside any slot. Errors are alerts; everything else is a polite status. */
-export function renderStatusMessage(value: StatusMessage, dismissAttribute: string, extra = ""): string {
-  const close = `<button type="button" class="status-message-dismiss" ${dismissAttribute} aria-label="Dismiss message" title="Dismiss message"><span aria-hidden="true">×</span></button>`;
+export function renderStatusMessage(value: StatusMessage, dismissAttribute: string | null, extra = ""): string {
+  const close = dismissAttribute === null ? "" : `<button type="button" class="status-message-dismiss" ${dismissAttribute} aria-label="Dismiss message" title="Dismiss message"><span aria-hidden="true">×</span></button>`;
   if (!value.failed) {
     return `<div class="status-message status-message--success" role="status" aria-live="polite"><p>${escape(value.message)}</p>${extra}${value.persistent === true ? close : ""}</div>`;
   }
