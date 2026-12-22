@@ -8,11 +8,13 @@
 //! transport and key custody stay in Core.
 
 mod backend;
+pub(crate) mod checklist;
 pub(crate) mod domain;
 pub(crate) mod refs;
 pub(crate) mod store;
 
 pub use backend::{BacklogActive, router};
+pub use checklist::Checklist;
 pub use domain::{
     DEFAULT_PRIORITY, DEFAULT_STATUS, DomainError, DomainRecord, Field, Priority, Status,
     TicketChanges,

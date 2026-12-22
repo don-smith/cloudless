@@ -148,6 +148,26 @@
         },
         "createdOrder": {
           "$ref": "#/$defs/version"
+        },
+        "checklist": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "total"
+          ],
+          "properties": {
+            "done": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            }
+          }
         }
       }
     },

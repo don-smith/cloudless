@@ -120,6 +120,10 @@ export type TicketRequest = {
 export type TicketSummary = {
   readonly "archived": boolean;
   readonly "assignee": PrincipalId | null;
+  readonly "checklist"?: {
+    readonly "done": number;
+    readonly "total": number;
+  };
   readonly "createdOrder": Version;
   readonly "epicId": RecordId;
   readonly "priority": Priority;

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::checklist::{self, Checklist};
 use crate::domain::{DomainRecord, Priority, Status};
 
 /// The quarantine code of a record that waits for the record it targets.
@@ -59,11 +60,13 @@ pub struct Text {
     pub value: String,
 }
 
-/// Titles and bodies by Epic or Ticket id, each kept only when no later record set it.
+/// Titles and bodies by Epic or Ticket id, each kept only when no later record set it, and the
+/// checklist counts of each body that has task items, computed when the body is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextMap {
     titles: BTreeMap<String, Text>,
     bodies: BTreeMap<String, Text>,
+    checklists: BTreeMap<String, Checklist>,
 }
 
 impl TextMap {
@@ -75,18 +78,30 @@ impl TextMap {
         self.bodies.get(id).map(|text| text.value.as_str())
     }
 
+    /// The checklist counts of the remembered body; `None` when it has no task items.
+    pub fn checklist(&self, id: &str) -> Option<Checklist> {
+        self.checklists.get(id).copied()
+    }
+
     pub(crate) fn remember_title(&mut self, id: &str, order: &str, value: &str) {
         remember(&mut self.titles, id, order, value);
     }
 
     pub(crate) fn remember_body(&mut self, id: &str, order: &str, value: &str) {
-        remember(&mut self.bodies, id, order, value);
+        if !remember(&mut self.bodies, id, order, value) {
+            return;
+        }
+        match checklist::count(value) {
+            Some(counts) => self.checklists.insert(id.to_owned(), counts),
+            None => self.checklists.remove(id),
+        };
     }
 }
 
-fn remember(texts: &mut BTreeMap<String, Text>, id: &str, order: &str, value: &str) {
+/// Keeps `value` unless a later record already set the text; returns whether it was kept.
+fn remember(texts: &mut BTreeMap<String, Text>, id: &str, order: &str, value: &str) -> bool {
     match texts.get(id) {
-        Some(existing) if existing.order.as_str() >= order => {}
+        Some(existing) if existing.order.as_str() >= order => false,
         _ => {
             texts.insert(
                 id.to_owned(),
@@ -95,6 +110,7 @@ fn remember(texts: &mut BTreeMap<String, Text>, id: &str, order: &str, value: &s
                     value: value.to_owned(),
                 },
             );
+            true
         }
     }
 }
