@@ -250,6 +250,16 @@ async fn open_runtime_modules(
     Ok((runtime, packages))
 }
 
+const REVIEWED_SHELL_COMMAND_COUNT: usize = 40;
+
+const _: () = assert!(
+    commands::COMMAND_NAMES.len()
+        + package_commands::COMMAND_NAMES.len()
+        + update_commands::COMMAND_NAMES.len()
+        == REVIEWED_SHELL_COMMAND_COUNT,
+    "Desktop command count does not match the reviewed Shell command count"
+);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -261,12 +271,6 @@ pub fn run() {
         println!("{}", update::qualification());
         return;
     }
-    debug_assert_eq!(
-        commands::COMMAND_NAMES.len()
-            + package_commands::COMMAND_NAMES.len()
-            + update_commands::COMMAND_NAMES.len(),
-        39
-    );
     let app = shell_menu::install(update::configure(tauri::Builder::default()))
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(
@@ -456,7 +460,7 @@ mod tests {
                     .as_str()
                     .is_some_and(|name| name.starts_with("allow-")))
                 .count(),
-            40
+            REVIEWED_SHELL_COMMAND_COUNT
         );
     }
 
