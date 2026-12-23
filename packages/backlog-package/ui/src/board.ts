@@ -11,16 +11,18 @@
  * never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
  *
  * Each column header has a `+` that creates a Ticket with the column's status, and a collapse
- * button. The New Ticket form shows at the top of the column's first cell, so it grows only its
- * column. A collapsed column is one strip its full height with its name and count; clicking it
- * opens the column. Which columns are collapsed is remembered in the one `layout` map, under
- * `BOARD_COLUMN_ID` (TEAM.SYS.BACKLOG-R07).
+ * button. The New Ticket form drops down from the header, under the `+`, over the column's cards:
+ * it takes no grid row, so it changes no row's height, and it never moves when lanes come, go or
+ * reorder, so the focus and caret stay in it. A collapsed column is one strip its full height with
+ * its name and count; clicking it opens the column. Which columns are collapsed is remembered in
+ * the one `layout` map, under `BOARD_COLUMN_ID` (TEAM.SYS.BACKLOG-R07).
  *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
  * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
  * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field. A
  * closed lane (an archived Epic, or a former member) takes only the cards already in it. A
- * collapsed column's cells stay targets: a drop there opens the column, so the card stays in view.
+ * collapsed column's cells stay targets, and its strip stands for its first lane's cell: a drop
+ * there opens the column, so the card stays in view.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -69,9 +71,13 @@ export const BOARD_COLUMN_ID: Readonly<Record<Status, string>> = {
 const OPEN_TRACK = "minmax(11rem, 1fr)";
 const COLLAPSED_TRACK = "2.5rem";
 
-/** The grid rows: the column headers, then each lane's header row and cell row. */
+/**
+ * The grid rows: the column headers, then each lane's header row and cell row, then a flexible row.
+ * A collapsed column's strip spans every row; what its name and count need beyond the lanes goes
+ * into the last row, so a strip never makes the header row taller (with no lanes, for example).
+ */
 function rowsFor(lanes: number): string {
-  return ["auto", ...Array<string>(lanes * 2).fill("auto")].join(" ");
+  return ["auto", ...Array<string>(lanes * 2).fill("auto"), "1fr"].join(" ");
 }
 
 /** A lane's header row and cell row in the grid, from its place. */
@@ -89,7 +95,7 @@ type Column = {
   collapse: HTMLButtonElement;
   strip: HTMLButtonElement;
   stripCount: HTMLElement;
-  /** Where the column's New Ticket form shows: at the top of its first cell. */
+  /** Where the column's New Ticket form shows: a drop-down in its header, under the `+`. */
   create: HTMLElement;
 };
 
@@ -159,7 +165,9 @@ export class BoardView implements BacklogView {
         strip.focus();
       });
       collapse.classList.add("board-column-collapse");
-      header.append(statusIcon(status), label, count, add, collapse);
+      const create = document.createElement("div");
+      create.className = "board-column-create";
+      header.append(statusIcon(status), label, count, add, collapse, create);
       strip.type = "button";
       strip.className = "board-column-strip";
       strip.setAttribute("aria-label", `Open ${name}`);
@@ -183,8 +191,6 @@ export class BoardView implements BacklogView {
       element.addEventListener("click", (event) => {
         if (event.target instanceof Element && event.target.closest(".board-cell.is-collapsed") !== null) open();
       });
-      const create = document.createElement("div");
-      create.className = "board-column-create";
       element.append(header, strip);
       this.grid.append(element);
       columns.set(status, { element, header, count, add, collapse, strip, stripCount, create });
@@ -216,7 +222,7 @@ export class BoardView implements BacklogView {
     this.followSelection(true);
     this.mover = new CardMover({
       root: this.layout.element,
-      targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]")),
+      targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]")) ?? this.stripTarget(element),
       targetOf: (card) => this.cellTarget(card.closest<HTMLElement>(".board-cell[data-status]")),
       // Lanes top to bottom, each lane's cells in status order.
       grid: () => this.order.map((lane) => STATUSES.map((status) => this.cellTarget(lane.cells.get(status)!.element)!)),
@@ -354,7 +360,6 @@ export class BoardView implements BacklogView {
     }
     if (order.length !== this.order.length) this.grid.style.setProperty("--board-rows", rowsFor(order.length));
     this.order = order;
-    this.placeCreate();
 
     let total = 0;
     for (const [status, column] of this.columns) {
@@ -399,22 +404,6 @@ export class BoardView implements BacklogView {
     }
   }
 
-  /**
-   * Keeps each column's New Ticket slot at the top of its first cell, so an open form grows only
-   * its own column; with no lanes shown it goes under the column header.
-   */
-  private placeCreate(): void {
-    const first = this.order[0];
-    for (const [status, column] of this.columns) {
-      const cell = first?.cells.get(status)?.element;
-      if (cell !== undefined) {
-        if (cell.firstElementChild !== column.create) cell.prepend(column.create);
-      } else if (column.create.previousElementSibling !== column.header) {
-        column.header.after(column.create);
-      }
-    }
-  }
-
   /** The card showing a Ticket on the Board, if it is shown. */
   card(ticketId: string): HTMLElement | null {
     for (const lane of this.lanes.values()) {
@@ -444,16 +433,30 @@ export class BoardView implements BacklogView {
     };
   }
 
+  /**
+   * A collapsed column's strip, its name and count included, as a drop target: its first lane's
+   * cell (the single cell when the Board has no lanes), highlighted on the strip.
+   */
+  private stripTarget(element: Element): DropTarget | null {
+    const strip = element.closest<HTMLElement>(".board-column-strip");
+    const status = strip?.closest<HTMLElement>(".board-column")?.dataset.status as Status | undefined;
+    if (strip === null || strip === undefined || status === undefined) return null;
+    const target = this.cellTarget(this.order[0]?.cells.get(status)?.element ?? null);
+    return target === null ? null : { ...target, element: strip };
+  }
+
   private createLane(group: BoardLane): Lane {
     const element = document.createElement("div");
     element.className = "board-lane";
+    // The lane's cells' lists already name it ("Status · Lane"), and its header row comes after every
+    // column in the document, so a screen reader would hear it apart from its cells.
+    element.setAttribute("aria-hidden", "true");
     element.dataset.laneKey = group.key;
     element.dataset.laneKind = group.kind;
     element.dataset.laneValue = group.value ?? "";
     element.hidden = group.kind === "none";
     const heading = document.createElement("h3");
     heading.className = "board-lane-header";
-    heading.hidden = group.kind === "none";
     const title = document.createElement("span");
     title.className = "board-lane-title";
     const count = document.createElement("span");

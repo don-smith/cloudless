@@ -60,8 +60,9 @@ function field(label: string, control: HTMLElement, name: WriteField): HTMLEleme
  * The selected Ticket: its title, status, priority, assignee, Epic, attribution and rendered body,
  * and the edit form that replaces the title and body while a Person edits. Status, Priority,
  * Assignee and Epic save as soon as they are chosen, in or out of edit mode; Save covers the title
- * and body. The Edit Ticket icon, and Archive Ticket (or Restore Ticket for an archived Ticket), are in its header in every view
- * (TEAM.SYS.BACKLOG-R02). Built once and patched, so a remote change never discards a draft or moves focus.
+ * and body. The Edit Ticket icon, and Archive Ticket (or Restore Ticket for an archived Ticket),
+ * are in its header in every view (TEAM.SYS.BACKLOG-R02). Built once and patched, so a remote
+ * change never discards a draft or moves focus.
  */
 export class TicketDetailView {
   private readonly controller: BacklogController;

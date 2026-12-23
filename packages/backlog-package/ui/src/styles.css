@@ -64,11 +64,11 @@ button, input, textarea { font: inherit; }
 /* The Epic dropdown: a popup of choices with each Epic's actions, and New Epic. */
 .backlog-epic-menu { position: relative; }
 /*
- * Every popup: the Epic dropdown and the custom listbox. The shadow is built from a theme token and
- * shows in a light theme only: in a dark theme the text colour is light, so it would glow. The Shell's
- * own dropdowns behave the same way.
+ * Every popup: the Epic dropdown, the custom listbox and a Board column's New Ticket. The shadow is
+ * built from a theme token and shows in a light theme only: in a dark theme the text colour is
+ * light, so it would glow. The Shell's own dropdowns behave the same way.
  */
-.backlog-epic-popup, .backlog-listbox-popup { border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 .5rem 1.25rem light-dark(color-mix(in srgb, var(--cloudless-color-text) 22%, transparent), transparent); }
+.backlog-epic-popup, .backlog-listbox-popup, .board-column-create { border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 .5rem 1.25rem light-dark(color-mix(in srgb, var(--cloudless-color-text) 22%, transparent), transparent); }
 .backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; }
 .epic-choices { max-height: 18rem; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
 .epic-choice-row { display: flex; align-items: center; gap: .1rem; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
@@ -134,25 +134,33 @@ button, input, textarea { font: inherit; }
  * The Board: five status columns, split into lanes, with keyed cards. Theme tokens only.
  * Each column is one grid item the Board's full height: its header, then its cell in every lane.
  * Its rows are the Board's rows (subgrid), so each lane's cells line up across the columns, and a
- * column's header or New Ticket form never changes another column's header. The tracks are set
- * by board.ts: `--board-columns` (open and collapsed) and `--board-rows` (the header row, then a
- * header row and a cell row for each lane); each lane's rows are set on its elements.
+ * column's header never changes another column's header. The tracks are set by board.ts:
+ * `--board-columns` (open and collapsed) and `--board-rows` (the header row, then a header row and
+ * a cell row for each lane, then a flexible row a collapsed strip may grow into); each lane's rows
+ * are set on its elements. `--board-header-top` is the space above a column's header and above its
+ * collapsed strip alike. A focused card scrolls in below the sticky headers, not under them.
  */
-.board { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem .75rem; }
+.board { --board-header-top: .6rem; flex: 1; min-width: 0; min-height: 0; overflow: auto; scroll-padding-top: calc(var(--board-header-top) + 2.5rem); padding: 0 .75rem .75rem; }
 .board-grid { display: grid; grid-template-columns: var(--board-columns); grid-template-rows: var(--board-rows); column-gap: .5rem; min-width: min-content; }
 .board-column { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 /* Everything in a column shares its one track, so a collapsed column's cells lie over its strip. */
 .board-column > * { grid-column: 1; }
 /* The header stays in view while the Board scrolls. */
-.board-column-header { position: sticky; z-index: 4; top: 0; grid-row: 1; display: flex; align-items: center; gap: .35rem; min-width: 0; padding: .6rem .3rem .4rem; border-bottom: 1px solid var(--cloudless-color-border); background: var(--cloudless-color-panel, var(--cloudless-color-background)); font-size: .85rem; font-weight: 700; }
-.board-column-header .backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
+.board-column-header { position: sticky; z-index: 4; top: 0; grid-row: 1; display: flex; align-items: center; gap: .35rem; min-width: 0; padding: var(--board-header-top) .3rem .4rem; border-bottom: 1px solid var(--cloudless-color-border); background: var(--cloudless-color-panel, var(--cloudless-color-background)); font-size: .85rem; font-weight: 700; }
+.board-column-header > .backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
 .board-column-add { margin-left: auto; }
+/*
+ * The New Ticket form drops down from the column's header, under its `+`, over the cards. It takes no
+ * grid row, and it is in the sticky header, so it stays in view. The header holding it goes above
+ * the others, so the form's Epic popup is never covered.
+ */
 .board-column-create:empty { display: none; }
-.board-column-create { margin-bottom: .35rem; }
+.board-column-create { position: absolute; z-index: 1; top: 100%; left: 0; right: 0; margin-top: 2px; padding: .4rem; font-size: .88rem; font-weight: 400; }
+.board-column-header:has(.board-column-create:not(:empty)) { z-index: 5; }
 .board-column-create .ticket-create, .ticket-column-create .ticket-create { flex-wrap: wrap; margin: 0; }
 .board-column-create .ticket-create-epic, .ticket-column-create .ticket-create-epic { flex: 1 1 100%; }
 /* A collapsed column: one strip its full height, with its name and count; a click opens it. */
-.board-column-strip { z-index: 2; grid-row: 1 / -1; display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: .6rem; padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
+.board-column-strip { z-index: 2; grid-row: 1 / -1; display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: var(--board-header-top); padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
 .board-column-strip-label { position: sticky; top: .4rem; display: flex; flex-direction: column; align-items: center; gap: .4rem; }
 .board-column.is-collapsed:hover .board-column-strip { border-color: var(--cloudless-color-accent); }
 .board-column-strip-title { writing-mode: vertical-rl; white-space: nowrap; }
@@ -194,7 +202,7 @@ button, input, textarea { font: inherit; }
 .backlog-drag-preview { position: fixed; left: 0; top: 0; z-index: 1000; margin: 0; pointer-events: none; opacity: .92; border-color: var(--cloudless-color-accent); box-shadow: 0 0 0 1px var(--cloudless-color-accent); animation: backlog-lift .12s ease-out; }
 @keyframes backlog-lift { from { opacity: .6; } to { opacity: .92; } }
 @media (prefers-reduced-motion: reduce) { .backlog-drag-preview { animation: none; } }
-.board-cell.is-drop-target, .cloudless-panel-side.is-drop-target, .cloudless-panel-strip.is-drop-target { outline: 2px dashed var(--cloudless-color-accent); outline-offset: -2px; }
+.board-cell.is-drop-target, .board-column-strip.is-drop-target, .cloudless-panel-side.is-drop-target, .cloudless-panel-strip.is-drop-target { outline: 2px dashed var(--cloudless-color-accent); outline-offset: -2px; }
 .board-cell.is-drop-target { background: var(--cloudless-color-panel); }
 
 /* The Ticket view: each status column is a left Panel; one is open. Theme tokens only. */

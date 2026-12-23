@@ -113,14 +113,17 @@ describe("Board view", () => {
   it("groups cards into lanes by Epic, Assignee or Priority, each with its label and count", async () => {
     const view = await board();
     expect(view.all(".board-lane")).toHaveLength(1);
-    expect(view.q(".board-lane-header").hidden).toBe(true);
+    expect(view.q(".board-lane").hidden).toBe(true);
 
     view.choose("Lanes", "Lanes by Epic");
     expect(lanes(view)).toEqual([
       ["Alpha", "3", ["Alpha high ready", "Alpha low ready", "Alpha high done"]],
       ["beta", "4", ["Beta medium not ready", "Beta high ready", "Beta in progress", "Beta cancelled"]],
     ]);
-    expect(view.all(".board-lane-header").every((header) => !header.hidden)).toBe(true);
+    expect(view.all(".board-lane").every((lane) => !lane.hidden)).toBe(true);
+    // A screen reader hears each lane from its lists' labels ("Status · Lane"), not from its header row.
+    expect(view.all(".board-lane").every((lane) => lane.getAttribute("aria-hidden") === "true")).toBe(true);
+    expect(view.all(".board-cell .card-list").map((list) => list.getAttribute("aria-label")).slice(0, 2)).toEqual(["Not ready · Alpha", "Not ready · beta"]);
     expect(view.all('.board-lane[data-lane-kind="epic"]').map((lane) => lane.dataset.laneValue)).toEqual([ALPHA, BETA]);
 
     view.choose("Lanes", "Lanes by Assignee");
@@ -357,8 +360,7 @@ describe("Board columns", () => {
   it("keeps each column one element with its header and its cell in every lane, and collapses it to one full-height strip", async () => {
     const view = await board();
     view.choose("Lanes", "Lanes by Epic");
-    // No header row above the lanes: each column holds its own header and its cells.
-    expect(view.q(".board-columns")).toBeNull();
+    // Each column holds its own header and its cells.
     for (const status of ["not_ready", "ready", "in_progress", "done", "cancelled"]) {
       const element = column(view, status);
       expect(element.querySelector(".board-column-header")).not.toBeNull();
@@ -370,7 +372,8 @@ describe("Board columns", () => {
     expect(rows(ALPHA)).toEqual(Array(5).fill("3"));
     expect(rows(BETA)).toEqual(Array(5).fill("5"));
     expect(view.all(".board-lane").map((lane) => lane.style.gridRow)).toEqual(["2", "4"]);
-    expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe("auto auto auto auto auto");
+    // A last, flexible row takes what a strip needs beyond the lanes, so a strip never grows the header row.
+    expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe("auto auto auto auto auto 1fr");
     // The columns line their rows up with the Board's, and a strip spans the column's full height.
     expect(backlogCss).toMatch(/\.board-column \{[^}]*grid-row: 1 \/ -1;[^}]*grid-template-rows: subgrid;/);
     expect(backlogCss).toMatch(/\.board-column-strip \{[^}]*grid-row: 1 \/ -1;/);
@@ -462,9 +465,9 @@ describe("Board columns", () => {
     view.labelled("New Ticket in In progress").click();
     const form = column(view, "in_progress").querySelector<HTMLFormElement>(".board-column-create .ticket-create")!;
     expect(form).not.toBeNull();
-    // The form is at the top of its column's first cell, not in the header, so it grows only its column.
-    expect(form.closest(".board-column-header")).toBeNull();
-    expect(form.closest(".board-cell")).toBe(column(view, "in_progress").querySelector(".board-cell"));
+    // The form drops down from its column's header, under the +, and is in no lane's cell.
+    expect(form.closest(".board-column-header")).toBe(column(view, "in_progress").querySelector(".board-column-header"));
+    expect(form.closest(".board-cell")).toBeNull();
     expect(view.all(".ticket-create")).toHaveLength(1);
     expect(form.querySelector<HTMLElement>(".ticket-create-epic")!.hidden).toBe(true);
     const input = view.labelled<HTMLInputElement>("New Ticket title in Alpha");
@@ -495,8 +498,8 @@ describe("Board columns", () => {
     expect(view.backlog.requests().filter((request) => request.operation === "backlog.ticket.create")).toHaveLength(1);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — under All Epics a column's + asks for the Epic; Cancel returns the focus
-  it("asks for the Epic under All Epics, and Cancel returns the focus to the column's +", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — under All Epics a column's + asks for the Epic; Cancel or Escape returns the focus
+  it("asks for the Epic under All Epics, and Cancel or Escape returns the focus to the column's +", async () => {
     const view = await board();
     view.labelled("New Ticket in Done").click();
     const epic = view.labelled("Epic for the new Ticket");
@@ -518,6 +521,101 @@ describe("Board columns", () => {
     view.q(".ticket-create").querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
     expect(view.q(".ticket-create")).toBeNull();
     expect(view.root.activeElement).toBe(view.labelled("New Ticket in Ready"));
+
+    // Escape closes the drop-down like Cancel; in the open Epic picker it closes only the picker.
+    view.labelled("New Ticket in Ready").click();
+    const picker = view.labelled("Epic for the new Ticket");
+    picker.click();
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+    key(picker, "Escape");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(view.q(".ticket-create")).not.toBeNull();
+    key(view.labelled<HTMLInputElement>("New Ticket title"), "Escape");
+    expect(view.q(".ticket-create")).toBeNull();
+    expect(view.root.activeElement).toBe(view.labelled("New Ticket in Ready"));
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a column's New Ticket works when the Board shows no lanes
+  it("offers a column's New Ticket from its header when no lane is shown, without changing the Board's rows", async () => {
+    const view = await board(createFakeBacklog({ epics: seed().epics }));
+    view.choose("Lanes", "Lanes by Epic");
+    expect(view.all(".board-lane")).toHaveLength(0);
+    expect(view.all(".board-cell")).toHaveLength(0);
+    const rows = view.q(".board-grid").style.getPropertyValue("--board-rows");
+    view.labelled("New Ticket in Ready").click();
+    const header = column(view, "ready").querySelector(".board-column-header")!;
+    const form = view.q<HTMLFormElement>(".ticket-create");
+    expect(form.closest(".board-column-header")).toBe(header);
+    expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe(rows);
+    // With no lanes, only the header row and the flexible row a collapsed strip grows into.
+    expect(rows).toBe("auto 1fr");
+    // It drops down over the Board, so it takes no grid row and never grows the header.
+    expect(backlogCss).toMatch(/\.board-column-create \{[^}]*position: absolute;[^}]*top: 100%;/);
+    expect(view.root.activeElement).toBe(view.labelled("Epic for the new Ticket"));
+    view.choose("Epic for the new Ticket", "Alpha");
+    view.type(view.labelled<HTMLInputElement>("New Ticket title"), "The first one");
+    form.requestSubmit();
+    await settle();
+    expect(view.backlog.requests().at(-1)).toMatchObject({ operation: "backlog.ticket.create",
+      payload: { epicId: ALPHA, title: "The first one", status: "ready" } });
+    expect(lanes(view)).toEqual([["Alpha", "1", ["The first one"]]]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a snapshot that adds or reorders lanes keeps what the Person is typing
+  it("keeps the focus and caret in a column's New Ticket when a snapshot adds a lane before the others", async () => {
+    const backlog = createFakeBacklog({ epics: seed().epics, tickets: [
+      { epicId: ALPHA, title: "Zed's", status: "ready", assignee: ZED.principalId },
+      { epicId: ALPHA, title: "Zed's too", status: "done", assignee: ZED.principalId },
+    ] });
+    const view = await board(backlog);
+    view.chooseEpic("Alpha");
+    view.choose("Lanes", "Lanes by Assignee");
+    view.labelled("New Ticket in In progress").click();
+    const form = view.q<HTMLFormElement>(".ticket-create");
+    const input = view.labelled<HTMLInputElement>("New Ticket title in Alpha");
+    view.type(input, "Half typed");
+    input.setSelectionRange(2, 4);
+    backlog.remoteChange(ticketId(backlog, "Zed's"), { assignee: ALICE.principalId });
+    await backlog.publish();
+    await settle();
+    expect(lanes(view).map(([label]) => label)).toEqual(["Alice", "Zed"]);
+    expect(view.q(".ticket-create")).toBe(form);
+    expect(form.closest(".board-column-header")).toBe(column(view, "in_progress").querySelector(".board-column-header"));
+    expect(view.root.activeElement).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Half typed", 2, 4]);
+    // The lane that went first goes again; the form stays where it is.
+    backlog.remoteChange(ticketId(backlog, "Zed's"), { assignee: ZED.principalId });
+    await backlog.publish();
+    await settle();
+    expect(lanes(view).map(([label]) => label)).toEqual(["Zed"]);
+    expect(view.root.activeElement).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Half typed", 2, 4]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a drop anywhere on a collapsed column's strip, its name and count included, targets it
+  it("moves a card dropped on a collapsed column's name or count, with or without lanes, and opens the column", async () => {
+    const view = await board();
+    view.labelled("Collapse Done").click();
+    dragCard(view.card("Alpha low ready")!, view.labelled("Open Done").querySelector(".board-column-strip-title"));
+    await settle();
+    expect(shut(view)).toEqual([]);
+    expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!.status).toBe("done");
+
+    view.choose("Lanes", "Lanes by Epic");
+    view.labelled("Collapse Cancelled").click();
+    dragCard(view.card("Beta high ready")!, view.labelled("Open Cancelled").querySelector(".board-count"));
+    await settle();
+    expect(shut(view)).toEqual([]);
+    // The strip stands for the column's first lane.
+    const moved = view.backlog.tickets.get(ticketId(view.backlog, "Beta high ready"))!;
+    expect([moved.status, moved.epicId]).toEqual(["cancelled", ALPHA]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a focused card or form never scrolls in under the sticky column headers
+  it("keeps focused cards clear of the sticky column headers, with one offset for the header and the strip", () => {
+    expect(backlogCss).toMatch(/\.board \{[^}]*scroll-padding-top: /);
+    expect(backlogCss).toMatch(/\.board-column-header \{[^}]*padding: var\(--board-header-top\) /);
+    expect(backlogCss).toMatch(/\.board-column-strip \{[^}]*margin-top: var\(--board-header-top\);/);
   });
 });
 

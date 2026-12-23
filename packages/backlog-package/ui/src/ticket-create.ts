@@ -70,6 +70,14 @@ export class NewTicketForm {
     this.input.addEventListener("input", () => { this.generation++; });
     this.form.prepend(this.epic.element);
     this.form.append(icon("x", "Cancel", () => this.finish(true)));
+    // Escape cancels, as the X does; an open Epic popup takes its own Escape first, and an overlay
+    // Panel holding the form stays open.
+    this.form.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !this.opened) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.finish(true);
+    });
   }
 
   get isOpen(): boolean {
