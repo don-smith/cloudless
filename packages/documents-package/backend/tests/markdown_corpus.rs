@@ -6,9 +6,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cloudless_documents_package::markdown::testing::parse;
+use std::time::{Duration, Instant};
+
+use cloudless_documents_package::markdown::testing::{parse, parse_count};
 use cloudless_documents_package::markdown::{
-    MAX_LOST_TOKENS, canonical, export, lost_tokens, merge, write_tree,
+    Block, MAX_LOST_TOKENS, MAX_TABLE_CELLS, PreservedKind, canonical, export, lost_tokens, merge,
+    write_tree,
 };
 use loro::LoroDoc;
 
@@ -55,8 +58,8 @@ fn export_of(markdown: &str) -> String {
 
 #[test]
 fn the_corpus_has_its_recorded_size() {
-    assert_eq!(corpus("canonical").len(), 22);
-    assert_eq!(corpus("agent-style").len(), 40);
+    assert_eq!(corpus("canonical").len(), 23);
+    assert_eq!(corpus("agent-style").len(), 43);
 }
 
 /// A new Document's genesis, revised to `markdown`.
@@ -105,7 +108,9 @@ fn agent_style(name: &str) -> String {
 }
 
 /// SF2-001. The first export holds the target, and it does not change or grow afterwards: not
-/// on an unchanged revision, and not when a revision brings the definition back, repeatedly.
+/// on an unchanged revision, and not when a revision brings the definition back, repeatedly. A
+/// structured table holds the target in its cell; a table that stays a Preserved Block or literal
+/// text holds it in the paragraph after it.
 #[test]
 fn a_table_that_uses_a_reference_definition_keeps_its_target() {
     let target = "(https://x.test/page";
@@ -132,11 +137,11 @@ fn a_table_that_uses_a_reference_definition_keeps_its_target() {
     }
 }
 
-/// The added paragraph is ordinary content: once removed, it stays removed, and the table keeps
-/// its lines. Bringing the definition back gives it back once.
+/// The added paragraph after a Preserved Block table is ordinary content: once removed, it stays
+/// removed, and the table keeps its lines. Bringing the definition back gives it back once.
 #[test]
 fn a_revision_can_remove_the_links_paragraph() {
-    let table = "| a |\n|---|\n| [x][r] |\n";
+    let table = "| a <br> |\n|---|\n| [x][r] |\n";
     let with_links = format!("{table}\n[x](https://x.test/page)\n");
     let doc = revised_document(&format!("{table}\n[r]: https://x.test/page\n"));
     assert_eq!(export(&doc).unwrap(), with_links);
@@ -151,22 +156,33 @@ fn a_revision_can_remove_the_links_paragraph() {
     assert_eq!(revise(&doc, &definition, 0x13), 0);
 }
 
-/// Another paragraph after the table is not the links paragraph, and it stays. Each table has
-/// its own paragraph, and a table's own inline link is not repeated.
+/// Another paragraph after a Preserved Block table is not the links paragraph, and it stays. Each
+/// table has its own paragraph, and a table's own inline link is not repeated.
 #[test]
 fn the_links_paragraph_is_added_beside_other_content() {
     assert_eq!(
         export_of(
-            "| a |\n|---|\n| [x][r] |\n\nProse.\n\n| b |\n|---|\n| [y](https://x.test/in) [x][r] |\n\n[r]: https://x.test/page\n"
+            "| a <br> |\n|---|\n| [x][r] |\n\nProse.\n\n| b <br> |\n|---|\n| [y](https://x.test/in) [x][r] |\n\n[r]: https://x.test/page\n"
         ),
-        "| a |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n\nProse.\n\n| b |\n|---|\n| [y](https://x.test/in) [x][r] |\n\n[x](https://x.test/page)\n"
+        "| a <br> |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n\nProse.\n\n| b <br> |\n|---|\n| [y](https://x.test/in) [x][r] |\n\n[x](https://x.test/page)\n"
     );
     // The same link twice is two links, in cell order, and the definition may stand first.
     assert_eq!(
         export_of(
+            "[r]: https://x.test/page\n\n| a <br> | b |\n|---|---|\n| [x][r] | [x][r] |\n| [r] | [r][] |\n"
+        ),
+        "| a <br> | b |\n|---|---|\n| [x][r] | [x][r] |\n| [r] | [r][] |\n\n[x](https://x.test/page) [x](https://x.test/page) [r](https://x.test/page) [r](https://x.test/page)\n"
+    );
+}
+
+/// A structured table needs no links paragraph: what a reference resolves to is its cell's link.
+#[test]
+fn a_structured_tables_references_resolve_into_its_cells() {
+    assert_eq!(
+        export_of(
             "[r]: https://x.test/page\n\n| a | b |\n|---|---|\n| [x][r] | [x][r] |\n| [r] | [r][] |\n"
         ),
-        "| a | b |\n|---|---|\n| [x][r] | [x][r] |\n| [r] | [r][] |\n\n[x](https://x.test/page) [x](https://x.test/page) [r](https://x.test/page) [r](https://x.test/page)\n"
+        "| a | b |\n| --- | --- |\n| [x](https://x.test/page) | [x](https://x.test/page) |\n| [r](https://x.test/page) | [r](https://x.test/page) |\n"
     );
 }
 
@@ -175,8 +191,8 @@ fn the_links_paragraph_is_added_beside_other_content() {
 fn the_links_paragraph_has_its_stated_limits() {
     // A link with no text has the URL as its text, so the target is still there.
     assert_eq!(
-        export_of("| a |\n|---|\n| [][r] |\n\n[r]: https://x.test/page\n"),
-        "| a |\n|---|\n| [][r] |\n\n<https://x.test/page>\n"
+        export_of("| a <br> |\n|---|\n| [][r] |\n\n[r]: https://x.test/page\n"),
+        "| a <br> |\n|---|\n| [][r] |\n\n<https://x.test/page>\n"
     );
     // A cell past the header's width is not parsed, so its definition is unused and dropped.
     assert_eq!(
@@ -229,12 +245,17 @@ fn a_destination_with_a_space_loses_its_paragraphs_targets() {
     );
 }
 
-/// SM4-005. A definition with a space puts only the link's text in a table's links paragraph.
+/// SM4-005. A definition with a space puts only the link's text in a table's links paragraph,
+/// and leaves only the link's text in a structured table's cell.
 #[test]
 fn a_definition_with_a_space_leaves_only_text_after_a_table() {
     assert_eq!(
+        export_of("| a <br> |\n|---|\n| [x][r] |\n\n[r]: <b c>\n"),
+        "| a <br> |\n|---|\n| [x][r] |\n\nx\n"
+    );
+    assert_eq!(
         export_of("| a |\n|---|\n| [x][r] |\n\n[r]: <b c>\n"),
-        "| a |\n|---|\n| [x][r] |\n\nx\n"
+        "| a |\n| --- |\n| x |\n"
     );
 }
 
@@ -342,19 +363,126 @@ fn import_drops_what_the_contract_names() {
     }
 }
 
-/// A table with no definition exports as it did before SF2-001, whatever links its cells show.
+/// A Preserved Block table with no definition exports as it did before SF2-001, whatever links
+/// its cells show.
 #[test]
 fn a_table_with_no_definition_exports_unchanged() {
     for case in [
-        "| a |\n|---|\n| 1 |\n",
-        "| a |\n|---|\n| [x](https://x.test/in) |\n",
-        "| a |\n|---|\n| ![p](https://x.test/p.png) |\n",
-        "| a |\n|---|\n| <https://x.test/auto> |\n",
-        "| a |\n|---|\n| [x][r] [y] |\n",
+        "| a <br> |\n|---|\n| 1 |\n",
+        "| a <br> |\n|---|\n| [x](https://x.test/in) |\n",
+        "| a <br> |\n|---|\n| ![p](https://x.test/p.png) |\n",
+        "| a <br> |\n|---|\n| <https://x.test/auto> |\n",
+        "| a <br> |\n|---|\n| [x][r] [y] |\n",
     ] {
         assert_eq!(export_of(case), case);
         assert_eq!(revise_genesis(case), case);
     }
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A structured table exports as canonical GFM: outer pipes, a
+/// `---` delimiter per column, and its cells' links, images and unresolved references as a
+/// paragraph would write them.
+#[test]
+fn a_structured_table_exports_as_canonical_gfm() {
+    for (case, expected) in [
+        ("| a |\n|---|\n| 1 |\n", "| a |\n| --- |\n| 1 |\n"),
+        (
+            "| a |\n|---|\n| [x](https://x.test/in) |\n",
+            "| a |\n| --- |\n| [x](https://x.test/in) |\n",
+        ),
+        (
+            "| a |\n|---|\n| ![p](https://x.test/p.png) |\n",
+            "| a |\n| --- |\n| \\!\\[p\\](https://x.test/p.png) |\n",
+        ),
+        (
+            "| a |\n|---|\n| <https://x.test/auto> |\n",
+            "| a |\n| --- |\n| <https://x.test/auto> |\n",
+        ),
+        (
+            "| a |\n|---|\n| [x][r] [y] |\n",
+            "| a |\n| --- |\n| \\[x\\]\\[r\\] \\[y\\] |\n",
+        ),
+    ] {
+        assert_eq!(export_of(case), expected, "{case}");
+        assert_eq!(revise_genesis(case), expected, "{case}");
+        assert_eq!(export_of(expected), expected, "{case}");
+    }
+}
+
+/// `columns` × `rows` cells, each holding `cell`, the header row included.
+fn grid(columns: usize, rows: usize, cell: &str) -> String {
+    let row = format!("|{}\n", format!(" {cell} |").repeat(columns));
+    format!(
+        "{row}|{}\n{}",
+        " --- |".repeat(columns),
+        row.repeat(rows - 1)
+    )
+}
+
+/// The parses, and the time, that `run` takes on this thread.
+fn cost<T>(run: impl FnOnce() -> T) -> (T, usize, Duration) {
+    let (parses, start) = (parse_count(), Instant::now());
+    let out = run();
+    (out, parse_count() - parses, start.elapsed())
+}
+
+/// DELTA-023 #1, #b59b item 1. A representable table of [`MAX_TABLE_CELLS`] cells is structured,
+/// and import and export each parse it a bounded number of times, not once per placement.
+#[test]
+fn a_wide_representable_table_imports_cheaply() {
+    let markdown = grid(10, 100, "value");
+    assert_eq!(10 * 100, MAX_TABLE_CELLS);
+    let (blocks, parses, _) = cost(|| parse(&markdown));
+    assert!(matches!(blocks.as_slice(), [Block::Table { rows, .. }] if rows.len() == 100));
+    assert!(parses <= 2, "import parsed {parses} times");
+    let (exported, parses, elapsed) = cost(|| export_of(&markdown));
+    assert!(parses <= 4, "import and export parsed {parses} times");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    let (again, parses, _) = cost(|| canonical(&exported).unwrap());
+    assert_eq!(again, exported);
+    assert!(parses <= 4, "canonical parsed {parses} times");
+}
+
+/// A table of more than [`MAX_TABLE_CELLS`] cells stays a Preserved Block, byte for byte.
+#[test]
+fn a_table_past_the_cell_budget_stays_preserved() {
+    let markdown = grid(7, 143, "v");
+    const { assert!(7 * 143 > MAX_TABLE_CELLS) };
+    assert!(matches!(
+        parse(&markdown).as_slice(),
+        [Block::Preserved {
+            kind: PreservedKind::Table,
+            ..
+        }]
+    ));
+    assert_eq!(export_of(&markdown), markdown);
+}
+
+/// CR2-001. A header thousands of columns wide over many one-cell rows would make the parser
+/// build millions of cells. The text is parsed with no table extension instead: it imports as
+/// literal text within a bounded parse count and time, and loses nothing.
+#[test]
+fn a_wide_header_over_short_rows_is_not_parsed_as_a_table() {
+    let columns = 4_000;
+    let markdown = format!(
+        "|{}\n|{}\n{}",
+        " h |".repeat(columns),
+        " - |".repeat(columns),
+        "| x |\n".repeat(2_000)
+    );
+    let (blocks, parses, elapsed) = cost(|| parse(&markdown));
+    assert!(
+        blocks
+            .iter()
+            .all(|block| matches!(block, Block::Paragraph(_)))
+    );
+    assert!(parses <= 2, "import parsed {parses} times");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    let (exported, parses, elapsed) = cost(|| export_of(&markdown));
+    assert!(parses <= 8, "import and export parsed {parses} times");
+    assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
+    assert_eq!(export_of(&exported), exported);
+    assert_eq!(lost_tokens(&markdown).unwrap(), Vec::<String>::new());
 }
 
 #[test]

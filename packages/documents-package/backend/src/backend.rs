@@ -5022,7 +5022,10 @@ mod tests {
             session.handles.store.documents().unwrap()[0].folder,
             "Plans/été"
         );
-        assert_eq!(session.handles.store.format_generation().unwrap(), 2);
+        assert_eq!(
+            session.handles.store.format_generation().unwrap(),
+            FORMAT_GENERATION
+        );
         assert_eq!(quarantine_code(&path, 3), None);
         assert_eq!(session.handles.store.record_count().unwrap(), 3);
         session.harness.shutdown().await.unwrap();
@@ -5157,7 +5160,7 @@ mod tests {
             DomainRecord::identified_document_edit("bob", &document, &hex(32, id), &[1; 32], update)
                 .unwrap()
         };
-        let table = "| a |\n|---|\n| 1 |\n";
+        let table = "| a |\n| --- |\n| 1 |\n";
         let records = [
             DomainRecord::collection_create("bob", "Plan").unwrap(),
             DomainRecord::document_create("bob", &hex(64, 1), "Notes", genesis()).unwrap(),
@@ -7038,7 +7041,7 @@ mod tests {
             panic!("the genesis has a children list");
         };
         let node = children.insert_container(0, loro::LoroMap::new()).unwrap();
-        node.insert("nodeName", "table").unwrap();
+        node.insert("nodeName", "spreadsheet").unwrap();
         doc.commit();
         doc.export(loro::ExportMode::updates(&before)).unwrap()
     }
@@ -9764,7 +9767,8 @@ mod tests {
     #[tokio::test]
     async fn create_then_markdown_keeps_preserved_blocks_and_cell_edits_merge_in_place() {
         const FRONT_MATTER: &str = "---\ntitle: \"a | b\"\ntags: [x,   y]\n---\n";
-        const TABLE: &str = "|  a  | b |\n|:---|--:|\n| 1   | 2 |\n| \\| | `x` |\n";
+        // Inline HTML keeps the table a Preserved Block, kept byte for byte.
+        const TABLE: &str = "|  a <br> | b |\n|:---|--:|\n| 1   | 2 |\n| \\| | `x` |\n";
         let directory = tempfile::tempdir().unwrap();
         let mut session = start(directory.path(), scripted_log()).await;
         let (collection, _) = ported_document(&mut session).await;

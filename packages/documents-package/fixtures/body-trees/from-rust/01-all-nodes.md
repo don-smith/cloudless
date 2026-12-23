@@ -32,3 +32,7 @@ fn main() {}
 ```
 plain code
 ```
+
+| Left | Centre | Right | None |
+| :-- | :-: | --: | --- |
+| **b** | `c \| d` | [l](https://example.com/c) |  |

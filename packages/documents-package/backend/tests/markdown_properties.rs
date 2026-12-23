@@ -1,6 +1,7 @@
 //! Property suites for the Markdown core: Canonical Markdown fidelity (P1–P3), the tree
-//! store, and base-versioned merge (P4–P7). `CASES` sets the scale (default 3 000; merge
-//! properties run a third of it).
+//! store, base-versioned merge (P4–P7), and tables and Preserved Blocks (P8–P10). The body
+//! generators hold structured tables, ragged ones included, and Preserved Blocks. `CASES` sets
+//! the scale (default 3 000; merge properties run a third of it).
 
 use cloudless_documents_package::markdown::testing::{canonicalize, parse};
 use cloudless_documents_package::markdown::{
@@ -194,8 +195,9 @@ proptest! {
         prop_assert_eq!(read_tree(&server).unwrap(), read_tree(&human).unwrap());
     }
 
-    /// P8: a person and an agent edit different rows of one table from one base. Both edits
-    /// survive, the rows keep their characters, and the block is never duplicated.
+    /// P8: a person and an agent edit different rows of one table that stays a Preserved Block
+    /// (its header holds HTML) from one base. Both edits survive, the rows keep their characters,
+    /// and the block is never duplicated.
     #[test]
     fn concurrent_edits_to_one_preserved_block_both_survive(
         cells in prop::collection::vec("[a-z]{1,6}", 2..6),
@@ -204,14 +206,14 @@ proptest! {
     ) {
         let row = |cell: &str| format!("| {cell} |");
         let rows: Vec<String> = cells.iter().map(|cell| row(cell)).collect();
-        let table = format!("| head |\n|---|\n{}", rows.join("\n"));
+        let table = format!("| head <br> |\n|---|\n{}", rows.join("\n"));
         let body = [Block::Preserved { kind: PreservedKind::Table, source: table.clone() }];
         let server = doc_with(&body);
         let human = peer_copy(&server, HUMAN);
         let base = latest(&server);
 
         let h = human_row.index(rows.len());
-        let offset = "| head |\n|---|\n".len()
+        let offset = "| head <br> |\n|---|\n".len()
             + rows[..h].iter().map(|row| row.len() + 1).sum::<usize>()
             + 2;
         human_inserts(&human, 0, offset, "HUMAN");
@@ -219,7 +221,7 @@ proptest! {
         let a = agent_row.index(rows.len());
         let mut revised = rows.clone();
         revised[a] = row(&format!("{}AGENT", cells[a]));
-        let revision = format!("| head |\n|---|\n{}\n", revised.join("\n"));
+        let revision = format!("| head <br> |\n|---|\n{}\n", revised.join("\n"));
         server.import(&human.export(ExportMode::all_updates()).unwrap()).unwrap();
         merge_into(&server, &base, &revision, AGENT);
         sync(&server, &human);
@@ -254,8 +256,36 @@ proptest! {
         prop_assert_eq!(merged.ops, 0, "markdown:\n{}", md);
     }
 
-    /// P10: a table's link through a reference definition keeps its target, anywhere and beside
-    /// any body. The export is a fixed point, and bringing the definition back changes nothing.
+    /// P9b: a structured table of any shape a concurrent edit can leave (ragged rows, empty
+    /// rows, mis-typed alignments) exports stably: a fixed point, no content lost, and merging
+    /// that export back changes nothing.
+    #[test]
+    fn a_table_of_any_shape_exports_stably(
+        table in table(word_text().boxed()),
+        empty_row in prop::option::weighted(0.2, any::<prop::sample::Index>()),
+        rest in blocks(word_text().boxed(), false),
+    ) {
+        let mut table = table;
+        if let (Some(at), Block::Table { align, rows }) = (empty_row, &mut table) {
+            let at = at.index(rows.len() + 1);
+            rows.insert(at, Vec::new());
+            align.resize(rows[0].len(), None);
+        }
+        let mut body = vec![table];
+        body.extend(rest);
+        let doc = doc_with(&body);
+        prop_assert_eq!(read_tree(&doc).unwrap(), body.clone());
+        let md = export(&doc).unwrap();
+        prop_assert_eq!(to_markdown(&parse(&md)), md.clone(), "body: {:?}", body);
+        let squash = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        prop_assert_eq!(squash(plain_text(&parse(&md))), squash(plain_text(&canonicalize(&body))));
+        let merged = merge_into(&doc, &latest(&doc), &md, AGENT);
+        prop_assert_eq!(merged.ops, 0, "markdown:\n{}", md);
+    }
+
+    /// P10: a structured table's link through a reference definition keeps its target in its
+    /// cell, anywhere and beside any body. The export is a fixed point, and bringing the
+    /// definition back changes nothing.
     #[test]
     fn a_tables_reference_link_keeps_its_target(
         text in "[a-z]{1,6}( [a-z]{1,6})?",
@@ -263,9 +293,49 @@ proptest! {
         place in 0..3,
         rest in blocks(word_text().boxed(), false),
     ) {
+        // A placeholder paragraph where the table goes, replaced by its lines and their prefix.
+        let placeholder = para("tableplaceholder");
+        let (first, prefix) = match place {
+            0 => (placeholder, ""),
+            1 => (Block::Blockquote(vec![placeholder]), "> "),
+            _ => (Block::Bullet { items: vec![vec![placeholder]] }, "  "),
+        };
+        let mut body = vec![first];
+        body.extend(rest);
+        let table = format!("| a |\n{prefix}|---|\n{prefix}| [{text}][r] |");
+        let definition = format!("\n[r]: https://x.test/{path}\n");
+        let revision = format!(
+            "{}{definition}",
+            to_markdown(&body).replacen("tableplaceholder", &table, 1)
+        );
+
+        let doc = doc_with(&[]);
+        merge_into(&doc, &latest(&doc), &revision, AGENT);
+        let md = export(&doc).unwrap();
+        let link = format!("| [{text}](https://x.test/{path}) |");
+        prop_assert!(md.contains(&link), "markdown:\n{}", md);
+        prop_assert_eq!(to_markdown(&parse(&md)), md.clone());
+
+        let unchanged = merge_into(&doc, &latest(&doc), &md, HUMAN);
+        prop_assert_eq!(unchanged.ops, 0, "markdown:\n{}", md);
+        let again = format!("{md}{definition}");
+        let unchanged = merge_into(&doc, &latest(&doc), &again, HUMAN + 1);
+        prop_assert_eq!(unchanged.ops, 0, "markdown:\n{}", again);
+    }
+
+    /// P10b: a link through a reference definition in a table that stays a Preserved Block keeps
+    /// its target in the paragraph after the table, anywhere and beside any body. The export is a
+    /// fixed point, and bringing the definition back changes nothing.
+    #[test]
+    fn a_preserved_tables_reference_link_keeps_its_target(
+        text in "[a-z]{1,6}( [a-z]{1,6})?",
+        path in "[a-z]{1,6}",
+        place in 0..3,
+        rest in blocks(word_text().boxed(), false),
+    ) {
         let table = Block::Preserved {
             kind: PreservedKind::Table,
-            source: format!("| a |\n|---|\n| [{text}][r] |"),
+            source: format!("| a <br> |\n|---|\n| [{text}][r] |"),
         };
         let mut body = vec![match place {
             0 => table,
@@ -498,7 +568,8 @@ fn kept(kind: PreservedKind, source: &str) -> Block {
     }
 }
 
-const TABLE: &str = "| a | b |\n|---|---|\n| 1 | 2 |";
+/// A table that stays a Preserved Block: its header holds HTML.
+const TABLE: &str = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 const FRONT: &str = "---\ntitle: x\n---";
 
 #[test]
@@ -522,7 +593,7 @@ fn a_same_kind_edit_keeps_the_block_identity() {
     let merged = merge_into(
         &server,
         &latest(&server),
-        "| a | b |\n|---|---|\n| 1 | 9 |\n",
+        "| a <br> | b |\n|---|---|\n| 1 | 9 |\n",
         AGENT,
     );
     assert_eq!(block_ids(&server), ids);
@@ -591,8 +662,8 @@ fn every_kind_round_trips_at_the_top_level_and_nested() {
 #[test]
 fn line_endings_in_a_source_become_line_feeds() {
     assert_eq!(
-        parse("| a |\r\n|---|\r\n| 1 |\r\n"),
-        vec![kept(PreservedKind::Table, "| a |\n|---|\n| 1 |")]
+        parse("| a <br> |\r\n|---|\r\n| 1 |\r\n"),
+        vec![kept(PreservedKind::Table, "| a <br> |\n|---|\n| 1 |")]
     );
     assert_eq!(
         parse("---\r\nt: 1\r\n---\r\n\r\ntext\r\n"),
@@ -627,4 +698,25 @@ fn a_revision_holds_at_most_one_front_matter() {
             ..
         }
     )));
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A table an older build stored as a Preserved Block, which the
+/// editor can now carry, exports as the structured table it imports as: the export stays a fixed
+/// point, and merging it back changes nothing. Found at 20 000 cases.
+#[test]
+fn a_stored_table_source_the_editor_can_carry_exports_as_a_structured_table() {
+    for (source, expected) in [
+        ("a\n-:", "| a |\n| --: |\n\nafter\n"),
+        (
+            "| a | b |\n|---|:-:|\n| 1 | 2 |",
+            "| a | b |\n| --- | :-: |\n| 1 | 2 |\n\nafter\n",
+        ),
+    ] {
+        let doc = doc_with(&[kept(PreservedKind::Table, source), para("after")]);
+        let md = export(&doc).unwrap();
+        assert_eq!(md, expected);
+        assert_eq!(to_markdown(&parse(&md)), md);
+        let merged = merge_into(&doc, &latest(&doc), &md, AGENT);
+        assert_eq!(merged.ops, 0);
+    }
 }

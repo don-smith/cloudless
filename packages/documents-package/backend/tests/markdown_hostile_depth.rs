@@ -6,7 +6,8 @@
 //! The Rust core is the only Markdown authority, so these cases go through its public interface.
 
 use cloudless_documents_package::markdown::{
-    Block, Inline, Marks, PreservedKind, canonical, export, merge, read_tree, write_tree,
+    Block, Inline, MAX_NESTING, Marks, PreservedKind, SchemaViolation, canonical, export, merge,
+    read_tree, write_tree,
 };
 use loro::LoroDoc;
 
@@ -124,12 +125,17 @@ fn a_table_that_falls_back_with_deep_lines_keeps_its_text() {
         for markdown in [
             // A final row that trimming would turn into a blockquote. This one stays a table.
             format!("a|b\n-|-\n\u{3000}{deep} \n"),
-            // A tab across a column boundary cannot be removed as a container prefix, so this
-            // one falls back, and the trimmed row reads as a blockquote without the bound.
-            format!("- a|b\n\t-|-\n  \u{3000}{deep}\n"),
+            // Inline HTML keeps this one from being a structured table, and a tab across a column
+            // boundary cannot be removed as a container prefix, so it falls back to literal text,
+            // and the trimmed row reads as a blockquote without the bound.
+            format!("- a|b <br>\n\t-|-\n  \u{3000}{deep}\n"),
         ] {
             let exported = canonical(&markdown).unwrap();
-            assert_eq!(count(&exported, '>'), DEPTH, "no character is lost");
+            assert_eq!(
+                count(&exported, '>'),
+                count(&markdown, '>'),
+                "no character is lost"
+            );
             assert_eq!(canonical(&exported).unwrap(), exported, "a fixed point");
         }
     });
@@ -159,5 +165,58 @@ fn two_valid_revisions_can_merge_into_a_deep_source_without_abort() {
         let exported = export(&doc).unwrap();
         assert_eq!(count(&exported, '*'), count(&emphasis, '*'));
         assert_eq!(canonical(&exported).unwrap(), exported, "a fixed point");
+    });
+}
+
+/// A structured table is three levels of nesting (table, row, cell): one as deep as the bound
+/// allows imports, and one level deeper is refused before any recursive walk, from a revision or
+/// from a peer's tree.
+#[test]
+fn a_table_counts_three_levels_of_nesting() {
+    on_blocking_stack(|| {
+        let quoted = |quotes: usize| {
+            let prefix = "> ".repeat(quotes);
+            format!("{prefix}| a |\n{prefix}| --- |\n{prefix}| 1 |\n")
+        };
+        let deepest = MAX_NESTING - 3;
+        let exported = canonical(&quoted(deepest)).unwrap();
+        assert_eq!(exported, quoted(deepest));
+        assert_eq!(
+            canonical(&quoted(deepest + 1)),
+            Err(SchemaViolation::TooDeep)
+        );
+
+        let table = Block::Table {
+            align: vec![None],
+            rows: vec![vec![vec![Inline::Text("a".into(), Marks::default())]]],
+        };
+        let mut block = table.clone();
+        for _ in 0..deepest {
+            block = Block::Blockquote(vec![block]);
+        }
+        let doc = body_of(&[block.clone()]);
+        assert_eq!(read_tree(&doc).unwrap(), vec![block.clone()]);
+        assert!(write_tree(&LoroDoc::new(), &[Block::Blockquote(vec![block])]).is_err());
+    });
+}
+
+/// Hostile inline syntax in a cell is imported, exported and merged without abort: syntax that
+/// does not nest keeps its text, and syntax that nests past the bound is refused.
+#[test]
+fn a_table_cell_with_hostile_inline_syntax_does_not_abort() {
+    on_blocking_stack(|| {
+        let cell = |content: &str| format!("| h |\n| --- |\n| {content} |\n");
+        let brackets = cell(&"[".repeat(DEPTH));
+        let exported = canonical(&brackets).unwrap();
+        assert_eq!(count(&exported, '['), DEPTH);
+        assert_eq!(canonical(&exported).unwrap(), exported, "a fixed point");
+        let doc = body_of(&[plain("x")]);
+        let merged = merge(&doc, &doc.oplog_frontiers(), &brackets, 9).unwrap();
+        doc.import(&merged.update).unwrap();
+        assert_eq!(export(&doc).unwrap(), exported);
+
+        let emphasis = cell(&format!("{}x{}", "*a ".repeat(5_000), " a*".repeat(5_000)));
+        assert_eq!(canonical(&emphasis), Err(SchemaViolation::TooDeep));
+        assert!(merge(&doc, &doc.oplog_frontiers(), &emphasis, 10).is_err());
     });
 }

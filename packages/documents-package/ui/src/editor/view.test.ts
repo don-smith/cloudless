@@ -424,9 +424,10 @@ describe("the rendered editor", () => {
 });
 
 describe("Preserved Blocks", () => {
-  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/24-preserved-all-kinds.loro");
+  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/25-preserved-all-kinds.loro");
   const TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
-  const TABLE = "| a | b |\n|---|---|\n| 1 | 2 |";
+  // A table the editor cannot carry as a structured table: its header holds HTML.
+  const TABLE = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 
   function preserved(kind: string, source: string): Node {
     return schema.node("preserved_block", { kind }, [schema.text(source)]);
@@ -476,7 +477,7 @@ describe("Preserved Blocks", () => {
       label("Front matter"), label("Table"), label("HTML"), label("Table"), label("HTML"),
     ]);
     expect(frames.map((frame) => frame.querySelector("pre")?.textContent)).toEqual([
-      '---\ntitle: "a | b"\n---', TABLE, '<div class="x">\n</div>', "| c |\n|---|", "<!-- note -->",
+      '---\ntitle: "a | b"\n---', TABLE, '<div class="x">\n</div>', "| <b>c</b> |\n|---|", "<!-- note -->",
     ]);
     for (const frame of frames) {
       expect(frame.getAttribute("role")).toBe("figure");

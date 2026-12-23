@@ -50,6 +50,15 @@ pub enum Block {
         order: u32,
         items: Vec<Vec<Block>>,
     },
+    /// A GFM table. The first row is the header row, and `align` holds one entry per header
+    /// cell (an entry past the header row's cells is not stored). Cells
+    /// hold inline content with no hard break. Rows may differ in length, as concurrent edits
+    /// leave them; the writer pads every row to the widest. A table may hold at most
+    /// [`MAX_TABLE_CELLS`] cells when it is imported or grown locally, but a larger one still reads.
+    Table {
+        align: Vec<Option<Align>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
     /// Markdown the editor cannot carry, kept as its exact source lines without any container
     /// prefix. The text carries no marks. Front matter is only ever the first top-level block.
     Preserved {
@@ -57,6 +66,38 @@ pub enum Block {
         source: String,
     },
 }
+
+/// The alignment of a table column, from the GFM delimiter row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "left" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+/// The most cells a table may hold when it is imported, or when a local edit grows it. A larger
+/// table imports as a Preserved Block. Concurrent edits can still grow a table past it, and the
+/// reader accepts that.
+pub const MAX_TABLE_CELLS: usize = 1_000;
 
 /// What a [`Block::Preserved`] holds. Its `kind` attribute is the tree's only record of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,6 +159,7 @@ impl Block {
             Block::Code { .. } => "code_block",
             Block::Bullet { .. } => "bullet_list",
             Block::Ordered { .. } => "ordered_list",
+            Block::Table { .. } => "table",
             Block::Preserved { .. } => "preserved_block",
         }
     }
@@ -208,6 +250,8 @@ pub(super) fn block_depth(block: &Block) -> usize {
                 .max()
                 .unwrap_or(0)
         }
+        // The table, its rows and their cells.
+        Block::Table { .. } => 3,
         _ => 1,
     }
 }
@@ -278,6 +322,17 @@ fn check_attributes(blocks: &[Block]) -> Result<(), SchemaViolation> {
                 }
             }
             Block::Blockquote(children) => check_attributes(children)?,
+            Block::Table { rows, .. } => {
+                if rows
+                    .iter()
+                    .flatten()
+                    .any(|cell| cell.contains(&Inline::Break))
+                {
+                    return Err(SchemaViolation::MisplacedContent {
+                        parent: "table_cell",
+                    });
+                }
+            }
             Block::Paragraph(_) | Block::Rule | Block::Code { .. } | Block::Preserved { .. } => {}
         }
     }
@@ -365,8 +420,75 @@ pub(super) fn insert_block(
                 insert_item(&children, index, item)?;
             }
         }
+        Block::Table { align, rows } => {
+            for (index, row) in rows.iter().enumerate() {
+                insert_row(&children, index, index == 0, align, row)?;
+            }
+        }
     }
     Ok(map)
+}
+
+/// Inserts one `table_row`. The header row's cells are `table_header`s that carry `align`.
+pub(super) fn insert_row(
+    list: &LoroList,
+    pos: usize,
+    header: bool,
+    align: &[Option<Align>],
+    cells: &[Vec<Inline>],
+) -> Result<LoroMap, LoroError> {
+    let map = list.insert_container(pos, LoroMap::new())?;
+    map.insert(NODE_NAME, "table_row")?;
+    map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    let children = map.insert_container(CHILDREN, LoroList::new())?;
+    for (index, cell) in cells.iter().enumerate() {
+        let align = if header {
+            Some(align.get(index).copied().flatten())
+        } else {
+            None
+        };
+        insert_cell(&children, index, align, cell)?;
+    }
+    Ok(map)
+}
+
+/// Inserts one cell: a `table_header` when `header` is `Some` (its alignment), else a
+/// `table_cell`. The span attributes are the ones `prosemirror-tables` needs, always 1, written
+/// as the binding writes them.
+pub(super) fn insert_cell(
+    list: &LoroList,
+    pos: usize,
+    header: Option<Option<Align>>,
+    content: &[Inline],
+) -> Result<LoroMap, LoroError> {
+    let map = list.insert_container(pos, LoroMap::new())?;
+    map.insert(
+        NODE_NAME,
+        if header.is_some() {
+            "table_header"
+        } else {
+            "table_cell"
+        },
+    )?;
+    let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    for (key, value) in cell_attributes(header.flatten()) {
+        attributes.insert(key, value)?;
+    }
+    let children = map.insert_container(CHILDREN, LoroList::new())?;
+    insert_inlines(&children, 0, content)?;
+    Ok(map)
+}
+
+/// A cell's attributes as the binding stores them; a null `align` is not stored.
+pub(super) fn cell_attributes(align: Option<Align>) -> Vec<(&'static str, LoroValue)> {
+    let mut out = vec![
+        ("colspan", LoroValue::Double(1.0)),
+        ("rowspan", LoroValue::Double(1.0)),
+    ];
+    if let Some(align) = align {
+        out.push(("align", LoroValue::from(align.as_str())));
+    }
+    out
 }
 
 pub(super) fn insert_item(
@@ -702,11 +824,129 @@ pub(super) fn read_block(
             )?,
             items: read_items(map, "ordered_list", depth)?,
         },
-        "list_item" | "hard_break" | "doc" => {
+        "table" => read_table(map, depth)?,
+        "list_item" | "hard_break" | "doc" | "table_row" | "table_header" | "table_cell" => {
             return Err(SchemaViolation::MisplacedContent { parent });
         }
         other => return Err(SchemaViolation::UnknownNode(other.to_owned())),
     })
+}
+
+/// Every node name the schema defines, for telling misplaced content from unknown nodes.
+const KNOWN_NODES: [&str; 15] = [
+    "doc",
+    "paragraph",
+    "heading",
+    "blockquote",
+    "horizontal_rule",
+    "code_block",
+    "preserved_block",
+    "bullet_list",
+    "ordered_list",
+    "list_item",
+    "hard_break",
+    "table",
+    "table_row",
+    "table_header",
+    "table_cell",
+];
+
+/// The violation for a node map that `parent` does not allow.
+fn misplaced(map: &LoroMap, parent: &'static str) -> SchemaViolation {
+    match node_name(map) {
+        Err(violation) => violation,
+        Ok(name) if KNOWN_NODES.contains(&name.as_str()) => {
+            SchemaViolation::MisplacedContent { parent }
+        }
+        Ok(unknown) => SchemaViolation::UnknownNode(unknown),
+    }
+}
+
+/// Reads a `table` node at `depth`: its rows are one level deeper and their cells two. Ragged
+/// and empty rows, and cells of either kind in any row, are what concurrent edits leave, so they
+/// read. The first row is the header, and its `table_header` cells give the alignment.
+fn read_table(map: &LoroMap, depth: usize) -> Result<Block, SchemaViolation> {
+    let mut align = Vec::new();
+    let mut rows = Vec::new();
+    let Some(list) = child_list(map, "table")? else {
+        return Ok(Block::Table { align, rows });
+    };
+    if depth + 2 > MAX_NESTING {
+        return Err(SchemaViolation::TooDeep);
+    }
+    for entry in list_entries(&list) {
+        let row = match entry {
+            ValueOrContainer::Container(Container::Map(row)) if is_named(&row, "table_row") => row,
+            ValueOrContainer::Container(Container::Map(other)) => {
+                return Err(misplaced(&other, "table"));
+            }
+            _ => return Err(SchemaViolation::MisplacedContent { parent: "table" }),
+        };
+        let mut cells = Vec::new();
+        let Some(cell_list) = child_list(&row, "table_row")? else {
+            rows.push(cells);
+            continue;
+        };
+        for cell in list_entries(&cell_list) {
+            let (cell, node) = match cell {
+                ValueOrContainer::Container(Container::Map(cell))
+                    if is_named(&cell, "table_header") =>
+                {
+                    (cell, "table_header")
+                }
+                ValueOrContainer::Container(Container::Map(cell))
+                    if is_named(&cell, "table_cell") =>
+                {
+                    (cell, "table_cell")
+                }
+                ValueOrContainer::Container(Container::Map(other)) => {
+                    return Err(misplaced(&other, "table_row"));
+                }
+                _ => {
+                    return Err(SchemaViolation::MisplacedContent {
+                        parent: "table_row",
+                    });
+                }
+            };
+            for span in ["colspan", "rowspan"] {
+                integer(attribute(&cell, node, span)?, 1, 1..=1, node, span)?;
+            }
+            if !matches!(
+                attribute(&cell, node, "colwidth")?,
+                None | Some(LoroValue::Null)
+            ) {
+                return Err(SchemaViolation::InvalidAttribute {
+                    node,
+                    attribute: "colwidth",
+                });
+            }
+            let cell_align = if node == "table_header" {
+                match attribute(&cell, node, "align")? {
+                    None | Some(LoroValue::Null) => None,
+                    Some(LoroValue::String(value)) => Some(Align::parse(&value).ok_or(
+                        SchemaViolation::InvalidAttribute {
+                            node,
+                            attribute: "align",
+                        },
+                    )?),
+                    Some(_) => {
+                        return Err(SchemaViolation::InvalidAttribute {
+                            node,
+                            attribute: "align",
+                        });
+                    }
+                }
+            } else {
+                None
+            };
+            if rows.is_empty() {
+                align.push(cell_align);
+            }
+            cells.push(read_inlines(&cell, node, false)?);
+        }
+        rows.push(cells);
+    }
+    Ok(Block::Table { align, rows })
 }
 
 /// Reads the items of a list node at `depth`; its items are one level deeper.
@@ -727,14 +967,7 @@ pub(super) fn read_items(
             ValueOrContainer::Container(Container::Map(item)) if is_named(&item, "list_item") => {
                 read_item(&item, depth + 1)
             }
-            ValueOrContainer::Container(Container::Map(other)) => match node_name(&other)?.as_str()
-            {
-                "paragraph" | "heading" | "blockquote" | "horizontal_rule" | "code_block"
-                | "preserved_block" | "bullet_list" | "ordered_list" | "hard_break" | "doc" => {
-                    Err(SchemaViolation::MisplacedContent { parent: node })
-                }
-                unknown => Err(SchemaViolation::UnknownNode(unknown.to_owned())),
-            },
+            ValueOrContainer::Container(Container::Map(other)) => Err(misplaced(&other, node)),
             _ => Err(SchemaViolation::MisplacedContent { parent: node }),
         })
         .collect()
@@ -780,15 +1013,14 @@ fn read_inlines(
     for entry in list_entries(&list) {
         match entry {
             ValueOrContainer::Container(Container::Text(text)) => out.extend(read_runs(&text)?),
-            ValueOrContainer::Container(Container::Map(map)) => match node_name(&map)?.as_str() {
-                "hard_break" if breaks => out.push(Inline::Break),
-                "paragraph" | "heading" | "blockquote" | "horizontal_rule" | "code_block"
-                | "preserved_block" | "bullet_list" | "ordered_list" | "list_item"
-                | "hard_break" | "doc" => {
-                    return Err(SchemaViolation::MisplacedContent { parent: node });
-                }
-                unknown => return Err(SchemaViolation::UnknownNode(unknown.to_owned())),
-            },
+            ValueOrContainer::Container(Container::Map(map))
+                if breaks && is_named(&map, "hard_break") =>
+            {
+                out.push(Inline::Break)
+            }
+            ValueOrContainer::Container(Container::Map(map)) => {
+                return Err(misplaced(&map, node));
+            }
             _ => return Err(SchemaViolation::MisplacedContent { parent: node }),
         }
     }
@@ -920,10 +1152,10 @@ mod tests {
     #[test]
     fn unknown_nodes_and_misplaced_content_are_violations() {
         let doc = body(&[para("x")]);
-        first_block(&doc).insert(NODE_NAME, "table").unwrap();
+        first_block(&doc).insert(NODE_NAME, "spreadsheet").unwrap();
         assert_eq!(
             read_tree(&doc),
-            Err(SchemaViolation::UnknownNode("table".into()))
+            Err(SchemaViolation::UnknownNode("spreadsheet".into()))
         );
 
         let doc = body(&[para("x")]);

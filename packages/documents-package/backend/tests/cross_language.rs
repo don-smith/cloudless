@@ -22,7 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cloudless_documents_package::markdown::testing::parse;
-use cloudless_documents_package::markdown::{export, read_tree, write_tree};
+use cloudless_documents_package::markdown::{
+    Align, Block, Inline, Marks, export, read_tree, write_tree,
+};
 use loro::{ExportMode, LoroDoc};
 
 /// Every node and mark of the schema in one body, beyond what the corpus already covers.
@@ -34,14 +36,39 @@ Plain **strong** *em* ~~strike~~ `code` [link](https://example.com/a \"Title\") 
 5. five\n6. six\n\n\
 ---\n\n\
 ```rust\nfn main() {}\n```\n\n\
-```\nplain code\n```\n";
+```\nplain code\n```\n\n\
+| Left | Centre | Right | None |\n|:--|:-:|--:|---|\n| **b** | `c \\| d` | [l](https://example.com/c) |  |\n";
 
-/// Every kind of Preserved Block, top level and nested.
+/// Tables nested in a list item and in a blockquote.
+const NESTED_TABLES: &str = "- item\n\n  | a | b |\n  |---|--:|\n  | 1 | 2 |\n\n\
+> | c |\n> |:-:|\n> | 3 |\n";
+
+/// Every kind of Preserved Block, top level and nested. Its tables hold inline HTML, so they stay
+/// Preserved Blocks.
 const PRESERVED_KINDS: &str = "---\ntitle: \"a | b\"\n---\n\n\
-| a | b |\n|---|---|\n| 1 | 2 |\n\n\
+| a <br> | b |\n|---|---|\n| 1 | 2 |\n\n\
 <div class=\"x\">\n</div>\n\n\
-> | c |\n> |---|\n\n\
+> | <b>c</b> |\n> |---|\n\n\
 - item\n\n  <!-- note -->\n";
+
+/// A table as concurrent edits can leave it: a short header row, an empty row and a long row.
+fn ragged_table() -> Vec<Block> {
+    let text = |value: &str| vec![Inline::Text(value.into(), Marks::default())];
+    vec![Block::Table {
+        align: vec![Some(Align::Right)],
+        rows: vec![
+            vec![text("h")],
+            vec![],
+            vec![text("1"), text("2"), Vec::new()],
+        ],
+    }]
+}
+
+/// Where a Rust fixture comes from.
+enum Source {
+    Markdown(String),
+    Blocks(Vec<Block>),
+}
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/body-trees")
@@ -51,9 +78,10 @@ fn blessing() -> bool {
     std::env::var_os("BODY_TREES_BLESS").is_some()
 }
 
-/// The Markdown each Rust fixture is written from: a genesis, one body with every node and mark,
-/// the canonical corpus, and one body with every kind of Preserved Block.
-fn rust_sources() -> Vec<(String, String)> {
+/// What each Rust fixture is written from: a genesis, one body with every node and mark, the
+/// canonical corpus, one body with every kind of Preserved Block, nested tables, and a ragged
+/// table.
+fn rust_sources() -> Vec<(String, Source)> {
     let corpus =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/markdown-corpus/canonical");
     let mut files: Vec<PathBuf> = fs::read_dir(corpus)
@@ -63,30 +91,53 @@ fn rust_sources() -> Vec<(String, String)> {
         .collect();
     files.sort();
     let mut sources = vec![
-        ("00-genesis".to_owned(), String::new()),
-        ("01-all-nodes".to_owned(), ALL_NODES.to_owned()),
+        ("00-genesis".to_owned(), Source::Markdown(String::new())),
+        (
+            "01-all-nodes".to_owned(),
+            Source::Markdown(ALL_NODES.to_owned()),
+        ),
     ];
     for (index, path) in files.iter().enumerate() {
         let stem = path.file_stem().unwrap().to_string_lossy();
         let name = stem.split_once('-').map_or(&*stem, |(_, rest)| rest);
         sources.push((
             format!("{:02}-corpus-{name}", index + 2),
-            fs::read_to_string(path).unwrap(),
+            Source::Markdown(fs::read_to_string(path).unwrap()),
         ));
     }
+    let next = files.len() + 2;
     sources.push((
-        format!("{:02}-preserved-all-kinds", files.len() + 2),
-        PRESERVED_KINDS.to_owned(),
+        format!("{next:02}-preserved-all-kinds"),
+        Source::Markdown(PRESERVED_KINDS.to_owned()),
+    ));
+    sources.push((
+        format!("{:02}-nested-tables", next + 1),
+        Source::Markdown(NESTED_TABLES.to_owned()),
+    ));
+    sources.push((
+        format!("{:02}-ragged-table", next + 2),
+        Source::Blocks(ragged_table()),
     ));
     sources
 }
 
 /// The tree the Rust core writes for `markdown`, as one Loro snapshot from a fixed peer.
 fn rust_tree(markdown: &str, peer: u64) -> LoroDoc {
+    blocks_tree(&parse(markdown), peer)
+}
+
+fn blocks_tree(blocks: &[Block], peer: u64) -> LoroDoc {
     let doc = LoroDoc::new();
     doc.set_peer_id(peer).unwrap();
-    write_tree(&doc, &parse(markdown)).unwrap();
+    write_tree(&doc, blocks).unwrap();
     doc
+}
+
+fn source_tree(source: &Source, peer: u64) -> LoroDoc {
+    match source {
+        Source::Markdown(markdown) => rust_tree(markdown, peer),
+        Source::Blocks(blocks) => blocks_tree(blocks, peer),
+    }
 }
 
 fn snapshot_of(path: &Path) -> LoroDoc {
@@ -115,8 +166,8 @@ fn rust_written_trees_are_the_committed_fixtures() {
         for entry in fs::read_dir(&dir).unwrap() {
             fs::remove_file(entry.unwrap().path()).unwrap();
         }
-        for (index, (name, markdown)) in sources.iter().enumerate() {
-            let doc = rust_tree(markdown, index as u64 + 1);
+        for (index, (name, source)) in sources.iter().enumerate() {
+            let doc = source_tree(source, index as u64 + 1);
             fs::write(
                 dir.join(format!("{name}.loro")),
                 doc.export(ExportMode::Snapshot).unwrap(),
@@ -131,14 +182,17 @@ fn rust_written_trees_are_the_committed_fixtures() {
         expected,
         "regenerate with BODY_TREES_BLESS=1"
     );
-    for (index, (name, markdown)) in sources.iter().enumerate() {
+    for (index, (name, source)) in sources.iter().enumerate() {
         let committed = snapshot_of(&dir.join(format!("{name}.loro")));
         let recorded = fs::read_to_string(dir.join(format!("{name}.md"))).unwrap();
-        read_tree(&committed).unwrap_or_else(|violation| panic!("{name}: {violation:?}"));
+        let fresh = source_tree(source, index as u64 + 1);
+        let blocks =
+            read_tree(&committed).unwrap_or_else(|violation| panic!("{name}: {violation:?}"));
         assert_eq!(export(&committed).unwrap(), recorded, "{name}");
+        assert_eq!(export(&fresh).unwrap(), recorded, "{name}");
         assert_eq!(
-            export(&rust_tree(markdown, index as u64 + 1)).unwrap(),
-            recorded,
+            blocks,
+            read_tree(&fresh).unwrap(),
             "{name}: the Rust writer no longer writes the committed tree"
         );
     }

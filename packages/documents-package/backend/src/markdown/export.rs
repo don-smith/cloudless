@@ -1,25 +1,27 @@
 //! Markdown export and import through comrak (CommonMark plus GFM strikethrough), and the
 //! canonicalisation layer that makes the export byte-stable.
 //!
-//! Import also recognises GFM tables, YAML front matter and HTML blocks as Preserved Blocks. The
-//! writer never needs those extensions: a Preserved Block is written as raw text, so the
-//! extensions cannot change how anything else is escaped.
+//! Import recognises GFM tables as [`Block::Table`] when the editor can carry them, and keeps
+//! other tables, YAML front matter and HTML blocks as Preserved Blocks. The writer never needs
+//! those extensions: a table is formatted on its own and written as raw text, like a Preserved
+//! Block, so the extensions cannot change how anything else is escaped.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{
     AstNode, ListDelimType, ListType, NodeCode, NodeCodeBlock, NodeHeading, NodeLink, NodeList,
-    NodeValue,
+    NodeTable, NodeValue, TableAlignment,
 };
 use comrak::options::ListStyleType;
 use comrak::{Arena, Options, format_commonmark, parse_document};
 use loro::LoroDoc;
 
 use super::schema::{
-    Block, Inline, Link, MAX_NESTING, Marks, PreservedKind, SchemaViolation, check_blocks,
-    normalize_inlines, read_tree,
+    Align, Block, Inline, Link, MAX_NESTING, MAX_TABLE_CELLS, Marks, PreservedKind,
+    SchemaViolation, check_blocks, normalize_inlines, read_tree,
 };
 
 /// Exports the body as Canonical Markdown.
@@ -67,10 +69,11 @@ fn options() -> Options<'static> {
     options
 }
 
-/// The options that import Markdown with Preserved Blocks recognised.
-fn import_options(front_matter: bool) -> Options<'static> {
+/// The options that import Markdown with tables and Preserved Blocks recognised. `tables` is
+/// false for a text whose tables would cost too much to parse ([`tables_affordable`]).
+fn import_options(front_matter: bool, tables: bool) -> Options<'static> {
     let mut options = options();
-    options.extension.table = true;
+    options.extension.table = tables;
     if front_matter {
         options.extension.front_matter_delimiter = Some(FRONT_MATTER_DELIMITER.to_owned());
     }
@@ -81,6 +84,80 @@ fn import_options(front_matter: bool) -> Options<'static> {
 const LIST_SEPARATOR: &str = "<!-- end list -->";
 
 const FRONT_MATTER_DELIMITER: &str = "---";
+
+thread_local! {
+    /// How many times this thread has parsed Markdown, for the cost regressions in `tests/`.
+    static PARSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times this thread has parsed Markdown. Not part of the interface.
+pub fn parse_count() -> usize {
+    PARSES.with(Cell::get)
+}
+
+/// Every parse goes through here, so that [`parse_count`] sees it.
+fn parse_markdown<'a>(arena: &'a Arena<'a>, markdown: &str, options: &Options) -> &'a AstNode<'a> {
+    PARSES.with(|parses| parses.set(parses.get() + 1));
+    parse_document(arena, markdown, options)
+}
+
+/// The most table cells a text may make the parser build, per byte of the text (CR2-001).
+const TABLE_CELLS_PER_BYTE: usize = 4;
+
+/// Whether the parser can afford the text's tables. The parser fills every short row up to its
+/// header's width, so a wide header over many short rows builds far more cells than the text
+/// holds bytes. This counts, before any parse, the cells each delimiter row's table could make
+/// (its columns times the lines up to the next blank one). Above [`TABLE_CELLS_PER_BYTE`] per
+/// byte, the text is parsed with no table extension, and its tables are literal text.
+fn tables_affordable(markdown: &str) -> bool {
+    let lines = source_lines(markdown);
+    let budget = TABLE_CELLS_PER_BYTE.saturating_mul(markdown.len());
+    // The lines from each line up to the next blank one.
+    let mut run = vec![0usize; lines.len() + 1];
+    for index in (0..lines.len()).rev() {
+        run[index] = if lines[index].trim().is_empty() {
+            0
+        } else {
+            run[index + 1] + 1
+        };
+    }
+    let mut cells = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let columns = delimiter_columns(line);
+        if columns == 0 {
+            continue;
+        }
+        // The header line above, the delimiter row, and the rows below.
+        cells = cells.saturating_add(columns.saturating_mul(run[index + 1] + 2));
+        if cells > budget {
+            return false;
+        }
+    }
+    true
+}
+
+/// The columns of a line that reads as a GFM delimiter row once any blockquote markers and
+/// indentation are gone, or 0.
+fn delimiter_columns(line: &str) -> usize {
+    let row = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+    let row = row.trim_end();
+    if !row.contains('-') {
+        return 0;
+    }
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let row = row.strip_suffix('|').unwrap_or(row);
+    let mut columns = 0;
+    for cell in row.split('|') {
+        let cell = cell.trim_matches([' ', '\t']);
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        if cell.is_empty() || !cell.chars().all(|c| c == '-') {
+            return 0;
+        }
+        columns += 1;
+    }
+    columns
+}
 
 // ---------------------------------------------------------------- import
 
@@ -111,18 +188,19 @@ fn import(
     if recognise == Recognise::Never {
         let text = Cow::Borrowed(markdown);
         let arena = Arena::new();
-        let root = parse_document(&arena, &text, &options());
+        let root = parse_markdown(&arena, &text, &options());
         check_depth(root, max_depth)?;
         return Ok(blocks_of(root, &Source::new(&text, recognise)));
     }
+    let tables = tables_affordable(markdown);
     let text = if budget {
-        with_budget(markdown, front_matter_end(markdown))
+        with_budget(markdown, front_matter_end(markdown, tables))
     } else {
         Cow::Borrowed(markdown)
     };
     let source = Source::new(&text, recognise);
     let arena = Arena::new();
-    let root = parse_document(&arena, &text, &import_options(true));
+    let root = parse_markdown(&arena, &text, &import_options(true, tables));
     check_depth(root, max_depth)?;
     let opening_is_literal = recognise == Recognise::Checked
         && root.first_child().is_some_and(|first| {
@@ -140,7 +218,7 @@ fn import(
     };
     let source = Source::new(&text, recognise);
     let arena = Arena::new();
-    let root = parse_document(&arena, &text, &import_options(false));
+    let root = parse_markdown(&arena, &text, &import_options(false, tables));
     check_depth(root, max_depth)?;
     Ok(blocks_of(root, &source))
 }
@@ -149,7 +227,7 @@ fn import(
 const REFERENCE_BUDGET: usize = 100_000;
 
 /// Where front matter ends, if the text opens with it.
-fn front_matter_end(markdown: &str) -> usize {
+fn front_matter_end(markdown: &str, tables: bool) -> usize {
     let bom = if markdown.starts_with('\u{feff}') {
         3
     } else {
@@ -159,7 +237,7 @@ fn front_matter_end(markdown: &str) -> usize {
         return 0;
     }
     let arena = Arena::new();
-    let root = parse_document(&arena, markdown, &import_options(true));
+    let root = parse_markdown(&arena, markdown, &import_options(true, tables));
     root.first_child()
         .map_or(0, |first| match &first.data.borrow().value {
             NodeValue::FrontMatter(literal) => bom + literal.len(),
@@ -196,7 +274,11 @@ fn with_budget(markdown: &str, after: usize) -> Cow<'_, str> {
 pub(super) fn item_numbers(markdown: &str) -> Vec<&str> {
     let lines = source_lines(markdown);
     let arena = Arena::new();
-    let root = parse_document(&arena, markdown, &import_options(true));
+    let root = parse_markdown(
+        &arena,
+        markdown,
+        &import_options(true, tables_affordable(markdown)),
+    );
     let mut numbers = Vec::new();
     for node in root.descendants() {
         let data = node.data.borrow();
@@ -334,7 +416,12 @@ fn block_of<'a>(node: &'a AstNode<'a>, source: &Source) -> Vec<Block> {
                 None => literal_paragraph(&html.literal),
             }
         }
-        NodeValue::Table(_) => {
+        NodeValue::Table(table) => {
+            if source.recognise == Recognise::Checked
+                && let Some(block) = structured_table(node, &table, source)
+            {
+                return vec![block];
+            }
             let kept =
                 source_of(node, source).filter(|text| source.accepts(PreservedKind::Table, text));
             let lines = kept.clone().unwrap_or_else(|| loose_lines(node, source));
@@ -364,6 +451,92 @@ impl Source<'_> {
     }
 }
 
+/// A table as a [`Block::Table`], when the editor can carry all of it: no inline HTML in a cell,
+/// no source cell past the header's width (the parser drops those), and at most
+/// [`MAX_TABLE_CELLS`] cells. Any other table stays a Preserved Block or literal text.
+fn structured_table<'a>(
+    node: &'a AstNode<'a>,
+    table: &NodeTable,
+    source: &Source,
+) -> Option<Block> {
+    let width = table.num_columns;
+    if node.children().count().saturating_mul(width) > MAX_TABLE_CELLS {
+        return None;
+    }
+    if node
+        .descendants()
+        .any(|inner| matches!(inner.data.borrow().value, NodeValue::HtmlInline(_)))
+    {
+        return None;
+    }
+    if node
+        .children()
+        .skip(1)
+        .any(|row| drops_cells(row, width, source))
+    {
+        return None;
+    }
+    let align = table
+        .alignments
+        .iter()
+        .map(|alignment| match alignment {
+            TableAlignment::None => None,
+            TableAlignment::Left => Some(Align::Left),
+            TableAlignment::Center => Some(Align::Center),
+            TableAlignment::Right => Some(Align::Right),
+        })
+        .collect();
+    let rows = node
+        .children()
+        .map(|row| {
+            row.children()
+                .map(|cell| {
+                    inlines_of(cell)
+                        .into_iter()
+                        .filter(|inline| !matches!(inline, Inline::Break))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    Some(Block::Table { align, rows })
+}
+
+/// Whether a body row's source line holds text in cells past the table's `width`, which the
+/// parser drops. An empty cell past it loses nothing. A line that cannot be found counts as
+/// dropping cells, so the table is not structured.
+fn drops_cells<'a>(row: &'a AstNode<'a>, width: usize, source: &Source) -> bool {
+    let start = row.data.borrow().sourcepos.start;
+    let Some(text) = start
+        .line
+        .checked_sub(1)
+        .and_then(|line| source.lines.get(line))
+        .and_then(|line| line.get(start.column.checked_sub(1)?..))
+    else {
+        return true;
+    };
+    let text = text.trim();
+    let text = text.strip_prefix('|').unwrap_or(text);
+    // Cells end at an unescaped pipe; a backslash escapes any ASCII punctuation.
+    let mut cells = vec![String::new()];
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '|' => cells.push(String::new()),
+            '\\' => {
+                let cell = cells.last_mut().expect("there is always a cell");
+                cell.push(c);
+                if let Some(next) = chars.clone().next().filter(char::is_ascii_punctuation) {
+                    cell.push(next);
+                    chars.next();
+                }
+            }
+            _ => cells.last_mut().expect("there is always a cell").push(c),
+        }
+    }
+    cells.iter().skip(width).any(|cell| !cell.trim().is_empty())
+}
+
 /// The paragraph that holds what a table's links and images resolved through a reference
 /// definition. A definition is consumed and the table keeps its lines, so nothing else would
 /// hold the target. What the table's lines give alone, with no definition, needs no paragraph.
@@ -379,7 +552,7 @@ fn links_paragraph<'a>(node: &'a AstNode<'a>, lines: &str, source: &Source) -> O
         return None;
     }
     let arena = Arena::new();
-    let alone = parse_document(&arena, lines, &import_options(false));
+    let alone = parse_markdown(&arena, lines, &import_options(false, true));
     let mut own: HashMap<Vec<Inline>, usize> = HashMap::new();
     // Too deep to walk means nothing is known about the lines alone, and every target is kept.
     if check_depth(alone, MAX_IMPORT_DEPTH).is_ok() {
@@ -760,7 +933,58 @@ fn block_node<'a>(arena: &'a Arena<'a>, block: &Block) -> &'a AstNode<'a> {
             paragraph.append(node(arena, NodeValue::Raw(source.clone())));
             paragraph
         }
+        // Formatted on its own, then written like a Preserved Block, so that inside a
+        // blockquote it gets no blank quoted lines before it.
+        Block::Table { align, rows } => {
+            let paragraph = node(arena, NodeValue::Paragraph);
+            paragraph.append(node(arena, NodeValue::Raw(table_markdown(align, rows))));
+            paragraph
+        }
     }
+}
+
+/// A table as GFM with no container prefix and no final line ending: outer pipes on every row,
+/// the delimiter row `---`, `:--`, `:-:` or `--:`, and escaped pipes in every cell. Every row is
+/// padded to the widest one, and a column past the alignments has none.
+fn table_markdown(align: &[Option<Align>], rows: &[Vec<Vec<Inline>>]) -> String {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if width == 0 {
+        return String::new();
+    }
+    let arena = Arena::new();
+    let root = node(&arena, NodeValue::Document);
+    let alignments = (0..width)
+        .map(|index| match align.get(index).copied().flatten() {
+            None => TableAlignment::None,
+            Some(Align::Left) => TableAlignment::Left,
+            Some(Align::Center) => TableAlignment::Center,
+            Some(Align::Right) => TableAlignment::Right,
+        })
+        .collect();
+    let table = node(
+        &arena,
+        NodeValue::Table(Box::new(NodeTable {
+            alignments,
+            num_columns: width,
+            num_rows: rows.len(),
+            num_nonempty_cells: rows.iter().map(Vec::len).sum(),
+        })),
+    );
+    root.append(table);
+    for (index, row) in rows.iter().enumerate() {
+        let row_node = node(&arena, NodeValue::TableRow(index == 0));
+        for column in 0..width {
+            let cell = node(&arena, NodeValue::TableCell);
+            if let Some(content) = row.get(column) {
+                append_inlines(&arena, cell, content);
+            }
+            row_node.append(cell);
+        }
+        table.append(row_node);
+    }
+    let mut out = String::new();
+    format_commonmark(root, &options(), &mut out).expect("formatting into a String");
+    out.trim_end_matches('\n').to_owned()
 }
 
 fn list_node<'a>(
@@ -910,12 +1134,17 @@ pub fn canonicalize(blocks: &[Block]) -> Vec<Block> {
     blocks
         .iter()
         .map(canonical_block)
-        .filter(|block| !is_empty_paragraph(block))
+        .filter(|block| !is_empty_paragraph(block) && !is_empty_table(block))
         .collect()
 }
 
 fn is_empty_paragraph(block: &Block) -> bool {
     matches!(block, Block::Paragraph(content) if content.is_empty())
+}
+
+/// A table with no cell at all has no Markdown form.
+fn is_empty_table(block: &Block) -> bool {
+    matches!(block, Block::Table { rows, .. } if rows.iter().all(Vec::is_empty))
 }
 
 /// Schema `list_item`: `paragraph block*` — the leading paragraph stays even when empty.
@@ -925,11 +1154,14 @@ fn canonical_item(item: &[Block]) -> Vec<Block> {
 
 fn canonical_block(block: &Block) -> Block {
     match block {
-        Block::Paragraph(content) => Block::Paragraph(canonical_inlines(content, false)),
+        Block::Paragraph(content) => {
+            Block::Paragraph(canonical_inlines(content, Context::Paragraph))
+        }
         Block::Heading { level, content } => Block::Heading {
             level: *level,
-            content: canonical_inlines(content, true),
+            content: canonical_inlines(content, Context::Heading),
         },
+        Block::Table { align, rows } => canonical_table(align, rows),
         Block::Blockquote(children) => Block::Blockquote(non_empty(canonicalize(children))),
         Block::Bullet { items } => Block::Bullet {
             items: items.iter().map(|item| canonical_item(item)).collect(),
@@ -938,11 +1170,67 @@ fn canonical_block(block: &Block) -> Block {
             order: *order,
             items: items.iter().map(|item| canonical_item(item)).collect(),
         },
+        // A table an older build kept as source, or a concurrent edit left, that the editor can
+        // now carry: its Markdown is the structured table's, which is what it imports as.
+        Block::Preserved {
+            kind: PreservedKind::Table,
+            source,
+        } if let Some(table) = structured_source(source) => canonical_block(&table),
         // A concurrent edit can leave a source that no longer reads as what it was.
         Block::Preserved { kind, source } if !is_sound(*kind, source) => {
             canonical_block(&literal_paragraph(source))
         }
         other => other.clone(),
+    }
+}
+
+/// The structured table a Preserved Block table's source imports as on its own, if it imports as
+/// exactly one.
+fn structured_source(source: &str) -> Option<Block> {
+    match reimport(source) {
+        Ok(mut blocks) if matches!(blocks.as_slice(), [Block::Table { .. }]) => blocks.pop(),
+        _ => None,
+    }
+}
+
+/// A table as Markdown writes it: every row as wide as the widest, one alignment per column,
+/// and each cell's content as Markdown can carry it inside a cell.
+fn canonical_table(align: &[Option<Align>], rows: &[Vec<Vec<Inline>>]) -> Block {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    // The tree holds an alignment only on a header cell.
+    let mut align = align.to_vec();
+    align.truncate(rows.first().map_or(0, Vec::len));
+    align.resize(width, None);
+    let padded: Vec<Vec<Vec<Inline>>> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            row.resize(width, Vec::new());
+            row
+        })
+        .collect();
+    let table = Block::Table {
+        align,
+        rows: padded,
+    };
+    // One parse settles an ordinary table; only one that does not round-trip whole is checked
+    // cell by cell.
+    if width == 0 || round_trips_block(&table) {
+        return table;
+    }
+    let Block::Table { align, rows } = table else {
+        unreachable!("built as a table above");
+    };
+    Block::Table {
+        align,
+        rows: rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| canonical_inlines(cell, Context::Cell))
+                    .collect()
+            })
+            .collect(),
     }
 }
 
@@ -964,7 +1252,7 @@ fn can_be_tight(items: &[Vec<Block>]) -> bool {
 /// through blockquotes until the next list.
 fn tight_safe(blocks: &[Block]) -> bool {
     blocks.windows(2).all(|pair| match pair {
-        [Block::Preserved { .. }, _] => false,
+        [Block::Preserved { .. } | Block::Table { .. }, _] => false,
         [Block::Heading { .. } | Block::Code { .. } | Block::Rule, _] => true,
         [Block::Bullet { .. }, Block::Bullet { .. }]
         | [Block::Ordered { .. }, Block::Ordered { .. }] => false,
@@ -1115,14 +1403,30 @@ fn trim_boundaries(items: &mut [Item]) {
     }
 }
 
-fn round_trips(content: &[Inline], heading: bool) -> bool {
-    let block = if heading {
-        Block::Heading {
+/// Where inline content sits, which decides what Markdown can carry of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Context {
+    Paragraph,
+    /// A heading holds no hard break.
+    Heading,
+    /// A table cell holds no hard break, and its pipes are escaped.
+    Cell,
+}
+
+fn round_trips(content: &[Inline], context: Context) -> bool {
+    let block = match context {
+        Context::Paragraph => Block::Paragraph(content.to_vec()),
+        Context::Heading => Block::Heading {
             level: 1,
             content: content.to_vec(),
-        }
-    } else {
-        Block::Paragraph(content.to_vec())
+        },
+        // An empty cell is always written as one.
+        Context::Cell if content.is_empty() => return true,
+        // The content as a header cell and as a body cell.
+        Context::Cell => Block::Table {
+            align: vec![None],
+            rows: vec![vec![content.to_vec()], vec![content.to_vec()]],
+        },
     };
     let Ok(parsed) = reimport(&serialize_raw(std::slice::from_ref(&block))) else {
         return false;
@@ -1132,6 +1436,12 @@ fn round_trips(content: &[Inline], heading: bool) -> bool {
         ([only], _) => *only == block,
         _ => false,
     }
+}
+
+/// Whether a block written alone imports back as exactly itself.
+fn round_trips_block(block: &Block) -> bool {
+    reimport(&serialize_raw(std::slice::from_ref(block)))
+        .is_ok_and(|parsed| parsed == [block.clone()])
 }
 
 /// Markdown drops spaces at the start of a line and at the end of a block.
@@ -1153,8 +1463,8 @@ fn strip_line_edges(items: Vec<Item>) -> Vec<Item> {
     out
 }
 
-fn canonical_inlines(content: &[Inline], heading: bool) -> Vec<Inline> {
-    if round_trips(content, heading) {
+fn canonical_inlines(content: &[Inline], context: Context) -> Vec<Inline> {
+    if round_trips(content, context) {
         return content.to_vec();
     }
     let stripped = strip_line_edges(flatten(content));
@@ -1196,25 +1506,25 @@ fn canonical_inlines(content: &[Inline], heading: bool) -> Vec<Inline> {
                 (*c, m)
             })
             .collect();
-        if round_trips(&unflatten(&bare), heading) {
-            return repair_delimiters(candidate, heading);
+        if round_trips(&unflatten(&bare), context) {
+            return repair_delimiters(candidate, context);
         }
     }
     content.to_vec()
 }
 
-fn repair_delimiters(mut items: Vec<Item>, heading: bool) -> Vec<Inline> {
+fn repair_delimiters(mut items: Vec<Item>, context: Context) -> Vec<Inline> {
     trim_edges(&mut items);
-    if !round_trips(&unflatten(&items), heading) {
+    if !round_trips(&unflatten(&items), context) {
         let mut trimmed = items.clone();
         trim_boundaries(&mut trimmed);
-        if round_trips(&unflatten(&trimmed), heading) {
+        if round_trips(&unflatten(&trimmed), context) {
             return unflatten(&trimmed);
         }
     }
     loop {
         let current = unflatten(&items);
-        if round_trips(&current, heading) {
+        if round_trips(&current, context) {
             return current;
         }
         let candidates: Vec<(Delimited, (usize, usize))> = DELIMITED
@@ -1230,7 +1540,7 @@ fn repair_delimiters(mut items: Vec<Item>, heading: bool) -> Vec<Inline> {
         let single_fix = by_size.iter().find(|(kind, span)| {
             let mut trial = items.clone();
             drop_span(&mut trial, *kind, *span);
-            round_trips(&unflatten(&trial), heading)
+            round_trips(&unflatten(&trial), context)
         });
         let (kind, span) = *single_fix.unwrap_or_else(|| {
             candidates

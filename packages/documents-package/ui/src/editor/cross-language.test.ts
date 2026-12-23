@@ -46,16 +46,48 @@ describe("the shared body schema across languages", () => {
 
   it("reads every kind of Rust-written Preserved Block with its exact source", () => {
     const blocks: Array<[unknown, string]> = [];
-    read("from-rust", "24-preserved-all-kinds.loro").descendants((node) => {
+    read("from-rust", "25-preserved-all-kinds.loro").descendants((node) => {
       if (node.type.name === "preserved_block") blocks.push([node.attrs.kind, node.textContent]);
     });
     expect(blocks).toEqual([
       ["front_matter", '---\ntitle: "a | b"\n---'],
-      ["table", "| a | b |\n|---|---|\n| 1 | 2 |"],
+      ["table", "| a <br> | b |\n|---|---|\n| 1 | 2 |"],
       ["html", '<div class="x">\n</div>'],
-      ["table", "| c |\n|---|"],
+      ["table", "| <b>c</b> |\n|---|"],
       ["html", "<!-- note -->"],
     ]);
+  });
+
+  it("reads Rust-written tables with header alignment, cell marks and ragged rows", () => {
+    const tables: Array<{ align: unknown[]; rows: Array<Array<[string, string]>> }> = [];
+    for (const file of ["01-all-nodes.loro", "26-nested-tables.loro", "27-ragged-table.loro"]) {
+      read("from-rust", file).descendants((node) => {
+        if (node.type.name !== "table") return true;
+        const rows: Array<Array<[string, string]>> = [];
+        node.forEach((row) => {
+          const cells: Array<[string, string]> = [];
+          row.forEach((cell) => cells.push([cell.type.name, cell.textContent]));
+          rows.push(cells);
+        });
+        const align: unknown[] = [];
+        node.firstChild?.forEach((cell) => align.push(cell.attrs.align));
+        tables.push({ align, rows });
+        return false;
+      });
+    }
+    const header = (...texts: string[]) => texts.map((text): [string, string] => ["table_header", text]);
+    const body = (...texts: string[]) => texts.map((text): [string, string] => ["table_cell", text]);
+    expect(tables).toEqual([
+      { align: ["left", "center", "right", null], rows: [header("Left", "Centre", "Right", "None"), body("b", "c | d", "l", "")] },
+      { align: [null, "right"], rows: [header("a", "b"), body("1", "2")] },
+      { align: ["center"], rows: [header("c"), body("3")] },
+      { align: ["right"], rows: [header("h"), [], body("1", "2", "")] },
+    ]);
+    // Every cell carries the span attributes prosemirror-tables reads, and nothing else.
+    read("from-rust", "01-all-nodes.loro").descendants((node) => {
+      if (node.type.name === "table_cell") expect(node.attrs).toEqual({ colspan: 1, rowspan: 1, colwidth: null });
+      return true;
+    });
   });
 
   it("reads a Preserved Block with no kind as html, as the Rust core does", () => {

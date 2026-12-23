@@ -38,6 +38,11 @@ const code = (params, value) => ({ type: "code_block", attrs: { params }, ...(va
 const doc = (...content) => ({ type: "doc", content });
 const link = (href, title = null) => mark("link", { href, title });
 const preserved = (kind, value) => ({ type: "preserved_block", attrs: { kind }, ...(value ? { content: [text(value)] } : {}) });
+const cell = (type, attrs, ...content) => ({ type, attrs: { colspan: 1, rowspan: 1, colwidth: null, ...attrs }, ...(content.length ? { content } : {}) });
+const th = (align, ...content) => cell("table_header", { align }, ...content);
+const td = (...content) => cell("table_cell", {}, ...content);
+const tr = (...cells) => ({ type: "table_row", ...(cells.length ? { content: cells } : {}) });
+const table = (...rows) => ({ type: "table", content: rows });
 
 /** One body per fixture, written by the binding over the genesis. */
 const FIXTURES = {
@@ -124,10 +129,12 @@ if (JSON.stringify(alice.toJSON()) !== JSON.stringify(bob.toJSON())) throw new E
 write("concurrent-same-paragraph", alice);
 
 // Written after the others, so that adding them left the earlier snapshots and their peers alone.
+// The tables are Preserved Blocks as builds before structured tables wrote them, in the canonical
+// form a structured table exports, so that the export of these legacy trees is already canonical.
 const FRONT_MATTER = preserved("front_matter", '---\ntitle: "a | b"\n---');
-const TABLE = preserved("table", "| a | b |\n|---|---|\n| 1 | 2 |");
+const TABLE = preserved("table", "| a | b |\n| --- | --- |\n| 1 | 2 |");
 const HTML = preserved("html", '<div class="x">\n</div>');
-const NESTED_TABLE = preserved("table", "| c |\n|---|");
+const NESTED_TABLE = preserved("table", "| c |\n| --- |");
 const NOTE = preserved("html", "<!-- note -->");
 
 const everyKind = session(++peer);
@@ -140,4 +147,19 @@ edit(rearranged, doc(FRONT_MATTER, p(text("first")), TABLE, p(text("second")), H
 edit(rearranged, doc(FRONT_MATTER, TABLE, p(text("first")), p(text("second"))));
 write("preserved-moved-and-deleted", rearranged);
 
-console.log(`Wrote ${Object.keys(FIXTURES).length + 3} binding fixtures to ${path.relative(process.cwd(), out)}`);
+// Structured tables: alignments on header cells, marks in cells, an empty cell, a ragged table as
+// concurrent edits leave one (a short header row, an empty row), and tables in a list item and a
+// blockquote.
+const tables = session(++peer);
+edit(tables, doc(
+  table(
+    tr(th("left", text("Left")), th("center", text("Centre")), th("right", text("Right")), th(null, text("None"))),
+    tr(td(text("bold", mark("strong"))), td(text("a | b", mark("code"))), td(text("link", link("https://example.com/t"))), td()),
+  ),
+  table(tr(th("right", text("h"))), tr(), tr(td(text("1")), td(text("2")), td())),
+  ul(li(p(text("item")), table(tr(th(null, text("a")), th("right", text("b"))), tr(td(text("1")), td(text("2")))))),
+  quote(table(tr(th("center", text("c"))), tr(td(text("3"))))),
+));
+write("tables", tables);
+
+console.log(`Wrote ${Object.keys(FIXTURES).length + 4} binding fixtures to ${path.relative(process.cwd(), out)}`);

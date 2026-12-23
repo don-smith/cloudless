@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use cloudless_documents_package::markdown::{
-    Block, Inline, Link, Marks, PreservedKind, write_tree,
+    Align, Block, Inline, Link, Marks, PreservedKind, write_tree,
 };
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap,
@@ -55,6 +55,16 @@ pub fn plain_text(blocks: &[Block]) -> String {
             Block::Blockquote(children) => out.push_str(&plain_text(children)),
             Block::Rule => {}
             Block::Code { text, .. } | Block::Preserved { source: text, .. } => out.push_str(text),
+            Block::Table { rows, .. } => {
+                for cell in rows.iter().flatten() {
+                    for inline in cell {
+                        if let Inline::Text(text, _) = inline {
+                            out.push_str(text);
+                        }
+                    }
+                    out.push('\n');
+                }
+            }
             Block::Bullet { items, .. } | Block::Ordered { items, .. } => {
                 for item in items {
                     out.push_str(&plain_text(item));
@@ -240,11 +250,63 @@ pub fn leaf(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = 
         1 => ("[a-z]{0,6}", "[a-z =(){};\n`~]{0,40}")
             .prop_map(|(params, text)| Block::Code { params, text }),
         1 => preserved(),
+        1 => table(text),
     ]
 }
 
-/// A GFM table whose cells hold pipes (escaped), dashes, `<` and other Markdown punctuation.
+/// A structured table: one to four columns, one to four rows, cells empty or holding inline
+/// content with no break, any alignments, and a ragged row a fifth of the time (as concurrent
+/// edits leave one).
+pub fn table(text: BoxedStrategy<String>) -> impl Strategy<Value = Block> {
+    let cell = prop_oneof![1 => Just(Vec::new()), 4 => inlines(text, false, false)];
+    let align = prop::option::of(prop::sample::select(vec![
+        Align::Left,
+        Align::Center,
+        Align::Right,
+    ]));
+    (1usize..5, 1usize..5)
+        .prop_flat_map(move |(columns, rows)| {
+            (
+                prop::collection::vec(align.clone(), columns),
+                prop::collection::vec(prop::collection::vec(cell.clone(), columns), rows),
+                prop::option::weighted(0.2, (0..rows, 0..=columns + 1)),
+            )
+        })
+        .prop_map(|(mut align, mut rows, ragged)| {
+            if let Some((row, width)) = ragged {
+                rows[row].resize(width, Vec::new());
+            }
+            // One alignment per header cell, as the tree stores them.
+            align.resize(rows[0].len(), None);
+            Block::Table { align, rows }
+        })
+}
+
+/// A GFM table the editor cannot carry, so it stays a Preserved Block: one header cell holds
+/// inline HTML, or a body row holds a cell past the header's width. Its cells hold pipes
+/// (escaped), dashes, `<` and other Markdown punctuation.
 pub fn table_source() -> impl Strategy<Value = String> {
+    (structured_table_source(), any::<bool>()).prop_map(|(source, html)| {
+        let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+        if html || lines.len() < 3 {
+            let header = &mut lines[0];
+            match header.strip_suffix(" |") {
+                Some(start) => *header = format!("{start} <br> |"),
+                None => header.push_str(" <br>"),
+            }
+        } else {
+            let last = lines.last_mut().expect("a body row");
+            match last.strip_suffix(" |") {
+                Some(start) => *last = format!("{start} | extra |"),
+                None => last.push_str(" | extra"),
+            }
+        }
+        lines.join("\n")
+    })
+}
+
+/// A GFM table whose cells hold pipes (escaped), dashes, `<` and other Markdown punctuation.
+pub fn structured_table_source() -> impl Strategy<Value = String> {
     let cell = "[a-z0-9<>*_~-]{1,6}( \\\\\\|)?";
     (1usize..4)
         .prop_flat_map(move |columns| {

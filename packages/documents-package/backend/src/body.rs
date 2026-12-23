@@ -30,7 +30,7 @@ pub(crate) const MAX_TEXT_BYTES: usize = 192 * 1024;
 pub(crate) const MAX_RECENT_IDENTITIES: usize = 256;
 /// The format this build reads. Bump it in any change that adds a body node or a record kind, so
 /// that an Installation re-evaluates once what an older build paused or quarantined (ADR 0042).
-pub(crate) const FORMAT_GENERATION: u32 = 2;
+pub(crate) const FORMAT_GENERATION: u32 = 3;
 
 /// Every peer this process has handed out, so a peer is never reused even across Documents.
 static ALLOCATED_PEERS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
@@ -636,6 +636,15 @@ fn content_bytes(blocks: &[Block]) -> usize {
             Block::Blockquote(children) => content_bytes(children),
             Block::Rule => 0,
             Block::Code { text, .. } | Block::Preserved { source: text, .. } => text.len(),
+            Block::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|inline| match inline {
+                    Inline::Text(text, _) => text.len(),
+                    Inline::Break => 1,
+                })
+                .sum(),
             Block::Bullet { items } | Block::Ordered { items, .. } => {
                 items.iter().map(|item| content_bytes(item)).sum()
             }
@@ -737,7 +746,7 @@ mod tests {
             _ => panic!("the genesis has a children list"),
         };
         let node = children.insert_container(0, loro::LoroMap::new()).unwrap();
-        node.insert("nodeName", "table").unwrap();
+        node.insert("nodeName", "spreadsheet").unwrap();
         fork.commit();
         fork.export(ExportMode::updates(&before)).unwrap()
     }
@@ -857,7 +866,7 @@ mod tests {
         assert_eq!(
             body.accept_local_update(peer, request_id(), &junk),
             Err(BodyError::Schema(SchemaViolation::UnknownNode(
-                "table".into()
+                "spreadsheet".into()
             )))
         );
         assert_unchanged(&body);

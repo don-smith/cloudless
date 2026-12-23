@@ -12,8 +12,9 @@
 //! - [`export`] gives Canonical Markdown. Export, import and export again gives the same
 //!   bytes, and no content character of a body is lost; only formatting Markdown cannot express,
 //!   line-edge whitespace and empty paragraphs are normalised. Import of outside Markdown drops
-//!   only what the contract names. Tables, front matter and HTML blocks are
-//!   [`Block::Preserved`], whose source is written verbatim.
+//!   only what the contract names. A GFM table the editor can carry is a [`Block::Table`];
+//!   other tables, front matter and HTML blocks are [`Block::Preserved`], whose source is
+//!   written verbatim.
 //! - [`canonical`] gives the Canonical Markdown a revision becomes, so a caller can tell whether
 //!   a revision was already canonical.
 //! - [`lost_tokens`] is the loss check: the words of outside Markdown that its Canonical
@@ -32,12 +33,12 @@ pub use export::{canonical, export};
 pub use loss::{MAX_LOST_TOKENS, lost_tokens};
 pub use merge::{DIFF_BUDGET, MergeError, Merged, merge, merge_within};
 pub use schema::{
-    Block, Inline, Link, MAX_NESTING, MAX_ORDER, Marks, PreservedKind, SchemaViolation, WriteError,
-    read_tree, write_tree,
+    Align, Block, Inline, Link, MAX_NESTING, MAX_ORDER, MAX_TABLE_CELLS, Marks, PreservedKind,
+    SchemaViolation, WriteError, read_tree, write_tree,
 };
 
 /// Model-level functions for the property suites in `tests/`. Not part of the interface.
 #[doc(hidden)]
 pub mod testing {
-    pub use super::export::{canonicalize, parse};
+    pub use super::export::{canonicalize, parse, parse_count};
 }

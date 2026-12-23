@@ -18,7 +18,7 @@ use super::export::{parse_revision, reimport, serialize};
 use super::schema::{
     ATTRIBUTES, Block, CHILDREN, Inline, Marks, PreservedKind, SchemaViolation, Segment,
     block_attributes, body_list, child_list, configure, insert_block, insert_inlines, insert_item,
-    list_entries, mark_values, read_block, read_item, read_runs, read_tree, segments,
+    insert_row, list_entries, mark_values, read_block, read_item, read_runs, read_tree, segments,
 };
 
 /// The longest-common-subsequence table is bounded at this many cells (16 MiB of `u32`).
@@ -562,6 +562,14 @@ fn update_block(
         Block::Rule => Ok(()),
         Block::Bullet { items, .. } | Block::Ordered { items, .. } => {
             reconcile_items(&list, items, depth + 1, diff)
+        }
+        // A changed table is rewritten whole for now; cell-level reconciliation replaces this.
+        Block::Table { align, rows } => {
+            list.clear()?;
+            for (index, row) in rows.iter().enumerate() {
+                insert_row(&list, index, index == 0, align, row)?;
+            }
+            Ok(())
         }
     }
 }
