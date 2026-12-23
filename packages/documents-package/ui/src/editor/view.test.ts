@@ -733,6 +733,131 @@ describe("Preserved Blocks", () => {
 });
 
 
+describe("Front matter", () => {
+  const FRONT_MATTER = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/20-corpus-front-matter.loro");
+  const YAML = 'title: "a | b"\ntags: [x]';
+
+  function matter(text: string): Node {
+    return schema.node("front_matter", null, text ? [schema.text(text)] : []);
+  }
+
+  function paragraph(text: string): Node {
+    return schema.node("paragraph", null, text ? [schema.text(text)] : []);
+  }
+
+  /** An editor over `blocks`, bound to Loro with every editor plugin, recording refusals. */
+  async function editing(blocks: Node[]): Promise<{ view: EditorView; refusals: GuardRefusal[]; loro: LoroDoc }> {
+    const loro = genesisPeer(80n);
+    const refusals: GuardRefusal[] = [];
+    const guard: GuardHost = { unsentBytes: () => 0, flush: () => {}, refused: (reason) => { refusals.push(reason); } };
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ schema, doc: initialDocument(loro), plugins: editorPlugins(loro, guard, () => true) }),
+    });
+    views.push(view);
+    await nextTask();
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, blocks));
+    refusals.length = 0;
+    await nextTask();
+    return { view, refusals, loro };
+  }
+
+  /** The text of the stored `front_matter` node, as the Rust core reads it. */
+  function storedYaml(loro: LoroDoc): unknown {
+    const first = (loro.toJSON() as { doc: { children: Array<{ nodeName: string; children: string[] }> } }).doc.children[0]!;
+    return first.nodeName === "front_matter" ? first.children.join("") : null;
+  }
+
+  // Verifies: TEAM.SYS.DOCS-R13 — front matter shows as YAML in a labelled frame, without delimiters.
+  it("renders the Rust-written front matter as YAML under a label that is not part of it", async () => {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(FRONT_MATTER)));
+    loro.setPeerId(81n);
+    loro.configTextStyle(MARK_EXPAND);
+    editor.bind(loro, true);
+    await nextTask();
+    const frames = [...editor.element.querySelectorAll<HTMLElement>(".ProseMirror .front-matter")];
+    expect(frames).toHaveLength(1);
+    const frame = frames[0]!;
+    expect(frame.parentElement?.firstElementChild).toBe(frame);
+    // The label is the stylesheet's, from `data-label`: it is not text of the block.
+    expect(frame.dataset.label).toBe("Front matter");
+    expect(frame.childElementCount).toBe(1);
+    const source = frame.querySelector("pre")!;
+    expect(source.textContent).toBe('kind: myflow-plan\nstatus: "ready | done"\nupstream:\n  - "scope/a.md"');
+    expect(source.textContent).not.toContain("---");
+    expect(frame.getAttribute("contenteditable")).toBeNull();
+    expect(frame.outerHTML).not.toMatch(/\sstyle=/);
+    expect(editor.element.querySelectorAll(".ProseMirror .preserved-block")).toHaveLength(0);
+    editor.destroy();
+  });
+
+  // Verifies: TEAM.SYS.DOCS-R13 — typing and Enter edit the YAML in place, and the edit reaches Loro.
+  it("takes typing, and Enter inserts a line break inside it", async () => {
+    const { view, refusals, loro } = await editing([matter(YAML), paragraph("after")]);
+    select(view, YAML.length + 1);
+    expect(press(view, "Enter")).toBe(true);
+    type(view, "# owner: - don **x**");
+    expect(view.state.doc.childCount).toBe(2);
+    expect(view.state.doc.child(0).type.name).toBe("front_matter");
+    expect(view.state.doc.child(0).textContent).toBe(`${YAML}\n# owner: - don **x**`);
+    // No input rule, mark or block style applies inside it.
+    expect(view.state.doc.child(0).firstChild?.marks).toEqual([]);
+    for (const command of [editorCommands.paragraph, editorCommands.heading(1), editorCommands.codeBlock, editorCommands.strong, editorCommands.bulletList]) {
+      expect(command(view.state, undefined, view), String(command)).toBe(false);
+    }
+    await nextTask();
+    expect(storedYaml(loro)).toBe(`${YAML}\n# owner: - don **x**`);
+    expect(refusals).toEqual([]);
+  });
+
+  it("Shift-Enter leaves it for a new paragraph below", async () => {
+    const { view, refusals } = await editing([matter(YAML), paragraph("after")]);
+    select(view, 3);
+    expect(press(view, "Shift-Enter")).toBe(true);
+    type(view, "below");
+    expect(blockTypes(view.state.doc)).toEqual(["front_matter", "paragraph", "paragraph"]);
+    expect(view.state.doc.child(0).textContent).toBe(YAML);
+    expect(view.state.doc.child(1).textContent).toBe("below");
+    expect(refusals).toEqual([]);
+  });
+
+  it("Backspace in empty front matter turns it into a paragraph", async () => {
+    const { view, refusals } = await editing([matter(""), paragraph("after")]);
+    select(view, 1);
+    expect(press(view, "Backspace")).toBe(true);
+    expect(blockTypes(view.state.doc)).toEqual(["paragraph", "paragraph"]);
+    // With text in it, Backspace at its start does nothing to it.
+    const { view: full } = await editing([matter("a: 1"), paragraph("after")]);
+    select(full, 1);
+    press(full, "Backspace");
+    expect(full.state.doc.child(0).type.name).toBe("front_matter");
+    expect(full.state.doc.child(0).textContent).toBe("a: 1");
+    expect(refusals).toEqual([]);
+  });
+
+  it("a copy of it pastes as a code block, never as a second front matter", async () => {
+    const { view, refusals } = await editing([matter(YAML), paragraph("after")]);
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+    const { dom } = view.serializeForClipboard(view.state.selection.content());
+    select(view, view.state.doc.content.size - 1);
+    expect(view.pasteHTML(dom.innerHTML)).toBe(true);
+    // A legacy frame of front matter is not a Preserved Block on paste either.
+    view.pasteHTML('<figure class="preserved-block" data-kind="front_matter"><pre>---\na: 1\n---</pre></figure>');
+    let fronts = 0;
+    let preserved = 0;
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "front_matter") fronts += 1;
+      if (node.type.name === "preserved_block") preserved += 1;
+    });
+    expect(fronts).toBe(1);
+    expect(preserved).toBe(0);
+    expect(view.state.doc.textContent).toContain("a: 1");
+    expect(refusals).toEqual([]);
+  });
+});
+
 describe("internal editor links", () => {
   it("accepts exact encoded app destinations and rejects hostile schemes", () => {
     expect(acceptableHref("cloudless://team.cloudless.documents.team/documents/" + "a".repeat(64) + "#caf%C3%A9")).toBe(true);

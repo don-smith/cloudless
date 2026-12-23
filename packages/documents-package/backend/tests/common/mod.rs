@@ -54,7 +54,9 @@ pub fn plain_text(blocks: &[Block]) -> String {
             }
             Block::Blockquote(children) => out.push_str(&plain_text(children)),
             Block::Rule => {}
-            Block::Code { text, .. } | Block::Preserved { source: text, .. } => out.push_str(text),
+            Block::Code { text, .. }
+            | Block::FrontMatter { yaml: text }
+            | Block::Preserved { source: text, .. } => out.push_str(text),
             Block::Table { rows, .. } => {
                 for cell in rows.iter().flatten() {
                     for inline in cell {
@@ -414,14 +416,32 @@ pub fn html_source() -> impl Strategy<Value = String> {
     ]
 }
 
-/// YAML front matter whose values hold pipes, dashes, `<` and colons.
-pub fn front_matter_source() -> impl Strategy<Value = String> {
+/// Front matter YAML: fields whose values hold pipes, dashes, `<` and colons.
+pub fn front_matter_fields() -> impl Strategy<Value = String> {
     prop::collection::vec(("[a-z]{1,6}", "[a-z0-9|<: -]{0,10}"), 1..4).prop_map(|fields| {
-        let mut out = vec!["---".to_owned()];
-        out.extend(fields.iter().map(|(key, value)| format!("{key}: {value}")));
-        out.push("---".to_owned());
-        out.join("\n")
+        fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     })
+}
+
+/// Front matter YAML as a Member can type it: fields, and now and then a line Markdown cannot
+/// carry as it is (a blank line at an edge, a line that reads as a delimiter, a carriage return),
+/// or nothing at all.
+pub fn front_matter_yaml() -> impl Strategy<Value = String> {
+    let line = prop_oneof![
+        6 => ("[a-z]{1,6}", "[a-z0-9|<: -]{0,10}").prop_map(|(key, value)| format!("{key}: {value}")),
+        1 => prop::sample::select(vec!["", "  ", "---", "--- ", "---\t", " ---", "----", "a: b\r", "- x"])
+            .prop_map(str::to_owned),
+    ];
+    prop::collection::vec(line, 0..5).prop_map(|lines| lines.join("\n"))
+}
+
+/// Front matter as an older build kept it, as a Preserved Block source.
+pub fn front_matter_source() -> impl Strategy<Value = String> {
+    front_matter_fields().prop_map(|yaml| format!("---\n{yaml}\n---"))
 }
 
 /// A Preserved Block that may sit anywhere a code block may.
@@ -443,15 +463,12 @@ pub fn preserved() -> impl Strategy<Value = Block> {
 /// Blocks as [`blocks`] makes them, opening with front matter a quarter of the time.
 pub fn document(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = Vec<Block>> {
     (
-        prop::option::weighted(0.25, front_matter_source()),
+        prop::option::weighted(0.25, front_matter_yaml()),
         blocks(text, spaced),
     )
         .prop_map(|(front, rest)| {
             front
-                .map(|source| Block::Preserved {
-                    kind: PreservedKind::FrontMatter,
-                    source,
-                })
+                .map(|yaml| Block::FrontMatter { yaml })
                 .into_iter()
                 .chain(rest)
                 .collect()

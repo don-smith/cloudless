@@ -319,6 +319,56 @@
       "expectedOps": 0
     },
     {
+      "name": "an agent edits one front matter field while a person adds a field at its end; both land in the front matter",
+      "initial": "---\ntitle: Plan\nstatus: draft\n---\n\nBody.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "at": "end",
+          "text": "\nowner: don"
+        }
+      ],
+      "revision": "---\ntitle: Plan\nstatus: done\n---\n\nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\nstatus: done\nowner: don\n---\n\nBody.\n"
+    },
+    {
+      "name": "an agent adds front matter while a person types in the first paragraph; it goes first",
+      "initial": "Body.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "at": "start",
+          "text": "Today "
+        }
+      ],
+      "revision": "---\ntitle: Plan\n---\n\nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\n---\n\nToday Body.\n"
+    },
+    {
+      "name": "an agent removes front matter while a person types in the paragraph after it",
+      "initial": "---\ntitle: Plan\n---\n\nBody.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "at": "end",
+          "text": " More."
+        }
+      ],
+      "revision": "Body.\n",
+      "expectedMarkdown": "Body. More.\n"
+    },
+    {
+      "name": "front matter with whitespace after its delimiters is front matter, written without it",
+      "initial": "Body.\n",
+      "base": "current",
+      "concurrentHumanEdits": [],
+      "revision": "--- \ntitle: Plan\n---  \nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\n---\n\nBody.\n"
+    },
+    {
       "name": "an agent's table that uses a reference definition keeps its target in its cell",
       "initial": "Intro.\n",
       "base": "current",

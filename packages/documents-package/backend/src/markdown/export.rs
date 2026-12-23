@@ -1,8 +1,8 @@
 //! Markdown export and import through comrak (CommonMark plus GFM strikethrough), and the
 //! canonicalisation layer that makes the export byte-stable.
 //!
-//! Import recognises GFM tables as [`Block::Table`] when the editor can carry them, and keeps
-//! other tables, YAML front matter and HTML blocks as Preserved Blocks. The writer never needs
+//! Import recognises GFM tables as [`Block::Table`] when the editor can carry them and YAML front
+//! matter as [`Block::FrontMatter`], and keeps other tables and HTML blocks as Preserved Blocks. The writer never needs
 //! those extensions: a table is formatted on its own and written as raw text, like a Preserved
 //! Block, so the extensions cannot change how anything else is escaped.
 
@@ -192,6 +192,7 @@ fn import(
         check_depth(root, max_depth)?;
         return Ok(blocks_of(root, &Source::new(&text, recognise)));
     }
+    let markdown = &*front_matter_delimiters(markdown);
     let tables = tables_affordable(markdown);
     let text = if budget {
         with_budget(markdown, front_matter_end(markdown, tables))
@@ -205,7 +206,7 @@ fn import(
     let opening_is_literal = recognise == Recognise::Checked
         && root.first_child().is_some_and(|first| {
             matches!(&first.data.borrow().value, NodeValue::FrontMatter(literal)
-                if !is_sound(PreservedKind::FrontMatter, &front_matter_source(literal)))
+                if front_matter_yaml(literal).is_none())
         });
     if !opening_is_literal {
         return Ok(blocks_of(root, &source));
@@ -221,6 +222,46 @@ fn import(
     let root = parse_markdown(&arena, &text, &import_options(false, tables));
     check_depth(root, max_depth)?;
     Ok(blocks_of(root, &source))
+}
+
+/// The text with whitespace removed after the delimiters of the front matter it opens with, as
+/// the parser needs them: the opening `---` line and the first line after it that is `---` once
+/// its trailing spaces and tabs are gone. Any other text is returned as it is.
+fn front_matter_delimiters(markdown: &str) -> Cow<'_, str> {
+    let body = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    if !body.starts_with(FRONT_MATTER_DELIMITER) {
+        return Cow::Borrowed(markdown);
+    }
+    let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
+    let content = |line: &str| line.trim_end_matches(['\n', '\r']).len();
+    let is_delimiter = |line: &str, skip: usize| {
+        line[skip..content(line)].trim_end_matches([' ', '\t']) == FRONT_MATTER_DELIMITER
+    };
+    let bom = markdown.len() - body.len();
+    if !is_delimiter(lines[0], bom) {
+        return Cow::Borrowed(markdown);
+    }
+    let Some(closing) = (1..lines.len()).find(|&index| is_delimiter(lines[index], 0)) else {
+        return Cow::Borrowed(markdown);
+    };
+    let exact = |line: &str, skip: usize| content(line) - skip == FRONT_MATTER_DELIMITER.len();
+    if exact(lines[0], bom) && exact(lines[closing], 0) {
+        return Cow::Borrowed(markdown);
+    }
+    let mut out = String::with_capacity(markdown.len());
+    let opening = lines[0];
+    out.push_str(&opening[..bom + FRONT_MATTER_DELIMITER.len()]);
+    out.push_str(&opening[content(opening)..]);
+    for line in &lines[1..closing] {
+        out.push_str(line);
+    }
+    let end = lines[closing];
+    out.push_str(FRONT_MATTER_DELIMITER);
+    out.push_str(&end[content(end)..]);
+    for line in &lines[closing + 1..] {
+        out.push_str(line);
+    }
+    Cow::Owned(out)
 }
 
 /// The most comrak's reference budget can be.
@@ -437,9 +478,8 @@ fn block_of<'a>(node: &'a AstNode<'a>, source: &Source) -> Vec<Block> {
             blocks.extend(links_paragraph(node, &lines, source));
             return blocks;
         }
-        NodeValue::FrontMatter(literal) => Block::Preserved {
-            kind: PreservedKind::FrontMatter,
-            source: front_matter_source(&literal),
+        NodeValue::FrontMatter(literal) => Block::FrontMatter {
+            yaml: front_matter_yaml(&literal).unwrap_or_default(),
         },
         _ => return Vec::new(),
     }]
@@ -609,9 +649,47 @@ fn link_targets<'a>(node: &'a AstNode<'a>) -> Vec<Vec<Inline>> {
     targets
 }
 
-/// The source of a front matter node: comrak's literal runs through the blank line after it.
-fn front_matter_source(literal: &str) -> String {
-    source_lines(literal.trim_end()).join("\n")
+/// The YAML between the delimiters of a front matter node, whose literal runs through the blank
+/// line after it; `None` when a blank line sits directly inside either delimiter, which is how
+/// horizontal rules are written, or when nothing is between them.
+fn front_matter_yaml(literal: &str) -> Option<String> {
+    let lines = source_lines(literal.trim_end());
+    let yaml = lines.get(1..lines.len().checked_sub(1)?)?;
+    let blank = |line: Option<&&str>| line.is_none_or(|line| line.trim().is_empty());
+    if blank(yaml.first()) || blank(yaml.last()) {
+        return None;
+    }
+    Some(yaml.join("\n"))
+}
+
+/// Whether a line of front matter would end it: the delimiter, with any spaces or tabs after it.
+fn closes_front_matter(line: &str) -> bool {
+    line.trim_end_matches([' ', '\t']) == FRONT_MATTER_DELIMITER
+}
+
+/// Front matter YAML as Markdown can carry it: line feeds only, no blank line directly inside
+/// either delimiter, and a space before any line that would end it early. Empty when nothing is
+/// left, and then the front matter has no Markdown form.
+fn canonical_yaml(yaml: &str) -> String {
+    let lines = source_lines(yaml);
+    let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
+        return String::new();
+    };
+    let last = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .unwrap_or(first);
+    let kept: Vec<Cow<str>> = lines[first..=last]
+        .iter()
+        .map(|line| {
+            if closes_front_matter(line) {
+                Cow::Owned(format!(" {line}"))
+            } else {
+                Cow::Borrowed(*line)
+            }
+        })
+        .collect();
+    kept.join("\n")
 }
 
 /// The exact source lines of a block node with every container prefix removed, or `None` when
@@ -717,18 +795,8 @@ fn is_sound(kind: PreservedKind, source: &str) -> bool {
         items: vec![item, vec![after.clone()]],
     };
     let contexts = match kind {
-        PreservedKind::FrontMatter => {
-            let lines: Vec<&str> = source.lines().collect();
-            // A blank line inside either delimiter is how horizontal rules are written.
-            if lines.get(1).is_none_or(|line| line.trim().is_empty())
-                || lines
-                    .get(lines.len().wrapping_sub(2))
-                    .is_none_or(|line| line.trim().is_empty())
-            {
-                return false;
-            }
-            vec![vec![block, after.clone()]]
-        }
+        // Import reads front matter as a front matter block, never as a Preserved Block.
+        PreservedKind::FrontMatter => return false,
         PreservedKind::Table | PreservedKind::Html => vec![
             vec![
                 Block::Bullet {
@@ -933,6 +1001,17 @@ fn block_node<'a>(arena: &'a Arena<'a>, block: &Block) -> &'a AstNode<'a> {
             paragraph.append(node(arena, NodeValue::Raw(source.clone())));
             paragraph
         }
+        // Raw text too: only ever the first block, so it has no container prefix.
+        Block::FrontMatter { yaml } => {
+            let paragraph = node(arena, NodeValue::Paragraph);
+            paragraph.append(node(
+                arena,
+                NodeValue::Raw(format!(
+                    "{FRONT_MATTER_DELIMITER}\n{yaml}\n{FRONT_MATTER_DELIMITER}"
+                )),
+            ));
+            paragraph
+        }
         // Formatted on its own, then written like a Preserved Block, so that inside a
         // blockquote it gets no blank quoted lines before it.
         Block::Table { align, rows } => {
@@ -1134,8 +1213,15 @@ pub fn canonicalize(blocks: &[Block]) -> Vec<Block> {
     blocks
         .iter()
         .map(canonical_block)
-        .filter(|block| !is_empty_paragraph(block) && !is_empty_table(block))
+        .filter(|block| {
+            !is_empty_paragraph(block) && !is_empty_table(block) && !is_empty_front_matter(block)
+        })
         .collect()
+}
+
+/// Front matter with no YAML has no Markdown form: `---` twice is two rules.
+fn is_empty_front_matter(block: &Block) -> bool {
+    matches!(block, Block::FrontMatter { yaml } if yaml.is_empty())
 }
 
 fn is_empty_paragraph(block: &Block) -> bool {
@@ -1162,6 +1248,9 @@ fn canonical_block(block: &Block) -> Block {
             content: canonical_inlines(content, Context::Heading),
         },
         Block::Table { align, rows } => canonical_table(align, rows),
+        Block::FrontMatter { yaml } => Block::FrontMatter {
+            yaml: canonical_yaml(yaml),
+        },
         Block::Blockquote(children) => Block::Blockquote(non_empty(canonicalize(children))),
         Block::Bullet { items } => Block::Bullet {
             items: items.iter().map(|item| canonical_item(item)).collect(),
@@ -1176,6 +1265,14 @@ fn canonical_block(block: &Block) -> Block {
             kind: PreservedKind::Table,
             source,
         } if let Some(table) = structured_source(source) => canonical_block(&table),
+        // Front matter an older build kept as source is the front matter block it imports as.
+        Block::Preserved {
+            kind: PreservedKind::FrontMatter,
+            source,
+        } => match reimport(source).as_deref() {
+            Ok([front @ Block::FrontMatter { .. }]) => canonical_block(front),
+            _ => canonical_block(&literal_paragraph(source)),
+        },
         // A concurrent edit can leave a source that no longer reads as what it was.
         Block::Preserved { kind, source } if !is_sound(*kind, source) => {
             canonical_block(&literal_paragraph(source))

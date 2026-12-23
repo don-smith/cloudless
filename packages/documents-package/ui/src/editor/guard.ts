@@ -247,9 +247,14 @@ function stepEditsPreserved(step: Step, before: Node): boolean {
 
 const frontMatterCache = new WeakMap<Node, number>();
 
+/** Whether `node` is front matter: the block, or the Preserved Block an older build kept it as. */
+function isFrontMatter(node: Node): boolean {
+  return node.type.name === "front_matter" || (node.type.name === PRESERVED && node.attrs.kind === "front_matter");
+}
+
 /** How many front matter blocks `node` holds. Persistent nodes are cached, as in {@link textBytes}. */
 function frontMatterBlocks(node: Node): number {
-  if (node.type.name === PRESERVED) return node.attrs.kind === "front_matter" ? 1 : 0;
+  if (isFrontMatter(node)) return 1;
   if (node.isTextblock || node.isLeaf) return 0;
   const cached = frontMatterCache.get(node);
   if (cached !== undefined) return cached;
@@ -263,8 +268,7 @@ function frontMatterBlocks(node: Node): number {
 function frontMatterMisplaced(doc: Node): boolean {
   const total = frontMatterBlocks(doc);
   if (total === 0) return false;
-  const first = doc.child(0);
-  return total > 1 || first.type.name !== PRESERVED || first.attrs.kind !== "front_matter";
+  return total > 1 || !isFrontMatter(doc.child(0));
 }
 
 /** A table holds at most this many cells (rows × widest row) once it is imported or grown locally (the Backend's `MAX_TABLE_CELLS`). */

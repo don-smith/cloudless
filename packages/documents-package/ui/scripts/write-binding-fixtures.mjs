@@ -162,4 +162,12 @@ edit(tables, doc(
 ));
 write("tables", tables);
 
-console.log(`Wrote ${Object.keys(FIXTURES).length + 4} binding fixtures to ${path.relative(process.cwd(), out)}`);
+// Front matter as the editor writes it: YAML without its delimiters, then a line typed into it.
+const frontMatter = (value) => ({ type: "front_matter", ...(value ? { content: [text(value)] } : {}) });
+const YAML = 'title: "a | b"\ntags: [x, y]';
+const front = session(++peer);
+edit(front, doc(frontMatter(YAML), p(text("prose"))));
+edit(front, doc(frontMatter(`${YAML}\nowner: --- don`), p(text("prose"))));
+write("front-matter", front);
+
+console.log(`Wrote ${Object.keys(FIXTURES).length + 5} binding fixtures to ${path.relative(process.cwd(), out)}`);

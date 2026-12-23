@@ -2,7 +2,7 @@ import { DOMParser } from "prosemirror-model";
 import type { Node } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { NodeView } from "prosemirror-view";
-import { PRESERVED_LABELS, preservedLabel, schema } from "./schema";
+import { preservedLabel, schema } from "./schema";
 
 /** What a frame tells a Member about its source. */
 export const PRESERVED_TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
@@ -53,6 +53,12 @@ export class PreservedBlockView implements NodeView {
 }
 
 /**
+ * The kinds a pasted frame may be. Front matter is a block of its own now; a frame of it, which
+ * only a tree an older build wrote can show, pastes as the code block its `<pre>` reads as.
+ */
+const PASTED_KINDS: ReadonlySet<string> = new Set(["table", "html"]);
+
+/**
  * The clipboard parser: a frame this editor copied comes back as the same Preserved Block, while
  * everything else parses by the schema. A frame of an unknown kind is not one.
  */
@@ -64,7 +70,7 @@ const clipboardParser = new DOMParser(schema, [
     preserveWhitespace: "full",
     getAttrs: (dom) => {
       const kind = dom.getAttribute("data-kind");
-      return kind !== null && Object.hasOwn(PRESERVED_LABELS, kind) ? { kind } : false;
+      return kind !== null && PASTED_KINDS.has(kind) ? { kind } : false;
     },
   },
   ...DOMParser.fromSchema(schema).rules,

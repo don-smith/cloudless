@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use cloudless_documents_package::markdown::testing::parse;
 use cloudless_documents_package::markdown::{
-    Align, Block, Inline, Marks, export, read_tree, write_tree,
+    Align, Block, Inline, Marks, PreservedKind, export, read_tree, write_tree,
 };
 use loro::{ExportMode, LoroDoc};
 
@@ -43,13 +43,23 @@ Plain **strong** *em* ~~strike~~ `code` [link](https://example.com/a \"Title\") 
 const NESTED_TABLES: &str = "- item\n\n  | a | b |\n  |---|--:|\n  | 1 | 2 |\n\n\
 > | c |\n> |:-:|\n> | 3 |\n";
 
-/// Every kind of Preserved Block, top level and nested. Its tables hold inline HTML, so they stay
-/// Preserved Blocks.
-const PRESERVED_KINDS: &str = "---\ntitle: \"a | b\"\n---\n\n\
-| a <br> | b |\n|---|---|\n| 1 | 2 |\n\n\
+/// Every kind of Preserved Block, top level and nested, after the front matter an older build
+/// kept as one ([`preserved_kinds`]). Its tables hold inline HTML, so they stay Preserved Blocks.
+const PRESERVED_KINDS: &str = "| a <br> | b |\n|---|---|\n| 1 | 2 |\n\n\
 <div class=\"x\">\n</div>\n\n\
 > | <b>c</b> |\n> |---|\n\n\
 - item\n\n  <!-- note -->\n";
+
+/// [`PRESERVED_KINDS`] after front matter as a Preserved Block, which import no longer makes but
+/// a tree an older build wrote still holds.
+fn preserved_kinds() -> Vec<Block> {
+    let mut blocks = vec![Block::Preserved {
+        kind: PreservedKind::FrontMatter,
+        source: "---\ntitle: \"a | b\"\n---".into(),
+    }];
+    blocks.extend(parse(PRESERVED_KINDS));
+    blocks
+}
 
 /// A table as concurrent edits can leave it: a short header row, an empty row and a long row.
 fn ragged_table() -> Vec<Block> {
@@ -108,7 +118,7 @@ fn rust_sources() -> Vec<(String, Source)> {
     let next = files.len() + 2;
     sources.push((
         format!("{next:02}-preserved-all-kinds"),
-        Source::Markdown(PRESERVED_KINDS.to_owned()),
+        Source::Blocks(preserved_kinds()),
     ));
     sources.push((
         format!("{:02}-nested-tables", next + 1),

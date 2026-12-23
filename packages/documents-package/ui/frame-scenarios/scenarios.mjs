@@ -167,6 +167,8 @@ const FRONT_MATTER = '---\ntitle: "a | b"\n---';
 const TABLE = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 const HTML_BLOCK = '<div class="x">\n  <b>kept</b>\n</div>';
 const PRESERVED_MARKDOWN = `${FRONT_MATTER}\n\nFirst paragraph.\n\n${TABLE}\n\nSecond paragraph.\n\n${HTML_BLOCK}\n\nThird paragraph.\n`;
+const FRONT_MATTER_YAML = 'title: "a | b"\ntags: [x]';
+const FRONT_MATTER_MARKDOWN = `---\n${FRONT_MATTER_YAML}\n---\n\nFirst paragraph.\n`;
 const PRESERVED_TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
 
 /** The frames of `view` as `[label, source]`, read from the DOM. */
@@ -810,15 +812,16 @@ export const SCENARIOS = [
       h.workspace.installation("A").revise(PRESERVED_MARKDOWN);
       assert.equal(await h.converge(["A1", "B1"]), PRESERVED_MARKDOWN);
 
-      // Every frame shows on both Installations, labelled, with its exact source, read-only.
+      // Every frame shows on both Installations, labelled, with its exact source, read-only. Front
+      // matter is not one: it is edited in place (see the front matter scenario).
       const everyFrame = [
-        ["Front matter · preserved Markdown", FRONT_MATTER],
         ["Table · preserved Markdown", TABLE],
         ["HTML · preserved Markdown", HTML_BLOCK],
       ];
       assert.deepEqual(await frames(h, "A1"), everyFrame);
       assert.deepEqual(await frames(h, "B1"), everyFrame);
-      const table = h.frame("A1").locator(".ProseMirror .preserved-block").nth(1);
+      assert.equal(await h.frame("A1").locator(".ProseMirror > .front-matter pre").textContent(), FRONT_MATTER.slice(4, -4));
+      const table = h.frame("A1").locator(".ProseMirror .preserved-block").nth(0);
       assert.equal(await table.getAttribute("contenteditable"), "false");
       assert.equal(await table.getAttribute("role"), "figure");
       assert.equal(await table.getAttribute("title"), PRESERVED_TOOLTIP);
@@ -847,19 +850,9 @@ export const SCENARIOS = [
       let markdown = await h.converge(["A1", "B1"]);
       assert.equal(markdown, PRESERVED_MARKDOWN.replace("First paragraph.", "First paragraph. Edited."));
 
-      // A block typed above front matter is refused: the Backend would refuse the tree.
-      const edited = h.markdown("A");
-      await h.frame("A1").locator(".ProseMirror .preserved-block").first().locator("pre").click();
-      await sleep(SELECTION_SETTLE_MS);
-      await press(h, "ArrowLeft");
-      await type(h, "x");
-      await noticeMatches(h, "A1", /Front matter stays/);
-      await clearNotice(h, "A1");
-      // The gap cursor's widget is not part of the body: move off it before comparing the views.
-      await h.frame("A1").locator(".ProseMirror > p").first().click();
-      assert.equal(await h.converge(["A1", "B1"]), edited);
-
-      // A real drag moves the block whole, past the paragraph after it.
+      // A real drag moves the block whole, past the paragraph after it. Both are in view first:
+      // the frame is short, and a scroll in the middle of a drag drops nothing.
+      await h.frame("A1").locator(".ProseMirror > p").last().scrollIntoViewIfNeeded();
       await table.dragTo(h.frame("A1").locator(".ProseMirror > p").last(), { targetPosition: { x: 20, y: 8 } });
       markdown = await h.converge(["A1", "B1"]);
       assert.ok(markdown.indexOf("Second paragraph.") < markdown.indexOf(TABLE), markdown);
@@ -893,7 +886,66 @@ export const SCENARIOS = [
       assert.equal(copied, markdown);
       for (const source of [FRONT_MATTER, HTML_BLOCK, TABLE.replace("| 1 |", "| 9 |")]) assert.ok(copied.includes(source), source);
       assert.deepEqual(h.workspace.refusals, []);
-      return `${path}: ${Buffer.byteLength(copied)} bytes; three frames on both Installations`;
+      return `${path}: ${Buffer.byteLength(copied)} bytes; two frames on both Installations`;
+    },
+  },
+  {
+    name: "front matter edits in place as YAML on both Installations, and stays first",
+    async run(h, { engine }) {
+      await h.addView("A1", "A", { theme: "light" });
+      await h.addView("B1", "B", { theme: "dark" });
+      h.workspace.installation("A").revise(FRONT_MATTER_MARKDOWN);
+      assert.equal(await h.converge(["A1", "B1"]), FRONT_MATTER_MARKDOWN);
+
+      // The YAML, without its delimiters, in a labelled monospace frame that opens the body.
+      const frontMatter = (view) => h.frame(view).locator(".ProseMirror > .front-matter");
+      for (const view of ["A1", "B1"]) {
+        assert.equal(await frontMatter(view).count(), 1);
+        assert.equal(await frontMatter(view).evaluate((frame) => getComputedStyle(frame, "::before").content), '"Front matter"');
+        assert.equal(await frontMatter(view).locator("pre").textContent(), FRONT_MATTER_YAML);
+        assert.equal(await frontMatter(view).getAttribute("style"), null);
+        assert.equal(await h.frame(view).locator(".ProseMirror .preserved-block").count(), 0);
+        assert.ok(await frontMatter(view).evaluate((frame) => frame.parentElement.firstElementChild === frame), "front matter opens the body");
+        assert.match(await frontMatter(view).locator("pre").evaluate((pre) => getComputedStyle(pre).fontFamily), /mono/i);
+      }
+      const look = [await screenshot(h, "A1", `${engine}-light-front-matter`), await screenshot(h, "B1", `${engine}-dark-front-matter`)];
+
+      // Real keys: the end of the first line, Enter for a new line, and YAML that would be
+      // Markdown anywhere else. It stays text in the front matter, and no block appears.
+      await frontMatter("A1").locator("pre").click({ position: { x: 14, y: 16 } });
+      await press(h, LINE_END);
+      await press(h, "Enter");
+      await type(h, "owner: don");
+      await press(h, "Enter");
+      await type(h, "- item: **x** # note");
+      const yaml = FRONT_MATTER_YAML.replace("\n", "\nowner: don\n- item: **x** # note\n");
+      let markdown = await h.converge(["A1", "B1"]);
+      assert.equal(markdown, FRONT_MATTER_MARKDOWN.replace(FRONT_MATTER_YAML, yaml));
+      assert.equal(await frontMatter("B1").locator("pre").textContent(), yaml);
+      assert.equal(await h.editor("A1").locator(":scope > *").count(), 2, "no block was added");
+      // No block style or mark applies inside it.
+      for (const name of ["Heading 1", "Bold", "Code block"]) {
+        assert.equal(await h.frame("A1").getByRole("button", { name, exact: true }).isDisabled(), true, name);
+      }
+
+      // An agent's edit on the other Installation lands in the same frame.
+      h.workspace.installation("B").revise(markdown.replace("tags: [x]", "tags: [x, y]"));
+      markdown = await h.converge(["A1", "B1"]);
+      assert.equal(await frontMatter("A1").locator("pre").textContent(), yaml.replace("tags: [x]", "tags: [x, y]"));
+      assert.equal(await frontMatter("A1").count(), 1);
+
+      // Shift+Enter leaves the YAML for a new paragraph below it.
+      await frontMatter("B1").locator("pre").click({ position: { x: 14, y: 16 } });
+      await sleep(SELECTION_SETTLE_MS);
+      await press(h, "Shift+Enter");
+      await type(h, "Intro.");
+      markdown = await h.converge(["A1", "B1"]);
+      assert.ok(markdown.startsWith(`---\n${yaml.replace("tags: [x]", "tags: [x, y]")}\n---\n\nIntro.\n\nFirst paragraph.`), markdown);
+
+      const { path, copied } = await copyMarkdown(h, "A1", engine, markdown);
+      assert.equal(copied, markdown);
+      assert.deepEqual(h.workspace.refusals, []);
+      return `${path}: ${Buffer.byteLength(copied)} bytes; edited from both Installations${look[0] ? `; screenshots ${look.join(", ")}` : ""}`;
     },
   },
   {

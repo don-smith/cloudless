@@ -17,6 +17,7 @@ import type { LoroDoc } from "loro-crdt";
 import { MAX_TABLE_CELLS, guardPlugin, selectionIsPreserved } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { preservedPlugin } from "./preserved";
+import { clearEmptyFrontMatter, selectionInFrontMatter } from "./front-matter";
 import { schema } from "./schema";
 import { headingCopyPlugin, headingLinksOf } from "./heading-copy";
 import type { HeadingLink } from "./heading-links";
@@ -130,9 +131,12 @@ const fenceOnEnter: Command = (state, dispatch) => {
   return true;
 };
 
-/** A block style never applies to a selected Preserved Block, whose source cannot become text. */
+/**
+ * A block style never applies to a selected Preserved Block, whose source cannot become text, nor
+ * to front matter, which stays YAML.
+ */
 function notOnPreserved(command: Command): Command {
-  return (state, dispatch, view) => !selectionIsPreserved(state) && command(state, dispatch, view);
+  return (state, dispatch, view) => !selectionIsPreserved(state) && !selectionInFrontMatter(state) && command(state, dispatch, view);
 }
 
 /**
@@ -297,7 +301,7 @@ export function editorKeymap(openLink: () => boolean): Record<string, Command> {
     "Mod-z": guardedUndo,
     "Shift-Mod-z": guardedRedo,
     "Mod-y": guardedRedo,
-    Backspace: chainCommands(undoInputRule, selectPreservedBeside(-1)),
+    Backspace: chainCommands(undoInputRule, clearEmptyFrontMatter, selectPreservedBeside(-1)),
     Delete: selectPreservedBeside(1),
     "Mod-b": editorCommands.strong,
     "Mod-i": editorCommands.em,

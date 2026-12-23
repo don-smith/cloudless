@@ -104,6 +104,10 @@ button, input, select, textarea { font: inherit; }
 .editor-surface .ProseMirror .preserved-block { margin: 0 0 .7em; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: default; }
 .editor-surface .ProseMirror .preserved-block figcaption { padding: .2rem .6rem; border-bottom: 1px solid var(--cloudless-color-border); color: var(--cloudless-color-text-muted); font-size: .75rem; user-select: none; }
 .editor-surface .ProseMirror .preserved-block pre { margin: 0; border-radius: 0; background: transparent; white-space: pre; }
+.editor-surface .ProseMirror .front-matter { margin: 0 0 1em; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); }
+.editor-surface .ProseMirror .front-matter::before { content: attr(data-label); display: block; padding: .2rem .6rem; border-bottom: 1px solid var(--cloudless-color-border); color: var(--cloudless-color-text-muted); font-size: .75rem; user-select: none; cursor: default; }
+.editor-surface .ProseMirror .front-matter pre { margin: 0; border-radius: 0 0 var(--cloudless-radius-control, 6px) var(--cloudless-radius-control, 6px); background: transparent; white-space: pre-wrap; cursor: text; }
+.editor-surface .ProseMirror .front-matter:focus-within { border-color: var(--cloudless-color-focus, var(--cloudless-color-accent)); }
 /* A GFM table: a frame that scrolls sideways inside the Document, with a fade at each edge that has
    more columns beyond it. While editing, room above it holds the docked table toolbar. */
 .editor-surface .ProseMirror .table-frame { position: relative; margin: 0 0 .9em; }

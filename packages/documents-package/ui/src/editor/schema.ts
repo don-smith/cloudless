@@ -1,7 +1,10 @@
 import { Schema } from "prosemirror-model";
 import type { NodeSpec } from "prosemirror-model";
 
-/** The kinds of a `preserved_block`, with the label its frame shows. */
+/**
+ * The kinds of a `preserved_block`, with the label its frame shows. Import makes only `table` and
+ * `html` ones; `front_matter` is what a tree an older build wrote may still hold.
+ */
 export const PRESERVED_LABELS: Readonly<Record<string, string>> = Object.freeze({
   table: "Table · preserved Markdown",
   front_matter: "Front matter · preserved Markdown",
@@ -102,6 +105,20 @@ export const schema = new Schema({
       attrs: { params: { default: "" } },
       parseDOM: [{ tag: "pre", preserveWhitespace: "full" }],
       toDOM: () => ["pre", ["code", 0]],
+    },
+    // YAML front matter, without its `---` delimiters: the Backend writes them. It is only ever the
+    // first block of the body (`guard.ts` keeps it there; the Backend refuses any other place). It
+    // has no `parseDOM`: a paste never makes a second one. `code` makes Enter insert a line break
+    // and keeps input rules and marks out of it. The label "Front matter" is the frame's
+    // `data-label`, shown by the stylesheet, so it is never editable text and needs no node view.
+    front_matter: {
+      content: "text*",
+      group: "block",
+      code: true,
+      defining: true,
+      isolating: true,
+      marks: "",
+      toDOM: () => ["div", { class: "front-matter", "data-label": "Front matter" }, ["pre", { "aria-label": "Front matter YAML", spellcheck: "false" }, 0]],
     },
     // Source the Backend keeps verbatim. It has no `parseDOM`: the schema never turns Markdown or
     // HTML into one (R11). Only a clipboard frame comes back as one (`preserved.ts`): a copy inside

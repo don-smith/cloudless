@@ -16,10 +16,10 @@ use loro::{
 
 use super::export::{parse_revision, reimport, serialize};
 use super::schema::{
-    ATTRIBUTES, Align, Block, CHILDREN, Inline, Marks, NODE_NAME, PreservedKind, SchemaViolation,
-    Segment, block_attributes, body_list, child_list, configure, insert_block, insert_cell,
-    insert_inlines, insert_item, insert_row, is_named, list_entries, mark_values, read_block,
-    read_item, read_runs, read_tree, segments,
+    ATTRIBUTES, Align, Block, CHILDREN, Inline, Marks, NODE_NAME, SchemaViolation, Segment,
+    block_attributes, body_list, child_list, configure, insert_block, insert_cell, insert_inlines,
+    insert_item, insert_row, is_named, list_entries, mark_values, read_block, read_item, read_runs,
+    read_tree, segments,
 };
 
 /// The longest-common-subsequence table is bounded at this many cells (16 MiB of `u32`).
@@ -386,11 +386,17 @@ fn reconcile_blocks(
     // replaced by a revision that shows something.
     let keep_blank =
         !(current_keys.iter().all(Option::is_none) && target_keys.iter().any(Option::is_some));
+    // Empty front matter is not protected: it pairs with the revision's front matter, because
+    // there is only ever one.
     let alignment = align(
         &current_keys,
         &target_keys,
         |c, t| same_kind(&current[c], &target[t]),
-        |c| keep_blank && current_keys[c].is_none(),
+        |c| {
+            keep_blank
+                && current_keys[c].is_none()
+                && !matches!(current[c], Block::FrontMatter { .. })
+        },
     );
     let mut steps: Vec<Step> = alignment
         .into_iter()
@@ -406,17 +412,12 @@ fn reconcile_blocks(
         .collect();
     // New front matter goes before an empty paragraph the revision cannot mention, because
     // front matter is only ever the first block.
-    if let Some(front) = target.first().filter(|block| {
-        matches!(
-            block,
-            Block::Preserved {
-                kind: PreservedKind::FrontMatter,
-                ..
-            }
-        )
-    }) && let Some(index) = steps
-        .iter()
-        .position(|step| matches!(step, Step::Insert(block) if std::ptr::eq(*block, front)))
+    if let Some(front) = target
+        .first()
+        .filter(|block| matches!(block, Block::FrontMatter { .. }))
+        && let Some(index) = steps
+            .iter()
+            .position(|step| matches!(step, Step::Insert(block) if std::ptr::eq(*block, front)))
     {
         let insert = steps.remove(index);
         steps.insert(0, insert);
@@ -544,7 +545,9 @@ fn update_block(
         Block::Paragraph(content) | Block::Heading { content, .. } => {
             reconcile_inlines(&list, content, diff)
         }
-        Block::Code { text, .. } | Block::Preserved { source: text, .. } => {
+        Block::Code { text, .. }
+        | Block::FrontMatter { yaml: text }
+        | Block::Preserved { source: text, .. } => {
             match list_entries(&list).into_iter().next() {
                 Some(ValueOrContainer::Container(Container::Text(run))) => {
                     update_text(&run, &[(text.clone(), Marks::default())], diff)?

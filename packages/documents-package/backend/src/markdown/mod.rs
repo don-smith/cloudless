@@ -12,9 +12,9 @@
 //! - [`export`] gives Canonical Markdown. Export, import and export again gives the same
 //!   bytes, and no content character of a body is lost; only formatting Markdown cannot express,
 //!   line-edge whitespace and empty paragraphs are normalised. Import of outside Markdown drops
-//!   only what the contract names. A GFM table the editor can carry is a [`Block::Table`];
-//!   other tables, front matter and HTML blocks are [`Block::Preserved`], whose source is
-//!   written verbatim.
+//!   only what the contract names. A GFM table the editor can carry is a [`Block::Table`] and
+//!   YAML front matter is a [`Block::FrontMatter`]; other tables and HTML blocks are
+//!   [`Block::Preserved`], whose source is written verbatim.
 //! - [`canonical`] gives the Canonical Markdown a revision becomes, so a caller can tell whether
 //!   a revision was already canonical.
 //! - [`lost_tokens`] is the loss check: the words of outside Markdown that its Canonical

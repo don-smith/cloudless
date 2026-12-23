@@ -59,8 +59,14 @@ pub enum Block {
         align: Vec<Option<Align>>,
         rows: Vec<Vec<Vec<Inline>>>,
     },
+    /// YAML front matter: the text between its `---` delimiters, which the writer adds. The text
+    /// carries no marks. Front matter is only ever the first top-level block.
+    FrontMatter {
+        yaml: String,
+    },
     /// Markdown the editor cannot carry, kept as its exact source lines without any container
-    /// prefix. The text carries no marks. Front matter is only ever the first top-level block.
+    /// prefix. The text carries no marks. Import no longer keeps front matter as one, but a tree an
+    /// older build wrote may hold one, and it too is only ever the first top-level block.
     Preserved {
         kind: PreservedKind,
         source: String,
@@ -160,6 +166,7 @@ impl Block {
             Block::Bullet { .. } => "bullet_list",
             Block::Ordered { .. } => "ordered_list",
             Block::Table { .. } => "table",
+            Block::FrontMatter { .. } => "front_matter",
             Block::Preserved { .. } => "preserved_block",
         }
     }
@@ -273,7 +280,8 @@ pub(super) fn check_blocks(blocks: &[Block]) -> Result<(), SchemaViolation> {
 fn check_front_matter(blocks: &[Block], parent: &'static str) -> Result<(), SchemaViolation> {
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Preserved {
+            Block::FrontMatter { .. }
+            | Block::Preserved {
                 kind: PreservedKind::FrontMatter,
                 ..
             } if parent != "doc" || index != 0 => {
@@ -333,7 +341,11 @@ fn check_attributes(blocks: &[Block]) -> Result<(), SchemaViolation> {
                     });
                 }
             }
-            Block::Paragraph(_) | Block::Rule | Block::Code { .. } | Block::Preserved { .. } => {}
+            Block::Paragraph(_)
+            | Block::Rule
+            | Block::Code { .. }
+            | Block::FrontMatter { .. }
+            | Block::Preserved { .. } => {}
         }
     }
     Ok(())
@@ -409,7 +421,9 @@ pub(super) fn insert_block(
             }
         }
         Block::Rule => {}
-        Block::Code { text, .. } | Block::Preserved { source: text, .. } => {
+        Block::Code { text, .. }
+        | Block::FrontMatter { yaml: text }
+        | Block::Preserved { source: text, .. } => {
             if !text.is_empty() {
                 let run = children.insert_container(0, LoroText::new())?;
                 run.insert(0, text)?;
@@ -811,6 +825,9 @@ pub(super) fn read_block(
             },
             source: read_plain_text(map, "preserved_block")?,
         },
+        "front_matter" => Block::FrontMatter {
+            yaml: read_plain_text(map, "front_matter")?,
+        },
         "bullet_list" => Block::Bullet {
             items: read_items(map, "bullet_list", depth)?,
         },
@@ -833,7 +850,7 @@ pub(super) fn read_block(
 }
 
 /// Every node name the schema defines, for telling misplaced content from unknown nodes.
-const KNOWN_NODES: [&str; 15] = [
+const KNOWN_NODES: [&str; 16] = [
     "doc",
     "paragraph",
     "heading",
@@ -841,6 +858,7 @@ const KNOWN_NODES: [&str; 15] = [
     "horizontal_rule",
     "code_block",
     "preserved_block",
+    "front_matter",
     "bullet_list",
     "ordered_list",
     "list_item",
@@ -1380,33 +1398,74 @@ mod tests {
 
     #[test]
     fn front_matter_only_first() {
-        let front = preserved(PreservedKind::FrontMatter, "---\nt: 1\n---");
-        assert!(read_tree(&body(std::slice::from_ref(&front))).is_ok());
-
-        // Second at the top level, in a blockquote, and in a list item.
-        for (blocks, parent) in [
-            (vec![para("x"), front.clone()], "doc"),
-            (vec![Block::Blockquote(vec![front.clone()])], "blockquote"),
-            (
-                vec![Block::Bullet {
-                    items: vec![vec![para("x"), front.clone()]],
-                }],
-                "list_item",
-            ),
+        // The node, and the Preserved Block an older build wrote.
+        for front in [
+            Block::FrontMatter {
+                yaml: "t: 1".into(),
+            },
+            preserved(PreservedKind::FrontMatter, "---\nt: 1\n---"),
         ] {
-            let violation = SchemaViolation::MisplacedContent { parent };
-            assert!(matches!(
-                write_tree(&LoroDoc::new(), &blocks),
-                Err(WriteError::Schema(found)) if found == violation
-            ));
-        }
+            assert!(read_tree(&body(std::slice::from_ref(&front))).is_ok());
 
-        // A peer's tree is held to the same rule.
-        let doc = body(&[para("x")]);
-        insert_block(&body_list(&doc).unwrap(), 1, &front).unwrap();
+            // Second at the top level, in a blockquote, and in a list item.
+            for (blocks, parent) in [
+                (vec![para("x"), front.clone()], "doc"),
+                (vec![front.clone(), front.clone()], "doc"),
+                (vec![Block::Blockquote(vec![front.clone()])], "blockquote"),
+                (
+                    vec![Block::Bullet {
+                        items: vec![vec![para("x"), front.clone()]],
+                    }],
+                    "list_item",
+                ),
+            ] {
+                let violation = SchemaViolation::MisplacedContent { parent };
+                assert!(matches!(
+                    write_tree(&LoroDoc::new(), &blocks),
+                    Err(WriteError::Schema(found)) if found == violation
+                ));
+            }
+
+            // A peer's tree is held to the same rule.
+            let doc = body(&[para("x")]);
+            insert_block(&body_list(&doc).unwrap(), 1, &front).unwrap();
+            assert_eq!(
+                read_tree(&doc),
+                Err(SchemaViolation::MisplacedContent { parent: "doc" })
+            );
+        }
+    }
+
+    #[test]
+    fn front_matter_round_trips_through_the_tree_as_plain_text() {
+        let front = Block::FrontMatter {
+            yaml: "title: \"a | b\"\ntags: [x]".into(),
+        };
+        let doc = body(&[front.clone(), para("x")]);
+        assert!(is_named(&first_block(&doc), "front_matter"));
+        assert_eq!(read_tree(&doc).unwrap(), vec![front, para("x")]);
+        // An empty one holds no text run, as the binding writes it.
+        let empty = Block::FrontMatter {
+            yaml: String::new(),
+        };
+        let doc = body(std::slice::from_ref(&empty));
+        assert!(children_of(&first_block(&doc)).is_empty());
+        assert_eq!(read_tree(&doc).unwrap(), vec![empty]);
+        // Marks have no place in it.
+        let doc = body(&[Block::FrontMatter {
+            yaml: "t: 1".into(),
+        }]);
+        let Some(ValueOrContainer::Container(Container::Text(run))) =
+            children_of(&first_block(&doc)).get(0)
+        else {
+            panic!("no text");
+        };
+        configure(&doc);
+        run.mark(0..2, "strong", LoroValue::Map(HashMap::new().into()))
+            .unwrap();
         assert_eq!(
             read_tree(&doc),
-            Err(SchemaViolation::MisplacedContent { parent: "doc" })
+            Err(SchemaViolation::InvalidMark("front_matter".into()))
         );
     }
 

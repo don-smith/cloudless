@@ -647,7 +647,9 @@ fn content_bytes(blocks: &[Block]) -> usize {
                 .sum(),
             Block::Blockquote(children) => content_bytes(children),
             Block::Rule => 0,
-            Block::Code { text, .. } | Block::Preserved { source: text, .. } => text.len(),
+            Block::Code { text, .. }
+            | Block::FrontMatter { yaml: text }
+            | Block::Preserved { source: text, .. } => text.len(),
             Block::Table { rows, .. } => rows
                 .iter()
                 .flatten()
@@ -684,6 +686,7 @@ fn table_overflow(blocks: &[Block]) -> usize {
             | Block::Heading { .. }
             | Block::Rule
             | Block::Code { .. }
+            | Block::FrontMatter { .. }
             | Block::Preserved { .. } => 0,
         })
         .sum()

@@ -430,9 +430,13 @@ describe("Preserved Blocks", () => {
     expect(host.refusals).toEqual([]);
   });
 
-  it("a local step never leaves front matter anywhere but first, which the Backend refuses", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — front matter, the block or an older build's Preserved Block, stays first.
+  it.each([
+    ["the front matter block", () => schema.nodes.front_matter!.create(null, schema.text("title: x"))],
+    ["an older build's Preserved Block", () => preserved("front_matter", FRONT_MATTER)],
+  ])("a local step never leaves front matter anywhere but first, which the Backend refuses: %s", (_name, make) => {
     const host = new Host();
-    const matter = preserved("front_matter", FRONT_MATTER);
+    const matter = make();
     const content = doc(matter, paragraph("a"));
     const size = matter.nodeSize;
     const view = guarded(host, content);
@@ -441,6 +445,7 @@ describe("Preserved Blocks", () => {
       ["moving it down", (tr) => tr.delete(0, size).insert(3, matter)],
       ["nesting it", (tr) => tr.wrap(view.state.doc.resolve(0).blockRange(view.state.doc.resolve(size))!, [{ type: schema.nodes.blockquote! }])],
       ["a second one", (tr) => tr.insert(view.state.doc.content.size, matter)],
+      ["one of each kind", (tr) => tr.insert(0, matter.type === schema.nodes.front_matter ? preserved("front_matter", FRONT_MATTER) : schema.nodes.front_matter!.create())],
     ];
     for (const [name, change] of refused) {
       host.refusals.length = 0;
@@ -458,6 +463,15 @@ describe("Preserved Blocks", () => {
     expect(applies(view, (tr) => tr.insert(size, paragraph("below")))).toBe(true);
     expect(applies(view, (tr) => tr.delete(0, size))).toBe(true);
     expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+  });
+
+  it("the front matter block is edited in place, unlike a Preserved Block", () => {
+    const host = new Host();
+    const matter = schema.nodes.front_matter!.create(null, schema.text("title: x"));
+    const view = guarded(host, doc(matter, paragraph("a")));
+    expect(applies(view, (tr) => tr.insertText("\ntags: [a]", matter.nodeSize - 1))).toBe(true);
+    expect(view.state.doc.firstChild?.textContent).toBe("title: x\ntags: [a]");
+    expect(host.refusals).toEqual([]);
   });
 
   it("counts a Preserved Block's source in the text and export estimates", () => {

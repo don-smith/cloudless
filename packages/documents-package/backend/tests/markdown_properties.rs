@@ -81,10 +81,10 @@ proptest! {
     #[test]
     fn generated_preserved_blocks_are_verbatim_anywhere(
         block in preserved(),
-        front in front_matter_source(),
+        yaml in front_matter_fields(),
     ) {
         let body = vec![
-            Block::Preserved { kind: PreservedKind::FrontMatter, source: front },
+            Block::FrontMatter { yaml },
             block.clone(),
             Block::Blockquote(vec![block.clone()]),
             Block::Bullet { items: vec![vec![Block::Paragraph(vec![]), block.clone()]] },
@@ -666,6 +666,10 @@ fn kept(kind: PreservedKind, source: &str) -> Block {
 const TABLE: &str = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 const FRONT: &str = "---\ntitle: x\n---";
 
+fn front(yaml: &str) -> Block {
+    Block::FrontMatter { yaml: yaml.into() }
+}
+
 #[test]
 fn a_kind_change_replaces_a_preserved_block() {
     let server = doc_with(&[kept(PreservedKind::Table, TABLE), para("rest")]);
@@ -836,11 +840,7 @@ fn new_front_matter_goes_before_a_blank_paragraph_the_revision_cannot_mention() 
     );
     assert_eq!(
         read_tree(&server).unwrap(),
-        vec![
-            kept(PreservedKind::FrontMatter, FRONT),
-            Block::Paragraph(vec![]),
-            para("text")
-        ]
+        vec![front("title: x"), Block::Paragraph(vec![]), para("text")]
     );
 }
 
@@ -868,7 +868,7 @@ fn an_exported_rule_never_reads_as_front_matter() {
 #[test]
 fn every_kind_round_trips_at_the_top_level_and_nested() {
     let body = vec![
-        kept(PreservedKind::FrontMatter, FRONT),
+        front("title: x"),
         Block::Blockquote(vec![kept(PreservedKind::Table, TABLE), para("q")]),
         Block::Ordered {
             order: 3,
@@ -890,11 +890,8 @@ fn line_endings_in_a_source_become_line_feeds() {
         vec![kept(PreservedKind::Table, "| a <br> |\n|---|\n| 1 |")]
     );
     assert_eq!(
-        parse("---\r\nt: 1\r\n---\r\n\r\ntext\r\n"),
-        vec![
-            kept(PreservedKind::FrontMatter, "---\nt: 1\n---"),
-            para("text")
-        ]
+        parse("---\r\nt: 1\r\nu: 2\r\n---\r\n\r\ntext\r\n"),
+        vec![front("t: 1\nu: 2"), para("text")]
     );
 }
 
@@ -914,14 +911,185 @@ fn front_matter_is_only_recognised_where_it_can_be_written() {
 #[test]
 fn a_revision_holds_at_most_one_front_matter() {
     let parsed = parse(&format!("{FRONT}\n\n{FRONT}\n"));
-    assert_eq!(parsed[0], kept(PreservedKind::FrontMatter, FRONT));
-    assert!(parsed[1..].iter().all(|block| !matches!(
-        block,
-        Block::Preserved {
-            kind: PreservedKind::FrontMatter,
-            ..
-        }
-    )));
+    assert_eq!(parsed[0], front("title: x"));
+    assert!(
+        parsed[1..]
+            .iter()
+            .all(|block| !matches!(block, Block::FrontMatter { .. }))
+    );
+}
+
+// ---------------------------------------------------------------- front matter
+
+/// Verifies: TEAM.SYS.DOCS-R13. Front matter is a block of YAML: the writer adds the delimiters,
+/// and the YAML comes back exactly, whatever it holds between them.
+#[test]
+fn front_matter_is_yaml_between_delimiters_the_writer_adds() {
+    let yaml = "title: \"a | b\"\ntags: [x, y]\n# a comment\nlist:\n  - <one>\n  - two: --";
+    let body = vec![front(yaml), para("text")];
+    let md = to_markdown(&body);
+    assert_eq!(md, format!("---\n{yaml}\n---\n\ntext\n"));
+    assert_eq!(parse(&md), body);
+    // Alone, and before a rule, a table and a heading.
+    for rest in [
+        vec![],
+        vec![Block::Rule, para("x")],
+        vec![Block::Heading {
+            level: 2,
+            content: vec![Inline::Text("h".into(), Marks::default())],
+        }],
+    ] {
+        let mut body = vec![front("a: 1")];
+        body.extend(rest);
+        let md = to_markdown(&body);
+        assert_eq!(parse(&md), body, "markdown was:\n{md}");
+    }
+}
+
+/// Verifies: TEAM.SYS.DOCS-R13. What a Member types into front matter that Markdown cannot carry
+/// as it is: a line that would end it early gets a space before it, blank lines directly inside
+/// the delimiters go, carriage returns become line feeds, and front matter with nothing in it has
+/// no Markdown form. The export imports back as exactly that.
+#[test]
+fn front_matter_a_member_types_exports_as_markdown_can_carry_it() {
+    for (yaml, written) in [
+        ("a: 1\n---\nb: 2", Some("a: 1\n ---\nb: 2")),
+        ("a: 1\n---  \nb: 2", Some("a: 1\n ---  \nb: 2")),
+        ("\n  \na: 1\n\nb: 2\n\t\n", Some("a: 1\n\nb: 2")),
+        ("a: 1\r\nb: 2\rc: 3", Some("a: 1\nb: 2\nc: 3")),
+        ("----\n --- \n-- -", Some("----\n --- \n-- -")),
+        ("", None),
+        ("\n \n\t", None),
+        ("---", Some(" ---")),
+    ] {
+        let body = vec![front(yaml), para("text")];
+        let md = to_markdown(&body);
+        let expected = match written {
+            Some(written) => {
+                assert_eq!(md, format!("---\n{written}\n---\n\ntext\n"), "{yaml:?}");
+                vec![front(written), para("text")]
+            }
+            None => vec![para("text")],
+        };
+        assert_eq!(parse(&md), expected, "{yaml:?}: markdown was:\n{md}");
+        assert_eq!(canonicalize(&body), expected, "{yaml:?}");
+        assert_eq!(to_markdown(&parse(&md)), md, "{yaml:?}");
+    }
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11 (DELTA-023 #2). Whitespace after either delimiter no longer turns
+/// front matter into a rule and a heading: it is front matter, and the delimiters are written
+/// without it.
+#[test]
+fn whitespace_after_a_front_matter_delimiter_is_accepted_and_dropped() {
+    for markdown in [
+        "--- \ntitle: x\n---\n\ntext\n",
+        "---\ntitle: x\n---\t \n\ntext\n",
+        "---  \ntitle: x\n--- \ntext\n",
+        "\u{feff}--- \r\ntitle: x\r\n---  \r\n\r\ntext\r\n",
+    ] {
+        assert_eq!(
+            parse(markdown),
+            vec![front("title: x"), para("text")],
+            "{markdown:?}"
+        );
+        let doc = doc_with(&[]);
+        merge_into(&doc, &latest(&doc), markdown, AGENT);
+        assert_eq!(export(&doc).unwrap(), "---\ntitle: x\n---\n\ntext\n");
+    }
+    // The first closing line ends it, with or without whitespace after it.
+    assert_eq!(
+        parse("---\na: 1\n--- \nb: 2\n---\n"),
+        vec![
+            front("a: 1"),
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("b: 2".into(), Marks::default())],
+            }
+        ]
+    );
+    // Whitespace elsewhere, or a blank line inside a delimiter, is not front matter, as before.
+    assert_eq!(
+        parse("--- \n\nbetween\n\n--- \n"),
+        vec![Block::Rule, para("between"), Block::Rule]
+    );
+    assert_eq!(parse(" ---\nt: 1\n---\n")[0], Block::Rule);
+}
+
+/// Verifies: TEAM.SYS.DOCS-R13. A revision's edit to front matter is a text edit inside the same
+/// block, so a concurrent edit to another line survives it.
+#[test]
+fn a_front_matter_edit_merges_as_text_inside_the_block() {
+    let server = doc_with(&[front("title: x\ntags: [a]"), para("text")]);
+    let ids = block_ids(&server);
+    let base = latest(&server);
+    let human = peer_copy(&server, HUMAN);
+    human_types(&human, 0, true, ", b]");
+    let merged = merge_into(
+        &server,
+        &base,
+        "---\ntitle: y\ntags: [a]\n---\n\ntext\n",
+        AGENT,
+    );
+    assert_eq!(block_ids(&server), ids);
+    // One character deleted and one inserted.
+    assert_eq!(merged.ops, 2);
+    sync(&server, &human);
+    assert_eq!(
+        read_tree(&server).unwrap()[0],
+        front("title: y\ntags: [a], b]")
+    );
+}
+
+/// Empty front matter, as a Member leaves it while typing, has no Markdown form; a revision that
+/// does not mention it keeps it, and one that brings front matter edits it in place, so there is
+/// never a second one.
+#[test]
+fn empty_front_matter_pairs_with_the_revisions_front_matter() {
+    let server = doc_with(&[front(""), para("text")]);
+    let ids = block_ids(&server);
+    assert_eq!(export(&server).unwrap(), "text\n");
+    let merged = merge_into(&server, &latest(&server), "text\n", AGENT);
+    assert_eq!(merged.ops, 0);
+    merge_into(
+        &server,
+        &latest(&server),
+        "---\ntitle: x\n---\n\ntext\n",
+        AGENT,
+    );
+    assert_eq!(
+        read_tree(&server).unwrap(),
+        vec![front("title: x"), para("text")]
+    );
+    assert_eq!(block_ids(&server), ids);
+}
+
+/// Front matter an older build kept as a Preserved Block exports as the front matter block it
+/// imports as, and an unchanged revision of it changes nothing; an edit replaces it with the
+/// block.
+#[test]
+fn front_matter_an_older_build_kept_exports_and_merges_as_the_block() {
+    let server = doc_with(&[kept(PreservedKind::FrontMatter, FRONT), para("text")]);
+    let md = export(&server).unwrap();
+    assert_eq!(md, format!("{FRONT}\n\ntext\n"));
+    assert_eq!(merge_into(&server, &latest(&server), &md, AGENT).ops, 0);
+    assert_eq!(
+        read_tree(&server).unwrap()[0],
+        kept(PreservedKind::FrontMatter, FRONT)
+    );
+    merge_into(
+        &server,
+        &latest(&server),
+        "---\ntitle: y\n---\n\ntext\n",
+        AGENT,
+    );
+    assert_eq!(
+        read_tree(&server).unwrap(),
+        vec![front("title: y"), para("text")]
+    );
+    // A stored source that is not front matter any more is literal text, as before.
+    let server = doc_with(&[kept(PreservedKind::FrontMatter, "---\n\nt: 1\n---")]);
+    assert_eq!(parse(&export(&server).unwrap()), vec![para("--- t: 1 ---")]);
 }
 
 /// Verifies: TEAM.SYS.DOCS-R11. A table an older build stored as a Preserved Block, which the
