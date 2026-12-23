@@ -660,7 +660,7 @@ fn content_bytes(blocks: &[Block]) -> usize {
                 })
                 .sum(),
             Block::Bullet { items } | Block::Ordered { items, .. } => {
-                items.iter().map(|item| content_bytes(item)).sum()
+                items.iter().map(|item| content_bytes(&item.blocks)).sum()
             }
         })
         .sum()
@@ -680,7 +680,7 @@ fn table_overflow(blocks: &[Block]) -> usize {
             }
             Block::Blockquote(children) => table_overflow(children),
             Block::Bullet { items } | Block::Ordered { items, .. } => {
-                items.iter().map(|item| table_overflow(item)).sum()
+                items.iter().map(|item| table_overflow(&item.blocks)).sum()
             }
             Block::Paragraph(_)
             | Block::Heading { .. }

@@ -1,11 +1,11 @@
 //! Property suites for the Markdown core: Canonical Markdown fidelity (P1–P3), the tree
 //! store, base-versioned merge (P4–P7), and tables and Preserved Blocks (P8–P10). The body
-//! generators hold structured tables, ragged ones included, and Preserved Blocks. `CASES` sets
-//! the scale (default 3 000; merge properties run a third of it).
+//! generators hold structured tables, ragged ones included, task items, and Preserved Blocks.
+//! `CASES` sets the scale (default 3 000; merge properties run a third of it).
 
 use cloudless_documents_package::markdown::testing::{canonicalize, parse};
 use cloudless_documents_package::markdown::{
-    Align, Block, Inline, Link, MAX_NESTING, Marks, MergeError, Merged, PreservedKind,
+    Align, Block, Inline, Item, Link, MAX_NESTING, Marks, MergeError, Merged, PreservedKind,
     SchemaViolation, export, lost_tokens, merge, read_tree, write_tree,
 };
 use loro::{Container, ContainerTrait, ExportMode, Frontiers, LoroDoc, ValueOrContainer};
@@ -87,8 +87,8 @@ proptest! {
             Block::FrontMatter { yaml },
             block.clone(),
             Block::Blockquote(vec![block.clone()]),
-            Block::Bullet { items: vec![vec![Block::Paragraph(vec![]), block.clone()]] },
-            Block::Ordered { order: 2, items: vec![vec![para("x"), block]] },
+            Block::Bullet { items: vec![vec![Block::Paragraph(vec![]), block.clone()].into()] },
+            Block::Ordered { order: 2, items: vec![vec![para("x"), block].into()] },
         ];
         prop_assert_eq!(canonicalize(&body), body.clone());
         let md = to_markdown(&body);
@@ -392,7 +392,7 @@ proptest! {
         let (first, prefix) = match place {
             0 => (placeholder, ""),
             1 => (Block::Blockquote(vec![placeholder]), "> "),
-            _ => (Block::Bullet { items: vec![vec![placeholder]] }, "  "),
+            _ => (Block::Bullet { items: vec![vec![placeholder].into()] }, "  "),
         };
         let mut body = vec![first];
         body.extend(rest);
@@ -434,7 +434,7 @@ proptest! {
         let mut body = vec![match place {
             0 => table,
             1 => Block::Blockquote(vec![table]),
-            _ => Block::Bullet { items: vec![vec![Block::Paragraph(vec![]), table]] },
+            _ => Block::Bullet { items: vec![vec![Block::Paragraph(vec![]), table].into()] },
         }];
         body.extend(rest);
         let definition = format!("\n[r]: https://x.test/{path}\n");
@@ -481,7 +481,7 @@ fn text_that_reads_as_a_reference_definition_is_not_lost() {
     // The same body inside a quoted list, as the generator first found it.
     let nested = vec![Block::Blockquote(vec![Block::Ordered {
         order: 1,
-        items: vec![body.clone()],
+        items: vec![body.clone().into()],
     }])];
     let md = to_markdown(&nested);
     assert_eq!(plain_text(&parse(&md)), plain_text(&nested));
@@ -872,10 +872,13 @@ fn every_kind_round_trips_at_the_top_level_and_nested() {
         Block::Blockquote(vec![kept(PreservedKind::Table, TABLE), para("q")]),
         Block::Ordered {
             order: 3,
-            items: vec![vec![
-                Block::Paragraph(vec![]),
-                kept(PreservedKind::Html, "<pre>\n\ntext\n</pre>"),
-            ]],
+            items: vec![
+                vec![
+                    Block::Paragraph(vec![]),
+                    kept(PreservedKind::Html, "<pre>\n\ntext\n</pre>"),
+                ]
+                .into(),
+            ],
         },
     ];
     let md = to_markdown(&body);
@@ -1111,4 +1114,161 @@ fn a_stored_table_source_the_editor_can_carry_exports_as_a_structured_table() {
         let merged = merge_into(&doc, &latest(&doc), &md, AGENT);
         assert_eq!(merged.ops, 0);
     }
+}
+
+// ---------------------------------------------------------------- task lists
+
+fn task(done: bool, blocks: Vec<Block>) -> Item {
+    Item::task(done, blocks)
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. Task items in bullet, ordered, nested and mixed lists, in a
+/// quote, empty, and with a non-paragraph block first, write as GFM task items and import back
+/// exactly; export is a fixed point.
+#[test]
+fn task_lists_round_trip_bullet_ordered_nested_and_mixed() {
+    let code = Block::Code {
+        params: String::new(),
+        text: "code".into(),
+    };
+    let body = vec![
+        Block::Bullet {
+            items: vec![
+                task(false, vec![para("todo")]),
+                task(true, vec![para("done")]),
+                vec![para("plain")].into(),
+            ],
+        },
+        Block::Ordered {
+            order: 3,
+            items: vec![
+                task(
+                    true,
+                    vec![
+                        para("parent"),
+                        Block::Bullet {
+                            items: vec![task(false, vec![para("child")])],
+                        },
+                    ],
+                ),
+                task(false, vec![para("second")]),
+            ],
+        },
+        Block::Blockquote(vec![Block::Bullet {
+            items: vec![
+                task(false, vec![Block::Paragraph(vec![])]),
+                task(true, vec![Block::Paragraph(vec![]), code.clone()]),
+                task(false, vec![Block::Paragraph(vec![]), Block::Rule]),
+                task(true, vec![para("two"), para("paragraphs")]),
+            ],
+        }]),
+    ];
+    let md = to_markdown(&body);
+    assert!(
+        md.starts_with(
+            "- [ ] todo\n- [x] done\n- plain\n\n<!-- end list -->\n\n3. [x] parent\n   - [ ] child\n4. [ ] second\n"
+        ),
+        "markdown was:\n{md}"
+    );
+    assert_eq!(parse(&md), body, "markdown was:\n{md}");
+    assert_eq!(to_markdown(&parse(&md)), md);
+    let doc = LoroDoc::new();
+    write_tree(&doc, &body).unwrap();
+    assert_eq!(read_tree(&doc).unwrap(), body);
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. Every GFM spelling of a task item imports as one: `*`, `+`,
+/// `)` and `[X]`, written back canonically; an escaped bracket is text.
+#[test]
+fn task_items_import_from_every_marker() {
+    assert_eq!(
+        parse("* [X] a\n+ [ ] b\n"),
+        vec![
+            Block::Bullet {
+                items: vec![task(true, vec![para("a")])],
+            },
+            Block::Bullet {
+                items: vec![task(false, vec![para("b")])],
+            },
+        ]
+    );
+    assert_eq!(canonical_of("1) [ ] a\n1) [X] b\n"), "1. [ ] a\n2. [x] b\n");
+    assert_eq!(
+        parse("- \\[x] not a task\n"),
+        vec![Block::Bullet {
+            items: vec![vec![para("[x] not a task")].into()],
+        }]
+    );
+}
+
+fn canonical_of(markdown: &str) -> String {
+    to_markdown(&parse(markdown))
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A Preserved Block inside a task item keeps its exact source: the
+/// task item's content column comes from its opening line.
+#[test]
+fn a_preserved_block_in_a_task_item_keeps_its_source() {
+    for (markdown, marker) in [
+        ("- [ ] x\n\n  <div>\n  a\n  </div>\n", "- [ ] x"),
+        ("10. [x] y\n\n    <div>\n    b\n    </div>\n", "10. [x] y"),
+        ("-   [ ] z\n\n    <div>\n    c\n    </div>\n", "- [ ] z"),
+    ] {
+        let blocks = parse(markdown);
+        let [Block::Bullet { items } | Block::Ordered { items, .. }] = blocks.as_slice() else {
+            panic!("not one list: {blocks:?}");
+        };
+        assert!(items[0].checked.is_some());
+        assert!(
+            matches!(&items[0].blocks[1], Block::Preserved { kind: PreservedKind::Html, source }
+                if source.starts_with("<div>\n") && source.ends_with("\n</div>")),
+            "{markdown}: {:?}",
+            items[0].blocks
+        );
+        assert!(canonical_of(markdown).starts_with(marker));
+    }
+}
+
+/// Verifies: TEAM.SYS.DOCS-R13. A revision that ticks a task edits only the item's `checked`,
+/// keeps every identity, and a revision that makes it an ordinary item removes `checked`.
+#[test]
+fn a_toggle_revision_changes_only_checked() {
+    let server = doc_with(&[Block::Bullet {
+        items: vec![
+            task(false, vec![para("one")]),
+            task(false, vec![para("two")]),
+        ],
+    }]);
+    let ids = block_ids(&server);
+    let merged = merge_into(&server, &latest(&server), "- [x] one\n- [ ] two\n", AGENT);
+    assert_eq!(merged.ops, 1);
+    assert_eq!(block_ids(&server), ids);
+    assert_eq!(export(&server).unwrap(), "- [x] one\n- [ ] two\n");
+    let merged = merge_into(&server, &latest(&server), "- one\n- [ ] two\n", AGENT + 1);
+    assert_eq!(merged.ops, 1);
+    assert_eq!(
+        read_tree(&server).unwrap(),
+        vec![Block::Bullet {
+            items: vec![vec![para("one")].into(), task(false, vec![para("two")])],
+        }]
+    );
+}
+
+/// Verifies: TEAM.SYS.DOCS-R13. A person ticks a task while an agent, from the same base, edits
+/// that task's text: both survive, and the replicas agree.
+#[test]
+fn a_concurrent_toggle_and_text_edit_both_survive() {
+    let server = doc_with(&[Block::Bullet {
+        items: vec![task(false, vec![para("ship it")])],
+    }]);
+    let human = peer_copy(&server, HUMAN);
+    let base = latest(&server);
+    human_toggles(&human, 0, 0, true);
+    server
+        .import(&human.export(ExportMode::all_updates()).unwrap())
+        .unwrap();
+    merge_into(&server, &base, "- [ ] ship it today\n", AGENT);
+    sync(&server, &human);
+    assert_eq!(export(&server).unwrap(), "- [x] ship it today\n");
+    assert_eq!(read_tree(&server).unwrap(), read_tree(&human).unwrap());
 }

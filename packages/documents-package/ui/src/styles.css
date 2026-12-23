@@ -158,6 +158,14 @@ button, input, select, textarea { font: inherit; }
 .table-picker-close:hover { color: var(--cloudless-color-accent); }
 .editor-surface .ProseMirror ul, .editor-surface .ProseMirror ol { margin: 0 0 .7em; padding-left: 1.6rem; }
 .editor-surface .ProseMirror li > p { margin: 0 0 .2em; }
+/* A task item: its checkbox stands where the bullet or number would, and a done item's own text is muted and struck through. */
+.editor-surface .ProseMirror li.task-item { display: flex; align-items: flex-start; gap: .45rem; margin-left: -1.35rem; list-style: none; }
+.editor-surface .ProseMirror li.task-item > .task-content { flex: 1; min-width: 0; }
+.editor-surface .ProseMirror li.task-item > .task-content > p { margin: 0 0 .2em; }
+.editor-surface .ProseMirror .task-box { flex: none; width: .95rem; height: .95rem; margin: .3rem 0 0; accent-color: var(--cloudless-color-accent); cursor: pointer; }
+.editor-surface .ProseMirror[contenteditable="false"] .task-box { cursor: default; }
+.editor-surface .ProseMirror .task-box:focus-visible { outline: 2px solid var(--cloudless-color-focus, var(--cloudless-color-accent)); outline-offset: 1px; }
+.editor-surface .ProseMirror li.task-item[data-checked="true"] > .task-content > p { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
 .editor-surface .ProseMirror hr { border: 0; border-top: 1px solid var(--cloudless-color-border); margin: 1em 0; }
 .editor-surface .ProseMirror a { color: var(--cloudless-color-accent); text-decoration: underline; cursor: text; }
 /* While Meta or Control is held, a click follows an internal link: show it can be followed. */

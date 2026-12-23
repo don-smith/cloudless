@@ -190,8 +190,9 @@ async fn ui(client: &ConversationClient<'_>, operation: &str, payload: Value) ->
 /// first text run of top-level block `block` as the session peer, and send that one update
 /// through `documents.document.update`.
 /// Applies one of a shared merge scenario's `concurrentHumanEdits` as the editor makes it, through
-/// an editor session: typing at the start or end of a block's (or a table cell's) first text run,
-/// or adding a table row of body cells.
+/// an editor session: typing at the start or end of a block's (or a table cell's, or a list
+/// item's leading paragraph's) first text run, adding a table row of body cells, or ticking or
+/// clearing a task item.
 async fn person_edits(client: &ConversationClient<'_>, document: &str, edit: &Value) {
     use loro::{Container, LoroList, LoroMap, LoroText, ValueOrContainer};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -250,13 +251,25 @@ async fn person_edits(client: &ConversationClient<'_>, document: &str, edit: &Va
         _ => panic!("the list has node {at}"),
     };
     let block = child(&children(&doc.get_map("doc")), index(&edit["block"]));
-    if edit["insertRow"].is_null() {
-        let content = match edit["cell"].as_array() {
-            None => children(&block),
-            Some(cell) => {
+    if let Some(checked) = edit["checked"].as_bool() {
+        let item = child(&children(&block), index(&edit["item"]));
+        match item.get("attributes") {
+            Some(ValueOrContainer::Container(Container::Map(attributes))) => {
+                attributes.insert("checked", checked).unwrap()
+            }
+            _ => panic!("the item has attributes"),
+        }
+    } else if edit["insertRow"].is_null() {
+        let content = match (edit["cell"].as_array(), edit["item"].as_u64()) {
+            (Some(cell), _) => {
                 let row = child(&children(&block), index(&cell[0]));
                 children(&child(&children(&row), index(&cell[1])))
             }
+            (None, Some(_)) => {
+                let item = child(&children(&block), index(&edit["item"]));
+                children(&child(&children(&item), 0))
+            }
+            (None, None) => children(&block),
         };
         // An empty cell has no text run yet; typing creates one, as the binding does.
         let run = match content.get(0) {

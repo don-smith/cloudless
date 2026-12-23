@@ -10261,6 +10261,35 @@ mod tests {
             _ => panic!("the list has node {at}"),
         };
         let block = index(&edit["block"]);
+        if let Some(item) = edit["item"].as_u64() {
+            // A task item ticked or cleared, or typing in an item's leading paragraph.
+            let before = doc.oplog_vv();
+            let list = child(&children(&doc.get_map("doc")), block);
+            let item = child(&children(&list), usize::try_from(item).unwrap());
+            if let Some(checked) = edit["checked"].as_bool() {
+                match item.get("attributes") {
+                    Some(ValueOrContainer::Container(Container::Map(attributes))) => {
+                        attributes.insert("checked", checked).unwrap()
+                    }
+                    _ => panic!("the item has attributes"),
+                }
+            } else {
+                let paragraph = child(&children(&item), 0);
+                let Some(ValueOrContainer::Container(Container::Text(run))) =
+                    children(&paragraph).get(0)
+                else {
+                    panic!("the item's paragraph starts with a text run");
+                };
+                let at = if edit["at"] == "end" {
+                    run.len_unicode()
+                } else {
+                    0
+                };
+                run.insert(at, edit["text"].as_str().unwrap()).unwrap();
+            }
+            doc.commit();
+            return doc.export(loro::ExportMode::updates(&before)).unwrap();
+        }
         let Some(cell) = edit["cell"].as_array() else {
             if edit["insertRow"].is_null() {
                 return type_into(

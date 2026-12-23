@@ -31,6 +31,7 @@ use loro::{ExportMode, LoroDoc};
 const ALL_NODES: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n\
 Plain **strong** *em* ~~strike~~ `code` [link](https://example.com/a \"Title\") \
 [bare](https://example.com/b) ***both*** and a hard  \nbreak.\n\n\
+- [ ] open task\n- [x] done task\n- plain item\n\n\
 > A quote\n>\n> - with a list\n\n\
 1. first\n2. second\n   - nested **bold**\n\n\
 5. five\n6. six\n\n\

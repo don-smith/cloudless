@@ -170,4 +170,16 @@ edit(front, doc(frontMatter(YAML), p(text("prose"))));
 edit(front, doc(frontMatter(`${YAML}\nowner: --- don`), p(text("prose"))));
 write("front-matter", front);
 
-console.log(`Wrote ${Object.keys(FIXTURES).length + 5} binding fixtures to ${path.relative(process.cwd(), out)}`);
+// Task items as the editor writes them: ticked, unticked and ordinary items mixed, nested in an
+// ordered task item, then one item ticked and one cleared through the checkbox.
+const task = (checked, ...content) => ({ type: "list_item", attrs: { checked }, content });
+const taskList = (first, second) => doc(
+  ul(task(first, p(text("first"))), task(second, p(text("second"))), li(p(text("plain")))),
+  ol(2, task(false, p(text("ordered")), ul(task(true, p(text("nested")))))),
+);
+const tasks = session(++peer);
+edit(tasks, taskList(false, true));
+edit(tasks, taskList(true, false));
+write("task-lists", tasks);
+
+console.log(`Wrote ${Object.keys(FIXTURES).length + 6} binding fixtures to ${path.relative(process.cwd(), out)}`);

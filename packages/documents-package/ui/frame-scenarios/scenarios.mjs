@@ -106,7 +106,7 @@ async function assertNoMarkdown(h, view) {
     const match = pattern.exec(visible);
     assert.equal(match, null, `${view} shows Markdown ${pattern}: ${JSON.stringify(visible.slice(Math.max(0, (match?.index ?? 0) - 80), (match?.index ?? 0) + 80))}`);
   }
-  const fields = await h.rawFrame(view).evaluate(() => [...document.getElementById("cloudless-package-host").shadowRoot.querySelectorAll("textarea, input")]
+  const fields = await h.rawFrame(view).evaluate(() => [...document.getElementById("cloudless-package-host").shadowRoot.querySelectorAll("textarea, input:not([type=checkbox])")]
     .filter((field) => field.offsetParent !== null).map((field) => field.value));
   for (const value of fields) assert.equal(value, "", `${view} shows text in a visible field`);
 }
@@ -169,6 +169,7 @@ const HTML_BLOCK = '<div class="x">\n  <b>kept</b>\n</div>';
 const PRESERVED_MARKDOWN = `${FRONT_MATTER}\n\nFirst paragraph.\n\n${TABLE}\n\nSecond paragraph.\n\n${HTML_BLOCK}\n\nThird paragraph.\n`;
 const FRONT_MATTER_YAML = 'title: "a | b"\ntags: [x]';
 const FRONT_MATTER_MARKDOWN = `---\n${FRONT_MATTER_YAML}\n---\n\nFirst paragraph.\n`;
+const TASKS_MARKDOWN = "# Checklist\n\n- [ ] Pick a design\n- [x] Write the plan\n- Plain item\n";
 const PRESERVED_TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
 
 /** The frames of `view` as `[label, source]`, read from the DOM. */
@@ -946,6 +947,55 @@ export const SCENARIOS = [
       assert.equal(copied, markdown);
       assert.deepEqual(h.workspace.refusals, []);
       return `${path}: ${Buffer.byteLength(copied)} bytes; edited from both Installations${look[0] ? `; screenshots ${look.join(", ")}` : ""}`;
+    },
+  },
+  {
+    name: "task items tick on one Installation and show on the other, and start from `[ ] `",
+    async run(h, { engine }) {
+      await h.addView("A1", "A", { theme: "light" });
+      await h.addView("B1", "B", { theme: "dark" });
+      h.workspace.installation("A").revise(TASKS_MARKDOWN);
+      assert.equal(await h.converge(["A1", "B1"]), TASKS_MARKDOWN);
+
+      // A labelled checkbox on each task item, none on the plain item; a done item is muted and struck.
+      const boxes = (view) => h.frame(view).getByRole("checkbox", { name: "Done", exact: true });
+      const states = async (view) => {
+        const shown = [];
+        for (let index = 0; index < await boxes(view).count(); index += 1) shown.push(await boxes(view).nth(index).isChecked());
+        return shown;
+      };
+      for (const view of ["A1", "B1"]) {
+        assert.deepEqual(await states(view), [false, true], view);
+        assert.equal(await h.frame(view).locator(".ProseMirror li:not(.task-item)").count(), 1, view);
+        const done = h.frame(view).locator(".ProseMirror li.task-item[data-checked=true] .task-content > p");
+        assert.match(await done.evaluate((p) => getComputedStyle(p).textDecorationLine), /line-through/, view);
+      }
+      const look = [await screenshot(h, "A1", `${engine}-light-task-list`), await screenshot(h, "B1", `${engine}-dark-task-list`)];
+
+      // One person ticks, the other clears: each sees the other's change.
+      await boxes("A1").nth(0).click();
+      let markdown = await h.converge(["A1", "B1"]);
+      assert.equal(markdown, TASKS_MARKDOWN.replace("- [ ] Pick", "- [x] Pick"));
+      await h.waitFor(async () => await boxes("B1").nth(0).isChecked(), "B1 sees the tick");
+      await boxes("B1").nth(1).click();
+      markdown = await h.converge(["A1", "B1"]);
+      assert.equal(markdown, "# Checklist\n\n- [x] Pick a design\n- [ ] Write the plan\n- Plain item\n");
+      await h.waitFor(async () => !(await boxes("A1").nth(1).isChecked()), "A1 sees the clear");
+
+      // Enter in a ticked task starts an unticked one; `[x] ` at the start of an item makes it a task.
+      await h.editor("A1").locator("li", { hasText: "Pick a design" }).locator("p").click();
+      await press(h, LINE_END);
+      await press(h, "Enter");
+      await type(h, "Book the room");
+      await h.editor("A1").locator("li", { hasText: "Plain item" }).locator("p").click();
+      await press(h, LINE_END);
+      await press(h, "Enter");
+      await type(h, "[x] Shipped");
+      markdown = await h.converge(["A1", "B1"]);
+      assert.equal(markdown, "# Checklist\n\n- [x] Pick a design\n- [ ] Book the room\n- [ ] Write the plan\n- Plain item\n- [x] Shipped\n");
+      assert.deepEqual(await states("B1"), [true, false, false, true]);
+      assert.deepEqual(h.workspace.refusals, []);
+      return `ticked on A1, cleared on B1, typed tasks converge${look[0] ? `; screenshots ${look.join(", ")}` : ""}`;
     },
   },
   {

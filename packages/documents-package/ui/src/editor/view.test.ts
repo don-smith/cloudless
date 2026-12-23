@@ -549,7 +549,7 @@ describe("tables in the rendered editor", () => {
 });
 
 describe("Preserved Blocks", () => {
-  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/25-preserved-all-kinds.loro");
+  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/26-preserved-all-kinds.loro");
   const TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
   // A table the editor cannot carry as a structured table: its header holds HTML.
   const TABLE = "| a <br> | b |\n|---|---|\n| 1 | 2 |";

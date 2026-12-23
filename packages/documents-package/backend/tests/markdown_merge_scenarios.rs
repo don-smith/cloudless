@@ -8,7 +8,10 @@ use loro::{ExportMode, LoroDoc};
 use serde::Deserialize;
 
 mod common;
-use common::{AGENT, HUMAN, human_inserts_row, human_types, human_types_in_cell, peer_copy, sync};
+use common::{
+    AGENT, HUMAN, human_inserts_row, human_toggles, human_types, human_types_in_cell,
+    human_types_in_item, peer_copy, sync,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37,13 +40,14 @@ enum Base {
     Current,
 }
 
-/// A person's edit on their own replica: typing in a block (or a cell of a table block), or
-/// adding a table row.
+/// A person's edit on their own replica: typing in a block (or a cell of a table block, or an
+/// item of a list block), adding a table row, or ticking or clearing a task item.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum HumanEdit {
     Types(Typing),
     InsertsRow(RowInsert),
+    Toggles(Toggle),
 }
 
 #[derive(Deserialize)]
@@ -51,8 +55,17 @@ enum HumanEdit {
 struct Typing {
     block: usize,
     cell: Option<(usize, usize)>,
+    item: Option<usize>,
     at: At,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Toggle {
+    block: usize,
+    item: usize,
+    checked: bool,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +109,7 @@ fn run(scenario: &Scenario) -> Result<(), String> {
             HumanEdit::Types(Typing {
                 block,
                 cell: None,
+                item: None,
                 at,
                 text,
             }) => human_types(&human, *block, *at == At::End, text),
@@ -104,7 +118,20 @@ fn run(scenario: &Scenario) -> Result<(), String> {
                 cell: Some(cell),
                 at,
                 text,
+                ..
             }) => human_types_in_cell(&human, *block, *cell, *at == At::End, text),
+            HumanEdit::Types(Typing {
+                block,
+                item: Some(item),
+                at,
+                text,
+                ..
+            }) => human_types_in_item(&human, *block, *item, *at == At::End, text),
+            HumanEdit::Toggles(Toggle {
+                block,
+                item,
+                checked,
+            }) => human_toggles(&human, *block, *item, *checked),
             HumanEdit::InsertsRow(RowInsert {
                 block,
                 insert_row,

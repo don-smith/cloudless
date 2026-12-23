@@ -979,11 +979,17 @@ async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
     .await
     .expect("offline move retains exact body and both mapped files");
 
-    // (5) A lossy file and an oversize file are refused and keep their bytes.
+    // (5) A lossy file and an oversize file are refused and keep their bytes. An ordered task
+    // list loses no text: its renumbered markers and `[X]` are syntax, so it is imported.
     let lossy = "# Lossy\n\nSee the guide.\n\n[unused]: https://example.com/lossy-target\n";
     let huge = format!("# Huge\n\n{}\n", unique_text(200 * 1024));
     fs::write(folder.join("lossy.md"), lossy).unwrap();
     fs::write(folder.join("huge.md"), &huge).unwrap();
+    fs::write(
+        folder.join("tasks.md"),
+        "# Tasks\n\n1) [ ] Draft\n1) [X] Review\n   - [ ] nested\n",
+    )
+    .unwrap();
     // A file written after them marks a reconcile that has seen all three.
     fs::write(folder.join("after.md"), "# After\n\nWritten last.\n").unwrap();
     assert!(
@@ -1010,6 +1016,16 @@ async fn recursive_mappings_preserve_identity_consent_and_nested_changes() {
     }
     assert_eq!(read(&folder.join("lossy.md")), lossy);
     assert_eq!(read(&folder.join("huge.md")), huge);
+    poll(DEADLINE, async || {
+        document_id(&alice.snapshot().await, "tasks").is_some()
+    })
+    .await
+    .expect("the ordered task list is imported");
+    let tasks = document_id(&alice.snapshot().await, "tasks").unwrap();
+    assert_eq!(
+        alice.markdown(&tasks).await.as_deref(),
+        Some("# Tasks\n\n1. [ ] Draft\n2. [x] Review\n   - [ ] nested\n")
+    );
 
     // (6) Bob archives a Document: Alice's file goes. Bob restores it: the file returns.
     bob.ui("documents.document.archive", json!({ "documentId": plan }))

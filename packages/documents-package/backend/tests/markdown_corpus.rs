@@ -58,8 +58,8 @@ fn export_of(markdown: &str) -> String {
 
 #[test]
 fn the_corpus_has_its_recorded_size() {
-    assert_eq!(corpus("canonical").len(), 23);
-    assert_eq!(corpus("agent-style").len(), 44);
+    assert_eq!(corpus("canonical").len(), 24);
+    assert_eq!(corpus("agent-style").len(), 45);
 }
 
 /// A new Document's genesis, revised to `markdown`.

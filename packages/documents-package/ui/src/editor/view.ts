@@ -22,6 +22,7 @@ import { schema } from "./schema";
 import { headingCopyPlugin, headingLinksOf } from "./heading-copy";
 import type { HeadingLink } from "./heading-links";
 import { insertTable, localTableEditing, tableDecorations, tableIcon, tableKeymap, tableToolbarPlugin } from "./tables";
+import { splitTaskItem, taskInputRule, taskItemViews } from "./tasks";
 import { UndoHistory, guardedRedo, guardedUndo, historyPlugin } from "./undo";
 
 /** A Comment quote is at most this many UTF-8 bytes (the Backend's `MAX_QUOTE`). */
@@ -285,6 +286,7 @@ export function editorInputRules(): Plugin {
       wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list),
       textblockTypeInputRule(/^```([A-Za-z0-9_+-]*)\s$/, nodes.code_block, (match) => ({ params: match[1] ?? "" })),
       ruleInputRule,
+      taskInputRule,
       markRule(/(?<![*\w])\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/, marks.strong),
       markRule(/(?<![_\w])__([^_\s](?:[^_]*[^_\s])?)__$/, marks.strong),
       markRule(/(?<![*\w])\*([^*\s](?:[^*]*[^*\s])?)\*$/, marks.em),
@@ -318,7 +320,7 @@ export function editorKeymap(openLink: () => boolean): Record<string, Command> {
     "Mod-_": editorCommands.horizontalRule,
     "Shift-Enter": chainCommands(exitCode, insertHardBreak),
     "Mod-Enter": chainCommands(exitCode, insertHardBreak),
-    Enter: chainCommands(paragraphBelowPreserved, fenceOnEnter, splitListItem(nodes.list_item)),
+    Enter: chainCommands(paragraphBelowPreserved, fenceOnEnter, splitTaskItem, splitListItem(nodes.list_item)),
     "Mod-[": liftListItem(nodes.list_item),
     "Mod-]": sinkListItem(nodes.list_item),
   };
@@ -341,6 +343,7 @@ export function editorPlugins(doc: LoroDoc, guard: GuardHost, openLink: () => bo
     tableDecorations(),
     keymap(tableKeymap()),
     preservedPlugin(),
+    taskItemViews(),
     editorInputRules(),
     keymap(editorKeymap(openLink)),
     keymap(baseKeymap),

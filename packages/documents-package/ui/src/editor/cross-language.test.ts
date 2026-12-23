@@ -46,7 +46,7 @@ describe("the shared body schema across languages", () => {
 
   it("reads every kind of Rust-written Preserved Block with its exact source", () => {
     const blocks: Array<[unknown, string]> = [];
-    read("from-rust", "25-preserved-all-kinds.loro").descendants((node) => {
+    read("from-rust", "26-preserved-all-kinds.loro").descendants((node) => {
       if (node.type.name === "preserved_block") blocks.push([node.attrs.kind, node.textContent]);
     });
     expect(blocks).toEqual([
@@ -60,7 +60,7 @@ describe("the shared body schema across languages", () => {
 
   it("reads Rust-written tables with header alignment, cell marks and ragged rows", () => {
     const tables: Array<{ align: unknown[]; rows: Array<Array<[string, string]>> }> = [];
-    for (const file of ["01-all-nodes.loro", "26-nested-tables.loro", "27-ragged-table.loro"]) {
+    for (const file of ["01-all-nodes.loro", "27-nested-tables.loro", "28-ragged-table.loro"]) {
       read("from-rust", file).descendants((node) => {
         if (node.type.name !== "table") return true;
         const rows: Array<Array<[string, string]>> = [];
@@ -88,6 +88,20 @@ describe("the shared body schema across languages", () => {
       if (node.type.name === "table_cell") expect(node.attrs).toEqual({ colspan: 1, rowspan: 1, colwidth: null });
       return true;
     });
+  });
+
+  it("reads Rust-written task items with `checked`, and ordinary items with none", () => {
+    const items: Array<[unknown, string]> = [];
+    for (const file of ["01-all-nodes.loro", "25-corpus-task-list.loro"]) {
+      read("from-rust", file).descendants((node) => {
+        if (node.type.name === "list_item") items.push([node.attrs.checked, node.firstChild?.textContent ?? ""]);
+        return true;
+      });
+    }
+    expect(items.slice(0, 3)).toEqual([[false, "open task"], [true, "done task"], [null, "plain item"]]);
+    expect(items).toContainEqual([true, "Ordered done"]);
+    expect(items).toContainEqual([false, "Nested open"]);
+    expect(items).toContainEqual([false, "Quoted task"]);
   });
 
   it("reads a Preserved Block with no kind as html, as the Rust core does", () => {

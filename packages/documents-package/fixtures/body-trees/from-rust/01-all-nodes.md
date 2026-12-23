@@ -13,6 +13,10 @@
 Plain **strong** *em* ~~strike~~ `code` [link](https://example.com/a "Title") [bare](https://example.com/b) ***both*** and a hard\
 break.
 
+- [ ] open task
+- [x] done task
+- plain item
+
 > A quote
 > 
 > - with a list

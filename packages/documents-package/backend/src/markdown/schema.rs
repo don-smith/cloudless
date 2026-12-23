@@ -44,11 +44,11 @@ pub enum Block {
     },
     /// Tight or loose spacing is chosen when writing Markdown, never stored.
     Bullet {
-        items: Vec<Vec<Block>>,
+        items: Vec<Item>,
     },
     Ordered {
         order: u32,
-        items: Vec<Vec<Block>>,
+        items: Vec<Item>,
     },
     /// A GFM table. The first row is the header row, and `align` holds one entry per header
     /// cell (an entry past the header row's cells is not stored). Cells
@@ -71,6 +71,35 @@ pub enum Block {
         kind: PreservedKind,
         source: String,
     },
+}
+
+/// One list item: its blocks, and whether it is a GFM task item. `checked` is `None` for an
+/// ordinary item, and `Some(done)` for a task item (`- [ ] ` or `- [x] `). Bullet and ordered
+/// lists may mix task items and ordinary ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Item {
+    pub checked: Option<bool>,
+    pub blocks: Vec<Block>,
+}
+
+impl Item {
+    /// A task item, done or not.
+    pub fn task(done: bool, blocks: Vec<Block>) -> Self {
+        Self {
+            checked: Some(done),
+            blocks,
+        }
+    }
+}
+
+/// An ordinary item holding `blocks`.
+impl From<Vec<Block>> for Item {
+    fn from(blocks: Vec<Block>) -> Self {
+        Self {
+            checked: None,
+            blocks,
+        }
+    }
 }
 
 /// The alignment of a table column, from the GFM delimiter row.
@@ -253,7 +282,7 @@ pub(super) fn block_depth(block: &Block) -> usize {
         Block::Bullet { items } | Block::Ordered { items, .. } => {
             2 + items
                 .iter()
-                .map(|item| blocks_depth(item))
+                .map(|item| blocks_depth(&item.blocks))
                 .max()
                 .unwrap_or(0)
         }
@@ -290,7 +319,7 @@ fn check_front_matter(blocks: &[Block], parent: &'static str) -> Result<(), Sche
             Block::Blockquote(children) => check_front_matter(children, "blockquote")?,
             Block::Bullet { items } | Block::Ordered { items, .. } => {
                 for item in items {
-                    check_front_matter(item, "list_item")?;
+                    check_front_matter(&item.blocks, "list_item")?;
                 }
             }
             _ => {}
@@ -321,12 +350,12 @@ fn check_attributes(blocks: &[Block]) -> Result<(), SchemaViolation> {
                     });
                 }
                 for item in items {
-                    check_attributes(item)?;
+                    check_attributes(&item.blocks)?;
                 }
             }
             Block::Bullet { items } => {
                 for item in items {
-                    check_attributes(item)?;
+                    check_attributes(&item.blocks)?;
                 }
             }
             Block::Blockquote(children) => check_attributes(children)?,
@@ -505,16 +534,17 @@ pub(super) fn cell_attributes(align: Option<Align>) -> Vec<(&'static str, LoroVa
     out
 }
 
-pub(super) fn insert_item(
-    list: &LoroList,
-    pos: usize,
-    item: &[Block],
-) -> Result<LoroMap, LoroError> {
+/// Inserts one `list_item`. A task item stores `checked`; an ordinary one stores no `checked`,
+/// as the binding stores no null attribute.
+pub(super) fn insert_item(list: &LoroList, pos: usize, item: &Item) -> Result<LoroMap, LoroError> {
     let map = list.insert_container(pos, LoroMap::new())?;
     map.insert(NODE_NAME, "list_item")?;
-    map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    if let Some(done) = item.checked {
+        attributes.insert("checked", done)?;
+    }
     let children = map.insert_container(CHILDREN, LoroList::new())?;
-    for (index, child) in item.iter().enumerate() {
+    for (index, child) in item.blocks.iter().enumerate() {
         insert_block(&children, index, child)?;
     }
     Ok(map)
@@ -972,7 +1002,7 @@ pub(super) fn read_items(
     map: &LoroMap,
     node: &'static str,
     depth: usize,
-) -> Result<Vec<Vec<Block>>, SchemaViolation> {
+) -> Result<Vec<Item>, SchemaViolation> {
     let Some(list) = child_list(map, node)? else {
         return Ok(Vec::new());
     };
@@ -991,12 +1021,23 @@ pub(super) fn read_items(
         .collect()
 }
 
-/// Reads one `list_item` node at `depth`.
-pub(super) fn read_item(map: &LoroMap, depth: usize) -> Result<Vec<Block>, SchemaViolation> {
-    match child_list(map, "list_item")? {
-        Some(list) => read_blocks(&list, "list_item", depth + 1),
-        None => Ok(Vec::new()),
-    }
+/// Reads one `list_item` node at `depth`. An absent or null `checked` is an ordinary item.
+pub(super) fn read_item(map: &LoroMap, depth: usize) -> Result<Item, SchemaViolation> {
+    let checked = match attribute(map, "list_item", "checked")? {
+        None | Some(LoroValue::Null) => None,
+        Some(LoroValue::Bool(done)) => Some(done),
+        Some(_) => {
+            return Err(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked",
+            });
+        }
+    };
+    let blocks = match child_list(map, "list_item")? {
+        Some(list) => read_blocks(&list, "list_item", depth + 1)?,
+        None => Vec::new(),
+    };
+    Ok(Item { checked, blocks })
 }
 
 /// The text of a node that holds unmarked text only.
@@ -1158,7 +1199,7 @@ mod tests {
         assert_eq!(read_tree(&doc).unwrap(), Vec::<Block>::new());
 
         let doc = body(&[Block::Bullet {
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         children_of(&first_block(&doc)).delete(0, 1).unwrap();
         assert_eq!(
@@ -1201,7 +1242,7 @@ mod tests {
         );
 
         let doc = body(&[Block::Bullet {
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         insert_block(&children_of(&first_block(&doc)), 0, &para("stray")).unwrap();
         assert_eq!(
@@ -1253,7 +1294,7 @@ mod tests {
         }
         let doc = body(&[Block::Ordered {
             order: 3,
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         attributes_of(&first_block(&doc))
             .insert("order", "three")
@@ -1272,6 +1313,48 @@ mod tests {
             ),
             Err(WriteError::Schema(SchemaViolation::InvalidAttribute { .. }))
         ));
+    }
+
+    /// Verifies: TEAM.SYS.DOCS-R11. A task item stores `checked` as a boolean; an ordinary item
+    /// stores none, and a null reads as an ordinary item, as the binding writes it.
+    #[test]
+    fn task_items_store_checked_and_ordinary_items_none() {
+        let items = vec![
+            Item::task(false, vec![para("todo")]),
+            Item::task(true, vec![para("done")]),
+            vec![para("plain")].into(),
+        ];
+        let doc = body(&[Block::Bullet {
+            items: items.clone(),
+        }]);
+        assert_eq!(read_tree(&doc).unwrap(), vec![Block::Bullet { items }]);
+        let list = children_of(&first_block(&doc));
+        let item = |index| match list.get(index) {
+            Some(ValueOrContainer::Container(Container::Map(map))) => map,
+            _ => panic!("no item"),
+        };
+        assert!(matches!(
+            attributes_of(&item(1)).get("checked"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        ));
+        assert!(attributes_of(&item(2)).get("checked").is_none());
+
+        attributes_of(&item(0))
+            .insert("checked", LoroValue::Null)
+            .unwrap();
+        let Block::Bullet { items } = &read_tree(&doc).unwrap()[0] else {
+            panic!("not a list");
+        };
+        assert_eq!(items[0].checked, None);
+
+        attributes_of(&item(0)).insert("checked", "yes").unwrap();
+        assert_eq!(
+            read_tree(&doc),
+            Err(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked"
+            })
+        );
     }
 
     #[test]
@@ -1342,10 +1425,13 @@ mod tests {
             preserved(PreservedKind::Table, "| a |\n|---|"),
             Block::Blockquote(vec![preserved(PreservedKind::Html, "<div>\n</div>")]),
             Block::Bullet {
-                items: vec![vec![
-                    Block::Paragraph(Vec::new()),
-                    preserved(PreservedKind::Table, "| b |\n|---|"),
-                ]],
+                items: vec![
+                    vec![
+                        Block::Paragraph(Vec::new()),
+                        preserved(PreservedKind::Table, "| b |\n|---|"),
+                    ]
+                    .into(),
+                ],
             },
         ];
         assert_eq!(read_tree(&body(&blocks)).unwrap(), blocks);
@@ -1414,7 +1500,7 @@ mod tests {
                 (vec![Block::Blockquote(vec![front.clone()])], "blockquote"),
                 (
                     vec![Block::Bullet {
-                        items: vec![vec![para("x"), front.clone()]],
+                        items: vec![vec![para("x"), front.clone()].into()],
                     }],
                     "list_item",
                 ),

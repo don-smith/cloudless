@@ -16,7 +16,7 @@ use loro::{
 
 use super::export::{parse_revision, reimport, serialize};
 use super::schema::{
-    ATTRIBUTES, Align, Block, CHILDREN, Inline, Marks, NODE_NAME, SchemaViolation, Segment,
+    ATTRIBUTES, Align, Block, CHILDREN, Inline, Item, Marks, NODE_NAME, SchemaViolation, Segment,
     block_attributes, body_list, child_list, configure, insert_block, insert_cell, insert_inlines,
     insert_item, insert_row, is_named, list_entries, mark_values, read_block, read_item, read_runs,
     read_tree, segments,
@@ -321,10 +321,10 @@ fn lcs<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
 enum Step<'t> {
     Keep,
     Update(&'t Block),
-    UpdateItem(&'t [Block]),
+    UpdateItem(&'t Item),
     Delete,
     Insert(&'t Block),
-    InsertItem(&'t [Block]),
+    InsertItem(&'t Item),
 }
 
 /// Aligns current entries with targets: matched equality keys, then leftovers of the same
@@ -428,18 +428,24 @@ fn reconcile_blocks(
 /// Reconciles the items of a list whose items sit at `depth`.
 fn reconcile_items(
     list: &LoroList,
-    target: &[Vec<Block>],
+    target: &[Item],
     depth: usize,
     diff: &mut TextDiff,
 ) -> Result<(), MergeError> {
     let maps = child_maps(list);
-    let current: Vec<Vec<Block>> = maps
+    let current: Vec<Item> = maps
         .iter()
         .map(|map| read_item(map, depth))
         .collect::<Result<_, _>>()?;
-    let key = |item: &Vec<Block>| -> Vec<Block> { item.iter().filter_map(normalize).collect() };
-    let current_keys: Vec<Vec<Block>> = current.iter().map(key).collect();
-    let target_keys: Vec<Vec<Block>> = target.iter().map(key).collect();
+    // A toggled task item is a changed item, paired in place like an edited one.
+    let key = |item: &Item| -> (Option<bool>, Vec<Block>) {
+        (
+            item.checked,
+            item.blocks.iter().filter_map(normalize).collect(),
+        )
+    };
+    let current_keys: Vec<(Option<bool>, Vec<Block>)> = current.iter().map(key).collect();
+    let target_keys: Vec<(Option<bool>, Vec<Block>)> = target.iter().map(key).collect();
     let alignment = align(&current_keys, &target_keys, |_, _| true, |_| false);
     let steps: Vec<Step> = alignment
         .into_iter()
@@ -470,7 +476,8 @@ fn apply_steps(
             }
             Step::UpdateItem(item) => {
                 let map = map_at(list, cursor)?;
-                reconcile_blocks(&children(&map)?, item, depth + 1, diff)?;
+                correct_checked(&map, item.checked)?;
+                reconcile_blocks(&children(&map)?, &item.blocks, depth + 1, diff)?;
                 cursor += 1;
             }
             Step::Delete => list.delete(cursor, 1)?,
@@ -675,6 +682,29 @@ fn list_of<'l>(map: &LoroMap, list: &'l mut Option<LoroList>) -> Result<&'l Loro
         *list = Some(children(map)?);
     }
     Ok(list.as_ref().expect("set above"))
+}
+
+/// Gives a paired list item exactly the target's `checked`: set when the target is a task item and
+/// the stored value differs, removed when it is not (the binding stores no null). An unchanged
+/// value is not written, so a concurrent toggle survives a revision that did not toggle.
+fn correct_checked(item: &LoroMap, checked: Option<bool>) -> Result<(), MergeError> {
+    let attributes = attributes(item)?;
+    let stored = match attributes.get("checked") {
+        Some(ValueOrContainer::Value(LoroValue::Null)) | None => None,
+        Some(ValueOrContainer::Value(LoroValue::Bool(done))) => Some(done),
+        Some(_) => {
+            return Err(MergeError::Schema(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked",
+            }));
+        }
+    };
+    match checked {
+        Some(done) if stored != Some(done) => attributes.insert("checked", done)?,
+        None if attributes.get("checked").is_some() => attributes.delete("checked")?,
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Gives a paired cell the node name its row needs, and a header cell exactly the target's

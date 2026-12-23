@@ -40,6 +40,19 @@ function alignOf(dom: HTMLElement): Align {
   return value === "left" || value === "center" || value === "right" ? value : null;
 }
 
+/**
+ * Whether a pasted list item is a task item: this editor's `data-checked`, or else a checkbox that
+ * is the item's first child (GitHub's rendered task lists). `null` is an ordinary item.
+ */
+function pastedChecked(dom: HTMLElement): boolean | null {
+  const marked = dom.getAttribute("data-checked");
+  if (marked === "true" || marked === "false") return marked === "true";
+  const first = dom.firstElementChild;
+  const box = first?.tagName === "P" ? first.firstElementChild : first;
+  if (box?.tagName !== "INPUT" || box.getAttribute("type") !== "checkbox") return null;
+  return box.hasAttribute("checked");
+}
+
 // The span attributes exist because `prosemirror-tables` reads them; GFM has no spans, so nothing
 // sets them to anything but 1, and a pasted span is not kept. The Rust core writes and accepts
 // exactly these values.
@@ -144,7 +157,18 @@ export const schema = new Schema({
       toDOM: (node) => ["ol", { start: node.attrs.order === 1 ? null : node.attrs.order }, 0],
     },
     bullet_list: { content: "list_item+", group: "block", parseDOM: [{ tag: "ul" }], toDOM: () => ["ul", 0] },
-    list_item: { content: "paragraph block*", defining: true, parseDOM: [{ tag: "li" }], toDOM: () => ["li", 0] },
+    // `checked` is null for an ordinary item, and true or false for a GFM task item (`- [ ] `). The
+    // binding stores no null, so an ordinary item has no `checked` in the tree. A pasted task item,
+    // this editor's or a GitHub-style one with a checkbox, stays a task item.
+    list_item: {
+      content: "paragraph block*",
+      defining: true,
+      attrs: { checked: { default: null } },
+      parseDOM: [{ tag: "li", getAttrs: (dom) => ({ checked: pastedChecked(dom as HTMLElement) }) }],
+      toDOM: (node) => node.attrs.checked === null
+        ? ["li", 0]
+        : ["li", { class: "task-item", "data-checked": String(node.attrs.checked) }, 0],
+    },
     ...tableNodes,
     text: { group: "inline" },
     hard_break: { inline: true, group: "inline", selectable: false, parseDOM: [{ tag: "br" }], toDOM: () => ["br"] },

@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use cloudless_documents_package::markdown::{
-    Align, Block, Inline, Link, Marks, PreservedKind, write_tree,
+    Align, Block, Inline, Item, Link, Marks, PreservedKind, write_tree,
 };
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap,
@@ -69,7 +69,7 @@ pub fn plain_text(blocks: &[Block]) -> String {
             }
             Block::Bullet { items, .. } | Block::Ordered { items, .. } => {
                 for item in items {
-                    out.push_str(&plain_text(item));
+                    out.push_str(&plain_text(&item.blocks));
                 }
             }
         }
@@ -200,6 +200,33 @@ pub fn human_inserts_row(doc: &LoroDoc, block: usize, at: usize, cells: &[&str])
             let run = content.insert_container(0, loro::LoroText::new()).unwrap();
             run.insert(0, text).unwrap();
         }
+    }
+    doc.commit();
+}
+
+/// What the editor does when a person ticks or clears a task item's checkbox: set `checked` on
+/// item `item` of the list `block`.
+pub fn human_toggles(doc: &LoroDoc, block: usize, item: usize, checked: bool) {
+    let item = map_in(&children_of(&block_map(doc, block)), item);
+    let attributes = match item.get("attributes") {
+        Some(ValueOrContainer::Container(Container::Map(attributes))) => attributes,
+        _ => panic!("the item has no attributes"),
+    };
+    attributes.insert("checked", checked).unwrap();
+    doc.commit();
+}
+
+/// What the binding does when a person types in a list item: insert into the first text run of
+/// the item's leading paragraph, item `item` of the list `block`.
+pub fn human_types_in_item(doc: &LoroDoc, block: usize, item: usize, at_end: bool, text: &str) {
+    let item = map_in(&children_of(&block_map(doc, block)), item);
+    let paragraph = map_in(&children_of(&item), 0);
+    match children_of(&paragraph).get(0) {
+        Some(ValueOrContainer::Container(Container::Text(run))) => {
+            let pos = if at_end { run.len_unicode() } else { 0 };
+            run.insert(pos, text).unwrap();
+        }
+        _ => panic!("the item's paragraph has no text"),
     }
     doc.commit();
 }
@@ -478,17 +505,20 @@ pub fn document(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Valu
 pub fn blocks(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = Vec<Block>> {
     let tree = leaf(text.clone(), spaced).prop_recursive(3, 24, 4, move |inner| {
         let para = inlines(text.clone(), true, spaced).prop_map(Block::Paragraph);
-        // Known gap, excluded here: an item whose only written content starts
-        // with a horizontal rule (comrak writes it after a blank line).
-        let item = (para, prop::collection::vec(inner.clone(), 0..2))
-            .prop_map(|(p, rest)| {
-                let mut item = vec![p];
-                item.extend(rest);
-                if matches!(item.as_slice(), [Block::Paragraph(c), Block::Rule, ..] if c.is_empty())
+        // Known gap, excluded here: an ordinary item whose only written content starts
+        // with a horizontal rule (comrak writes it after a blank line). A task item, done
+        // or not, is a quarter of the items, so lists mix task items and ordinary ones.
+        let checked = prop_oneof![3 => Just(None), 1 => any::<bool>().prop_map(Some)];
+        let item = (para, prop::collection::vec(inner.clone(), 0..2), checked)
+            .prop_map(|(p, rest, checked)| {
+                let mut blocks = vec![p];
+                blocks.extend(rest);
+                if checked.is_none()
+                    && matches!(blocks.as_slice(), [Block::Paragraph(c), Block::Rule, ..] if c.is_empty())
                 {
-                    item[0] = Block::Paragraph(vec![Inline::Text("x".into(), Marks::default())]);
+                    blocks[0] = Block::Paragraph(vec![Inline::Text("x".into(), Marks::default())]);
                 }
-                item
+                Item { checked, blocks }
             })
             .boxed();
         prop_oneof![
