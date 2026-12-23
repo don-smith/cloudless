@@ -24,12 +24,17 @@
 //!   fresh peer. Unchanged blocks are untouched, changed blocks of the same kind are edited in
 //!   place, and merging back an unchanged export produces no ops. It does not change the
 //!   document; the caller appends and imports the update.
+//! - [`convert_legacy`] converts, in place, the Preserved Block tables and front matter and the
+//!   literal task items an older build stored into the structured nodes this build edits, as one
+//!   Loro update from a fresh peer. The caller appends and imports the update.
 
+mod convert;
 mod export;
 mod loss;
 mod merge;
 mod schema;
 
+pub use convert::{Converted, convert_legacy};
 pub use export::{canonical, export};
 pub use loss::{MAX_LOST_TOKENS, lost_tokens};
 pub use merge::{DIFF_BUDGET, MergeError, Merged, merge, merge_within};

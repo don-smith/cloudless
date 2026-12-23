@@ -983,6 +983,7 @@ async fn open_session(
         None => None,
     };
     reopen_unopened_edits(context, &request.document_id).await?;
+    convert_on_open(context, &request.document_id).await;
     let hub = context.state().hub.clone();
     let document = request.document_id;
     // Subscribe before taking the snapshot: an update in both is imported twice, harmlessly.
@@ -1116,6 +1117,58 @@ async fn open_session(
         }
     });
     Ok(subscription)
+}
+
+/// Converts the Preserved Block tables and front matter, and the literal task items, that an
+/// older build stored in `document`'s body into the structured nodes the editor edits, before a
+/// session takes its snapshot (ADR 0060). It runs on every opening, on any Installation, and
+/// writes only when something converts: one local update from a fresh peer, authored by this
+/// Installation as a folder sync import is, under a fresh request ID. Installations converting
+/// the same body concurrently converge, because each rewrites the same node maps in place.
+///
+/// Conversion is best effort. A body that is not editable, a refused write or a failed append
+/// leaves the body as it is (a staged record is still retried by the flusher), the session opens
+/// on it, and the next opening tries again.
+async fn convert_on_open(context: &Context<DocumentsActive>, document: &str) {
+    let state = context.state();
+    let Ok((source, peer)) = state.hub.with_body(document, |body| body.merge_source()) else {
+        return;
+    };
+    let converted = context
+        .blocking(move |_| Ok(crate::body::convert_legacy(&source, peer)))
+        .await;
+    let Ok(Ok(Some(converted))) = converted else {
+        return;
+    };
+    let (Ok(high), Ok(low)) = (getrandom::u64(), getrandom::u64()) else {
+        return;
+    };
+    let request_id = format!("{high:016x}{low:016x}");
+    let Ok(staged) = stage_local_write(
+        &state.log,
+        &state.hub,
+        &state.installation,
+        document,
+        &request_id,
+        LocalWrite::Update {
+            peer,
+            bytes: &converted.update,
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    if staged.changed {
+        let _ = drain_local_writes(
+            &state.log,
+            &state.hub,
+            &state.changes,
+            &state.installation,
+            document,
+        )
+        .await;
+    }
 }
 
 /// Ends a session's registration when its subscription task ends, however it ends.
@@ -11031,5 +11084,171 @@ mod tests {
                 "no character is lost"
             );
         }
+    }
+
+    /// One node of a body tree as the binding writes it, inserted into `list` at `pos`: its
+    /// `children` list, holding `text` as one run when given.
+    fn tree_node(
+        list: &loro::LoroList,
+        pos: usize,
+        name: &str,
+        attributes: &[(&str, &str)],
+        text: Option<&str>,
+    ) -> loro::LoroList {
+        let node = list.insert_container(pos, loro::LoroMap::new()).unwrap();
+        node.insert("nodeName", name).unwrap();
+        let attribute_map = node
+            .insert_container("attributes", loro::LoroMap::new())
+            .unwrap();
+        for (key, value) in attributes {
+            attribute_map.insert(key, *value).unwrap();
+        }
+        let children = node
+            .insert_container("children", loro::LoroList::new())
+            .unwrap();
+        if let Some(text) = text {
+            children
+                .insert_container(0, loro::LoroText::new())
+                .unwrap()
+                .insert(0, text)
+                .unwrap();
+        }
+        children
+    }
+
+    /// The update an older build wrote for a body holding front matter and a table as Preserved
+    /// Blocks, and a task item as literal text.
+    fn legacy_body_update() -> Vec<u8> {
+        let doc = loro::LoroDoc::new();
+        doc.import(&TEST_GENESIS).unwrap();
+        doc.set_peer_id(0x01d_b111d).unwrap();
+        let before = doc.oplog_vv();
+        let Some(loro::ValueOrContainer::Container(loro::Container::List(children))) =
+            doc.get_map("doc").get("children")
+        else {
+            panic!("the genesis has a children list");
+        };
+        children.delete(0, children.len()).unwrap();
+        let preserved = |pos, kind, source| {
+            tree_node(
+                &children,
+                pos,
+                "preserved_block",
+                &[("kind", kind)],
+                Some(source),
+            );
+        };
+        preserved(0, "front_matter", "---\ntitle: Plan\n---");
+        tree_node(&children, 1, "paragraph", &[], Some("Prose."));
+        preserved(2, "table", "| a | b |\n| --- | --- |\n| 1 | 2 |");
+        preserved(3, "table", "| a <br> | b |\n| --- | --- |\n| 1 | 2 |");
+        let items = tree_node(&children, 4, "bullet_list", &[], None);
+        let item = tree_node(&items, 0, "list_item", &[], None);
+        tree_node(&item, 0, "paragraph", &[], Some("[ ] buy milk"));
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R11/R13 (ADR-0042 re-evaluation, ADR 0060) — a Document an older
+    // build stored with Preserved Block front matter and tables and a literal task item converts
+    // when an editor session opens it: one record, authored by this Installation, before the
+    // session's snapshot, so the session sees the structured nodes. A table the editor still
+    // cannot carry stays preserved, the export is canonical, and the next opening writes nothing.
+    #[tokio::test]
+    async fn opening_a_document_converts_what_an_older_build_preserved_once() {
+        use crate::markdown::{Block, PreservedKind, read_tree};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let document = hex(64, 2);
+        let stream = session.scripted.stream();
+        tokio::time::timeout(Duration::from_secs(2), stream.opened())
+            .await
+            .unwrap();
+        let records = [
+            DomainRecord::collection_create("bob", "Plan").unwrap(),
+            DomainRecord::document_create("bob", &hex(64, 1), "Notes", genesis()).unwrap(),
+            DomainRecord::identified_document_edit(
+                "bob",
+                &document,
+                &hex(32, 0x1e),
+                &[3; 32],
+                legacy_body_update(),
+            )
+            .unwrap(),
+        ];
+        for (index, record) in records.iter().enumerate() {
+            assert!(
+                stream
+                    .send(record_frame(index as u64 + 1, "bob", record))
+                    .await
+            );
+        }
+        assert!(
+            stream
+                .send(json!({"kind":"replay_end","cursor":hex(50, 3),"gapFree":true}))
+                .await
+        );
+        let store = session.handles.store.clone();
+        wait_until(
+            || {
+                store.cursor().unwrap().as_deref() == Some(hex(50, 3).as_str())
+                    && session.handles.qualified.load(Ordering::Acquire)
+            },
+            "replay",
+        )
+        .await;
+        let legacy = session.handles.bodies.lock().unwrap()[&document]
+            .text()
+            .to_owned();
+        assert!(legacy.contains("\\[ \\] buy milk"), "{legacy}");
+        assert!(append_calls(&session).is_empty());
+
+        let opened = UiSession::open(&mut session.harness, &document).await;
+        let blocks = read_tree(&opened.doc).unwrap();
+        assert!(
+            matches!(&blocks[0], Block::FrontMatter { yaml } if yaml == "title: Plan"),
+            "{blocks:?}"
+        );
+        assert!(matches!(blocks[2], Block::Table { .. }), "{blocks:?}");
+        assert!(
+            matches!(
+                blocks[3],
+                Block::Preserved {
+                    kind: PreservedKind::Table,
+                    ..
+                }
+            ),
+            "{blocks:?}"
+        );
+        assert!(
+            matches!(&blocks[4], Block::Bullet { items } if items[0].checked == Some(false)),
+            "{blocks:?}"
+        );
+        let markdown = opened.markdown();
+        assert_eq!(
+            markdown,
+            "---\ntitle: Plan\n---\n\nProse.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\
+             | a <br> | b |\n| --- | --- |\n| 1 | 2 |\n\n- [ ] buy milk\n"
+        );
+        assert_eq!(crate::markdown::canonical(&markdown).unwrap(), markdown);
+        opened.close().await;
+
+        let appended = append_calls(&session);
+        assert_eq!(appended.len(), 1, "one conversion record");
+        let record = appended_record(&appended[0]);
+        assert_eq!(record.kind(), "document.edit");
+        assert_eq!(record.author(), ALICE);
+        assert_eq!(
+            session.handles.bodies.lock().unwrap()[&document].text(),
+            markdown
+        );
+
+        // Converted once: opening again writes nothing.
+        let again = UiSession::open(&mut session.harness, &document).await;
+        assert_eq!(again.markdown(), markdown);
+        again.close().await;
+        assert_eq!(append_calls(&session).len(), 1);
+        session.harness.shutdown().await.unwrap();
     }
 }

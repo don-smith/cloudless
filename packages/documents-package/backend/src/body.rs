@@ -565,6 +565,22 @@ pub(crate) fn merge_revision(
     })
 }
 
+/// Converts what an older build stored in `source` into structured nodes, as `peer`, in one
+/// update that fits a record (see [`markdown::convert_legacy`]); `None` when nothing converts.
+/// `source` is not changed. The caller stages the update as a local update from `peer`.
+pub(crate) fn convert_legacy(
+    source: &LoroDoc,
+    peer: u64,
+) -> Result<Option<markdown::Converted>, BodyError> {
+    markdown::convert_legacy(source, peer, MAX_UPDATE).map_err(|error| match error {
+        MergeError::Schema(violation) => BodyError::Schema(violation),
+        MergeError::BaseUnavailable
+        | MergeError::PeerInUse
+        | MergeError::Loro(_)
+        | MergeError::Internal(_) => BodyError::Loro,
+    })
+}
+
 /// A body genesis: one update from a freshly allocated peer holding the root map, its
 /// attributes, the `children` list and one empty paragraph.
 pub(crate) fn genesis() -> Vec<u8> {

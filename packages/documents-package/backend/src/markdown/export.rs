@@ -1373,7 +1373,7 @@ fn canonical_block(block: &Block) -> Block {
 
 /// The structured table a Preserved Block table's source imports as on its own, if it imports as
 /// exactly one.
-fn structured_source(source: &str) -> Option<Block> {
+pub(super) fn structured_source(source: &str) -> Option<Block> {
     match reimport(source) {
         Ok(mut blocks) if matches!(blocks.as_slice(), [Block::Table { .. }]) => blocks.pop(),
         _ => None,

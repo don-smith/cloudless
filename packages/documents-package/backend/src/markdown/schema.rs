@@ -434,6 +434,14 @@ pub(super) fn insert_block(
     block: &Block,
 ) -> Result<LoroMap, LoroError> {
     let map = list.insert_container(pos, LoroMap::new())?;
+    fill_node(&map, block)?;
+    Ok(map)
+}
+
+/// Makes `map` the node of `block`: its name, then new `attributes` and `children` containers.
+/// On a map that already holds a node, this rewrites that node in place: the new containers
+/// replace the old ones, last writer wins.
+pub(super) fn fill_node(map: &LoroMap, block: &Block) -> Result<(), LoroError> {
     map.insert(NODE_NAME, block.node_name())?;
     let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
     for (key, value) in block_attributes(block) {
@@ -469,7 +477,7 @@ pub(super) fn insert_block(
             }
         }
     }
-    Ok(map)
+    Ok(())
 }
 
 /// Inserts one `table_row`. The header row's cells are `table_header`s that carry `align`.
