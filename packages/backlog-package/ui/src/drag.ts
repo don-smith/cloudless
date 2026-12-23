@@ -25,7 +25,7 @@ import type { MoveTarget } from "./controller";
 /** How far, in CSS pixels, a pressed pointer moves before a drag starts. */
 export const DRAG_THRESHOLD_PX = 4;
 
-/** Where a card can be dropped: a Board cell, or a Ticket-view column Panel or its strip. */
+/** Where a card can be dropped: a Board cell or collapsed strip, or a Ticket-view column Panel or its strip. */
 export type DropTarget = Readonly<{
   /** Equal for the same place; a drop on the card's own target does nothing. */
   key: string;

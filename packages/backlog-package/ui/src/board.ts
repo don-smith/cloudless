@@ -21,8 +21,9 @@
  * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
  * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field. A
  * closed lane (an archived Epic, or a former member) takes only the cards already in it. A
- * collapsed column's cells stay targets, and its strip stands for its first lane's cell: a drop
- * there opens the column, so the card stays in view.
+ * collapsed column's cells stay targets, with their lanes' fields. The rest of its strip (its name,
+ * count and any part over no lane) is in no lane, so a drop there changes only the status. Either
+ * drop opens the column, so the card stays in view.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -434,15 +435,15 @@ export class BoardView implements BacklogView {
   }
 
   /**
-   * A collapsed column's strip, its name and count included, as a drop target: its first lane's
-   * cell (the single cell when the Board has no lanes), highlighted on the strip.
+   * The part of a collapsed column's strip that no lane's cell covers, its name and count included,
+   * as a drop target. It is in no lane, so a drop there changes only the status, and no lane can
+   * refuse it.
    */
   private stripTarget(element: Element): DropTarget | null {
     const strip = element.closest<HTMLElement>(".board-column-strip");
     const status = strip?.closest<HTMLElement>(".board-column")?.dataset.status as Status | undefined;
-    if (strip === null || strip === undefined || status === undefined) return null;
-    const target = this.cellTarget(this.order[0]?.cells.get(status)?.element ?? null);
-    return target === null ? null : { ...target, element: strip };
+    if (strip === null || status === undefined) return null;
+    return { key: `strip:${status}`, element: strip, label: STATUS_LABEL[status], move: { status } };
   }
 
   private createLane(group: BoardLane): Lane {

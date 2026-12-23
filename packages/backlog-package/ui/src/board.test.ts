@@ -10,7 +10,7 @@ import { createFakeBacklog, order, recordId } from "./test-support/fake-backend"
 import type { FakeBacklog } from "./test-support/fake-backend";
 import { backlogMounts, settle } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
-import { dragCard, key } from "./test-support/pointer";
+import { dragCard, key, pointAt, pointer } from "./test-support/pointer";
 
 const ALPHA = recordId(1);
 const BETA = recordId(2);
@@ -600,20 +600,74 @@ describe("Board columns", () => {
     await settle();
     expect(shut(view)).toEqual([]);
     expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!.status).toBe("done");
-
-    view.choose("Lanes", "Lanes by Epic");
-    view.labelled("Collapse Cancelled").click();
-    dragCard(view.card("Beta high ready")!, view.labelled("Open Cancelled").querySelector(".board-count"));
-    await settle();
-    expect(shut(view)).toEqual([]);
-    // The strip stands for the column's first lane.
-    const moved = view.backlog.tickets.get(ticketId(view.backlog, "Beta high ready"))!;
-    expect([moved.status, moved.epicId]).toEqual(["cancelled", ALPHA]);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — a focused card or form never scrolls in under the sticky column headers
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the strip's name and count are in no lane, so a drop there changes only the status
+  it.each([
+    ["Lanes by Epic", "Beta high ready", "cancelled"],
+    ["Lanes by Assignee", "Alpha low ready", "not_ready"],
+    ["Lanes by Priority", "Beta in progress", "done"],
+  ] as const)("keeps a card's lane field when it is dropped on a collapsed strip's name, %s", async (lanesBy, title, status) => {
+    const view = await board();
+    view.choose("Lanes", lanesBy);
+    const label = view.q(`.board-column[data-status="${status}"] .board-column-title`).textContent!;
+    view.labelled(`Collapse ${label}`).click();
+    const id = ticketId(view.backlog, title);
+    const before = { ...view.backlog.tickets.get(id)! };
+    const card = view.card(title)!;
+    const strip = view.labelled(`Open ${label}`);
+    pointAt(card.getRootNode() as ShadowRoot, strip.querySelector(".board-column-strip-title"));
+    pointer(card, "pointerdown", 10, 10);
+    pointer(card, "pointermove", 20, 30);
+    pointer(card, "pointermove", 40, 60);
+    // The whole strip is highlighted: it stands for the column, not for a lane.
+    expect(view.all(".is-drop-target")).toEqual([strip]);
+    pointer(card, "pointerup", 40, 60);
+    card.click();
+    await settle();
+    expect(shut(view)).toEqual([]);
+    const moved = view.backlog.tickets.get(id)!;
+    expect([moved.status, moved.epicId, moved.assignee, moved.priority]).toEqual([status, before.epicId, before.assignee, before.priority]);
+    // One write, of the status alone: no priority, assign or move.
+    expect(view.backlog.requests().filter((call) => call.operation.startsWith("backlog.ticket.")).map((call) => [call.operation, call.payload]))
+      .toEqual([["backlog.ticket.update", { ticketId: id, baseVersion: before.version, status }]]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a closed first lane (an archived Epic shown) does not refuse a drop on the strip
+  it("takes a drop on a collapsed strip when the first lane is an archived Epic's", async () => {
+    const OLD = recordId(3);
+    const { epics, tickets } = seed();
+    const backlog = createFakeBacklog({
+      epics: [...epics, { epicId: OLD, title: "Aardvark", archived: true, createdOrder: order(3) }],
+      tickets: [...tickets, { epicId: OLD, title: "Aardvark done", priority: "low" as const, status: "done" as const }],
+    });
+    const view = await board(backlog);
+    view.labelled("Show archived").click();
+    await settle();
+    view.choose("Lanes", "Lanes by Epic");
+    expect(lanes(view)[0]![0]).toBe("Aardvark (archived)");
+    view.labelled("Collapse Cancelled").click();
+    const card = view.card("Beta high ready")!;
+    const strip = view.labelled("Open Cancelled");
+    pointAt(card.getRootNode() as ShadowRoot, strip.querySelector(".board-count"));
+    pointer(card, "pointerdown", 10, 10);
+    pointer(card, "pointermove", 20, 30);
+    pointer(card, "pointermove", 40, 60);
+    expect(view.all(".is-drop-target")).toEqual([strip]);
+    pointer(card, "pointerup", 40, 60);
+    card.click();
+    await settle();
+    expect(shut(view)).toEqual([]);
+    const moved = backlog.tickets.get(ticketId(backlog, "Beta high ready"))!;
+    expect([moved.status, moved.epicId]).toEqual(["cancelled", BETA]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a focused card never scrolls in under the sticky column headers
   it("keeps focused cards clear of the sticky column headers, with one offset for the header and the strip", () => {
-    expect(backlogCss).toMatch(/\.board \{[^}]*scroll-padding-top: /);
+    // The offset is on the cards: on the Board it would scroll the Board whenever a header control got the focus.
+    expect(backlogCss).not.toMatch(/\.board \{[^}]*scroll-padding/);
+    expect(backlogCss).toMatch(/\.board \{[^}]*--board-header-height: calc\(var\(--board-header-top\) \+ [^;]+\);/);
+    expect(backlogCss).toMatch(/\.board \.backlog-card \{[^}]*scroll-margin-top: var\(--board-header-height\);/);
     expect(backlogCss).toMatch(/\.board-column-header \{[^}]*padding: var\(--board-header-top\) /);
     expect(backlogCss).toMatch(/\.board-column-strip \{[^}]*margin-top: var\(--board-header-top\);/);
   });

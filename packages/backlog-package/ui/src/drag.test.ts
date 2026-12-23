@@ -94,7 +94,7 @@ describe("Pointer drag", () => {
     clicked.click();
     expect(root.activeElement).toBe(clicked);
     expect(controller.state.selectedTicketId).toBe(clicked.dataset.ticketId);
-    expect(/\.backlog-card \{([^}]*)\}/.exec(backlogCss)?.[1]).toMatch(/(^|[ ;])user-select:\s*none/);
+    expect(/^\.backlog-card \{([^}]*)\}/m.exec(backlogCss)?.[1]).toMatch(/(^|[ ;])user-select:\s*none/);
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R08 — a press that moves less than the threshold is a click and selects

@@ -138,9 +138,14 @@ button, input, textarea { font: inherit; }
  * `--board-columns` (open and collapsed) and `--board-rows` (the header row, then a header row and
  * a cell row for each lane, then a flexible row a collapsed strip may grow into); each lane's rows
  * are set on its elements. `--board-header-top` is the space above a column's header and above its
- * collapsed strip alike. A focused card scrolls in below the sticky headers, not under them.
+ * collapsed strip alike. `--board-header-height` is a sticky column header's whole height: that
+ * space, the icon row, the bottom padding and border, and a little room below. A focused card keeps
+ * it as its `scroll-margin-top`, so it scrolls in below the headers, not under them. It is on the
+ * cards, not the Board: as the Board's `scroll-padding-top`, focusing a control in a header (which
+ * sits at the top already) would scroll the Board back to near its top.
  */
-.board { --board-header-top: .6rem; flex: 1; min-width: 0; min-height: 0; overflow: auto; scroll-padding-top: calc(var(--board-header-top) + 2.5rem); padding: 0 .75rem .75rem; }
+.board { --board-header-top: .6rem; --board-header-height: calc(var(--board-header-top) + 2.5rem); flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem .75rem; }
+.board .backlog-card { scroll-margin-top: var(--board-header-height); }
 .board-grid { display: grid; grid-template-columns: var(--board-columns); grid-template-rows: var(--board-rows); column-gap: .5rem; min-width: min-content; }
 .board-column { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 /* Everything in a column shares its one track, so a collapsed column's cells lie over its strip. */
