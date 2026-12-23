@@ -16,7 +16,8 @@ import { MARK_EXPAND, schema } from "./schema";
 
 const SOURCE = "| a | b |\n|---|:-:|\n| 1 | 2 |";
 
-const sleep = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+// A zero-delay tick: the binding applies remote updates and its first sync on the next task.
+const sleep = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const text = (value: string) => ({ type: "text", text: value });
 const p = (value: string) => ({ type: "paragraph", content: [text(value)] });
