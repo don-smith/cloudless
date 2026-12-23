@@ -1124,7 +1124,10 @@ async fn open_session(
 /// session takes its snapshot (ADR 0060). It runs on every opening, on any Installation, and
 /// writes only when something converts: one local update from a fresh peer, authored by this
 /// Installation as a folder sync import is, under a fresh request ID. Installations converting
-/// the same body concurrently converge, because each rewrites the same node maps in place.
+/// the same body concurrently converge on one node per block, because each rewrites the same node
+/// maps in place; but the node keeps the containers of the Installation whose conversion wins
+/// (Loro's last writer wins on its `attributes` and `children`), so edits made inside that node
+/// on the other Installation before they sync are lost. That is accepted (ADR 0060).
 ///
 /// Conversion is best effort. A body that is not editable, a refused write or a failed append
 /// leaves the body as it is (a staged record is still retried by the flusher), the session opens

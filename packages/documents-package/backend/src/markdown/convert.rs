@@ -6,7 +6,9 @@
 //! read-only. [`convert_legacy`] rewrites each one the editor can now carry **in place**: the same
 //! Loro map gets the new `nodeName` and new `attributes` and `children` containers. The map keys
 //! are last-writer-wins, so two Installations converting the same body concurrently converge on
-//! one node, never two.
+//! one node, never two. They converge on one side's containers, though: edits a Member made
+//! inside a converted node on the Installation whose conversion loses are lost without notice.
+//! That is accepted (ADR 0060).
 
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroError, LoroList, LoroMap,
@@ -467,6 +469,75 @@ mod tests {
         for doc in [&a, &b, &editor] {
             assert_eq!(read_tree(doc).unwrap(), expected);
             assert!(convert_legacy(doc, 10, usize::MAX).unwrap().is_none());
+        }
+    }
+
+    /// The text run of the node `map`'s first child, following `path` through child nodes.
+    fn run_at(map: &LoroMap, path: &[usize]) -> loro::LoroText {
+        let mut node = map.clone();
+        for &index in path {
+            let Some(ValueOrContainer::Container(Container::List(children))) = node.get(CHILDREN)
+            else {
+                panic!("the node has children");
+            };
+            let Some(ValueOrContainer::Container(Container::Map(child))) = children.get(index)
+            else {
+                panic!("child {index} is a node");
+            };
+            node = child;
+        }
+        let Some(ValueOrContainer::Container(Container::List(children))) = node.get(CHILDREN)
+        else {
+            panic!("the node has children");
+        };
+        let Some(ValueOrContainer::Container(Container::Text(run))) = children.get(0) else {
+            panic!("the node has text");
+        };
+        run
+    }
+
+    // Verifies: ADR 0060, Verify finding CR-001 (accepted) — two Installations converting the same
+    // stored body before they sync converge on one node per block, but on one side's containers:
+    // Loro keeps the `attributes` and `children` written by the peer that wins the map keys (the
+    // higher peer for concurrent writes). An edit made inside a converted table or front matter on
+    // the losing side is lost on both sides; on the winning side it survives.
+    #[test]
+    fn concurrent_conversion_keeps_one_side_and_drops_edits_inside_the_losing_node() {
+        let base = stored(&legacy_blocks());
+        for (editing_peer, other_peer) in [(7, 8), (8, 7)] {
+            let editing = converted(&base, editing_peer);
+            editing.set_peer_id(20).unwrap();
+            configure(&editing);
+            let other = converted(&base, other_peer);
+            // A cell of the table's second row, and the front matter's YAML.
+            run_at(&block_map(&editing, 2), &[1, 0])
+                .insert(1, " edited")
+                .unwrap();
+            let yaml = run_at(&block_map(&editing, 0), &[]);
+            yaml.insert(yaml.len_unicode(), "\nowner: A").unwrap();
+            editing.commit();
+
+            editing
+                .import(&other.export(ExportMode::all_updates()).unwrap())
+                .unwrap();
+            other
+                .import(&editing.export(ExportMode::all_updates()).unwrap())
+                .unwrap();
+
+            let tree = read_tree(&editing).unwrap();
+            assert_eq!(read_tree(&other).unwrap(), tree);
+            assert_eq!(export(&editing).unwrap(), export(&other).unwrap());
+            let mut expected = structured_blocks();
+            if editing_peer > other_peer {
+                expected[0] = Block::FrontMatter {
+                    yaml: "title: Plan\ntags: [a, b]\nowner: A".into(),
+                };
+                let Block::Table { rows, .. } = &mut expected[2] else {
+                    panic!("block 2 is the table");
+                };
+                rows[1][0] = text("1 edited");
+            }
+            assert_eq!(tree, expected, "editing peer {editing_peer}");
         }
     }
 
