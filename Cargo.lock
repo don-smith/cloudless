@@ -692,6 +692,7 @@ dependencies = [
  "base64 0.23.1",
  "cloudless-package-contract",
  "cloudless-package-sdk",
+ "comrak",
  "rusqlite",
  "serde",
  "serde_json",

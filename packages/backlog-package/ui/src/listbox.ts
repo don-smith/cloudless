@@ -6,7 +6,12 @@
  * focus is returned to the button. The Backlog UI never uses a native `<select>`.
  */
 
-export type ListboxOption<V extends string> = Readonly<{ value: V; label: string }>;
+export type ListboxOption<V extends string> = Readonly<{
+  value: V;
+  label: string;
+  /** A decorative icon shown before the label, in the option and on the button. It adds no text. */
+  icon?: () => Element;
+}>;
 
 export type ListboxOptions<V extends string> = Readonly<{
   /** The accessible name of the button, such as "Priority filter". */
@@ -250,7 +255,7 @@ export class Listbox<V extends string> {
 
   private renderButton(): void {
     const option = this.options.find((candidate) => candidate.value === this.chosen);
-    this.valueLabel.textContent = option?.label ?? this.placeholder;
+    this.valueLabel.replaceChildren(...(option?.icon === undefined ? [] : [option.icon()]), option?.label ?? this.placeholder);
     this.valueLabel.classList.toggle("is-placeholder", option === undefined);
   }
 
@@ -262,7 +267,7 @@ export class Listbox<V extends string> {
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", String(option.value === this.chosen));
       item.dataset.value = option.value;
-      item.textContent = option.label;
+      item.replaceChildren(...(option.icon === undefined ? [] : [option.icon()]), option.label);
       if (index === this.active && this.isOpen) item.classList.add("is-active");
       item.addEventListener("click", () => this.choose(index));
       item.addEventListener("mousemove", () => { if (this.active !== index) this.setActive(index); });

@@ -52,6 +52,8 @@ async function harness(custom?: { identity: string; tier: PackageTier; cold: boo
   const exhibitBackend = exhibitsFixture();
   const backend = createFakeBacklog({ epics: [{ epicId: epic, title: 'Epic', archived: false, createdOrder: order(1) }],
     tickets: [{ ticketId: idA, epicId: epic, title: 'Ticket A', creator:'a'.repeat(64), lastEditor:'a'.repeat(64), body: `[bad](cloudless:bad) [self](${prefix}tickets/${idA}) [exhibit](cloudless://com.example.exhibits.team/snapshots/${snapshotA.snapshotId})` }, { ticketId: idB, epicId: epic, title: 'Ticket B', creator:'a'.repeat(64), lastEditor:'a'.repeat(64) }] });
+  // These checks drive the List's rows; a fresh Backlog would open on the Board.
+  backend.remembered = { view: 'list', lanes: 'none', filters: { epicId: null, priority: null, assignee: null, status: 'not_done', text: '' }, showArchived: false, drafts: {} };
   let snapshot: PackageHostSnapshot = { revision: 1, state: 'running', packages: [{ identity: destination, version: '1.0.0', displayName: 'Backlog', source: 'bundled', trust: 'application_bundled', uiContractDigest: 'a'.repeat(64) }],
     instances: [{ key: destinationKey, lifecycle: 'active', processGeneration: 1, mountState: 'mounted' }], diagnostics: [], registrations: [] };
   if (custom?.tier === 'personal') snapshot = { ...snapshot, registrations: [{ expectedIdentity: destination, directory: '/fixture', tier: 'personal', override: false, status: { kind: 'admitted' } }] };
@@ -462,7 +464,7 @@ async function remoteV2(h: Awaited<ReturnType<typeof harness>>) {
 }
 function sameRow(h: Awaited<ReturnType<typeof harness>>) { h.root.querySelector<HTMLButtonElement>(`[data-ticket-id="${idA}"] .ticket-title`)!.click(); }
 function edit(h: Awaited<ReturnType<typeof harness>>) {
- click(h.root,'Edit'); const area=h.root.querySelector<HTMLTextAreaElement>('textarea.ticket-body-input')!;
+ click(h.root,'Edit Ticket'); const area=h.root.querySelector<HTMLTextAreaElement>('textarea.ticket-body-input')!;
  area.value='Unsaved local draft'; area.dispatchEvent(new Event('input',{bubbles:true}));
 }
 for (const draft of [false,true]) it(`CR007 desired same-row recovery after cancelled V2 read; draft=${draft}`,async()=>{

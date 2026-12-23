@@ -3,15 +3,42 @@ import type { CurrentResource, LinkTarget, PanelLayoutState, TypedPackageClient 
 import type {
   BacklogContract, Draft, Epic, Names, Principal, Priority, RememberedState, Snapshot, Status, Ticket, TicketSummary,
 } from "./contract.generated";
-import { MAX_DRAFTS, draftOf, hasChanges, restoreEdit } from "./remembered";
+import { MAX_DRAFTS, boundFind, draftOf, hasChanges, restoreEdit } from "./remembered";
+import { TicketWrites, writesFor } from "./writes";
+import type { FieldChanges, FieldValues, TicketBase, UndoRecord, WriteField, WriteResult } from "./writes";
+
+export type { WriteField } from "./writes";
+export { MAX_FIND } from "./remembered";
 
 /** A status filter: one status, every status not yet resolved, or `null` for all statuses. */
 export type StatusFilter = Status | "not_done";
 
-export type Filters = Readonly<{ priority: Priority | null; status: StatusFilter | null }>;
+/** Which view shows the Tickets: the Board, the Ticket view or the List. */
+export type View = RememberedState["view"];
 
-/** The filters with nothing remembered: open work at every priority (ADR 0048). */
-export const DEFAULT_FILTERS: Filters = { priority: null, status: "not_done" };
+/** How the Board groups its cards into lanes. */
+export type Lanes = RememberedState["lanes"];
+
+/**
+ * The filter row: the Epic (`null` for All Epics), Priority, Assignee (a Principal ID,
+ * `"unassigned"`, or `null` for anyone), Status (List only) and the find text.
+ */
+export type Filters = RememberedState["filters"];
+
+/** The Assignee filter's value for Tickets nobody is assigned to. */
+export const UNASSIGNED_FILTER = "unassigned";
+
+/** The filters with nothing remembered, and what Clear returns to: All Epics, open work (ADR 0048). */
+export const DEFAULT_FILTERS: Filters = { epicId: null, priority: null, assignee: null, status: "not_done", text: "" };
+
+/** The view with nothing remembered. */
+export const DEFAULT_VIEW: View = "board";
+
+/** The lanes with nothing remembered. */
+export const DEFAULT_LANES: Lanes = "none";
+
+export const VIEWS: readonly View[] = ["board", "ticket", "list"];
+export const VIEW_LABEL: Readonly<Record<View, string>> = { board: "Board", ticket: "Ticket", list: "List" };
 
 /** The statuses "Not done" keeps: work that is neither done nor cancelled. */
 export const NOT_DONE: ReadonlySet<Status> = new Set<Status>(["not_ready", "ready", "in_progress"]);
@@ -21,33 +48,40 @@ export function matchesStatus(filter: StatusFilter | null, status: Status): bool
   return filter === null || (filter === "not_done" ? NOT_DONE.has(status) : filter === status);
 }
 
-/** The Tickets panel's id in the remembered layout. A remembered `navWidth` becomes its width. */
-export const TICKETS_PANEL_ID = "tickets";
-
 /**
- * The panel layout to restore: the remembered `layout`, or else the `navWidth` remembered before
- * panels (the width of the old Epic and Ticket rail) as the Tickets panel's width.
+ * Whether a Ticket matches the find text: its reference, with or without `#`, or its title,
+ * ignoring case. Empty text matches every Ticket.
  */
-export function layoutOf(state: RememberedState): PanelLayoutState | null {
-  if (state.layout !== undefined) return state.layout;
-  if (state.navWidth !== undefined) return { [TICKETS_PANEL_ID]: { width: state.navWidth, collapsed: false } };
-  return null;
+export function matchesFind(ticket: Pick<TicketSummary, "ticketId" | "ref" | "title">, text: string): boolean {
+  const needle = text.trim().toLowerCase();
+  if (needle === "") return true;
+  const reference = needle.startsWith("#") ? needle.slice(1) : needle;
+  if (reference !== "" && (ticket.ref.toLowerCase().startsWith(reference) || ticket.ticketId.startsWith(reference))) return true;
+  return ticket.title.toLowerCase().includes(needle);
 }
 
-/** The Ticket fields a Person edits in the detail pane. */
-export type TicketFields = Readonly<{
+/** Whether a Ticket's assignee passes the Assignee filter. */
+export function matchesAssignee(filter: Filters["assignee"], assignee: string | null): boolean {
+  return filter === null || (filter === UNASSIGNED_FILTER ? assignee === null : filter === assignee);
+}
+
+/**
+ * The Ticket fields an edit holds until Save. Status, Priority, Assignee and Epic are not among
+ * them: they save at once (`setField`).
+ */
+export type EditFields = Readonly<{
   title: string;
   body: string;
-  status: Status;
-  priority: Priority;
-  assignee: string | null;
 }>;
 
 /** An edit in progress on the selected Ticket. */
 export type EditState = Readonly<{
-  /** The Ticket the draft starts from. Save sends the fields that differ from it, with its version. */
+  /**
+   * The Ticket the draft starts from. Save sends the fields that differ from it, with its version.
+   * The Person's own immediate saves move it forward, so they never make Save stale.
+   */
   base: Ticket;
-  draft: TicketFields;
+  draft: EditFields;
   /** The current Ticket after a stale refusal, shown until the Person chooses "Use latest". */
   stale: Ticket | null;
 }>;
@@ -72,6 +106,8 @@ export type RememberSink = {
   changed(): void;
   /** A Ticket's draft was saved or cancelled and must be forgotten at once. */
   clear(key: string): void;
+  /** Restore has settled: changes held until now may be sent. */
+  release(): void;
 };
 
 /** The value the assignee dropdown uses for "Unassigned". */
@@ -83,31 +119,40 @@ export const MAX_TITLE = 256;
 /** Characters of a Principal ID or identity shown when no name is known. */
 const SHORT_ID = 12;
 
-export function fieldsOf(ticket: Ticket): TicketFields {
-  return { title: ticket.title, body: ticket.body, status: ticket.status, priority: ticket.priority, assignee: ticket.assignee };
+export function fieldsOf(ticket: Ticket): EditFields {
+  return { title: ticket.title, body: ticket.body };
 }
 
-/** What Save must send: the changed `ticket.update` fields, and the new assignee if it changed. */
-export function changedFields(base: Ticket, draft: TicketFields): {
-  update: Partial<Pick<TicketFields, "title" | "body" | "status" | "priority">>;
-  assignee?: string | null;
-} {
-  const update: { title?: string; body?: string; status?: Status; priority?: Priority } = {};
+/** What Save must send to `ticket.update`: the title and body fields that changed. */
+export function changedFields(base: Ticket, draft: EditFields): Partial<EditFields> {
+  const update: { title?: string; body?: string } = {};
   if (draft.title !== base.title) update.title = draft.title;
   if (draft.body !== base.body) update.body = draft.body;
-  if (draft.status !== base.status) update.status = draft.status;
-  if (draft.priority !== base.priority) update.priority = draft.priority;
-  return draft.assignee === base.assignee ? { update } : { update, assignee: draft.assignee };
+  return update;
 }
 
 /**
  * Moves a draft onto a newer Ticket: a field the Person changed keeps the draft value, and a field
  * they left alone takes the newer value, so Save never reverts someone else's change by accident.
  */
-export function rebaseDraft(draft: TicketFields, oldBase: Ticket, latest: Ticket): TicketFields {
-  const keep = <K extends keyof TicketFields>(key: K): TicketFields[K] => draft[key] === oldBase[key] ? latest[key] : draft[key];
-  return { title: keep("title"), body: keep("body"), status: keep("status"), priority: keep("priority"), assignee: keep("assignee") };
+export function rebaseDraft(draft: EditFields, oldBase: Ticket, latest: Ticket): EditFields {
+  const keep = <K extends keyof EditFields>(key: K): EditFields[K] => draft[key] === oldBase[key] ? latest[key] : draft[key];
+  return { title: keep("title"), body: keep("body") };
 }
+
+/**
+ * The latest immediate change that can be undone, as the notice shows it. `partial` marks a change
+ * only part of which was saved: the error notice names what was not, and offers this Undo.
+ */
+export type UndoNotice = Readonly<{ ticketId: string; text: string; partial?: true }>;
+
+/** How a field is named in notices. */
+export const FIELD_LABEL: Readonly<Record<WriteField, string>> = {
+  status: "Status", priority: "Priority", assignee: "Assignee", epicId: "Epic",
+};
+
+/** Shown when Undo is refused because the Ticket changed after the change being undone. */
+export const UNDO_UNAVAILABLE = "This Ticket changed since; Undo is no longer available.";
 
 export type ControllerState = Readonly<{
   snapshot: Snapshot;
@@ -115,18 +160,42 @@ export type ControllerState = Readonly<{
   loaded: boolean;
   showArchived: boolean;
   filters: Filters;
-  /** The Epic chosen in the Epics panel, or `null` to follow the selected Ticket (see `currentEpic`). */
-  selectedEpicId: string | null;
-  /** The panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
+  /** The view the Person chose. */
+  view: View;
+  /** How the Board groups its cards. */
+  lanes: Lanes;
+  /** Every view's panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
   layout: PanelLayoutState | null;
-  /** The Ticket chosen in the Tickets panel; the detail pane shows it. */
+  /** The Ticket chosen in any view; the detail pane shows it. */
   selectedTicketId: string | null;
   /** The selected Ticket in full, with any edit in progress. */
   detail: DetailState | null;
   names: NamesState;
+  /** An Epic action or a title and body Save is in flight. Immediate field saves never set it. */
   busy: boolean;
   error: string | null;
+  /** The latest immediate change, offered for Undo until the next one or until closed. */
+  undo: UndoNotice | null;
 }>;
+
+/**
+ * The remembered parts a Person can change before the remembered state loads, each with how to
+ * tell that an update changed it. Restore leaves a part the Person changed as they set it.
+ */
+const REMEMBERED_PARTS = {
+  layout: (before, after) => before.layout !== after.layout,
+  view: (before, after) => before.view !== after.view,
+  lanes: (before, after) => before.lanes !== after.lanes,
+  epicFilter: (before, after) => before.filters.epicId !== after.filters.epicId,
+  priorityFilter: (before, after) => before.filters.priority !== after.filters.priority,
+  assigneeFilter: (before, after) => before.filters.assignee !== after.filters.assignee,
+  statusFilter: (before, after) => before.filters.status !== after.filters.status,
+  textFilter: (before, after) => before.filters.text !== after.filters.text,
+  showArchived: (before, after) => before.showArchived !== after.showArchived,
+  selection: (before, after) => before.selectedTicketId !== after.selectedTicketId,
+} satisfies Record<string, (before: ControllerState, after: ControllerState) => boolean>;
+
+export type RememberedPart = keyof typeof REMEMBERED_PARTS;
 
 export const PRIORITIES: readonly Priority[] = ["high", "medium", "low"];
 export const STATUSES: readonly Status[] = ["not_ready", "ready", "in_progress", "done", "cancelled"];
@@ -158,6 +227,67 @@ export function sortTickets(tickets: readonly TicketSummary[]): TicketSummary[] 
 }
 
 /**
+ * Card order within a Board column or lane: priority (high first), then Ticket Version, newest
+ * first. Versions are fixed-length hex Order Keys, so text order is causal order.
+ */
+export function compareCards(a: TicketSummary, b: TicketSummary): number {
+  return PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)
+    || byText(b.version, a.version) || byText(a.ticketId, b.ticketId);
+}
+
+/** Tickets in card order (`compareCards`). */
+export function sortCards(tickets: readonly TicketSummary[]): TicketSummary[] {
+  return [...tickets].sort(compareCards);
+}
+
+export const LANES: readonly Lanes[] = ["none", "epic", "assignee", "priority"];
+export const LANES_LABEL: Readonly<Record<Exclude<Lanes, "none">, string>> = { epic: "Epic", assignee: "Assignee", priority: "Priority" };
+
+/**
+ * One Board lane: the Tickets of one Epic, one assignee or one priority, or every Ticket when the
+ * Board has no lanes. `value` is the lane's field value: an Epic ID, a Principal ID (`null` for
+ * Unassigned), a priority, or `null` for the single lane.
+ */
+export type BoardLane = Readonly<{
+  /** Unique among the lanes of one kind, and stable while the group exists. */
+  key: string;
+  kind: Lanes;
+  value: string | null;
+  label: string;
+  tickets: readonly TicketSummary[];
+  /**
+   * Whether no card can be moved into this lane: an archived Epic, or an assignee who is not a
+   * current Workspace Person, which the Backend refuses. Cards already in it can still change status.
+   */
+  closed: boolean;
+}>;
+
+/**
+ * Where a card is moved: a status column and, on a Board with lanes, a lane. The lane's `value` is
+ * as `BoardLane` has it: an Epic ID, a Principal ID (`null` for Unassigned) or a priority.
+ */
+export type MoveTarget = Readonly<{
+  status?: Status;
+  lane?: Readonly<{ kind: Exclude<Lanes, "none">; value: string | null }>;
+}>;
+
+/**
+ * The field changes a move makes, against a Ticket's current values; empty when it is already there.
+ * With `every`, each field the target names is sent even when it equals `current`: while earlier
+ * writes are still pending, `current` is not yet what the Ticket will be when this move runs.
+ */
+export function moveChanges(current: FieldValues, target: MoveTarget, every = false): FieldChanges {
+  const changes: { status?: Status; priority?: Priority; assignee?: string | null; epicId?: string } = {};
+  const differs = <F extends keyof FieldValues>(field: F, value: FieldValues[F]) => every || value !== current[field];
+  if (target.status !== undefined && differs("status", target.status)) changes.status = target.status;
+  const lane = target.lane;
+  if (lane?.kind === "priority" && lane.value !== null && differs("priority", lane.value as Priority)) changes.priority = lane.value as Priority;
+  if (lane?.kind === "assignee" && differs("assignee", lane.value)) changes.assignee = lane.value;
+  if (lane?.kind === "epic" && lane.value !== null && differs("epicId", lane.value)) changes.epicId = lane.value;
+  return changes;
+}
+
+/**
  * Holds the Backlog snapshot the Backend publishes and the UI's own navigation state, and turns
  * user actions into Package requests. Rendering is the view's job; the controller only announces
  * changes.
@@ -170,16 +300,24 @@ export class BacklogController {
     loaded: false,
     showArchived: false,
     filters: DEFAULT_FILTERS,
-    selectedEpicId: null,
+    view: DEFAULT_VIEW,
+    lanes: DEFAULT_LANES,
     layout: null,
     selectedTicketId: null,
     detail: null,
     names: { available: false, cursor: "0", principals: [] },
     busy: false,
     error: null,
+    undo: null,
   };
   private disposed = false;
-  /** An Epic this Installation just created, selected once its record is listed. */
+  /** Immediate field saves, queued per Ticket. */
+  private readonly writes: TicketWrites;
+  /** The writes behind `state.undo`. */
+  private undoRecord: UndoRecord | null = null;
+  /** Fields with an immediate save queued or in flight, by Ticket, with how many. */
+  private readonly pendingFields = new Map<string, Map<WriteField, number>>();
+  /** An Epic this Installation just created, chosen in the Epic filter once its record is listed. */
   private pendingEpicId: string | null = null;
   /** A Ticket this Installation just created, selected once its record is listed. */
   private pendingTicketId: string | null = null;
@@ -188,37 +326,97 @@ export class BacklogController {
   /** Orders `backlog.ticket.get` answers; only the latest request may fill the detail pane. */
   private loadSequence = 0;
   private navigationSignal: AbortSignal | undefined;
-  private linkedTicketId: string | null = null;
   /** The listed version the newest `backlog.ticket.get` was sent for. */
   private requestedVersion: string | null = null;
   /** Drafts of Tickets not open in the pane (or not loaded yet), oldest first, by Ticket ID. */
   private readonly drafts = new Map<string, Draft>();
   private readonly remember: RememberSink | undefined;
+  /** Whether the remembered state was applied or could not be read. */
+  private restoreSettled = false;
+  /** Remembered parts the Person changed before restore settled. */
+  private readonly touched = new Set<RememberedPart>();
+  /** Drafts the Person saved or cancelled before restore settled; their remembered copies stay gone. */
+  private readonly forgotten = new Set<string>();
 
   constructor(client: TypedPackageClient<BacklogContract>, announce: () => void, remember?: RememberSink) {
     this.client = client;
     this.announce = announce;
     this.remember = remember;
+    this.writes = new TicketWrites(client, (ticketId) => this.listedBase(ticketId), () => {
+      if (!this.disposed) this.announce();
+    });
   }
 
   /**
-   * Restores remembered state: filters, show-archived, the panel layout, the drafts, and, unless a
-   * link is being opened, the selected Epic and Ticket. The selected Ticket's draft reopens in edit
-   * mode once the Ticket is read.
+   * Restores remembered state: the view, the lanes, every filter, show-archived, the panel layout,
+   * the drafts, and, unless a link is being opened, the selected Ticket. The selected Ticket's
+   * draft reopens in edit mode once the Ticket is read. A part the Person already changed stays as
+   * they set it, and so do their own drafts and open edit. Restore then settles, and held changes
+   * may be sent.
    */
   restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
-    this.drafts.clear();
-    for (const [key, draft] of Object.entries(state.drafts)) {
-      if (!key.startsWith("new:")) this.drafts.set(key, draft);
-    }
+    this.restoreSettled = true;
+    const untouched = (part: RememberedPart) => !this.touched.has(part);
+    this.restoreDrafts(state.drafts);
+    const { filters } = this._state;
+    const remembered = state.filters;
+    const pick = <K extends keyof Filters>(key: K, part: RememberedPart): Filters[K] => untouched(part) ? remembered[key] : filters[key];
+    const selection = restoreSelection && untouched("selection");
     this.update({
-      showArchived: state.showArchived,
-      filters: { priority: state.filters.priority, status: state.filters.status },
-      layout: layoutOf(state),
-      ...(restoreSelection ? { selectedEpicId: state.selectedEpicId ?? null } : {}),
+      ...(untouched("view") ? { view: state.view } : {}),
+      ...(untouched("lanes") ? { lanes: state.lanes } : {}),
+      ...(untouched("showArchived") ? { showArchived: state.showArchived } : {}),
+      filters: {
+        epicId: pick("epicId", "epicFilter"),
+        priority: pick("priority", "priorityFilter"),
+        assignee: pick("assignee", "assigneeFilter"),
+        status: pick("status", "statusFilter"),
+        text: boundFind(pick("text", "textFilter")),
+      },
+      // One map holds every view's Panels: the Person's own entries win, the others are restored.
+      layout: untouched("layout") ? state.layout ?? null : { ...(state.layout ?? {}), ...(this._state.layout ?? {}) },
     });
-    if (restoreSelection) this.selectTicket(state.selectedTicketId ?? null);
+    if (selection) this.selectTicket(state.selectedTicketId ?? null);
+    this.reopenDraft();
+    this.remember?.release();
+  }
+
+  /**
+   * Settles restore when nothing is remembered or it could not be read: what the Person sees is
+   * kept, and held changes may be sent.
+   */
+  settleRestore(): void {
+    if (this.disposed) return;
+    this.restoreSettled = true;
+    this.forgotten.clear();
+    this.remember?.release();
+  }
+
+  /**
+   * Takes in remembered drafts. The Person's own drafts are newer, so they win and stay last; the
+   * open edit and drafts the Person saved or cancelled are not brought back.
+   */
+  private restoreDrafts(remembered: Readonly<Record<string, Draft>>): void {
+    const mine = new Map(this.drafts);
+    const detail = this._state.detail;
+    const open = detail?.edit != null ? detail.ticketId : null;
+    this.drafts.clear();
+    for (const [key, draft] of Object.entries(remembered)) {
+      if (!mine.has(key) && key !== open && !this.forgotten.has(key)) this.drafts.set(key, draft);
+    }
+    for (const [key, draft] of mine) this.drafts.set(key, draft);
+    this.forgotten.clear();
+  }
+
+  /** Opens the shown Ticket's remembered draft when the Ticket is already read and not in edit. */
+  private reopenDraft(): void {
+    const detail = this._state.detail;
+    if (detail?.ticket == null || detail.edit !== null) return;
+    const stored = this.drafts.get(detail.ticketId);
+    if (stored === undefined) return;
+    this.drafts.delete(detail.ticketId);
+    this.update({ detail: { ...detail, edit: restoreEdit(stored, detail.ticket) } });
   }
 
   /**
@@ -227,16 +425,17 @@ export class BacklogController {
    * when they hold changes.
    */
   rememberedState(): { state: RememberedState; keep: string | null } {
-    const { detail, filters, showArchived, selectedEpicId, layout, selectedTicketId } = this._state;
+    const { detail, filters, showArchived, view, lanes, layout, selectedTicketId } = this._state;
     const drafts: Record<string, Draft> = Object.fromEntries(this.drafts);
     const edit = detail?.edit ?? null;
     if (detail !== null && edit !== null) drafts[detail.ticketId] = draftOf(edit);
     const state: RememberedState = {
-      ...(selectedTicketId === null ? {} : { selectedTicketId }),
-      ...(selectedEpicId === null ? {} : { selectedEpicId }),
-      editing: edit !== null,
-      filters: { priority: filters.priority, status: filters.status },
+      view,
+      lanes,
+      filters: { epicId: filters.epicId, priority: filters.priority, assignee: filters.assignee, status: filters.status,
+        text: boundFind(filters.text) },
       showArchived,
+      ...(selectedTicketId === null ? {} : { selectedTicketId }),
       ...(layout === null ? {} : { layout }),
       drafts,
     };
@@ -247,36 +446,139 @@ export class BacklogController {
     return this._state;
   }
 
-  /** Epics in list order, hiding archived ones unless asked for. Filters never hide an Epic. */
+  /** Epics alphabetically, hiding archived ones unless Show archived is on. */
   get visibleEpics(): readonly Epic[] {
     return sortEpics(this._state.snapshot.epics.filter((epic) => this._state.showArchived || !epic.archived));
   }
 
-  /** The Tickets of one Epic in list order, after the archive toggle and both filters. */
-  visibleTickets(epicId: string): readonly TicketSummary[] {
-    const { showArchived, filters } = this._state;
-    return sortTickets(this._state.snapshot.tickets.filter((ticket) => ticket.epicId === epicId
-      && (showArchived || !ticket.archived)
-      && (filters.priority === null || ticket.priority === filters.priority)
-      && matchesStatus(filters.status, ticket.status)));
+  /**
+   * The Epic dropdown's Epics: those `visibleEpics` lists, and the chosen Epic even when it is
+   * archived and hidden, so it shows as chosen.
+   */
+  get epicChoices(): readonly Epic[] {
+    const chosen = this.chosenEpic;
+    const epics = this.visibleEpics;
+    return chosen === null || epics.includes(chosen) ? epics : sortEpics([...epics, chosen]);
+  }
+
+  /** The Epic the Epic filter names, or `null` for All Epics (or an Epic not listed yet). */
+  get chosenEpic(): Epic | null {
+    const { epicId } = this._state.filters;
+    return epicId === null ? null : this._state.snapshot.epics.find((epic) => epic.epicId === epicId) ?? null;
   }
 
   /**
-   * The Epic whose Tickets the Tickets panel lists: the chosen Epic while it is listed, else the
-   * selected Ticket's Epic, else the first Epic listed.
+   * The Tickets every filter lets through, in list order: the Epic, Priority, Assignee, find text
+   * and Show archived, and the Status filter unless `status` is `false` (it applies to the List
+   * only). An archived Ticket, or one in an archived Epic, shows only with Show archived, except
+   * that choosing an archived Epic shows its open Tickets.
    */
-  get currentEpic(): Epic | null {
-    const epics = this.visibleEpics;
-    const ticketEpicId = this.selectedTicket?.epicId;
-    return epics.find((epic) => epic.epicId === this._state.selectedEpicId)
-      ?? epics.find((epic) => epic.epicId === ticketEpicId)
-      ?? epics[0] ?? null;
+  visibleTickets(options: Readonly<{ status?: boolean }> = {}): readonly TicketSummary[] {
+    const { showArchived, filters, snapshot } = this._state;
+    const archivedEpics = new Set(snapshot.epics.filter((epic) => epic.archived).map((epic) => epic.epicId));
+    return sortTickets(snapshot.tickets.filter((ticket) => (filters.epicId === null || ticket.epicId === filters.epicId)
+      && (showArchived || (!ticket.archived && (!archivedEpics.has(ticket.epicId) || ticket.epicId === filters.epicId)))
+      && (filters.priority === null || ticket.priority === filters.priority)
+      && matchesAssignee(filters.assignee, ticket.assignee)
+      && (options.status === false || matchesStatus(filters.status, ticket.status))
+      && matchesFind(ticket, filters.text)));
   }
 
-  /** Lists an Epic's Tickets in the Tickets panel. The Ticket shown in the detail pane stays. */
-  selectEpic(epicId: string): void {
-    if (epicId === this._state.selectedEpicId) return;
-    this.update({ selectedEpicId: epicId });
+  /**
+   * `visibleTickets` grouped by Epic, Epics alphabetically. Only Epics with Tickets to show are
+   * listed, except that the chosen Epic is always listed.
+   */
+  ticketGroups(options: Readonly<{ status?: boolean }> = {}): readonly Readonly<{ epic: Epic; tickets: readonly TicketSummary[] }>[] {
+    const byEpic = new Map<string, TicketSummary[]>();
+    for (const ticket of this.visibleTickets(options)) {
+      const list = byEpic.get(ticket.epicId);
+      if (list === undefined) byEpic.set(ticket.epicId, [ticket]);
+      else list.push(ticket);
+    }
+    const chosen = this._state.filters.epicId;
+    return sortEpics(this._state.snapshot.epics.filter((epic) => byEpic.has(epic.epicId) || epic.epicId === chosen))
+      .map((epic) => ({ epic, tickets: byEpic.get(epic.epicId) ?? [] }));
+  }
+
+  /**
+   * The Board's lanes for the chosen lane kind, over the Tickets every filter but Status lets
+   * through, each lane's Tickets in card order:
+   * - None: one lane with every Ticket;
+   * - Epic: Epics alphabetically, as `ticketGroups` (the chosen Epic is listed even when empty);
+   * - Assignee: by name, then Unassigned last;
+   * - Priority: high to low, each priority the Priority filter lets through, even when empty.
+   */
+  boardLanes(): readonly BoardLane[] {
+    const kind = this._state.lanes;
+    if (kind === "epic") {
+      return this.ticketGroups({ status: false }).map(({ epic, tickets }) => ({
+        key: `epic:${epic.epicId}`, kind, value: epic.epicId,
+        label: epic.archived ? `${epic.title} (archived)` : epic.title, tickets: sortCards(tickets), closed: epic.archived,
+      }));
+    }
+    const tickets = this.visibleTickets({ status: false });
+    if (kind === "priority") {
+      const { priority } = this._state.filters;
+      return PRIORITIES.filter((value) => priority === null || priority === value).map((value) => ({
+        key: `priority:${value}`, kind, value, label: PRIORITY_LABEL[value],
+        tickets: sortCards(tickets.filter((ticket) => ticket.priority === value)), closed: false,
+      }));
+    }
+    if (kind === "assignee") {
+      const byAssignee = new Map<string | null, TicketSummary[]>();
+      for (const ticket of tickets) {
+        const list = byAssignee.get(ticket.assignee);
+        if (list === undefined) byAssignee.set(ticket.assignee, [ticket]);
+        else list.push(ticket);
+      }
+      const named = [...byAssignee.keys()].filter((id): id is string => id !== null)
+        .map((id) => ({ id, label: this.labelForAssignee(id) }))
+        .sort((a, b) => titleCollator.compare(a.label, b.label) || byText(a.id, b.id));
+      // Until the roster is known, the Backend alone can tell a former member.
+      const { available, principals } = this._state.names;
+      const current = new Set(principals.filter((principal) => principal.kind === "person").map((principal) => principal.principalId));
+      const lanes: BoardLane[] = named.map(({ id, label }) => ({
+        key: `assignee:${id}`, kind, value: id, label, tickets: sortCards(byAssignee.get(id)!), closed: available && !current.has(id),
+      }));
+      const unassigned = byAssignee.get(null);
+      if (unassigned !== undefined) {
+        lanes.push({
+          key: `assignee:${UNASSIGNED_FILTER}`, kind, value: null, label: "Unassigned", tickets: sortCards(unassigned), closed: false,
+        });
+      }
+      return lanes;
+    }
+    return [{ key: "none", kind, value: null, label: "All Tickets", tickets: sortCards(tickets), closed: false }];
+  }
+
+  /** Whether any filter, find text or Show archived differs from what Clear returns to. */
+  get filtered(): boolean {
+    const { filters, showArchived } = this._state;
+    return showArchived || (Object.keys(DEFAULT_FILTERS) as (keyof Filters)[]).some((key) => filters[key] !== DEFAULT_FILTERS[key]);
+  }
+
+  /** Changes some filters; the others stay. Find text is cut to `MAX_FIND` characters. */
+  setFilter(changes: Partial<Filters>): void {
+    const next: Filters = { ...this._state.filters, ...changes };
+    const filters = changes.text === undefined ? next : { ...next, text: boundFind(changes.text) };
+    const current = this._state.filters;
+    if ((Object.keys(filters) as (keyof Filters)[]).every((key) => filters[key] === current[key])) return;
+    this.update({ filters });
+  }
+
+  /** Clears the filters, the Epic, find and Show archived. The view and the lanes stay. */
+  clearFilters(): void {
+    this.update({ filters: DEFAULT_FILTERS, showArchived: false });
+  }
+
+  /** Shows another view. The selected Ticket stays. */
+  setView(view: View): void {
+    if (view !== this._state.view) this.update({ view });
+  }
+
+  /** Groups the Board's cards another way. */
+  setLanes(lanes: Lanes): void {
+    if (lanes !== this._state.lanes) this.update({ lanes });
   }
 
   /** Applies a panel layout the person changed. */
@@ -310,30 +612,136 @@ export class BacklogController {
     this.loadSequence++;
     this.requestedVersion = null;
     this.navigationSignal = signal;
-    this.linkedTicketId = id;
+    // The linked Ticket opens whatever the filters, and the filters stay (TEAM.SYS.BACKLOG-R13).
     this.update({ selectedTicketId: id, detail: { ticketId: id, ticket: null, edit: null }, error: null });
-    this.revealLinkedTicket();
     void this.loadTicket(id, this.ticket(id)?.version ?? null);
   }
 
-  /** Lists the linked Ticket's Epic, once the Ticket is listed. */
-  private revealLinkedTicket(): void {
-    const id = this.linkedTicketId;
-    if (id === null || this.navigationSignal?.aborted) return;
-    const epicId = this.ticket(id)?.epicId;
-    if (epicId !== undefined && this.visibleEpics.some((epic) => epic.epicId === epicId)) this.selectEpic(epicId);
+  /**
+   * The Epic field's choices: every Epic not archived, alphabetically, and the Ticket's own Epic
+   * even when it is archived, so it shows as chosen.
+   */
+  epicOptions(current: string | null): readonly Epic[] {
+    const epics = this._state.snapshot.epics;
+    const open = epics.filter((epic) => !epic.archived);
+    const own = epics.find((epic) => epic.epicId === current && epic.archived);
+    return sortEpics(own === undefined ? open : [...open, own]);
   }
 
-  /** Epics a Ticket may move to: every Epic not archived, except its own. */
-  moveDestinations(ticket: TicketSummary): readonly Epic[] {
-    return sortEpics(this._state.snapshot.epics.filter((epic) => !epic.archived && epic.epicId !== ticket.epicId));
+  /**
+   * A Ticket's Status, Priority, Assignee and Epic as they are now, with the `version` they belong
+   * to: the newest of the listing, the Ticket read for the detail pane, and what its last immediate
+   * save learned. Archive and Restore send that `version` as their base version.
+   */
+  fieldValues(ticketId: string): TicketBase | null {
+    const listed = this.listedBase(ticketId);
+    const written = this.writes.latest(ticketId);
+    if (written === null) return listed;
+    return listed === null || written.version > listed.version ? written : listed;
+  }
+
+  /** Whether a Ticket (or one of its fields) has an immediate save queued or in flight. */
+  pending(ticketId: string, field?: WriteField): boolean {
+    if (field === undefined) return this.writes.pending(ticketId);
+    return (this.pendingFields.get(ticketId)?.get(field) ?? 0) > 0;
+  }
+
+  /**
+   * Saves one field at once (TEAM.SYS.BACKLOG-R05), in or out of an edit: Status and Priority with
+   * `ticket.update`, Assignee with `ticket.assign`, Epic with `ticket.move`. A stale refusal about
+   * other fields is sent again once; one about this field writes nothing and names it. The change
+   * becomes the one Undo offers. Resolves `true` when the value is saved.
+   */
+  async setField<F extends WriteField>(ticketId: string, field: F, value: FieldValues[F]): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.fieldValues(ticketId);
+    if (current === null) return false;
+    if (current[field] === value && !this.pending(ticketId)) return true;
+    return this.save(ticketId, { [field]: value });
+  }
+
+  /**
+   * Moves a card to another status column and, on a Board with lanes, another lane
+   * (TEAM.SYS.BACKLOG-R08). One job of writes, in order: `ticket.update` with the status (and the
+   * priority for a priority lane), then `ticket.assign` for an assignee lane or `ticket.move` for an
+   * Epic lane. A move to where the card already is writes nothing. While an earlier write to the
+   * Ticket is pending, every field the target names is sent, so the last drop wins. When a later
+   * write fails, the earlier one stands, the failure is reported, and Undo reverts what was written
+   * (TEAM.SYS.BACKLOG-R05). Resolves `true` when the whole move is saved.
+   */
+  async moveCard(ticketId: string, target: MoveTarget): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.fieldValues(ticketId);
+    if (current === null) return false;
+    const changes = moveChanges(current, target, this.pending(ticketId));
+    if (Object.keys(changes).length === 0) return true;
+    return this.save(ticketId, changes);
+  }
+
+  /** Queues `changes` as one job, shows its fields pending, and offers the job for Undo. */
+  private async save(ticketId: string, changes: FieldChanges): Promise<boolean> {
+    const fields = Object.keys(changes) as WriteField[];
+    const before = this.ticket(ticketId);
+    for (const field of fields) this.trackPending(ticketId, field, 1);
+    let result: WriteResult;
+    try {
+      result = await this.writes.enqueue(ticketId, writesFor(changes));
+    } finally {
+      for (const field of fields) this.trackPending(ticketId, field, -1);
+    }
+    if (this.disposed) return false;
+    this.advanceEdit(ticketId, result);
+    const notice: { undo?: UndoNotice; error?: string } = {};
+    if (result.undo !== null) {
+      this.undoRecord = result.undo;
+      const text = this.describeChange(ticketId, result, before?.ref);
+      notice.undo = result.failure === null ? { ticketId, text } : { ticketId, text, partial: true };
+    }
+    if (result.failure !== null) notice.error = this.describeRefusal(ticketId, result);
+    if (notice.undo !== undefined || notice.error !== undefined) this.update(notice);
+    else this.announce();
+    return result.outcome === "applied";
+  }
+
+  /**
+   * Reverts the latest immediate change: its inverse writes in reverse order, from the version it
+   * produced. Refused, with nothing written, when the Ticket changed since.
+   */
+  async undo(): Promise<boolean> {
+    const record = this.undoRecord;
+    if (record === null || this.disposed) return false;
+    this.undoRecord = null;
+    this.update({ undo: null, error: null });
+    const result = await this.writes.undo(record);
+    if (this.disposed) return false;
+    this.advanceEdit(record.ticketId, result);
+    if (result.failure === null) {
+      this.announce();
+      return true;
+    }
+    this.update({ error: result.failure.stale ? UNDO_UNAVAILABLE : describeError(result.failure.error) });
+    return false;
+  }
+
+  /** Hides the Undo notice; the change stays and can no longer be undone. */
+  closeUndo(): void {
+    if (this._state.undo === null) return;
+    this.undoRecord = null;
+    this.update({ undo: null });
+  }
+
+  /** Closes the notice: the error, and the Undo with it. Nothing is written. */
+  closeNotice(): void {
+    if (this._state.error === null && this._state.undo === null) return;
+    this.undoRecord = null;
+    this.update({ error: null, undo: null });
   }
 
   applySnapshot(snapshot: Snapshot): void {
     if (this.disposed) return;
-    let selectedEpicId = this._state.selectedEpicId;
+    let { filters } = this._state;
     if (this.pendingEpicId !== null && snapshot.epics.some((epic) => epic.epicId === this.pendingEpicId)) {
-      selectedEpicId = this.pendingEpicId;
+      filters = { ...filters, epicId: this.pendingEpicId };
       this.pendingEpicId = null;
     }
     let selectedTicketId = this._state.selectedTicketId;
@@ -342,12 +750,10 @@ export class BacklogController {
     if (created !== undefined) {
       this.pendingTicketId = null;
       selectedTicketId = created.ticketId;
-      selectedEpicId = created.epicId;
     }
-    this.update({ snapshot, loaded: true, selectedEpicId });
+    this.update({ snapshot, loaded: true, filters });
     if (selectedTicketId !== this._state.selectedTicketId) this.selectTicket(selectedTicketId);
     else this.refreshDetail();
-    this.revealLinkedTicket();
   }
 
   /** Applies a roster event, reassembling multi-part rosters by cursor and part order. */
@@ -423,14 +829,6 @@ export class BacklogController {
     this.update({ showArchived: !this._state.showArchived });
   }
 
-  setPriorityFilter(priority: Priority | null): void {
-    this.update({ filters: { ...this._state.filters, priority } });
-  }
-
-  setStatusFilter(status: StatusFilter | null): void {
-    this.update({ filters: { ...this._state.filters, status } });
-  }
-
   /**
    * Selects a Ticket and reads it in full. An unsaved edit with changes on the Ticket left behind
    * is kept as its draft and reopens when that Ticket is selected again.
@@ -442,7 +840,6 @@ export class BacklogController {
       this.requestedVersion = null;
     }
     this.navigationSignal = undefined;
-    this.linkedTicketId = null;
     if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail?.ticket != null)) {
       this.refreshDetail();
       this.update({ error: null });
@@ -451,10 +848,8 @@ export class BacklogController {
     this.stashEdit();
     this.loadSequence++;
     this.requestedVersion = null;
-    const epicId = ticketId === null ? undefined : this.ticket(ticketId)?.epicId;
     this.update({
       selectedTicketId: ticketId,
-      ...(epicId === undefined ? {} : { selectedEpicId: epicId }),
       detail: ticketId === null ? null : { ticketId, ticket: null, edit: null },
       error: null,
     });
@@ -469,7 +864,7 @@ export class BacklogController {
   }
 
   /** Changes the draft, starting an edit first if none is in progress. */
-  editDraft(changes: Partial<TicketFields>): void {
+  editDraft(changes: Partial<EditFields>): void {
     this.startEdit();
     const detail = this._state.detail;
     if (detail?.edit == null) return;
@@ -485,9 +880,9 @@ export class BacklogController {
   }
 
   /**
-   * Saves the draft: `backlog.ticket.update` with only the changed fields, then
-   * `backlog.ticket.assign` if the assignee changed, each with the version it is based on. A stale
-   * refusal keeps the draft and records the current Ticket for the notice.
+   * Saves the draft: `backlog.ticket.update` with only the changed title and body, on the version
+   * the edit is based on. A stale refusal keeps the draft and records the current Ticket for the
+   * notice.
    */
   async saveEdit(): Promise<boolean> {
     const detail = this._state.detail;
@@ -499,18 +894,23 @@ export class BacklogController {
       return false;
     }
     const { ticketId } = detail;
-    const changes = changedFields(edit.base, { ...edit.draft, title });
     this.update({ busy: true, error: null });
     let base = edit.base;
     try {
-      if (Object.keys(changes.update).length > 0) {
-        const { version } = await this.client.request("backlog.ticket.update", { ticketId, baseVersion: base.version, ...changes.update });
-        base = { ...base, ...changes.update, version };
-      }
-      if (changes.assignee !== undefined) {
-        const assignee = changes.assignee;
-        const { version } = await this.client.request("backlog.ticket.assign", { ticketId, baseVersion: base.version, assignee });
-        base = { ...base, assignee, version };
+      // After the Ticket's queued immediate saves, which move the edit's base forward.
+      const saved = await this.writes.serialize(ticketId, async () => {
+        const open = this._state.detail;
+        if (open?.ticketId !== ticketId || open.edit === null) return false;
+        base = open.edit.base;
+        const changes = changedFields(base, { ...open.edit.draft, title });
+        if (Object.keys(changes).length === 0) return true;
+        const { version } = await this.client.request("backlog.ticket.update", { ticketId, baseVersion: base.version, ...changes });
+        base = { ...base, ...changes, version };
+        return true;
+      });
+      if (!saved) {
+        this.update({ busy: false });
+        return false;
       }
     } catch (error) {
       if (isAbortError(error) || this.disposed) return false;
@@ -518,7 +918,7 @@ export class BacklogController {
       const current = this._state.detail;
       if (current?.ticketId === ticketId && current.edit !== null) {
         this.update({
-          detail: { ticketId, ticket: stale ?? current.ticket, edit: { ...current.edit, base, stale } },
+          detail: { ticketId, ticket: stale ?? current.ticket, edit: { ...current.edit, stale } },
           busy: false,
           error: stale === null ? describeError(error) : null,
         });
@@ -556,10 +956,11 @@ export class BacklogController {
     return true;
   }
 
+  /** Creates an Epic and chooses it in the Epic filter once it is listed. */
   async createEpic(title: string): Promise<boolean> {
     const created = await this.perform(() => this.client.request("backlog.epic.create", { title: title.trim() }));
     if (created === null) return false;
-    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.selectEpic(created.epicId);
+    if (this._state.snapshot.epics.some((epic) => epic.epicId === created.epicId)) this.setFilter({ epicId: created.epicId });
     else this.pendingEpicId = created.epicId;
     return true;
   }
@@ -576,9 +977,13 @@ export class BacklogController {
     return (await this.perform(() => this.client.request("backlog.epic.restore", { epicId }))) !== null;
   }
 
-  /** Creates a Ticket with the default status and priority and selects it once it is listed. */
-  async createTicket(epicId: string, title: string): Promise<boolean> {
-    const created = await this.perform(() => this.client.request("backlog.ticket.create", { epicId, title: title.trim() }));
+  /**
+   * Creates a Ticket with the default priority, and `status` or the default status, and selects it
+   * once it is listed.
+   */
+  async createTicket(epicId: string, title: string, status?: Status): Promise<boolean> {
+    const created = await this.perform(() => this.client.request("backlog.ticket.create",
+      { epicId, title: title.trim(), ...(status === undefined ? {} : { status }) }));
     if (created === null) return false;
     const listed = this._state.snapshot.tickets.some((ticket) => ticket.ticketId === created.ticketId);
     if (listed) this.selectTicket(created.ticketId);
@@ -586,25 +991,23 @@ export class BacklogController {
     return true;
   }
 
-  async moveTicket(ticketId: string, epicId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.move",
-      { ticketId, baseVersion: ticket.version, epicId }))) !== null;
-  }
-
+  /** Archives a Ticket after its queued immediate saves, on the version they produced. */
   async archiveTicket(ticketId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.archive",
-      { ticketId, baseVersion: ticket.version }))) !== null;
+    return this.archiveOrRestore("backlog.ticket.archive", ticketId);
   }
 
+  /** Restores a Ticket after its queued immediate saves, on the version they produced. */
   async restoreTicket(ticketId: string): Promise<boolean> {
-    const ticket = this.ticket(ticketId);
-    if (ticket === null) return false;
-    return (await this.perform(() => this.client.request("backlog.ticket.restore",
-      { ticketId, baseVersion: ticket.version }))) !== null;
+    return this.archiveOrRestore("backlog.ticket.restore", ticketId);
+  }
+
+  private async archiveOrRestore(operation: "backlog.ticket.archive" | "backlog.ticket.restore", ticketId: string): Promise<boolean> {
+    if (this.ticket(ticketId) === null) return false;
+    return (await this.perform(() => this.writes.serialize(ticketId, () => {
+      const current = this.fieldValues(ticketId);
+      if (current === null) return Promise.reject({ code: "backlog.not_found" });
+      return this.client.request(operation, { ticketId, baseVersion: current.version });
+    }))) !== null;
   }
 
   dispose(): void {
@@ -659,6 +1062,77 @@ export class BacklogController {
     }
   }
 
+  /** A Ticket's immediate fields and version from the listing, or the detail pane's read when newer. */
+  private listedBase(ticketId: string): TicketBase | null {
+    const listed = this.ticket(ticketId);
+    const detail = this._state.detail;
+    const read = detail?.ticketId === ticketId ? detail.ticket : null;
+    const newest = read !== null && (listed === null || read.version > listed.version) ? read : listed;
+    if (newest === null) return null;
+    return { status: newest.status, priority: newest.priority, assignee: newest.assignee, epicId: newest.epicId, version: newest.version };
+  }
+
+  private trackPending(ticketId: string, field: WriteField, delta: 1 | -1): void {
+    const fields = this.pendingFields.get(ticketId) ?? new Map<WriteField, number>();
+    const count = (fields.get(field) ?? 0) + delta;
+    if (count > 0) fields.set(field, count);
+    else fields.delete(field);
+    if (fields.size > 0) this.pendingFields.set(ticketId, fields);
+    else this.pendingFields.delete(ticketId);
+  }
+
+  /**
+   * Moves an open edit's base past the Person's own accepted writes, so a later Save is not refused
+   * because of them. Only a write based on the edit's own version moves it: when someone else's
+   * change came between, the base stays and Save still shows the stale notice.
+   */
+  private advanceEdit(ticketId: string, result: WriteResult): void {
+    const detail = this._state.detail;
+    const edit = detail?.edit;
+    if (detail?.ticketId !== ticketId || edit == null) return;
+    let base = edit.base;
+    for (const step of result.steps) {
+      if (step.baseVersion !== base.version) break;
+      base = { ...base, ...step.write.changes, version: step.version };
+    }
+    if (base !== edit.base) this.update({ detail: { ...detail, edit: { ...edit, base } } });
+  }
+
+  /** "Changed Status from Ready to Done on #ref." for what a job wrote. */
+  private describeChange(ticketId: string, result: WriteResult, ref: string | undefined): string {
+    const all = result.steps.flatMap((step) => (Object.keys(step.write.changes) as WriteField[]).map((field) => {
+      const from = this.describeValue(field, step.before[field]);
+      const to = this.describeValue(field, (step.write.changes as Partial<FieldValues>)[field]);
+      return { from, to, text: `${FIELD_LABEL[field]} from ${from} to ${to}` };
+    }));
+    // A field sent again while an earlier write was pending may not have changed.
+    const changed = all.filter((part) => part.from !== part.to);
+    const parts = (changed.length > 0 ? changed : all).map((part) => part.text);
+    const reference = ref ?? this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
+    return `Changed ${parts.join(", ")} on #${reference}.`;
+  }
+
+  private describeValue(field: WriteField, value: FieldValues[WriteField] | undefined): string {
+    switch (field) {
+      case "status": return STATUS_LABEL[value as Status];
+      case "priority": return PRIORITY_LABEL[value as Priority];
+      case "assignee": return this.labelForAssignee((value ?? null) as string | null);
+      case "epicId": return this._state.snapshot.epics.find((epic) => epic.epicId === value)?.title ?? "another Epic";
+    }
+  }
+
+  /** The notice for a refused immediate save: the field someone else changed, or the error. */
+  private describeRefusal(ticketId: string, result: WriteResult): string {
+    const failure = result.failure!;
+    const ref = this.ticket(ticketId)?.ref ?? ticketId.slice(0, 4);
+    if (result.outcome === "partial") {
+      const reason = failure.stale ? `someone else changed ${FIELD_LABEL[failure.field]}` : describeError(failure.error);
+      return `Only part of the change to #${ref} was saved: ${FIELD_LABEL[failure.field]} was not (${reason.replace(/\.$/, "")}).`;
+    }
+    if (!failure.stale) return describeError(failure.error);
+    return `Someone else changed ${FIELD_LABEL[failure.field]} on #${ref}, so your change was not saved.`;
+  }
+
   /** Keeps the open edit, when it changes anything, as the draft of the Ticket being left. */
   private stashEdit(): void {
     const detail = this._state.detail;
@@ -676,6 +1150,7 @@ export class BacklogController {
 
   private forgetDraft(ticketId: string): void {
     this.drafts.delete(ticketId);
+    if (!this.restoreSettled) this.forgotten.add(ticketId);
     this.remember?.clear(ticketId);
   }
 
@@ -697,15 +1172,30 @@ export class BacklogController {
     }
   }
 
+  /**
+   * Applies `changes` to the state, remembers what the Person changed, and announces it. One rule:
+   * setting a string `error` without an `undo` key in the same `changes` ends the earlier change's
+   * Undo (`undo` and its record), because the error is about something else. Pass `undo` with the
+   * error to keep it, as a partial save does for the part that was saved.
+   */
   private update(changes: Partial<ControllerState>): void {
     if (this.disposed) return;
+    if (typeof changes.error === "string" && !("undo" in changes) && this._state.undo !== null) {
+      // An error about something else ends the earlier change's Undo, so clearing the error never
+      // brings it back. Only a partial save's own error comes with its Undo.
+      this.undoRecord = null;
+      changes = { ...changes, undo: null };
+    }
     const before = this._state;
     this._state = { ...before, ...changes };
     const after = this._state;
-    if (before.showArchived !== after.showArchived || before.filters !== after.filters
-      || before.selectedEpicId !== after.selectedEpicId || before.layout !== after.layout
-      || before.selectedTicketId !== after.selectedTicketId
-      || before.detail?.edit !== after.detail?.edit) this.remember?.changed();
+    let remembered = before.detail?.edit !== after.detail?.edit;
+    for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
+      if (!changed(before, after)) continue;
+      remembered = true;
+      if (!this.restoreSettled) this.touched.add(part as RememberedPart);
+    }
+    if (remembered) this.remember?.changed();
     this.announce();
   }
 }

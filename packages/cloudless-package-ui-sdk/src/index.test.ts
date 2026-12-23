@@ -115,6 +115,12 @@ describe("Package presentation contract", () => {
     expect(kitSheet.cssText).toMatch(/\[data-layout="overlay"\] > \.cloudless-panel-side\[data-collapsed="false"\] \{[^}]*position: absolute/);
     // Theme tokens only: no literal colors.
     expect(kitSheet.cssText).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/);
+    // An overlay's shadow shows in a light theme only: built from the text colour, it would glow in a dark one.
+    const shadows = [...kitSheet.cssText.matchAll(/box-shadow:([^;]*);/g)].map((match) => match[1]!.trim());
+    expect(shadows.length).toBeGreaterThan(0);
+    for (const shadow of shadows) {
+      expect(shadow).toMatch(/^\S+ \S+ \S+ light-dark\(color-mix\(in srgb, var\(--cloudless-color-text\) \d+%, transparent\), transparent\)$/);
+    }
 
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, packageSheetAfter];
     cleanupFirst();
