@@ -261,7 +261,7 @@ async fn migration_0016_upgrades_v15_membership_actions_and_preserves_guards() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     let violations: i64 = connection
         .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
             row.get(0)
@@ -293,7 +293,7 @@ async fn migration_0016_upgrades_v15_membership_actions_and_preserves_guards() {
         .query_row("SELECT workspace_id FROM workspaces", [], |row| row.get(0))
         .unwrap();
     let error = connection.execute(
-        "INSERT INTO membership_operations (operation_id, workspace_id, author_public_identity, authored_at_unix_ms, action, canonical_envelope) VALUES (?1, ?2, ?3, 0, 7, ?4)",
+        "INSERT INTO membership_operations (operation_id, workspace_id, author_public_identity, authored_at_unix_ms, action, canonical_envelope) VALUES (?1, ?2, ?3, 0, 10, ?4)",
         params![[9_u8; 32].as_slice(), workspace_id, [8_u8; 32].as_slice(), [7_u8].as_slice()],
     ).unwrap_err();
     assert!(error.to_string().contains("CHECK constraint failed"));
@@ -488,7 +488,7 @@ async fn migration_0007_adds_authenticated_p2panda_operation_projection() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     for column in [
         "scope_id",
         "log_id",
@@ -563,7 +563,7 @@ async fn ordered_migration_is_idempotent_on_reopen() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     assert_eq!(installation_count, 1);
 
     drop(connection);
@@ -902,7 +902,7 @@ async fn migration_0013_adds_bounded_key_demand_and_upgrades_v12() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     connection
         .execute(
             insert,
@@ -941,7 +941,7 @@ async fn migration_0017_replaces_names_with_principals_from_v16() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        22
+        23
     );
     assert_eq!(
         connection
@@ -987,7 +987,7 @@ async fn migration_0018_opens_v17_and_is_idempotent() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     let columns: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('deferred_principal_names')",
@@ -1065,7 +1065,7 @@ async fn migration_0019_rekeys_agent_bindings_by_package_and_preserves_rows() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     let primary_key: Vec<String> = connection
         .prepare(
             "SELECT name FROM pragma_table_info('agent_package_bindings') WHERE pk > 0 ORDER BY pk",
@@ -1106,7 +1106,7 @@ async fn migration_0019_rejects_future_schema_versions() {
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let connection = Connection::open(directory.join("core.sqlite3")).unwrap();
-    connection.pragma_update(None, "user_version", 23).unwrap();
+    connection.pragma_update(None, "user_version", 24).unwrap();
     drop(connection);
     assert!(matches!(
         CoreRuntime::open_loopback_for_tests(config).await,
@@ -1157,7 +1157,7 @@ async fn migration_0012_removes_duplicate_content_key_copy() {
             .iter()
             .any(|column| column == "creator_public_identity")
     );
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
 
     drop(connection);
     fs::remove_dir_all(directory).unwrap();
@@ -1258,7 +1258,7 @@ async fn migration_0022_preserves_keyless_owners_and_seeds_only_missing_fetch_de
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        22
+        23
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r

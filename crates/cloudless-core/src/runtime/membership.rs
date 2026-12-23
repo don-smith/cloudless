@@ -36,6 +36,85 @@ impl CoreRuntime {
         member: PublicIdentity,
         limits: crate::membership::projection::BootstrapLimits,
     ) -> Result<MembershipTransition, MembershipError> {
+        self.commit_membership_change(workspace_id, limits, |current, _| {
+            if current.creator() == member {
+                return Err(MembershipError::CannotRevokeManager);
+            }
+            if !current.contains_member(member) {
+                return Err(MembershipError::MemberNotFound);
+            }
+            let group = current
+                .person_group(member)
+                .ok_or(MembershipError::UnknownPersonGroup)?;
+            let target = current
+                .person_original(group)
+                .ok_or(MembershipError::UnknownPersonGroup)?;
+            Ok(crate::membership::MembershipAction::Revoke { target, group })
+        })
+    }
+
+    /// Revokes a Person by its stable Workspace-local ID, not by a device key.
+    pub fn revoke_person(
+        &self,
+        workspace: WorkspaceId,
+        person: crate::WorkspacePersonId,
+    ) -> Result<MembershipTransition, MembershipError> {
+        self.commit_membership_change(
+            workspace,
+            crate::membership::projection::BootstrapLimits::CURRENT,
+            |current, _| {
+                let group = current
+                    .person_group_for_id(person)
+                    .ok_or(MembershipError::UnknownPersonGroup)?;
+                Ok(crate::membership::MembershipAction::RevokePerson { group })
+            },
+        )
+    }
+
+    /// Removes another device. Canonical replay enforces the acting device's
+    /// authority, including the creator's other-Person last-device rule.
+    pub fn remove_device(
+        &self,
+        workspace: WorkspaceId,
+        device: PublicIdentity,
+    ) -> Result<MembershipTransition, MembershipError> {
+        self.commit_membership_change(
+            workspace,
+            crate::membership::projection::BootstrapLimits::CURRENT,
+            |current, connection| {
+                let group = current
+                    .person_group(device)
+                    .ok_or(MembershipError::MemberNotFound)?;
+                let retained_name_edit = crate::principals::edit::observed_edit_by(
+                    connection,
+                    workspace,
+                    crate::principals::derive(workspace, group),
+                    device,
+                )
+                .map_err(|error| match error {
+                    crate::principals::edit::EditError::Storage(error) => {
+                        MembershipError::Storage(error)
+                    }
+                    _ => MembershipError::Storage(StorageError::CorruptWorkspace),
+                })?;
+                Ok(crate::membership::MembershipAction::RemoveDevice {
+                    group,
+                    device,
+                    retained_name_edit,
+                })
+            },
+        )
+    }
+
+    fn commit_membership_change(
+        &self,
+        workspace_id: WorkspaceId,
+        limits: crate::membership::projection::BootstrapLimits,
+        action: impl FnOnce(
+            &crate::membership::WorkspaceProjection,
+            &rusqlite::Connection,
+        ) -> Result<crate::membership::MembershipAction, MembershipError>,
+    ) -> Result<MembershipTransition, MembershipError> {
         let mut state = self.lock_membership_state()?;
         let now_unix_ms = self.clock.now_unix_ms();
         self.maintain_and_publish(&mut state, now_unix_ms)?;
@@ -48,27 +127,12 @@ impl CoreRuntime {
         } = &mut *state;
         let current = memberships
             .get(&workspace_id)
-            .cloned()
             .ok_or(MembershipError::WorkspaceNotFound)?;
-        if current.creator() == member {
-            return Err(MembershipError::CannotRevokeManager);
-        }
-        if !current.contains_member(member) {
-            return Err(MembershipError::MemberNotFound);
-        }
-        // Revocation removes the Person's key group. An Agent key has no group
-        // of its own; its removal is a Person-group action (Phase 3).
-        let group = current
-            .person_group(member)
-            .ok_or(MembershipError::UnknownPersonGroup)?;
         let envelope = crate::membership::MembershipEnvelope::sign(
             secret_key,
             workspace_id,
             now_unix_ms,
-            crate::membership::MembershipAction::Revoke {
-                target: member,
-                group,
-            },
+            action(current, connection)?,
             current.heads(),
         )?;
         match crate::membership::projection::apply_canonical_with_limits(
@@ -79,11 +143,8 @@ impl CoreRuntime {
             limits,
         ) {
             Ok(applied) if applied.accepted => {
-                let transition = Self::transition_from_applied(applied)
+                let transition = replication::after_membership_applied(&mut state, &applied)
                     .ok_or(MembershipError::ConflictingGenesis)?;
-                // A revoked Installation must stop being served immediately,
-                // not at the end of whatever session is already running.
-                replication::after_membership_accepted(&mut state, &transition);
                 self.sync_worker.wake();
                 Ok(transition)
             }
@@ -126,7 +187,7 @@ impl CoreRuntime {
     /// Returns `None` when the causing operation is a workspace `create`, which
     /// starts membership instead of transitioning it.
     pub(super) fn transition_from_applied(
-        applied: crate::membership::projection::AppliedMembership,
+        applied: &crate::membership::projection::AppliedMembership,
     ) -> Option<MembershipTransition> {
         Some(MembershipTransition::new(
             applied.snapshot.workspace_id(),
@@ -182,19 +243,8 @@ impl CoreRuntime {
         };
         match result {
             Ok(applied) => {
-                if applied.accepted
-                    && let Some(change) = applied.change
-                {
-                    let transition = MembershipTransition::new(
-                        applied.snapshot.workspace_id(),
-                        applied.snapshot.epoch(),
-                        applied.snapshot.version(),
-                        applied.operation_id,
-                        applied.snapshot_digest,
-                        change,
-                        applied.author,
-                    );
-                    replication::after_membership_accepted(&mut state, &transition);
+                if applied.accepted {
+                    replication::after_membership_applied(&mut state, &applied);
                 }
                 Ok(applied)
             }

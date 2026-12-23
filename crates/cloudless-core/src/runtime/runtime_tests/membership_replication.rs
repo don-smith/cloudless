@@ -478,3 +478,65 @@ async fn push_from_unknown_member_is_accepted_and_then_served() {
     assert!(cluster.members("b", id).contains(&cluster.identity("c")));
     cluster.finish().await;
 }
+
+// Verifies: TEAM.SYS.MEM-R05, TEAM.SYS.MEM-R06, TEAM.SYS.TRANS-R06
+#[tokio::test]
+async fn whole_person_revocation_notifies_every_affected_session_from_one_transition() {
+    use crate::MembershipChange;
+    use crate::membership::test_authoring::{TestAction, identity_of, sign_operation};
+
+    let cluster =
+        SyncCluster::start_paused("remove-all-device-sessions", &["creator", "owner", "other"])
+            .await;
+    let manager = cluster.node("creator");
+    let owner = cluster.node("owner");
+    let workspace = manager
+        .create_workspace("All device sessions")
+        .unwrap()
+        .id();
+    cluster.admit("creator", "owner", workspace).await;
+    cluster.admit("creator", "other", workspace).await;
+    let owner_key = owner.public_identity();
+    let group = manager
+        .person_group_for_tests(workspace, owner_key)
+        .unwrap();
+    let principal = manager
+        .workspace_person(workspace, owner_key)
+        .unwrap()
+        .unwrap()
+        .id();
+    let paired = identity_of(&[63; 32]);
+    let attachment = sign_operation(
+        &owner.installation_secret_for_tests(),
+        workspace,
+        manager.clock.now_unix_ms(),
+        TestAction::AttachDevice {
+            group,
+            device: paired,
+            label: "Second device".into(),
+        },
+        &manager.membership_heads_for_tests(workspace),
+    );
+    manager
+        .apply_membership_operation_for_tests(&attachment)
+        .unwrap();
+    let sessions = manager.state.lock().unwrap().peer_sessions.clone();
+    let original_session = sessions.subscribe(owner_key);
+    let paired_session = sessions.subscribe(paired);
+    let unrelated_session = sessions.subscribe(cluster.identity("other"));
+    let before = manager.membership_snapshot(workspace).unwrap();
+    let transition = manager.revoke_person(workspace, principal).unwrap();
+    assert_eq!(transition.epoch().value(), before.epoch().value() + 1);
+    assert_eq!(
+        transition.change(),
+        MembershipChange::PersonRevoked { group }
+    );
+    assert!(original_session.has_changed().unwrap());
+    assert!(paired_session.has_changed().unwrap());
+    assert!(!unrelated_session.has_changed().unwrap());
+    assert_eq!(
+        cluster.members("creator", workspace),
+        BTreeSet::from([manager.public_identity(), cluster.identity("other")])
+    );
+    cluster.finish().await;
+}

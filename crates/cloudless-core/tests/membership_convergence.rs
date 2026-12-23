@@ -516,3 +516,252 @@ async fn concurrent_revocation_and_agent_add_converge_with_both_keys_out() {
     fs::remove_dir_all(manager_directory).unwrap();
     fs::remove_dir_all(person_directory).unwrap();
 }
+
+// Verifies: TEAM.SYS.MEM-R04, TEAM.SYS.MEM-R05, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R07, TEAM.SYS.ID-R06
+#[tokio::test]
+async fn concurrent_attachment_and_device_removal_converge_without_losing_the_named_person() {
+    use cloudless_core::test_authoring::{TestAction, identity_of, sign_operation};
+    use cloudless_core::{
+        AuthorResolution, MembershipApplyOutcomeForTests, MembershipChange, PrincipalKind,
+    };
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let manager_dir = private_data_directory("device-convergence-manager");
+    let person_dir = private_data_directory("device-convergence-person");
+    let manager = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&manager_dir))
+        .await
+        .unwrap();
+    let person = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(&person_dir))
+        .await
+        .unwrap();
+    manager.remember_loopback_peer_for_tests(&person);
+    person.remember_loopback_peer_for_tests(&manager);
+    let workspace = manager.create_workspace("Device convergence").unwrap().id();
+    let invitation = manager
+        .create_workspace_invitation(workspace)
+        .await
+        .unwrap();
+    person
+        .join_workspace_with_person_name(&invitation, "Same Person")
+        .await
+        .unwrap();
+    person.pause_sync_scheduler_for_tests(true);
+    manager.pause_sync_scheduler_for_tests(true);
+    let original = person.public_identity();
+    let person_key = person.installation_secret_for_tests();
+    let manager_key = manager.installation_secret_for_tests();
+    let principal_id = person
+        .workspace_person(workspace, original)
+        .unwrap()
+        .unwrap()
+        .id();
+    let group = person.person_group_for_tests(workspace, original).unwrap();
+    let time = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let survivors = [[72; 32], [73; 32]];
+    let late = identity_of(&[74; 32]);
+    let attach = |device| TestAction::AttachDevice {
+        group,
+        device,
+        label: "Other device".into(),
+    };
+    let apply = |peer: &CoreRuntime, bytes: &[u8]| {
+        assert!(matches!(
+            peer.apply_membership_operation_for_tests(bytes).unwrap(),
+            MembershipApplyOutcomeForTests::Accepted(_)
+        ));
+    };
+    for (index, secret) in survivors.iter().enumerate() {
+        let bytes = sign_operation(
+            &person_key,
+            workspace,
+            time + i64::try_from(index).unwrap(),
+            attach(identity_of(secret)),
+            &person.membership_heads_for_tests(workspace),
+        );
+        apply(&person, &bytes);
+        let bytes = sign_operation(
+            secret,
+            workspace,
+            time + i64::try_from(index).unwrap(),
+            TestAction::AddAgentKey {
+                group,
+                agent_secret: [81 + u8::try_from(index).unwrap(); 32],
+            },
+            &person.membership_heads_for_tests(workspace),
+        );
+        apply(&person, &bytes);
+    }
+    let common_heads = person.membership_heads_for_tests(workspace);
+    let base_epoch = person.membership_snapshot(workspace).unwrap().epoch();
+    let concurrent_attach = sign_operation(
+        &person_key,
+        workspace,
+        time + 2,
+        attach(late),
+        &common_heads,
+    );
+    let remove_original = sign_operation(
+        &survivors[0],
+        workspace,
+        time + 3,
+        TestAction::RemoveDevice {
+            group,
+            device: original,
+            retained_name_edit: None,
+        },
+        &common_heads,
+    );
+    person.shutdown().await.unwrap();
+    drop(person);
+    manager.shutdown().await.unwrap();
+    drop(manager);
+
+    let mut versions = Vec::new();
+    for (index, order) in [
+        [&concurrent_attach, &remove_original],
+        [&remove_original, &concurrent_attach],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let directory = private_data_directory(&format!("device-convergence-peer-{index}"));
+        fs::create_dir_all(&directory).unwrap();
+        fs::copy(
+            person_dir.join("core.sqlite3"),
+            directory.join("core.sqlite3"),
+        )
+        .unwrap();
+        let config = CoreRuntimeConfig::new(&directory);
+        let peer = CoreRuntime::open_loopback_for_tests(config.clone())
+            .await
+            .unwrap();
+        let mut live = peer.subscribe_membership(workspace, base_epoch).unwrap();
+        let mut transitions = Vec::new();
+        for bytes in order {
+            apply(&peer, bytes);
+            transitions.push(
+                live.next_transition_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let after = peer.membership_snapshot(workspace).unwrap();
+        assert_eq!(after.epoch().value(), base_epoch.value() + 2);
+        versions.push(after.version());
+        let identities = peer.installation_members_for_tests(workspace);
+        assert!(
+            survivors
+                .iter()
+                .all(|secret| identities.contains(&identity_of(secret)))
+        );
+        assert!(!identities.contains(&original));
+        assert!(!identities.contains(&late));
+        assert!(
+            after
+                .members()
+                .iter()
+                .any(|member| member.identity() == identity_of(&[81; 32]))
+        );
+        assert!(
+            after
+                .members()
+                .iter()
+                .any(|member| member.identity() == identity_of(&[82; 32]))
+        );
+        assert_eq!(
+            peer.principal(workspace, principal_id)
+                .unwrap()
+                .unwrap()
+                .name(),
+            Some("Same Person")
+        );
+        let group_authors = [
+            original,
+            identity_of(&survivors[0]),
+            identity_of(&survivors[1]),
+        ];
+        assert_eq!(
+            peer.resolve_authors(workspace, &group_authors).unwrap(),
+            vec![
+                AuthorResolution::Resolved {
+                    principal_id,
+                    kind: PrincipalKind::Person,
+                };
+                3
+            ]
+        );
+
+        let unavailable = sign_operation(
+            &person_key,
+            workspace,
+            time + 4,
+            attach(identity_of(&[78; 32])),
+            &peer.membership_heads_for_tests(workspace),
+        );
+        assert!(
+            peer.apply_membership_operation_for_tests(&unavailable)
+                .is_err()
+        );
+        let reattach = sign_operation(
+            &survivors[0],
+            workspace,
+            time + 5,
+            attach(original),
+            &peer.membership_heads_for_tests(workspace),
+        );
+        assert_eq!(
+            peer.apply_membership_operation_for_tests(&reattach)
+                .unwrap_err(),
+            cloudless_core::MembershipError::CausalReadmission
+        );
+
+        peer.shutdown().await.unwrap();
+        drop(peer);
+        let peer = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+        assert_eq!(peer.membership_snapshot(workspace).unwrap(), after);
+        let mut durable = peer
+            .subscribe_membership_bounded(workspace, base_epoch, 2)
+            .unwrap();
+        for transition in transitions {
+            assert_eq!(
+                durable
+                    .next_transition_timeout(Duration::from_secs(1))
+                    .unwrap(),
+                Some(transition)
+            );
+        }
+        let revoke = sign_operation(
+            &manager_key,
+            workspace,
+            time + 6,
+            TestAction::RevokePerson { group },
+            &peer.membership_heads_for_tests(workspace),
+        );
+        let mut live = peer.subscribe_membership(workspace, after.epoch()).unwrap();
+        apply(&peer, &revoke);
+        assert_eq!(
+            live.next_transition_timeout(Duration::from_secs(1))
+                .unwrap()
+                .unwrap()
+                .change(),
+            MembershipChange::PersonRevoked { group }
+        );
+        assert_eq!(
+            peer.installation_members_for_tests(workspace),
+            vec![identity_of(&manager_key)]
+        );
+        assert_eq!(
+            peer.membership_snapshot(workspace).unwrap().members().len(),
+            1
+        );
+        assert!(peer.principal(workspace, principal_id).unwrap().is_none());
+        peer.shutdown().await.unwrap();
+    }
+    assert_eq!(versions[0], versions[1]);
+}

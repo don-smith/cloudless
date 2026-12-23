@@ -444,9 +444,7 @@ impl CoreRuntime {
                 }
                 #[cfg(not(any(test, feature = "test-hooks")))]
                 let _ = defer_initialization;
-                if let Some(transition) = Self::transition_from_applied(applied) {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
+                replication::after_membership_applied(&mut state, &applied);
                 principal_sync::publish_generation(&state, workspace);
                 // A durable intent/wake recovers initialization independently of this add.
                 if let Err(error) = principal_sync::initialize(&mut state, workspace) {
@@ -543,7 +541,7 @@ impl CoreRuntime {
             .get(&workspace)
             .ok_or(crate::PersonNameError::WorkspaceNotFound)?
             .clone();
-        let (_, agent, kind, steward, _) = crate::principals::registry(&projection)
+        let (_, agent, kind, steward, anchor) = crate::principals::registry(&projection)
             .into_iter()
             .find(|(candidate, _, _, _, _)| *candidate == id)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
@@ -562,7 +560,8 @@ impl CoreRuntime {
             .map(|(anchor, _, _)| anchor)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
         if self.public_identity != projection.creator()
-            && projection.person_group(self.public_identity) != Some(group)
+            && (projection.person_group(self.public_identity) != Some(group)
+                || projection.agent_custodian(anchor) != Some(self.public_identity))
         {
             return Err(crate::PersonNameError::NotOwnPerson);
         }
@@ -589,9 +588,7 @@ impl CoreRuntime {
         };
         match applied {
             Ok(applied) if applied.accepted => {
-                if let Some(transition) = Self::transition_from_applied(applied) {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
+                replication::after_membership_applied(&mut state, &applied);
                 self.sync_worker.wake();
                 Ok(())
             }
@@ -826,11 +823,11 @@ impl CoreRuntime {
             .find(|(candidate, _, _, _, _)| *candidate == id)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
         if row.2 != crate::PrincipalKind::Agent
-            || !crate::principals::registry(projection)
-                .iter()
-                .any(|(person_id, key, _, _, _)| {
-                    Some(*person_id) == row.3 && *key == self.public_identity
-                })
+            || projection.agent_custodian(row.4) != Some(self.public_identity)
+            || !projection.contains_installation_member(self.public_identity)
+            || crate::principals::agent_keys::load(&state.connection, workspace, id, row.1)
+                .map_err(crate::PersonNameError::Storage)?
+                .is_none()
         {
             return Err(crate::PersonNameError::NotOwnPerson);
         }
@@ -875,8 +872,11 @@ impl CoreRuntime {
         };
         Ok(crate::principals::registry(projection)
             .into_iter()
-            .find(|(candidate, _, kind, _, _)| {
-                *candidate == id && *kind == crate::PrincipalKind::Agent
+            .find(|(candidate, _, kind, _, anchor)| {
+                *candidate == id
+                    && *kind == crate::PrincipalKind::Agent
+                    && projection.agent_custodian(*anchor) == Some(self.public_identity)
+                    && projection.contains_installation_member(self.public_identity)
             })
             .map(|(id, _, _, _, _)| id))
     }

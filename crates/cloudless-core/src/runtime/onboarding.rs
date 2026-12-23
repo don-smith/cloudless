@@ -426,14 +426,14 @@ impl CoreRuntime {
         );
         match result {
             Ok(export) => {
-                let accepted = export.applied.accepted;
-                let transition = Self::transition_from_applied(export.applied).ok_or(
-                    InvitationError::Membership(MembershipError::ConflictingGenesis),
-                )?;
-                if accepted {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
-                Ok(transition)
+                let transition = if export.applied.accepted {
+                    replication::after_membership_applied(&mut state, &export.applied)
+                } else {
+                    Self::transition_from_applied(&export.applied)
+                };
+                transition.ok_or(InvitationError::Membership(
+                    MembershipError::ConflictingGenesis,
+                ))
             }
             Err(error) => {
                 if matches!(
@@ -584,9 +584,7 @@ pub(crate) fn respond_to_join(
         _ => crate::OnboardingError::InvalidInput,
     })?;
     for applied in applied {
-        if let Some(transition) = CoreRuntime::transition_from_applied(applied) {
-            replication::after_membership_accepted(&mut state, &transition);
-        }
+        replication::after_membership_applied(&mut state, &applied);
     }
     let RuntimeState {
         connection,
@@ -604,10 +602,8 @@ pub(crate) fn respond_to_join(
         now_unix_ms,
     ) {
         Ok(export) => {
-            if export.applied.accepted
-                && let Some(transition) = CoreRuntime::transition_from_applied(export.applied)
-            {
-                replication::after_membership_accepted(&mut state, &transition);
+            if export.applied.accepted {
+                replication::after_membership_applied(&mut state, &export.applied);
             }
             Ok(export.response)
         }

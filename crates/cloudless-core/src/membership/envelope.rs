@@ -15,6 +15,10 @@ const CREATE_PERSON_TAG: u8 = 3;
 const ATTACH_PERSON_TAG: u8 = 4;
 const ADD_AGENT_KEY_TAG: u8 = 5;
 const REMOVE_AGENT_KEY_TAG: u8 = 6;
+const ATTACH_DEVICE_TAG: u8 = 7;
+const REMOVE_DEVICE_TAG: u8 = 8;
+const REVOKE_PERSON_TAG: u8 = 9;
+const MAX_DEVICE_LABEL_BYTES: usize = 256;
 const MEMBER_ACCESS: u8 = 1;
 const DOMAIN: &str = "cloudless.membership-operation/v1";
 /// The Agent key signs this domain over `workspace || person_group || steward`
@@ -94,10 +98,7 @@ impl AgentKeyProof {
     }
 }
 
-/// One membership action. Workspace-group actions (`Create`, `Admit`,
-/// `AttachPerson`, `Revoke`) need manage authority on the Workspace group;
-/// Person-group actions (`CreatePerson`, `AddAgentKey`, `RemoveAgentKey`) are
-/// authored by the Person's own Installation key inside its key group.
+/// One signed membership action. The action's causal authority is checked in `authority`.
 #[derive(Clone)]
 pub(crate) enum MembershipAction {
     Create,
@@ -106,7 +107,7 @@ pub(crate) enum MembershipAction {
         target: PublicIdentity,
         proof: Box<AdmissionProof>,
     },
-    /// Removes the Person group `group`, whose Installation key is `target`.
+    /// Legacy whole-Person revocation with a redundant original Installation key.
     Revoke {
         target: PublicIdentity,
         group: MembershipOperationId,
@@ -130,15 +131,42 @@ pub(crate) enum MembershipAction {
         group: MembershipOperationId,
         agent: PublicIdentity,
     },
+    AttachDevice {
+        group: MembershipOperationId,
+        device: PublicIdentity,
+        label: String,
+    },
+    RemoveDevice {
+        group: MembershipOperationId,
+        device: PublicIdentity,
+        retained_name_edit: Option<[u8; 32]>,
+    },
+    RevokePerson {
+        group: MembershipOperationId,
+    },
+}
+
+fn device_label(label: &str) -> Result<(), MembershipError> {
+    if label.len() > MAX_DEVICE_LABEL_BYTES {
+        return Err(MembershipError::DecodeLimit);
+    }
+    if label.is_empty() || label.trim() != label || label.chars().any(char::is_control) {
+        return Err(MembershipError::MalformedAction);
+    }
+    Ok(())
 }
 
 impl MembershipAction {
     /// The key whose membership this action changes, if any.
     pub(crate) fn subject(&self) -> Option<PublicIdentity> {
         match self {
-            Self::Create | Self::CreatePerson { .. } | Self::AttachPerson { .. } => None,
+            Self::Create
+            | Self::CreatePerson { .. }
+            | Self::AttachPerson { .. }
+            | Self::RevokePerson { .. } => None,
             Self::Admit { target, .. } | Self::Revoke { target, .. } => Some(*target),
             Self::AddAgentKey { agent, .. } | Self::RemoveAgentKey { agent, .. } => Some(*agent),
+            Self::AttachDevice { device, .. } | Self::RemoveDevice { device, .. } => Some(*device),
         }
     }
 
@@ -150,6 +178,9 @@ impl MembershipAction {
                 | Self::Revoke { .. }
                 | Self::AddAgentKey { .. }
                 | Self::RemoveAgentKey { .. }
+                | Self::AttachDevice { .. }
+                | Self::RemoveDevice { .. }
+                | Self::RevokePerson { .. }
         )
     }
 
@@ -209,6 +240,33 @@ impl MembershipAction {
                     agent: right_agent,
                 },
             ) => left_group == right_group && left_agent == right_agent,
+            (Self::RevokePerson { group: left }, Self::RevokePerson { group: right }) => {
+                left == right
+            }
+            (
+                Self::AttachDevice {
+                    group: left_group,
+                    device: left_device,
+                    label: left_label,
+                },
+                Self::AttachDevice {
+                    group: right_group,
+                    device: right_device,
+                    label: right_label,
+                },
+            ) => (left_group, left_device, left_label) == (right_group, right_device, right_label),
+            (
+                Self::RemoveDevice {
+                    group: left_group,
+                    device: left_device,
+                    retained_name_edit: left_edit,
+                },
+                Self::RemoveDevice {
+                    group: right_group,
+                    device: right_device,
+                    retained_name_edit: right_edit,
+                },
+            ) => (left_group, left_device, left_edit) == (right_group, right_device, right_edit),
             _ => false,
         }
     }
@@ -400,6 +458,40 @@ fn encode_unsigned(
             bytes.push(INSTALLATION_TAG);
             bytes.extend_from_slice(agent.as_bytes());
         }
+        MembershipAction::AttachDevice {
+            group,
+            device,
+            label,
+        } => {
+            device_label(label)?;
+            bytes.push(ATTACH_DEVICE_TAG);
+            bytes.push(PERSON_GROUP_TAG);
+            bytes.extend_from_slice(group.as_bytes());
+            bytes.push(INSTALLATION_TAG);
+            bytes.extend_from_slice(device.as_bytes());
+            bytes.extend_from_slice(&(label.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(label.as_bytes());
+        }
+        MembershipAction::RemoveDevice {
+            group,
+            device,
+            retained_name_edit,
+        } => {
+            bytes.push(REMOVE_DEVICE_TAG);
+            bytes.push(PERSON_GROUP_TAG);
+            bytes.extend_from_slice(group.as_bytes());
+            bytes.push(INSTALLATION_TAG);
+            bytes.extend_from_slice(device.as_bytes());
+            bytes.push(u8::from(retained_name_edit.is_some()));
+            if let Some(edit) = retained_name_edit {
+                bytes.extend_from_slice(edit);
+            }
+        }
+        MembershipAction::RevokePerson { group } => {
+            bytes.push(REVOKE_PERSON_TAG);
+            bytes.push(PERSON_GROUP_TAG);
+            bytes.extend_from_slice(group.as_bytes());
+        }
     }
     bytes.extend_from_slice(&(dependencies.len() as u16).to_be_bytes());
     for dependency in dependencies {
@@ -491,6 +583,39 @@ fn decode_unsigned(
             let agent = reader.installation()?;
             MembershipAction::RemoveAgentKey { group, agent }
         }
+        ATTACH_DEVICE_TAG => {
+            let group = reader.person_group()?;
+            let device = reader.installation()?;
+            let len = usize::from(u16::from_be_bytes(reader.array()?));
+            if len > MAX_DEVICE_LABEL_BYTES {
+                return Err(MembershipError::DecodeLimit);
+            }
+            let label = std::str::from_utf8(reader.take(len)?)
+                .map_err(|_| MembershipError::MalformedAction)?;
+            device_label(label)?;
+            MembershipAction::AttachDevice {
+                group,
+                device,
+                label: label.to_owned(),
+            }
+        }
+        REMOVE_DEVICE_TAG => {
+            let group = reader.person_group()?;
+            let device = reader.installation()?;
+            let retained_name_edit = match reader.byte()? {
+                0 => None,
+                1 => Some(reader.array()?),
+                _ => return Err(MembershipError::MalformedAction),
+            };
+            MembershipAction::RemoveDevice {
+                group,
+                device,
+                retained_name_edit,
+            }
+        }
+        REVOKE_PERSON_TAG => MembershipAction::RevokePerson {
+            group: reader.person_group()?,
+        },
         _ => return Err(MembershipError::MalformedAction),
     };
     let dependency_count = u16::from_be_bytes(reader.array()?) as usize;

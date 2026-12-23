@@ -138,17 +138,16 @@ fn authorized_author(
     id: PrincipalId,
     author: PublicIdentity,
 ) -> bool {
-    let rows = registry(projection);
-    rows.iter().any(|(candidate, key, _, steward, _)| {
-        *candidate == id
-            && if let Some(steward) = steward {
-                rows.iter().any(|(principal_id, person_key, _, _, _)| {
-                    principal_id == steward && *person_key == author
-                })
-            } else {
-                *key == author
-            }
-    })
+    projection.contains_installation_member(author)
+        && registry(projection)
+            .into_iter()
+            .any(|(candidate, _, kind, _, anchor)| {
+                candidate == id
+                    && match kind {
+                        PrincipalKind::Person => projection.person_original(anchor) == Some(author),
+                        PrincipalKind::Agent => projection.agent_custodian(anchor) == Some(author),
+                    }
+            })
 }
 
 /// Only an authenticated current Person's edit for an as-yet-unclaimed target
@@ -156,9 +155,7 @@ fn authorized_author(
 pub(crate) fn is_early_target(projection: &WorkspaceProjection, edit: &PrincipalNameEdit) -> bool {
     edit.workspace == projection.workspace_id()
         && !projection.principal_history().contains(&edit.person)
-        && registry(projection)
-            .iter()
-            .any(|(_, key, kind, _, _)| *key == edit.author && *kind == PrincipalKind::Person)
+        && projection.person_group(edit.author).is_some()
 }
 
 fn edit_id(unsigned: &[u8]) -> [u8; 32] {
@@ -212,6 +209,17 @@ fn stored_winner(
     .transpose()
 }
 
+pub(crate) fn observed_edit_by(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    person: PrincipalId,
+    author: PublicIdentity,
+) -> Result<Option<[u8; 32]>, EditError> {
+    Ok(stored_winner(connection, workspace, person)?
+        .filter(|winner| winner.author == author)
+        .map(|winner| winner.id))
+}
+
 /// Returns true only when this authenticated edit changes the materialized winner.
 /// Dominated edits remain in the immutable record log, not in this bounded projection.
 pub(crate) fn accept(
@@ -247,10 +255,12 @@ pub(crate) fn accept(
         |row| row.get(0),
     ).map_err(|_| EditError::Storage(StorageError::Database))?;
     if !pending {
-        let (_, owner, _, _, operation) = registry(projection)
+        let (_, key, kind, _, operation) = registry(projection)
             .into_iter()
             .find(|(id, _, _, _, _)| *id == edit.person)
             .ok_or(EditError::Unauthorized)?;
+        let owner =
+            super::name_owner(projection, operation, key, kind).map_err(EditError::Storage)?;
         let changed = transaction.execute(
             "INSERT INTO principal_names (workspace_id, principal_id, anchor_operation_id, owner_public_identity, name) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(workspace_id, principal_id) DO UPDATE SET name = excluded.name
@@ -309,10 +319,11 @@ pub(crate) fn complete_pending(
             ],
         )
         .map_err(|_| EditError::Storage(StorageError::Database))?;
-    let (_, owner, _, _, operation) = registry(projection)
+    let (_, key, kind, _, operation) = registry(projection)
         .into_iter()
         .find(|(id, _, _, _, _)| *id == winner.person)
         .ok_or(EditError::Unauthorized)?;
+    let owner = super::name_owner(projection, operation, key, kind).map_err(EditError::Storage)?;
     if !authorized_author(projection, winner.person, winner.author) {
         return Err(EditError::Unauthorized);
     }

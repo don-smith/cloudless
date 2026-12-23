@@ -270,6 +270,20 @@ pub(crate) fn refresh(
     Ok(())
 }
 
+pub(crate) fn name_owner(
+    projection: &WorkspaceProjection,
+    anchor: MembershipOperationId,
+    key: PublicIdentity,
+    kind: PrincipalKind,
+) -> Result<PublicIdentity, StorageError> {
+    match kind {
+        PrincipalKind::Person => projection
+            .person_original(anchor)
+            .ok_or(StorageError::CorruptWorkspace),
+        PrincipalKind::Agent => Ok(key),
+    }
+}
+
 pub(crate) fn lookup_id(
     connection: &Connection,
     projection: &WorkspaceProjection,
@@ -281,6 +295,7 @@ pub(crate) fn lookup_id(
     else {
         return Ok(None);
     };
+    let name_owner = name_owner(projection, anchor, key, kind).map_err(PrincipalError::Storage)?;
     let stored: Option<(Vec<u8>, Vec<u8>, String)> = connection.query_row(
         "SELECT anchor_operation_id, owner_public_identity, name FROM principal_names WHERE workspace_id=?1 AND principal_id=?2",
         params![projection.workspace_id().as_bytes().as_slice(), id.0.as_slice()],
@@ -288,7 +303,9 @@ pub(crate) fn lookup_id(
     ).optional().map_err(|_| PrincipalError::Storage(StorageError::Database))?;
     let name = stored
         .map(|(operation, owner, name)| {
-            if operation != anchor.as_bytes() || owner != key.as_bytes() || validate(&name).is_err()
+            if operation != anchor.as_bytes()
+                || owner != name_owner.as_bytes()
+                || validate(&name).is_err()
             {
                 return Err(PrincipalError::Storage(StorageError::CorruptWorkspace));
             }
@@ -360,7 +377,7 @@ pub(crate) fn set_id_in_transaction(
     name: &str,
 ) -> Result<(), PrincipalError> {
     validate(name)?;
-    let (anchor, identity) = projection
+    let (anchor, kind, key) = projection
         .principal_anchors()
         .into_iter()
         .find_map(|(anchor, key, agent)| {
@@ -370,12 +387,22 @@ pub(crate) fn set_id_in_transaction(
             };
             (candidate == id
                 && match agent {
-                    None => key == author,
+                    None => projection.person_original(anchor) == Some(author),
                     Some((_, steward)) => steward == author,
-                })
-            .then_some((anchor, key))
+                }
+                && projection.contains_installation_member(author))
+            .then_some((
+                anchor,
+                if agent.is_some() {
+                    PrincipalKind::Agent
+                } else {
+                    PrincipalKind::Person
+                },
+                key,
+            ))
         })
         .ok_or(PrincipalError::NotOwnPerson)?;
+    let identity = name_owner(projection, anchor, key, kind).map_err(PrincipalError::Storage)?;
     let written = transaction.execute(
         "INSERT INTO principal_names (workspace_id, principal_id, anchor_operation_id, owner_public_identity, name)
          VALUES (?1, ?2, ?3, ?4, ?5)

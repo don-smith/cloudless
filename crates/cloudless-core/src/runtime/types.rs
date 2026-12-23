@@ -450,6 +450,11 @@ pub enum MembershipChange {
         /// The revoked installation.
         member: PublicIdentity,
     },
+    /// The transition revoked the Workspace Person group as a whole.
+    PersonRevoked {
+        /// The canonical operation that created the group.
+        group: MembershipOperationId,
+    },
 }
 
 /// One durable, post-genesis membership transition.
