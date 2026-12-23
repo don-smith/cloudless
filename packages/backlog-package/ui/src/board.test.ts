@@ -389,8 +389,13 @@ describe("Board columns", () => {
     expect(column(view, "not_ready").querySelectorAll(".board-cell.is-collapsed")).toHaveLength(2);
     // The lane headers start at the first open column, so the strip is not crossed by a label.
     expect(view.q(".board-grid").style.getPropertyValue("--board-lane-start")).toBe("2");
-    // A click on the strip's part over a lane opens the column too.
+    // The collapsed cells let the pointer through to the strip, so a click anywhere on it, over a lane
+    // too, is the strip's own and opens the column; the cells are no click or drop target of their own.
+    expect(backlogCss).toMatch(/\.board-cell\.is-collapsed \{[^}]*pointer-events: none;/);
+    expect(backlogCss).not.toMatch(/\.board-cell\.is-collapsed \{[^}]*cursor:/);
     column(view, "not_ready").querySelector<HTMLElement>(".board-cell")!.click();
+    expect(shut(view)).toEqual(["not_ready"]);
+    strip.click();
     expect(shut(view)).toEqual([]);
     expect(view.q(".board-grid").style.getPropertyValue("--board-lane-start")).toBe("1");
   });
@@ -407,6 +412,27 @@ describe("Board columns", () => {
     expect(view.q(`.board-cell[data-lane-value="${BETA}"][data-status="in_progress"]`).classList.contains("is-drop-target")).toBe(true);
     key(card, " ");
     await settle();
+    const moved = view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!;
+    expect([moved.status, moved.epicId]).toEqual(["in_progress", BETA]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the keyboard names a collapsed column's lane, so a move there still sets the lane's field
+  it("moves a card by keyboard into a collapsed column's lane, setting the lane's field, and opens the column", async () => {
+    const view = await board();
+    view.choose("Lanes", "Lanes by Epic");
+    view.labelled("Collapse In progress").click();
+    const card = view.card("Alpha low ready")!;
+    card.focus();
+    key(card, " ");
+    key(card, "ArrowDown");
+    key(card, "ArrowRight");
+    const target = view.q(`.board-cell[data-lane-value="${BETA}"][data-status="in_progress"]`);
+    expect(target.classList.contains("is-collapsed")).toBe(true);
+    expect(view.all(".is-drop-target")).toEqual([target]);
+    expect(view.q(".backlog-live").textContent).toBe("In progress · beta");
+    key(card, " ");
+    await settle();
+    expect(shut(view)).toEqual([]);
     const moved = view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!;
     expect([moved.status, moved.epicId]).toEqual(["in_progress", BETA]);
   });
@@ -592,8 +618,8 @@ describe("Board columns", () => {
     expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Half typed", 2, 4]);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — a drop anywhere on a collapsed column's strip, its name and count included, targets it
-  it("moves a card dropped on a collapsed column's name or count, with or without lanes, and opens the column", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — with no lanes, a drop on a collapsed column's name targets its strip
+  it("moves a card dropped on a collapsed column's name with no lanes, and opens the column", async () => {
     const view = await board();
     view.labelled("Collapse Done").click();
     dragCard(view.card("Alpha low ready")!, view.labelled("Open Done").querySelector(".board-column-strip-title"));
@@ -602,21 +628,28 @@ describe("Board columns", () => {
     expect(view.backlog.tickets.get(ticketId(view.backlog, "Alpha low ready"))!.status).toBe("done");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the strip's name and count are in no lane, so a drop there changes only the status
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a collapsed column shows no lanes, so a pointer drop anywhere on it changes only the status
   it.each([
-    ["Lanes by Epic", "Beta high ready", "cancelled"],
-    ["Lanes by Assignee", "Alpha low ready", "not_ready"],
-    ["Lanes by Priority", "Beta in progress", "done"],
-  ] as const)("keeps a card's lane field when it is dropped on a collapsed strip's name, %s", async (lanesBy, title, status) => {
+    ["Lanes by Epic", "name", "Beta high ready", "cancelled"],
+    ["Lanes by Assignee", "name", "Alpha low ready", "not_ready"],
+    ["Lanes by Priority", "name", "Beta in progress", "done"],
+    ["Lanes by Epic", "other lane's cell", "Beta high ready", "cancelled"],
+    ["Lanes by Assignee", "other lane's cell", "Alpha low ready", "not_ready"],
+    ["Lanes by Priority", "other lane's cell", "Beta in progress", "done"],
+  ] as const)("keeps a card's lane field when it is dropped on a collapsed column, %s, on its %s", async (lanesBy, where, title, status) => {
     const view = await board();
     view.choose("Lanes", lanesBy);
     const label = view.q(`.board-column[data-status="${status}"] .board-column-title`).textContent!;
+    const own = view.card(title)!.closest<HTMLElement>(".board-cell")!.dataset.laneValue;
     view.labelled(`Collapse ${label}`).click();
     const id = ticketId(view.backlog, title);
     const before = { ...view.backlog.tickets.get(id)! };
     const card = view.card(title)!;
     const strip = view.labelled(`Open ${label}`);
-    pointAt(card.getRootNode() as ShadowRoot, strip.querySelector(".board-column-strip-title"));
+    // A collapsed cell in another lane's row, where the pointer lands on the strip in a real engine.
+    const other = view.all(`.board-cell.is-collapsed[data-status="${status}"]`).find((cell) => cell.dataset.laneValue !== own)!;
+    expect(other).toBeDefined();
+    pointAt(card.getRootNode() as ShadowRoot, where === "name" ? strip.querySelector(".board-column-strip-title") : other);
     pointer(card, "pointerdown", 10, 10);
     pointer(card, "pointermove", 20, 30);
     pointer(card, "pointermove", 40, 60);
@@ -633,8 +666,8 @@ describe("Board columns", () => {
       .toEqual([["backlog.ticket.update", { ticketId: id, baseVersion: before.version, status }]]);
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — a closed first lane (an archived Epic shown) does not refuse a drop on the strip
-  it("takes a drop on a collapsed strip when the first lane is an archived Epic's", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a closed first lane (an archived Epic shown) does not refuse a drop on a collapsed column
+  it.each(["count", "archived lane's cell"] as const)("takes a drop on a collapsed column when the first lane is an archived Epic's, on its %s", async (where) => {
     const OLD = recordId(3);
     const { epics, tickets } = seed();
     const backlog = createFakeBacklog({
@@ -649,7 +682,8 @@ describe("Board columns", () => {
     view.labelled("Collapse Cancelled").click();
     const card = view.card("Beta high ready")!;
     const strip = view.labelled("Open Cancelled");
-    pointAt(card.getRootNode() as ShadowRoot, strip.querySelector(".board-count"));
+    const archived = view.q(`.board-cell.is-collapsed[data-status="cancelled"][data-lane-value="${OLD}"]`);
+    pointAt(card.getRootNode() as ShadowRoot, where === "count" ? strip.querySelector(".board-count") : archived);
     pointer(card, "pointerdown", 10, 10);
     pointer(card, "pointermove", 20, 30);
     pointer(card, "pointermove", 40, 60);

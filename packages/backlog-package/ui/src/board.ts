@@ -21,9 +21,11 @@
  * `data-lane-kind` and `data-lane-value` (`""` for Unassigned or the single lane). A card dragged
  * or moved by keyboard (`drag.ts`) to another cell changes its status and the lane's field. A
  * closed lane (an archived Epic, or a former member) takes only the cards already in it. A
- * collapsed column's cells stay targets, with their lanes' fields. The rest of its strip (its name,
- * count and any part over no lane) is in no lane, so a drop there changes only the status. Either
- * drop opens the column, so the card stays in view.
+ * collapsed column is one strip that shows no lanes, so a pointer drop anywhere on it changes only
+ * the status: its cells let the pointer through to the strip (`pointer-events: none`), and are no
+ * pointer targets. The keyboard's moves still take a collapsed column's cells, because they name
+ * the lane aloud ("Status · Lane"), so a lane change there is explicit. Either drop opens the
+ * column, so the card stays in view.
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutState } from "@cloudless/package-ui-sdk";
@@ -187,11 +189,8 @@ export class BoardView implements BacklogView {
         this.setCollapsed(status, false);
         this.columns.get(status)?.collapse.focus();
       };
+      // A collapsed column's cells let the pointer through, so a click anywhere on the strip is its own.
       strip.addEventListener("click", open);
-      // A collapsed column's cells lie over its strip, so they stay drop targets; a click opens it.
-      element.addEventListener("click", (event) => {
-        if (event.target instanceof Element && event.target.closest(".board-cell.is-collapsed") !== null) open();
-      });
       element.append(header, strip);
       this.grid.append(element);
       columns.set(status, { element, header, count, add, collapse, strip, stripCount, create });
@@ -223,7 +222,9 @@ export class BoardView implements BacklogView {
     this.followSelection(true);
     this.mover = new CardMover({
       root: this.layout.element,
-      targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]")) ?? this.stripTarget(element),
+      // A collapsed column shows no lanes, so the pointer never takes one of its cells: it takes the strip.
+      targetAt: (element) => this.cellTarget(element.closest<HTMLElement>(".board-cell[data-status]:not(.is-collapsed)"))
+        ?? this.stripTarget(element),
       targetOf: (card) => this.cellTarget(card.closest<HTMLElement>(".board-cell[data-status]")),
       // Lanes top to bottom, each lane's cells in status order.
       grid: () => this.order.map((lane) => STATUSES.map((status) => this.cellTarget(lane.cells.get(status)!.element)!)),
@@ -435,14 +436,15 @@ export class BoardView implements BacklogView {
   }
 
   /**
-   * The part of a collapsed column's strip that no lane's cell covers, its name and count included,
-   * as a drop target. It is in no lane, so a drop there changes only the status, and no lane can
-   * refuse it.
+   * A collapsed column, anywhere on it (its name, its count, or over any lane's row), as the pointer's
+   * drop target: its strip. It is in no lane, so a drop there changes only the status, and no lane
+   * can refuse it. The keyboard's grid takes the column's cells instead (`cellTarget`).
    */
   private stripTarget(element: Element): DropTarget | null {
-    const strip = element.closest<HTMLElement>(".board-column-strip");
-    const status = strip?.closest<HTMLElement>(".board-column")?.dataset.status as Status | undefined;
-    if (strip === null || status === undefined) return null;
+    const column = element.closest<HTMLElement>(".board-column.is-collapsed");
+    if (column === null || !this.board.contains(column)) return null;
+    const status = column.dataset.status as Status;
+    const strip = this.columns.get(status)!.strip;
     return { key: `strip:${status}`, element: strip, label: STATUS_LABEL[status], move: { status } };
   }
 
