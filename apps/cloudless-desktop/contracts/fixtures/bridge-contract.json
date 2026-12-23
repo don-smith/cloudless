@@ -35,7 +35,8 @@
     "removeWorkspaceAgent": null
   },
   "memberMutationResponses": {
-    "removeWorkspaceMember": null
+    "removeWorkspacePerson": null,
+    "removeWorkspaceDevice": null
   },
   "invitation": {
     "value": "cloudless-workspace-v1.00",
@@ -121,6 +122,34 @@
     {
       "code": "member_removal_failed",
       "retryable": false
+    },
+    {
+      "code": "upgrade_required",
+      "retryable": false
+    },
+    {
+      "code": "pairing_pending",
+      "retryable": true
+    },
+    {
+      "code": "pairing_declined",
+      "retryable": false
+    },
+    {
+      "code": "device_removal_forbidden",
+      "retryable": false
+    },
+    {
+      "code": "device_not_removable",
+      "retryable": false
+    },
+    {
+      "code": "device_removal_failed",
+      "retryable": false
+    },
+    {
+      "code": "roster_read_failed",
+      "retryable": true
     }
   ],
   "principals": {

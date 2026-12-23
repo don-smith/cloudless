@@ -232,6 +232,7 @@ function model(activeWorkspaceId: string | null = workspace.id): ShellModel {
     notice: null,
     membershipRefreshUnavailable: null,
     memberRemovals: {},
+    pendingPairings: {},
     feedbackSection: null,
   };
 }
@@ -337,7 +338,13 @@ function harness(
       addAgent: agentActions.addAgent ?? (async () => undefined),
       removeAgent: agentActions.removeAgent ?? (async () => undefined),
       renameAgent: agentActions.renameAgent ?? (async () => undefined),
-      removeMember: async (id: string, identity: string) => { calls.push(`remove-member:${id}:${identity}`); },
+      removePerson: async (id, personId) => { calls.push(`remove-person:${id}:${personId}`); },
+      removeDevice: async (id, device) => { calls.push(`remove-device:${id}:${device}`); },
+      copyDevicePairingInvitation: async (id) => { calls.push(`copy-pairing:${id}`); return true; },
+      claimDevicePairing: async () => { calls.push("claim-pairing"); },
+      completeDevicePairing: async () => { calls.push("complete-pairing"); },
+      refreshDevicePairings: async (id) => { calls.push(`refresh-pairing:${id}`); },
+      decideDevicePairing: async (id, claim, label) => { calls.push(`decide-pairing:${id}:${claim}:${label}`); },
       copyInvitation: async () => undefined,
       refreshMembership: async (id) => { calls.push(`refresh:${id}`); },
       retry: async () => { calls.push("retry"); },
@@ -403,7 +410,7 @@ describe("persistent Shell frame", () => {
 
     expect(test.shell.frame()).toBe(frame);
     expect(test.shell.frame().packageMount).toBe(mount);
-    expect(test.frame.shellScreen.innerHTML).toContain("Workspace Invitations");
+    expect(test.frame.shellScreen.innerHTML).toContain("Invite a Person");
   });
 
   it("selects Home at startup and whenever the active Workspace switches to one with no history", async () => {
@@ -773,7 +780,7 @@ describe("persistent Shell frame", () => {
     expect(test.calls).not.toContain("retry");
   });
 
-  it("keeps protocol data out of normal text, attributes, and accessible labels on every Workspace screen", async () => {
+  it("keeps internal protocol state off Workspace screens and scopes identities to Members and pairing", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
@@ -813,8 +820,9 @@ describe("persistent Shell frame", () => {
         "secret-diagnostic-recovery",
         "secret-diagnostic-id",
       ]) expect(html).not.toContain(forbidden);
-      // Member identities are never shown (they add nothing a Person can use).
-      for (const { identity } of membership.members) expect(html).not.toContain(identity.slice(0, 12));
+      if (route.kind !== "workspace-chooser" && !(route.kind === "workspace-settings" && route.tab === "members")) {
+        for (const { identity } of membership.members) expect(html).not.toContain(identity.slice(0, 12));
+      }
     }
   });
 });
@@ -1068,7 +1076,14 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     renameWorkspacePrincipal: async () => undefined,
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
-    removeWorkspaceMember: async () => undefined,
+    createDevicePairingInvitation: async () => fixture.invitation as Invitation,
+    claimDevicePairing: async () => undefined,
+    completeDevicePairing: async () => ({ workspace, packageError: null }),
+    pendingDevicePairings: async () => [],
+    approveDevicePairing: async () => undefined,
+    declineDevicePairing: async () => undefined,
+    removeWorkspaceDevice: async () => undefined,
+    removeWorkspacePerson: async () => undefined,
   };
   const screen = new SettingsRegion();
   const frame: ShellFrame = {
@@ -1106,7 +1121,13 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
       deleteWorkspace: (id) => controller.deleteWorkspace(id),
       addAgent: (id, name) => controller.addAgent(id, name),
       removeAgent: (id, agent) => controller.removeAgent(id, agent),
-      removeMember: (id, identity) => controller.removeMember(id, identity),
+      removePerson: (id, person) => controller.removePerson(id, person),
+      removeDevice: (id, device) => controller.removeDevice(id, device),
+      copyDevicePairingInvitation: (id) => controller.copyDevicePairingInvitation(id),
+      claimDevicePairing: (invitation) => controller.claimDevicePairing(invitation),
+      completeDevicePairing: (invitation) => controller.completeDevicePairing(invitation),
+      refreshDevicePairings: (id) => controller.refreshDevicePairings(id),
+      decideDevicePairing: (id, claim, label) => controller.decideDevicePairing(id, claim, label),
       renameAgent: (id, agent, name) => controller.renameAgent(id, agent, name),
       copyInvitation: (id) => controller.copyInvitation(id),
       refreshMembership: (id) => controller.refreshMembership(id),
@@ -2272,7 +2293,7 @@ describe("Members tab Person removal", () => {
     const test = harness(screen);
     await test.shell.updateWorkspace(withRoster(roster));
     await test.shell.navigate(route);
-    return { ...test, screen, writes: () => test.calls.filter((call) => call.startsWith("remove-member:")) };
+    return { ...test, screen, writes: () => test.calls.filter((call) => call.startsWith("remove-person:")) };
   }
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
@@ -2283,9 +2304,8 @@ describe("Members tab Person removal", () => {
     remove().click();
     let prompt = screen.querySelector("[data-member-removal-confirmation]")!;
     expect(prompt.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[0]);
-    expect(prompt.textContent).toContain("Remove Remote?");
+    expect(prompt.textContent).toContain("Remove Remote and all their devices?");
     expect(prompt.textContent).toContain("Removing this member does not erase data they already received.");
-    expect(screen.innerHTML).not.toContain(target.identity.slice(0, 12));
     expect(writes()).toEqual([]);
     prompt.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")!.click();
     expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
@@ -2298,7 +2318,35 @@ describe("Members tab Person removal", () => {
     const confirm = prompt.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!;
     confirm.click();
     confirm.click();
-    expect(writes()).toEqual([`remove-member:${workspace.id}:${target.identity}`]);
+    expect(writes()).toEqual([`remove-person:${workspace.id}:${target.principalId}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("removes the selected device, not its Person, after a refresh reorders the roster", async () => {
+    const { screen, shell, calls } = await membersPage();
+    const laptop = { ...target, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const pairedRoster = { ...roster, members: [...roster.members, laptop] };
+    await shell.updateWorkspace(withRoster(pairedRoster));
+    screen.querySelector<HTMLButtonElement>(`[data-remove-device="${laptop.identity}"]`)!.click();
+    expect(screen.querySelector("[data-member-removal-confirmation]")?.textContent).toContain("Remove Laptop");
+    await shell.updateWorkspace(withRoster({ ...pairedRoster, members: [...pairedRoster.members].reverse() }));
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.click();
+    expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${laptop.identity}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("submits separate claim and finish actions and clears the pairing invitation", async () => {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const test = harness(screen);
+    await test.shell.updateWorkspace({ ...model(null), workspaces: [], memberships: {} });
+    const form = screen.querySelector<HTMLFormElement>("#pair-device")!;
+    const input = form.querySelector<HTMLTextAreaElement>("#pairing-invitation")!;
+    for (const action of ["claim", "finish"]) {
+      input.value = "synthetic pairing invitation";
+      form.requestSubmit(form.querySelector<HTMLButtonElement>(`button[value="${action}"]`)!);
+      expect(input.value).toBe("");
+    }
+    expect(test.calls.filter((call) => call.endsWith("-pairing"))).toEqual(["claim-pairing", "complete-pairing"]);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04
@@ -2505,7 +2553,7 @@ describe("Shell pages (ADR 0055)", () => {
     expect(test.screen.textContent).not.toContain("Your Workspaces");
     expect(test.screen.querySelector("[data-choose-workspace], .workspace-list, .screen-section")).toBeNull();
     const groups = [...test.screen.querySelectorAll(".workspace-chooser-panel > .package-page-group")];
-    expect(groups.map((group) => group.querySelector("h2")?.textContent)).toEqual(["Join a Workspace", "Create a Workspace"]);
+    expect(groups.map((group) => group.querySelector("h2")?.textContent)).toEqual(["Join a Workspace", "Create a Workspace", "Link this device"]);
     expect(groups[0]!.querySelector("form")?.id).toBe("join-workspace");
     expect(groups[1]!.querySelector("form")?.id).toBe("create-workspace");
 

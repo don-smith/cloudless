@@ -403,6 +403,184 @@ async fn principal_roster_reads_one_transition_not_two_separate_epochs() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+/// Verifies: TEAM.SYS.MEM-R07, TEAM.SYS.MEM-R10, TEAM.SYS.ID-R06, TEAM.SYS.SHELL-R04
+#[tokio::test]
+async fn device_roster_reads_replicated_labels_for_current_installations() {
+    use std::time::Duration;
+
+    let manager_path = directory();
+    let issuer_path = directory();
+    let joiner_path = directory();
+    let manager = open(&manager_path).await;
+    let issuer = open(&issuer_path).await;
+    let joiner = open(&joiner_path).await;
+    manager.remember_loopback_peer_for_tests(&issuer);
+    issuer.remember_loopback_peer_for_tests(&manager);
+    let workspace = manager.create_workspace("Team").unwrap().id();
+    let invite = manager
+        .create_workspace_invitation(workspace)
+        .await
+        .unwrap();
+    issuer
+        .join_workspace_with_person_name(&invite, "Avery")
+        .await
+        .unwrap();
+    let original = issuer.public_identity();
+    let device = joiner.public_identity();
+    let person_id = issuer
+        .workspace_person(workspace, original)
+        .unwrap()
+        .unwrap()
+        .id();
+    let agent_id = issuer.add_agent(workspace, "Helper").unwrap();
+    let offer = issuer
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    joiner.claim_device_pairing(&offer).await.unwrap();
+    let claim = issuer.pending_device_pairings(workspace).unwrap()[0];
+    assert_eq!(claim.device, device);
+    issuer
+        .approve_device_pairing(workspace, claim.id, "Travel laptop")
+        .unwrap();
+    assert_eq!(
+        joiner
+            .complete_device_pairing(&offer)
+            .await
+            .unwrap()
+            .person_id,
+        person_id
+    );
+
+    async fn wait_for_roster(
+        runtime: &CoreRuntime,
+        workspace: cloudless_core::WorkspaceId,
+        device: cloudless_core::PublicIdentity,
+        person_id: cloudless_core::PrincipalId,
+        agent_id: cloudless_core::PrincipalId,
+        attached: bool,
+    ) -> cloudless_core::WorkspaceDeviceRoster {
+        let mut changes = runtime.subscribe_principals(workspace).unwrap();
+        tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let roster = runtime.device_roster(workspace).unwrap();
+                if roster
+                    .membership
+                    .members()
+                    .iter()
+                    .any(|m| m.identity() == device)
+                    == attached
+                    && roster
+                        .principals
+                        .iter()
+                        .any(|p| p.id() == person_id && p.name() == Some("Avery"))
+                    && roster.principals.iter().any(|p| p.id() == agent_id)
+                {
+                    break roster;
+                }
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("current membership and the Person name converge")
+    }
+    let issuer_roster =
+        wait_for_roster(&issuer, workspace, device, person_id, agent_id, true).await;
+    let joiner_roster =
+        wait_for_roster(&joiner, workspace, device, person_id, agent_id, true).await;
+    let peer_roster = wait_for_roster(&manager, workspace, device, person_id, agent_id, true).await;
+    manager.shutdown().await.unwrap();
+    drop(manager);
+    let manager = open(&manager_path).await;
+    manager.remember_loopback_peer_for_tests(&issuer);
+    issuer.remember_loopback_peer_for_tests(&manager);
+    let reopened_roster = manager.device_roster(workspace).unwrap();
+
+    let assert_roster = |roster: cloudless_core::WorkspaceDeviceRoster, attached| {
+        let person = roster
+            .principals
+            .iter()
+            .find(|p| p.id() == person_id)
+            .unwrap();
+        assert_eq!(person.name(), Some("Avery"));
+        let agent = roster
+            .principals
+            .iter()
+            .find(|p| p.id() == agent_id)
+            .unwrap();
+        assert_eq!(agent.kind(), PrincipalKind::Agent);
+        let devices: Vec<_> = roster
+            .devices
+            .iter()
+            .filter(|d| d.person_id == person_id)
+            .collect();
+        assert_eq!(devices.len(), person.keys().len());
+        assert_eq!(devices.len(), if attached { 2 } else { 1 });
+        for row in &roster.devices {
+            assert!(
+                roster
+                    .membership
+                    .members()
+                    .iter()
+                    .any(|m| m.identity() == row.identity)
+            );
+            assert!(
+                roster
+                    .principals
+                    .iter()
+                    .any(|p| p.kind() == PrincipalKind::Person
+                        && p.id() == row.person_id
+                        && p.keys().contains(&row.identity))
+            );
+        }
+        assert!(
+            !roster
+                .devices
+                .iter()
+                .any(|d| agent.keys().contains(&d.identity))
+        );
+        assert_eq!(
+            devices
+                .iter()
+                .find(|d| d.identity == original)
+                .unwrap()
+                .label,
+            None
+        );
+        if attached {
+            assert_eq!(
+                devices
+                    .iter()
+                    .find(|d| d.identity == device)
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Travel laptop")
+            );
+        } else {
+            assert!(
+                !roster
+                    .devices
+                    .iter()
+                    .any(|d| d.identity == device || d.label.as_deref() == Some("Travel laptop"))
+            );
+            assert!(!person.keys().contains(&device));
+        }
+    };
+    for roster in [issuer_roster, joiner_roster, peer_roster, reopened_roster] {
+        assert_roster(roster, true);
+    }
+    issuer.remove_device(workspace, device).unwrap();
+    assert_roster(issuer.device_roster(workspace).unwrap(), false);
+    assert_roster(
+        wait_for_roster(&manager, workspace, device, person_id, agent_id, false).await,
+        false,
+    );
+    joiner.shutdown().await.unwrap();
+    issuer.shutdown().await.unwrap();
+    manager.shutdown().await.unwrap();
+}
+
 fn binding_rows(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let db = rusqlite::Connection::open(path.join("core.sqlite3")).unwrap();
     let mut statement = db

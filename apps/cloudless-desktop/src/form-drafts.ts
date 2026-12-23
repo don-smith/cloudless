@@ -11,7 +11,7 @@ export function captureDrafts(screen: HTMLElement): readonly Draft[] {
   const drafts: Draft[] = [];
   for (const field of screen.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) {
     const selector = field.id ? `#${field.id}` : field.classList.contains("member-name-input") ? ".member-name-input" : null;
-    if (selector === null || field.type === "checkbox" || field.type === "radio") continue;
+    if (selector === null || field.hasAttribute("data-sensitive") || field.type === "checkbox" || field.type === "radio") continue;
     const focused = field.ownerDocument.activeElement === field;
     if (!focused && field.value === field.defaultValue) continue;
     drafts.push({ selector, value: field.value, focused, start: field.selectionStart, end: field.selectionEnd });

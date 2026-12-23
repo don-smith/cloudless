@@ -1,16 +1,20 @@
-import type { ShellErrorCode } from "./contracts";
+import type { PendingDevicePairing, ShellErrorCode } from "./contracts";
 import { presentMembers, type MemberPresentation } from "./member-presentation";
 import type { PackageHostSnapshot } from "./package-contracts";
 import type { FeedbackSection, ShellModel } from "./view";
 
 export type ShellPresentation = Readonly<{
   activeWorkspaceIndex: number | null;
+  installationIdentity: string | null;
   workspace: Readonly<{
     name: string;
     ownPersonName: string;
     members: readonly MemberPresentation[];
     memberCount: number;
     membershipLoaded: boolean;
+    canPairDevice: boolean;
+    canInvitePerson: boolean;
+    pendingPairings: readonly PendingDevicePairing[] | undefined;
     /** This Installation created the Workspace and is its only Person (ADR 0050). */
     canDelete: boolean;
   }> | null;
@@ -46,7 +50,8 @@ export async function buildShellPresentation(
   selectedWorkspaceId: string | null,
 ): Promise<ShellPresentation> {
   const workspace = model.workspaces.find(({ id }) => id === selectedWorkspaceId) ?? null;
-  const membership = workspace ? model.memberships[workspace.id] : undefined;
+  const roster = workspace ? model.memberships[workspace.id] : undefined;
+  const membership = roster?.workspaceId === workspace?.id ? roster : undefined;
   const members = model.installation && workspace && membership
     ? await presentMembers(model.installation, workspace, membership, model.principals[workspace.id])
     : [];
@@ -54,15 +59,20 @@ export async function buildShellPresentation(
     ? null
     : model.workspaces.findIndex(({ id }) => id === model.activeWorkspaceId);
   const removal = workspace ? model.memberRemovals[workspace.id] : undefined;
+  const self = membership?.members.find(({ identity, kind }) => kind === "person" && identity === model.installation?.identity);
 
   return {
     activeWorkspaceIndex: activeWorkspaceIndex === -1 ? null : activeWorkspaceIndex,
+    installationIdentity: model.installation?.identity ?? null,
     workspace: workspace ? {
       name: workspace.name,
       ownPersonName: model.principals[workspace.id]?.principals.find(({ keys, kind }) => kind === "person" && keys.includes(model.installation?.identity ?? ""))?.name ?? "",
       members,
       memberCount: members.length,
       membershipLoaded: membership !== undefined && model.installation !== null,
+      canPairDevice: self !== undefined,
+      canInvitePerson: self?.role === "manager" && self.identity === workspace.createdBy,
+      pendingPairings: model.pendingPairings[workspace.id],
       canDelete: model.installation !== null && membership !== undefined
         && workspace.createdBy === model.installation.identity
         && membership.members.every(({ kind, identity }) => kind !== "person" || identity === model.installation?.identity),
@@ -142,18 +152,28 @@ export function lifecycleDescriptor(
 
 function errorMessage(code: ShellErrorCode): string {
   const messages: Record<ShellErrorCode, string> = {
-    clipboard_write: "The Workspace Invitation could not be copied to the clipboard. Try again.",
+    clipboard_write: "The invitation could not be copied to the clipboard. Try again.",
     invalid_input: "The supplied value is invalid.",
-    authentication: "Workspace Invitation authentication failed.",
-    expired: "The Workspace Invitation has expired.",
-    already_used: "Another Installation already used this Workspace Invitation.",
-    readiness: "Workspace Invitation addressing is not ready. Try again.",
+    authentication: "Cloudless could not authenticate this invitation or request.",
+    expired: "The invitation has expired. Ask for a new one.",
+    already_used: "This invitation has already been used.",
+    readiness: "Invitation addressing is not ready. Try again.",
     timeout: "Workspace onboarding timed out. Try again.",
     overload: "Workspace onboarding is busy. Try again.",
     invalid_bootstrap: "The received Workspace history is invalid.",
     local_conflict: "Local Workspace state conflicts with this Workspace Invitation.",
     admission_no_longer_current: "This admission is no longer current.",
-    uncertain_storage_outcome: "Storage outcome is uncertain. Restart Cloudless.",
+    upgrade_required: "These Installations use incompatible Cloudless versions. Update all devices in this Workspace before retrying.",
+    pairing_pending: "This device is waiting for approval. Approve its request on the existing device, then finish pairing here.",
+    pairing_declined: "The existing device declined this pairing request. A fresh invitation is needed.",
+    roster_read_failed: "Cloudless could not read the roster. Refresh members, or restart Cloudless if the problem persists.",
+    pairing_request_read_failed: "Cloudless could not read pairing requests. Refresh requests, or restart Cloudless if the problem persists.",
+    paired_roster_read_failed: "This device joined, but Cloudless could not read the roster. Refresh members; do not pair again.",
+    device_removal_forbidden: "Cloudless refused this device removal. Only a different device of that Person or the Workspace Manager can remove it.",
+    device_not_removable: "This device can no longer be removed from the Workspace.",
+    device_removal_failed: "Cloudless could not remove this device.",
+    device_removal_unconfirmed: "Cloudless could not confirm the removal. This device is still on the current roster.",
+    uncertain_storage_outcome: "Cloudless could not confirm the change. Restart Cloudless and check the current state before you try again.",
     package_reconciliation: "Some Packages could not start for this Workspace. Try again, or reopen Cloudless.",
     shutdown: "Cloudless is shutting down. Try again after reopening.",
     not_steward: "Only the steward can rename this Agent. Only the steward or Workspace Manager can remove it.",

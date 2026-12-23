@@ -426,7 +426,12 @@ textarea:focus-visible {
 .member-row small { margin-top: 0.2rem; color: var(--cloudless-color-text-muted); }
 .member-identity { min-width: 0; flex: 1; }
 .member-actions { display: flex; align-items: center; gap: 0.5rem; }
-.member-row--confirming { flex-wrap: wrap; }
+.member-row--confirming, .member-row:has(.member-devices) { flex-wrap: wrap; }
+.member-devices { flex: 0 0 100%; display: grid; gap: 0.5rem; padding-inline-start: 1rem; list-style: none; }
+.member-device { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.member-device > span { overflow-wrap: anywhere; }
+.pairing-identity { overflow-wrap: anywhere; }
+.pairing-requests { list-style: none; display: grid; gap: 1rem; padding: 0; }
 .member-removal-confirmation { flex: 0 0 100%; }
 .member-removal-confirmation p { margin: 0 0 0.5rem; }
 /* An Agent name its Steward can rename: select it to edit in place. */

@@ -18,6 +18,8 @@ export type Member = Readonly<{
   principalId: string;
   kind: "person" | "agent";
   stewardPrincipalId: string | null;
+  /** Present only for a labeled current Installation; never a Principal Name. */
+  deviceLabel?: string;
 }>;
 
 export type Membership = Readonly<{
@@ -52,6 +54,13 @@ export type Invitation = Readonly<{
   sensitivity: "bearer_admission";
 }>;
 
+export type PendingDevicePairing = Readonly<{ id: string; deviceIdentity: string }>;
+
+export type CompletedDevicePairing = Readonly<{
+  workspace: Workspace;
+  packageError: BridgeError | null;
+}>;
+
 export type BridgeErrorCode =
   | "invalid_input"
   | "authentication"
@@ -63,6 +72,13 @@ export type BridgeErrorCode =
   | "invalid_bootstrap"
   | "local_conflict"
   | "admission_no_longer_current"
+  | "upgrade_required"
+  | "pairing_pending"
+  | "pairing_declined"
+  | "device_removal_forbidden"
+  | "device_not_removable"
+  | "device_removal_failed"
+  | "roster_read_failed"
   | "uncertain_storage_outcome"
   | "package_reconciliation"
   | "shutdown"
@@ -76,7 +92,7 @@ export type BridgeErrorCode =
   | "member_removal_failed";
 
 /** A failure the Shell can show: a bridge code, or one raised by the webview itself. */
-export type ShellErrorCode = BridgeErrorCode | "clipboard_write" | "member_removal_unconfirmed";
+export type ShellErrorCode = BridgeErrorCode | "clipboard_write" | "member_removal_unconfirmed" | "device_removal_unconfirmed" | "pairing_request_read_failed" | "paired_roster_read_failed";
 
 export type BridgeError = Readonly<{
   code: BridgeErrorCode;

@@ -1,6 +1,6 @@
 use cloudless_core::{
-    MemberSnapshot, MembershipRole, MembershipSnapshot, PrincipalKind, WorkspacePrincipal,
-    WorkspaceSummary,
+    MemberSnapshot, MembershipRole, MembershipSnapshot, PendingDevicePairing, PrincipalKind,
+    WorkspacePrincipal, WorkspaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub struct MemberDto {
     pub principal_id: String,
     pub kind: PrincipalKindDto,
     pub steward_principal_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +73,7 @@ impl MemberDto {
             principal_id: principal.id().to_string(),
             kind: principal.kind().into(),
             steward_principal_id: principal.steward_principal_id().map(|id| id.to_string()),
+            device_label: None,
             role: match value.role() {
                 MembershipRole::Member => MemberRoleDto::Member,
                 MembershipRole::Manager => MemberRoleDto::Manager,
@@ -154,6 +157,30 @@ pub struct WorkspaceStateDto {
     pub membership: MembershipDto,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDevicePairingDto {
+    pub id: String,
+    pub device_identity: String,
+}
+
+impl From<PendingDevicePairing> for PendingDevicePairingDto {
+    fn from(value: PendingDevicePairing) -> Self {
+        Self {
+            id: value.id.to_string(),
+            device_identity: value.device.to_string(),
+        }
+    }
+}
+
+/// Core has durably imported the Workspace; Package activation is a separate outcome.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletedDevicePairingDto {
+    pub workspace: WorkspaceDto,
+    pub package_error: Option<crate::error::BridgeError>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationDto {
     pub value: String,
@@ -194,6 +221,7 @@ mod tests {
                     principal_id: "c".repeat(64),
                     kind: PrincipalKindDto::Person,
                     steward_principal_id: None,
+                    device_label: None,
                 },
                 MemberDto {
                     identity: "a".repeat(64),
@@ -201,6 +229,7 @@ mod tests {
                     principal_id: "d".repeat(64),
                     kind: PrincipalKindDto::Person,
                     steward_principal_id: None,
+                    device_label: None,
                 },
             ],
         };

@@ -6,13 +6,20 @@ const COMMANDS: &[&str] = &[
     "create_workspace",
     "create_workspace_invitation",
     "join_workspace",
+    "create_device_pairing_invitation",
+    "claim_device_pairing",
+    "pending_device_pairings",
+    "approve_device_pairing",
+    "decline_device_pairing",
+    "complete_device_pairing",
     "current_membership",
     "principals_snapshot",
     "subscribe_principals",
     "rename_workspace_principal",
     "add_workspace_agent",
     "remove_workspace_agent",
-    "remove_workspace_member",
+    "remove_workspace_person",
+    "remove_workspace_device",
     "rename_workspace",
     "delete_workspace",
     "package_catalog_snapshot",
@@ -115,6 +122,39 @@ fn main() {
             frame_runtime.display()
         );
     }
+    println!("cargo:rerun-if-changed=capabilities/default.json");
+    let main: serde_json::Value = serde_json::from_str(include_str!("capabilities/default.json"))
+        .expect("main Shell capability is JSON");
+    let permissions = main["permissions"]
+        .as_array()
+        .expect("main Shell permissions");
+    let expected = COMMANDS
+        .iter()
+        .map(|name| format!("allow-{}", name.replace('_', "-")))
+        .collect::<std::collections::BTreeSet<_>>();
+    let actual = permissions
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|name| name.starts_with("allow-"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(actual.len(), COMMANDS.len(), "main Shell permission count");
+    assert_eq!(
+        actual
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected,
+        "main Shell permissions differ from the build registry"
+    );
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    std::fs::write(
+        out.join("shell_command_count.rs"),
+        format!(
+            "const REVIEWED_SHELL_COMMAND_COUNT: usize = {};",
+            COMMANDS.len()
+        ),
+    )
+    .expect("generate reviewed Shell command count");
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
     if let Err(error) = tauri_build::try_build(attributes) {

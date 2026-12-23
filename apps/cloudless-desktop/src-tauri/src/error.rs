@@ -23,6 +23,13 @@ pub enum BridgeErrorCode {
     InvalidBootstrap,
     LocalConflict,
     AdmissionNoLongerCurrent,
+    UpgradeRequired,
+    PairingPending,
+    PairingDeclined,
+    DeviceRemovalForbidden,
+    DeviceNotRemovable,
+    DeviceRemovalFailed,
+    RosterReadFailed,
     UncertainStorageOutcome,
     /// A Package Instance could not be activated for a Workspace. The Workspace
     /// itself is usable; some of its Packages are not.
@@ -72,6 +79,16 @@ impl BridgeError {
         Self::new(code, false)
     }
 
+    pub fn device_removal(error: MembershipError) -> Self {
+        let code = match Self::member_removal(error).code {
+            BridgeErrorCode::MemberRemovalForbidden => BridgeErrorCode::DeviceRemovalForbidden,
+            BridgeErrorCode::MemberNotRemovable => BridgeErrorCode::DeviceNotRemovable,
+            BridgeErrorCode::UncertainStorageOutcome => BridgeErrorCode::UncertainStorageOutcome,
+            _ => BridgeErrorCode::DeviceRemovalFailed,
+        };
+        Self::new(code, false)
+    }
+
     /// Reports a Package Host failure that stopped a Workspace deletion; nothing was deleted.
     pub fn workspace_deletion(error: &PackageErrorEnvelope) -> Self {
         match error.code {
@@ -108,6 +125,9 @@ impl From<OnboardingError> for BridgeError {
             OnboardingError::AdmissionNoLongerCurrent => BridgeErrorCode::AdmissionNoLongerCurrent,
             OnboardingError::UncertainStorageOutcome => BridgeErrorCode::UncertainStorageOutcome,
             OnboardingError::Shutdown => BridgeErrorCode::Shutdown,
+            OnboardingError::UpgradeRequired => BridgeErrorCode::UpgradeRequired,
+            OnboardingError::PairingPending => BridgeErrorCode::PairingPending,
+            OnboardingError::PairingDeclined => BridgeErrorCode::PairingDeclined,
             _ => BridgeErrorCode::InvalidInput,
         };
         Self::new(code, retryable)
@@ -232,6 +252,13 @@ mod tests {
                 BridgeError::member_removal(MembershipError::NotManager),
                 BridgeError::member_removal(MembershipError::UnknownPersonGroup),
                 BridgeError::member_removal(MembershipError::RuntimeUnavailable),
+                BridgeError::from(OnboardingError::UpgradeRequired),
+                BridgeError::from(OnboardingError::PairingPending),
+                BridgeError::from(OnboardingError::PairingDeclined),
+                BridgeError::device_removal(MembershipError::AuthorizationRejected),
+                BridgeError::device_removal(MembershipError::CannotRevokeManager),
+                BridgeError::device_removal(MembershipError::RuntimeUnavailable),
+                BridgeError::new(BridgeErrorCode::RosterReadFailed, true),
             ])
             .unwrap()
             .as_array()
@@ -249,6 +276,10 @@ mod tests {
         ] {
             assert_eq!(
                 BridgeError::member_removal(MembershipError::Storage(error)),
+                BridgeError::new(BridgeErrorCode::UncertainStorageOutcome, false)
+            );
+            assert_eq!(
+                BridgeError::device_removal(MembershipError::Storage(error)),
                 BridgeError::new(BridgeErrorCode::UncertainStorageOutcome, false)
             );
         }

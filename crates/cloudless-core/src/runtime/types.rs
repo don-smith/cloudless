@@ -279,6 +279,22 @@ impl MemberSnapshot {
     }
 }
 
+/// A current Installation in the private Shell roster, never an Agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceRosterDevice {
+    pub person_id: crate::PrincipalId,
+    pub identity: PublicIdentity,
+    pub label: Option<String>,
+}
+
+/// Membership, Principals and device presentation from one Core state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceDeviceRoster {
+    pub membership: MembershipSnapshot,
+    pub principals: Vec<crate::WorkspacePrincipal>,
+    pub devices: Vec<WorkspaceRosterDevice>,
+}
+
 /// An opaque handle for the issuer's pending pairing claim, not a bearer token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PairingClaimId([u8; 32]);

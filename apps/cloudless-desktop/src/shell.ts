@@ -82,10 +82,16 @@ type WorkspaceActions = Readonly<{
   deleteWorkspace(workspaceId: string): Promise<void>;
   addAgent(workspaceId: string, name: string): Promise<void>;
   removeAgent(workspaceId: string, agentId: string): Promise<void>;
-  removeMember(workspaceId: string, identity: string): Promise<void>;
+  removePerson(workspaceId: string, personId: string): Promise<void>;
+  removeDevice(workspaceId: string, deviceIdentity: string): Promise<void>;
   renameAgent(workspaceId: string, agentId: string, name: string): Promise<void>;
   /** Resolves `true` when the Invitation was copied. */
   copyInvitation(workspaceId: string): Promise<boolean | void>;
+  copyDevicePairingInvitation(workspaceId: string): Promise<boolean | void>;
+  claimDevicePairing(invitation: string): Promise<void>;
+  completeDevicePairing(invitation: string): Promise<void>;
+  refreshDevicePairings(workspaceId: string): Promise<void>;
+  decideDevicePairing(workspaceId: string, claimId: string, label: string | null): Promise<void>;
   refreshMembership(workspaceId: string): Promise<void>;
   retry(): Promise<void>;
   dismissError(): void;
@@ -961,8 +967,7 @@ export class Shell {
         {
           packageSettings,
           editingAgentId,
-          pendingMemberRemovalIndex: pending && membership?.workspaceId === pending.workspaceId
-            ? membership.members.findIndex(({ identity }) => identity === pending.identity) : undefined,
+          pendingMemberRemoval: pending && membership?.workspaceId === pending.workspaceId ? pending.subject : undefined,
           hidePersonRemoval: membership?.workspaceId !== routeWorkspaceId(this.selectedRoute),
           packageInstallOpen: this.packageManagement.state().kind !== "closed",
           ...(this.selectedRoute.kind === "home" ? { home: this.homeInput() } : {}),
@@ -1120,16 +1125,21 @@ export class Shell {
     const screen = this.shellFrame.shellScreen;
     const membership = this.presentedMembership;
     if (membership?.workspaceId !== workspaceId) return;
-    screen.querySelectorAll<HTMLButtonElement>("[data-remove-member]").forEach((button) => {
-      const identity = membership.members[Number(button.dataset.removeMember)]?.identity;
-      if (!identity) return;
-      const target = { workspaceId, identity };
+    const bind = (button: HTMLButtonElement, target: MemberRemovalTarget): void => {
       button.addEventListener("click", () => {
         if (this.workspaceModel?.loading || !screen.contains(button) || !this.isCurrentMemberRemoval(target)) return;
         this.pendingMemberRemoval = target;
         this.renderSelectedScreen();
         screen.querySelector<HTMLElement>("[data-cancel-member-removal]")?.focus();
       });
+    };
+    screen.querySelectorAll<HTMLButtonElement>("[data-remove-member]").forEach((button) => {
+      const id = this.workspacePresentation?.workspace?.members[Number(button.dataset.removeMember)]?.principalId;
+      if (id) bind(button, { workspaceId, subject: { kind: "person", id } });
+    });
+    screen.querySelectorAll<HTMLButtonElement>("[data-remove-device]").forEach((button) => {
+      const id = button.dataset.removeDevice;
+      if (id) bind(button, { workspaceId, subject: { kind: "device", id } });
     });
     const target = this.pendingMemberRemoval;
     if (!target) return;
@@ -1137,8 +1147,14 @@ export class Shell {
       if (this.pendingMemberRemoval !== target) return;
       this.pendingMemberRemoval = null;
       this.renderSelectedScreen();
-      const index = this.presentedMembership?.members.findIndex(({ identity }) => identity === target.identity);
-      screen.querySelector<HTMLElement>(`[data-remove-member="${index}"]`)?.focus();
+      const { subject } = target;
+      if (subject.kind === "device") {
+        Array.from(screen.querySelectorAll<HTMLButtonElement>("[data-remove-device]"))
+          .find((button) => button.dataset.removeDevice === subject.id)?.focus();
+      } else {
+        const index = this.workspacePresentation?.workspace?.members.findIndex(({ principalId }) => principalId === subject.id);
+        screen.querySelector<HTMLElement>(`[data-remove-member="${index}"]`)?.focus();
+      }
     };
     screen.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")?.addEventListener("click", cancel);
     screen.querySelector<HTMLElement>("[data-member-removal-confirmation]")?.addEventListener("keydown", (event) => {
@@ -1148,7 +1164,42 @@ export class Shell {
       if (this.pendingMemberRemoval !== target || this.workspaceModel?.loading || !this.isCurrentMemberRemoval(target)) return;
       this.pendingMemberRemoval = null;
       this.renderSelectedScreen();
-      void this.options.workspaceActions.removeMember(target.workspaceId, target.identity);
+      if (target.subject.kind === "person") void this.options.workspaceActions.removePerson(workspaceId, target.subject.id);
+      else void this.options.workspaceActions.removeDevice(workspaceId, target.subject.id);
+    });
+  }
+
+  private bindDevicePairing(workspaceId: string): void {
+    const screen = this.shellFrame.shellScreen;
+    const isCurrent = (control: HTMLElement): boolean => !this.applicationUpdating && !this.workspaceModel?.loading
+      && this.selectedRoute.kind === "workspace-settings" && this.selectedRoute.tab === "members"
+      && this.selectedRoute.workspaceId === workspaceId && this.workspaceModel?.activeWorkspaceId === workspaceId
+      && screen.contains(control);
+    const copy = screen.querySelector<HTMLButtonElement>("#copy-device-pairing");
+    if (copy) this.screenCopySuccess.adopt(copy, `pairing:${workspaceId}`);
+    copy?.addEventListener("click", () => {
+      if (!isCurrent(copy)) return;
+      this.screenCopySuccess.cancel();
+      void this.options.workspaceActions.copyDevicePairingInvitation(workspaceId).then((copied) => {
+        if (copied === true) this.confirmScreenCopy("#copy-device-pairing", `pairing:${workspaceId}`);
+      });
+    });
+    const refresh = screen.querySelector<HTMLButtonElement>("#refresh-device-pairings");
+    refresh?.addEventListener("click", () => {
+      if (isCurrent(refresh)) void this.options.workspaceActions.refreshDevicePairings(workspaceId);
+    });
+    screen.querySelectorAll<HTMLFormElement>("[data-pairing-claim]").forEach((form) => {
+      const id = form.dataset.pairingClaim;
+      if (!id) return;
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (!isCurrent(form)) return;
+        const label = form.querySelector<HTMLInputElement>("[data-pairing-label]")?.value.trim();
+        const decision = (event.submitter as HTMLButtonElement | null)?.value;
+        if (decision === "decline" || (decision === "approve" && label)) {
+          void this.options.workspaceActions.decideDevicePairing(workspaceId, id, decision === "decline" ? null : label!);
+        }
+      });
     });
   }
 
@@ -1255,7 +1306,23 @@ export class Shell {
       event.preventDefault();
       const input = this.shellFrame.shellScreen.querySelector<HTMLTextAreaElement>("#invitation-value");
       const person = this.shellFrame.shellScreen.querySelector<HTMLInputElement>("#join-person-name");
-      if (input && person) void this.options.workspaceActions.joinWorkspace(input.value, person.value);
+      if (input && person && !this.workspaceModel?.loading) {
+        const invitation = input.value;
+        input.value = "";
+        void this.options.workspaceActions.joinWorkspace(invitation, person.value);
+      }
+    });
+    this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#pair-device")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = this.shellFrame.shellScreen.querySelector<HTMLTextAreaElement>("#pairing-invitation");
+      if (!input || this.workspaceModel?.loading || this.applicationUpdating || this.selectedRoute.kind !== "workspace-chooser") return;
+      const invitation = input.value.trim();
+      input.value = "";
+      if ((event.submitter as HTMLButtonElement | null)?.value === "finish") {
+        void this.options.workspaceActions.completeDevicePairing(invitation);
+      } else {
+        void this.options.workspaceActions.claimDevicePairing(invitation);
+      }
     });
     const workspaceId = routeWorkspaceId(this.selectedRoute);
     if (workspaceId) {
@@ -1336,6 +1403,7 @@ export class Shell {
           if (copied === true) this.confirmScreenCopy("#copy-invitation", `invitation:${workspaceId}`);
         });
       });
+      if (this.selectedRoute.kind === "workspace-settings" && this.selectedRoute.tab === "members") this.bindDevicePairing(workspaceId);
       for (const selector of ["#refresh-membership", "#retry-membership-refresh", "#retry-member-removal-refresh"]) {
         this.shellFrame.shellScreen.querySelector<HTMLButtonElement>(selector)?.addEventListener("click", () => {
           void this.options.workspaceActions.refreshMembership(workspaceId);

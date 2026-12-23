@@ -72,7 +72,7 @@ pub use runtime::{
     MembershipChange, MembershipEpoch, MembershipRole, MembershipSnapshot,
     MembershipSnapshotDigest, MembershipSubscription, MembershipTransition, MembershipVersion,
     PairingClaimId, PendingDevicePairing, PublicIdentity, PublicSignature, SigningContext,
-    WorkspaceId, WorkspaceSummary,
+    WorkspaceDeviceRoster, WorkspaceId, WorkspaceRosterDevice, WorkspaceSummary,
 };
 /// How many records subscriptions have decoded for one scope since the process
 /// began. See the `test-hooks` feature.

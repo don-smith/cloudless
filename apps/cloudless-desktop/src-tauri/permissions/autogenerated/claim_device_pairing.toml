@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claim-device-pairing"
+description = "Enables the claim_device_pairing command without any pre-configured scope."
+commands.allow = ["claim_device_pairing"]
+
+[[permission]]
+identifier = "deny-claim-device-pairing"
+description = "Denies the claim_device_pairing command without any pre-configured scope."
+commands.deny = ["claim_device_pairing"]

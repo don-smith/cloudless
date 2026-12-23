@@ -93,6 +93,29 @@ impl WorkspaceProjection {
             .filter_map(move |(&key, &owner)| (owner == group).then_some(key))
     }
 
+    pub(crate) fn roster_devices(&self) -> Vec<crate::WorkspaceRosterDevice> {
+        let mut labels = self
+            .operations
+            .values()
+            .filter_map(|operation| match &operation.action {
+                MembershipAction::AttachDevice {
+                    group,
+                    device,
+                    label,
+                } if self.person_group(*device) == Some(*group) => Some((*device, label.clone())),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        self.current_devices
+            .iter()
+            .map(|(&identity, &group)| crate::WorkspaceRosterDevice {
+                identity,
+                person_id: crate::principals::derive(self.workspace_id, group),
+                label: labels.remove(&identity),
+            })
+            .collect()
+    }
+
     pub(crate) fn retained_name_edit_count(&self) -> usize {
         self.retained_name_edits.len()
     }

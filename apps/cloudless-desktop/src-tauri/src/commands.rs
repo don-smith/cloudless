@@ -4,30 +4,41 @@ use crate::test_temp_dir as tempfile;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use cloudless_core::{PrincipalId, PublicIdentity, WorkspaceId, WorkspaceInvitation};
+use cloudless_core::{
+    DevicePairingInvitation, PairingClaimId, PrincipalId, PublicIdentity, WorkspaceId,
+    WorkspaceInvitation,
+};
 use cloudless_package_host::{PackageHostCommand, ReconcileWorkspaces, WorkspaceDeletionFailure};
 use tauri::{State, ipc::Channel};
 
 use crate::DesktopState;
 use crate::dto::{
-    InstallationDto, InvitationDto, InvitationSensitivity, MembershipDto, PrincipalsSnapshotDto,
-    WorkspaceDto, WorkspacePrincipalDto, WorkspaceStateDto,
+    CompletedDevicePairingDto, InstallationDto, InvitationDto, InvitationSensitivity,
+    MembershipDto, PendingDevicePairingDto, PrincipalsSnapshotDto, WorkspaceDto,
+    WorkspacePrincipalDto, WorkspaceStateDto,
 };
 use crate::error::BridgeError;
 
-pub const COMMAND_NAMES: [&str; 14] = [
+pub const COMMAND_NAMES: [&str; 21] = [
     "installation_details",
     "list_workspaces",
     "create_workspace",
     "create_workspace_invitation",
     "join_workspace",
+    "create_device_pairing_invitation",
+    "claim_device_pairing",
+    "pending_device_pairings",
+    "approve_device_pairing",
+    "decline_device_pairing",
+    "complete_device_pairing",
     "current_membership",
     "principals_snapshot",
     "subscribe_principals",
     "rename_workspace_principal",
     "add_workspace_agent",
     "remove_workspace_agent",
-    "remove_workspace_member",
+    "remove_workspace_person",
+    "remove_workspace_device",
     "rename_workspace",
     "delete_workspace",
 ];
@@ -219,6 +230,140 @@ pub async fn join_workspace(
 }
 
 #[tauri::command]
+pub async fn create_device_pairing_invitation(
+    workspace_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<InvitationDto, BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let workspace =
+                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
+            let invitation = state
+                .runtime()
+                .create_device_pairing_invitation(workspace)
+                .await?;
+            Ok(InvitationDto {
+                value: invitation.encoded().to_owned(),
+                sensitivity: InvitationSensitivity::BearerAdmission,
+            })
+        })
+        .await?
+}
+
+#[tauri::command]
+pub async fn claim_device_pairing(
+    invitation: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let invitation = DevicePairingInvitation::from_str(&invitation)
+                .map_err(|_| BridgeError::invalid_input())?;
+            state
+                .runtime()
+                .claim_device_pairing(&invitation)
+                .await
+                .map_err(BridgeError::from)
+        })
+        .await?
+}
+
+#[tauri::command]
+pub async fn pending_device_pairings(
+    workspace_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<PendingDevicePairingDto>, BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let workspace =
+                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
+            blocking(&state, move |runtime| {
+                runtime
+                    .pending_device_pairings(workspace)
+                    .map(|claims| {
+                        claims
+                            .into_iter()
+                            .map(PendingDevicePairingDto::from)
+                            .collect()
+                    })
+                    .map_err(BridgeError::from)
+            })
+            .await
+        })
+        .await?
+}
+
+#[tauri::command]
+pub async fn approve_device_pairing(
+    workspace_id: String,
+    claim_id: String,
+    label: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), BridgeError> {
+    decide_device_pairing(state.inner().clone(), workspace_id, claim_id, Some(label)).await
+}
+
+#[tauri::command]
+pub async fn decline_device_pairing(
+    workspace_id: String,
+    claim_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), BridgeError> {
+    decide_device_pairing(state.inner().clone(), workspace_id, claim_id, None).await
+}
+
+async fn decide_device_pairing(
+    state: DesktopState,
+    workspace_id: String,
+    claim_id: String,
+    label: Option<String>,
+) -> Result<(), BridgeError> {
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let workspace =
+                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
+            let claim =
+                PairingClaimId::from_str(&claim_id).map_err(|_| BridgeError::invalid_input())?;
+            blocking(&state, move |runtime| {
+                match label {
+                    Some(label) => runtime.approve_device_pairing(workspace, claim, &label),
+                    None => runtime.decline_device_pairing(workspace, claim),
+                }
+                .map_err(BridgeError::from)
+            })
+            .await
+        })
+        .await?
+}
+
+#[tauri::command]
+pub async fn complete_device_pairing(
+    invitation: String,
+    state: State<'_, DesktopState>,
+) -> Result<CompletedDevicePairingDto, BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let invitation = DevicePairingInvitation::from_str(&invitation)
+                .map_err(|_| BridgeError::invalid_input())?;
+            let paired = state.runtime().complete_device_pairing(&invitation).await?;
+            Ok(CompletedDevicePairingDto {
+                workspace: paired.workspace.into(),
+                package_error: reconcile_packages(&state).await.err(),
+            })
+        })
+        .await?
+}
+
+#[tauri::command]
 pub async fn current_membership(
     workspace_id: String,
     state: State<'_, DesktopState>,
@@ -238,10 +383,21 @@ fn roster(
     runtime: &cloudless_core::CoreRuntime,
     workspace: WorkspaceId,
 ) -> Result<MembershipDto, BridgeError> {
-    let (membership, principals) = runtime
-        .principal_roster(workspace)
-        .map_err(BridgeError::from)?;
-    MembershipDto::from_core(membership, &principals)
+    let roster = runtime
+        .device_roster(workspace)
+        .map_err(|_| BridgeError::new(crate::error::BridgeErrorCode::RosterReadFailed, true))?;
+    let mut membership = MembershipDto::from_core(roster.membership, &roster.principals)?;
+    for device in roster.devices {
+        let identity = device.identity.to_string();
+        if let Some(member) = membership
+            .members
+            .iter_mut()
+            .find(|member| member.identity == identity)
+        {
+            member.device_label = device.label;
+        }
+    }
+    Ok(membership)
 }
 
 fn snapshot_dto(
@@ -370,9 +526,9 @@ fn remove_agent_mutation(
 }
 
 #[tauri::command]
-pub async fn remove_workspace_member(
+pub async fn remove_workspace_person(
     workspace_id: String,
-    member_identity: String,
+    person_id: String,
     state: State<'_, DesktopState>,
 ) -> Result<(), BridgeError> {
     let state = state.inner().clone();
@@ -381,25 +537,58 @@ pub async fn remove_workspace_member(
         .dispatch(async move {
             let workspace =
                 WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
-            let member = PublicIdentity::from_str(&member_identity)
-                .map_err(|_| BridgeError::invalid_input())?;
+            let person =
+                PrincipalId::from_str(&person_id).map_err(|_| BridgeError::invalid_input())?;
             blocking(&state, move |runtime| {
-                remove_member_mutation(&runtime, workspace, member)
+                remove_person_mutation(&runtime, workspace, person)
             })
             .await
         })
         .await?
 }
 
-fn remove_member_mutation(
+fn remove_person_mutation(
     runtime: &cloudless_core::CoreRuntime,
     workspace: WorkspaceId,
-    member: PublicIdentity,
+    person: PrincipalId,
 ) -> Result<(), BridgeError> {
     runtime
-        .revoke_member(workspace, member)
+        .revoke_person(workspace, person)
         .map(|_| ())
         .map_err(BridgeError::member_removal)
+}
+
+#[tauri::command]
+pub async fn remove_workspace_device(
+    workspace_id: String,
+    device_identity: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), BridgeError> {
+    let state = state.inner().clone();
+    let dispatch = state.clone();
+    dispatch
+        .dispatch(async move {
+            let workspace =
+                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
+            let device = PublicIdentity::from_str(&device_identity)
+                .map_err(|_| BridgeError::invalid_input())?;
+            blocking(&state, move |runtime| {
+                remove_device_mutation(&runtime, workspace, device)
+            })
+            .await
+        })
+        .await?
+}
+
+fn remove_device_mutation(
+    runtime: &cloudless_core::CoreRuntime,
+    workspace: WorkspaceId,
+    device: PublicIdentity,
+) -> Result<(), BridgeError> {
+    runtime
+        .remove_device(workspace, device)
+        .map(|_| ())
+        .map_err(BridgeError::device_removal)
 }
 
 #[tauri::command]
@@ -532,7 +721,7 @@ mod tests {
 
     // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R08
     #[tokio::test]
-    async fn remove_workspace_member_changes_the_roster_only_for_the_creator() {
+    async fn remove_workspace_person_changes_the_roster_only_for_the_creator() {
         use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
 
         let directory = tempfile::tempdir().unwrap();
@@ -562,13 +751,23 @@ mod tests {
             person.join_workspace(&invitation).await.unwrap();
         }
         let member = target.public_identity();
+        let person = creator
+            .workspace_person(workspace, member)
+            .unwrap()
+            .unwrap()
+            .id();
+        let creator_person = creator
+            .workspace_person(workspace, creator.public_identity())
+            .unwrap()
+            .unwrap()
+            .id();
         let creator_before = roster(&creator, workspace).unwrap();
         let remaining_before = roster(&remaining, workspace).unwrap();
         assert_eq!(creator_before.members.len(), 3);
         assert_eq!(remaining_before.version, creator_before.version);
         assert_eq!(
             serde_json::to_value(
-                remove_member_mutation(&remaining, workspace, member).unwrap_err()
+                remove_person_mutation(&remaining, workspace, person).unwrap_err()
             )
             .unwrap(),
             serde_json::json!({"code":"member_removal_forbidden","retryable":false})
@@ -583,7 +782,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(
-                remove_member_mutation(&creator, workspace, creator.public_identity()).unwrap_err()
+                remove_person_mutation(&creator, workspace, creator_person).unwrap_err()
             )
             .unwrap(),
             serde_json::json!({"code":"member_not_removable","retryable":false})
@@ -593,11 +792,11 @@ mod tests {
             "../../contracts/fixtures/bridge-contract.json"
         ))
         .unwrap();
-        remove_member_mutation(&creator, workspace, member).unwrap();
+        remove_person_mutation(&creator, workspace, person).unwrap();
         assert_eq!(
             &serde_json::to_value(()).unwrap(),
             fixture["memberMutationResponses"]
-                .get("removeWorkspaceMember")
+                .get("removeWorkspacePerson")
                 .unwrap()
         );
         let after = roster(&creator, workspace).unwrap();
@@ -609,7 +808,7 @@ mod tests {
                 .all(|row| row.identity != member.to_string())
         );
         assert_eq!(
-            serde_json::to_value(remove_member_mutation(&creator, workspace, member).unwrap_err())
+            serde_json::to_value(remove_person_mutation(&creator, workspace, person).unwrap_err())
                 .unwrap(),
             serde_json::json!({"code":"member_not_removable","retryable":false})
         );
@@ -617,6 +816,82 @@ mod tests {
         for runtime in [&creator, &target, &remaining] {
             runtime.shutdown().await.unwrap();
         }
+    }
+
+    /// Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+    #[tokio::test]
+    async fn device_roster_projects_authenticated_label_and_device_removal_keeps_person() {
+        use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+
+        let directory = tempfile::tempdir().unwrap();
+        let creator = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+            directory.path().join("creator"),
+        ))
+        .await
+        .unwrap();
+        let device = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+            directory.path().join("device"),
+        ))
+        .await
+        .unwrap();
+        let workspace = creator
+            .create_workspace_with_person_name("Team", "Avery")
+            .unwrap()
+            .id();
+        let offer = creator
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        device.claim_device_pairing(&offer).await.unwrap();
+        let claim = creator.pending_device_pairings(workspace).unwrap()[0];
+        let claim_dto = serde_json::to_value(PendingDevicePairingDto::from(claim)).unwrap();
+        assert_eq!(
+            claim_dto,
+            serde_json::json!({"id": claim.id.to_string(), "deviceIdentity": device.public_identity().to_string()})
+        );
+        creator
+            .approve_device_pairing(workspace, claim.id, "Travel laptop")
+            .unwrap();
+        let imported = device.complete_device_pairing(&offer).await.unwrap();
+        let current = roster(&device, workspace).unwrap();
+        let attached = current
+            .members
+            .iter()
+            .find(|row| row.identity == device.public_identity().to_string())
+            .unwrap();
+        assert_eq!(attached.device_label.as_deref(), Some("Travel laptop"));
+        assert_eq!(attached.role, crate::dto::MemberRoleDto::Member);
+        assert_eq!(attached.principal_id, imported.person_id.to_string());
+        assert_eq!(
+            creator
+                .principal(workspace, imported.person_id)
+                .unwrap()
+                .unwrap()
+                .name(),
+            Some("Avery")
+        );
+        assert_eq!(
+            remove_device_mutation(&device, workspace, creator.public_identity())
+                .unwrap_err()
+                .code,
+            crate::error::BridgeErrorCode::DeviceNotRemovable
+        );
+        assert_eq!(
+            remove_person_mutation(&device, workspace, imported.person_id)
+                .unwrap_err()
+                .code,
+            crate::error::BridgeErrorCode::MemberRemovalForbidden
+        );
+        remove_device_mutation(&creator, workspace, device.public_identity()).unwrap();
+        let after = roster(&creator, workspace).unwrap();
+        assert_eq!(after.members.len(), 1);
+        assert_eq!(
+            after.members[0].principal_id,
+            imported.person_id.to_string()
+        );
+        assert!(after.members[0].device_label.is_none());
+        device.shutdown().await.unwrap();
+        creator.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -743,13 +1018,20 @@ mod tests {
                 "create_workspace",
                 "create_workspace_invitation",
                 "join_workspace",
+                "create_device_pairing_invitation",
+                "claim_device_pairing",
+                "pending_device_pairings",
+                "approve_device_pairing",
+                "decline_device_pairing",
+                "complete_device_pairing",
                 "current_membership",
                 "principals_snapshot",
                 "subscribe_principals",
                 "rename_workspace_principal",
                 "add_workspace_agent",
                 "remove_workspace_agent",
-                "remove_workspace_member",
+                "remove_workspace_person",
+                "remove_workspace_device",
                 "rename_workspace",
                 "delete_workspace",
             ]

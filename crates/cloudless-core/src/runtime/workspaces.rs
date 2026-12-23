@@ -720,12 +720,37 @@ impl CoreRuntime {
     }
 
     /// Membership and Principal presentation from one runtime state, after pending
-    /// membership transitions have been applied. A Shell roster must use this pair.
+    /// membership transitions have been applied.
     pub fn principal_roster(
         &self,
         workspace: WorkspaceId,
     ) -> Result<(crate::MembershipSnapshot, Vec<crate::WorkspacePrincipal>), crate::PersonNameError>
     {
+        self.read_roster(workspace, |projection, principals| {
+            (projection.snapshot(), principals)
+        })
+    }
+
+    /// The private Shell roster includes labels for current Installation devices.
+    pub fn device_roster(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceDeviceRoster, crate::PersonNameError> {
+        self.read_roster(workspace, |projection, principals| WorkspaceDeviceRoster {
+            membership: projection.snapshot(),
+            principals,
+            devices: projection.roster_devices(),
+        })
+    }
+
+    fn read_roster<T>(
+        &self,
+        workspace: WorkspaceId,
+        present: impl FnOnce(
+            &crate::membership::WorkspaceProjection,
+            Vec<crate::WorkspacePrincipal>,
+        ) -> T,
+    ) -> Result<T, crate::PersonNameError> {
         let mut state = self
             .state
             .lock()
@@ -750,7 +775,7 @@ impl CoreRuntime {
                     .map(|row| row.expect("current Principal has an anchor"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((projection.snapshot(), rows))
+        Ok(present(projection, rows))
     }
 
     pub fn principals_snapshot(
