@@ -8199,6 +8199,16 @@ mod tests {
         at_end: bool,
         text: &str,
     ) {
+        person_edits(handles, document, |doc| type_into(doc, block, at_end, text)).await;
+    }
+
+    /// A person's edit, made by `edit` on a replica with a fresh session peer, submitted through
+    /// the local write path.
+    async fn person_edits(
+        handles: &ActivationHandles,
+        document: &str,
+        edit: impl FnOnce(&loro::LoroDoc) -> Vec<u8>,
+    ) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (peer, update) = {
             let bodies = handles.bodies.lock().unwrap();
@@ -8207,7 +8217,7 @@ mod tests {
             let doc = loro::LoroDoc::new();
             doc.import(&body.snapshot()).unwrap();
             doc.set_peer_id(peer).unwrap();
-            (peer, type_into(&doc, block, at_end, text))
+            (peer, edit(&doc))
         };
         let id = format!("7e{:030x}", NEXT.fetch_add(1, Ordering::Relaxed));
         submit(handles, document, &id, &(peer, update))
@@ -8672,14 +8682,7 @@ mod tests {
             assert_eq!(setup["normalised"], false, "{name}: `initial` is canonical");
             let initial = setup["version"].clone();
             for edit in scenario["concurrentHumanEdits"].as_array().unwrap() {
-                person_types(
-                    &session.handles,
-                    &document,
-                    usize::try_from(edit["block"].as_u64().unwrap()).unwrap(),
-                    edit["at"] == "end",
-                    edit["text"].as_str().unwrap(),
-                )
-                .await;
+                person_edits(&session.handles, &document, |doc| scenario_edit(doc, edit)).await;
             }
             let base = match scenario["base"].as_str().unwrap() {
                 "initial" => initial,
@@ -9828,6 +9831,64 @@ mod tests {
         session.harness.shutdown().await.unwrap();
     }
 
+    // Verifies: TEAM.SYS.DOCS-R11 — revisions of a structured table made against one version, by a
+    // Person and by an Agent, merge their edits into their own cells of the one table, beside a
+    // column the Agent adds.
+    #[tokio::test]
+    async fn structured_table_cell_edits_from_one_version_merge_into_their_cells() {
+        const TABLE: &str = "| a | b |\n| :-- | --: |\n| 1 | 2 |\n| \\| | `x` |\n";
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let (collection, _) = ported_document(&mut session).await;
+        let created = create_as(&mut session.harness, alice(), &collection, "Plan")
+            .await
+            .unwrap();
+        let document = created["documentId"].as_str().unwrap().to_owned();
+        let source = format!("Prose.\n\n{TABLE}");
+        let first = revise(
+            &mut session.harness,
+            &document,
+            &created["version"],
+            &source,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["changed"], true);
+        assert_eq!(first["normalised"], false);
+
+        let person = source.replace("| 1 | 2 |", "| 9 | 2 |");
+        revise(&mut session.harness, &document, &first["version"], &person)
+            .await
+            .unwrap();
+        let by_agent = source
+            .replace("| a | b |", "| a | b | c |")
+            .replace("| :-- | --: |", "| :-- | --: | :-: |")
+            .replace("| 1 | 2 |", "| 1 | 8 | new |")
+            .replace("| `x` |", "| `x` |  |");
+        let merged = port_as(
+            &mut session.harness,
+            "command",
+            "document.revise",
+            agent(),
+            json!({"documentId":document,"baseVersion":first["version"],"markdown":by_agent}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged["changed"], true);
+        let read = query(
+            &mut session.harness,
+            "document.markdown",
+            json!({"documentId":document}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read["markdown"],
+            "Prose.\n\n| a | b | c |\n| :-- | --: | :-: |\n| 9 | 8 | new |\n| \\| | `x` |  |\n"
+        );
+        session.harness.shutdown().await.unwrap();
+    }
+
     // Verifies: TEAM.SYS.DOCS-R12 — a create refused before its append, or by Core for an Agent it
     // does not sign for, is certain and creates nothing (ADR 0038).
     #[tokio::test]
@@ -10185,6 +10246,73 @@ mod tests {
 
     /// What a person typing into `doc` as its peer sends: `text` inserted at the start or end
     /// of the first text run of top-level block `block`, as one update.
+    /// One of a shared merge scenario's `concurrentHumanEdits`, as the editor makes it: typing at
+    /// the start or end of a block's (or a table cell's) first text run, or adding a table row of
+    /// body cells.
+    fn scenario_edit(doc: &loro::LoroDoc, edit: &JsonValue) -> Vec<u8> {
+        use loro::{Container, LoroList, LoroMap, LoroText, ValueOrContainer};
+        let index = |value: &JsonValue| usize::try_from(value.as_u64().unwrap()).unwrap();
+        let children = |map: &LoroMap| match map.get("children") {
+            Some(ValueOrContainer::Container(Container::List(list))) => list,
+            _ => panic!("the node has children"),
+        };
+        let child = |list: &LoroList, at: usize| match list.get(at) {
+            Some(ValueOrContainer::Container(Container::Map(map))) => map,
+            _ => panic!("the list has node {at}"),
+        };
+        let block = index(&edit["block"]);
+        let Some(cell) = edit["cell"].as_array() else {
+            if edit["insertRow"].is_null() {
+                return type_into(
+                    doc,
+                    block,
+                    edit["at"] == "end",
+                    edit["text"].as_str().unwrap(),
+                );
+            }
+            let before = doc.oplog_vv();
+            let table = child(&children(&doc.get_map("doc")), block);
+            let row = children(&table)
+                .insert_container(index(&edit["insertRow"]), LoroMap::new())
+                .unwrap();
+            row.insert("nodeName", "table_row").unwrap();
+            row.insert_container("attributes", LoroMap::new()).unwrap();
+            let cells = row.insert_container("children", LoroList::new()).unwrap();
+            for (at, text) in edit["cells"].as_array().unwrap().iter().enumerate() {
+                let cell = cells.insert_container(at, LoroMap::new()).unwrap();
+                cell.insert("nodeName", "table_cell").unwrap();
+                let attributes = cell.insert_container("attributes", LoroMap::new()).unwrap();
+                attributes.insert("colspan", 1.0).unwrap();
+                attributes.insert("rowspan", 1.0).unwrap();
+                let content = cell.insert_container("children", LoroList::new()).unwrap();
+                let text = text.as_str().unwrap();
+                if !text.is_empty() {
+                    let run = content.insert_container(0, LoroText::new()).unwrap();
+                    run.insert(0, text).unwrap();
+                }
+            }
+            doc.commit();
+            return doc.export(loro::ExportMode::updates(&before)).unwrap();
+        };
+        let before = doc.oplog_vv();
+        let table = child(&children(&doc.get_map("doc")), block);
+        let row = child(&children(&table), index(&cell[0]));
+        let content = children(&child(&children(&row), index(&cell[1])));
+        let run = match content.get(0) {
+            Some(ValueOrContainer::Container(Container::Text(run))) => run,
+            None => content.insert_container(0, LoroText::new()).unwrap(),
+            Some(_) => panic!("the cell starts with a text run"),
+        };
+        let at = if edit["at"] == "end" {
+            run.len_unicode()
+        } else {
+            0
+        };
+        run.insert(at, edit["text"].as_str().unwrap()).unwrap();
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    }
+
     fn type_into(doc: &loro::LoroDoc, block: usize, at_end: bool, text: &str) -> Vec<u8> {
         use loro::{Container, ValueOrContainer};
         let before = doc.oplog_vv();

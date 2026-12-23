@@ -143,6 +143,65 @@ pub fn human_types(doc: &LoroDoc, block: usize, at_end: bool, text: &str) {
     doc.commit();
 }
 
+fn children_of(map: &LoroMap) -> LoroList {
+    match map.get("children") {
+        Some(ValueOrContainer::Container(Container::List(list))) => list,
+        _ => panic!("the node has no children"),
+    }
+}
+
+fn map_in(list: &LoroList, index: usize) -> LoroMap {
+    match list.get(index) {
+        Some(ValueOrContainer::Container(Container::Map(map))) => map,
+        _ => panic!("no node {index}"),
+    }
+}
+
+/// What the binding does when a person types in a table cell: insert into the cell's first text
+/// run, creating it when the cell is empty.
+pub fn human_types_in_cell(
+    doc: &LoroDoc,
+    block: usize,
+    (row, column): (usize, usize),
+    at_end: bool,
+    text: &str,
+) {
+    let row = map_in(&children_of(&block_map(doc, block)), row);
+    let content = children_of(&map_in(&children_of(&row), column));
+    let run = match content.get(0) {
+        Some(ValueOrContainer::Container(Container::Text(run))) => run,
+        None => content.insert_container(0, loro::LoroText::new()).unwrap(),
+        Some(_) => panic!("the cell does not start with a text run"),
+    };
+    let pos = if at_end { run.len_unicode() } else { 0 };
+    run.insert(pos, text).unwrap();
+    doc.commit();
+}
+
+/// What the binding writes when a person adds a table row: a `table_row` of body cells, each
+/// with the span attributes `prosemirror-tables` sets. It may hold fewer cells than the header.
+pub fn human_inserts_row(doc: &LoroDoc, block: usize, at: usize, cells: &[&str]) {
+    let row = children_of(&block_map(doc, block))
+        .insert_container(at, LoroMap::new())
+        .unwrap();
+    row.insert("nodeName", "table_row").unwrap();
+    row.insert_container("attributes", LoroMap::new()).unwrap();
+    let list = row.insert_container("children", LoroList::new()).unwrap();
+    for (index, text) in cells.iter().enumerate() {
+        let cell = list.insert_container(index, LoroMap::new()).unwrap();
+        cell.insert("nodeName", "table_cell").unwrap();
+        let attributes = cell.insert_container("attributes", LoroMap::new()).unwrap();
+        attributes.insert("colspan", 1.0).unwrap();
+        attributes.insert("rowspan", 1.0).unwrap();
+        let content = cell.insert_container("children", LoroList::new()).unwrap();
+        if !text.is_empty() {
+            let run = content.insert_container(0, loro::LoroText::new()).unwrap();
+            run.insert(0, text).unwrap();
+        }
+    }
+    doc.commit();
+}
+
 /// A person's insert at a character offset in the block's first text run, as another Installation
 /// can make it.
 pub fn human_inserts(doc: &LoroDoc, block: usize, at: usize, text: &str) {

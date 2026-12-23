@@ -5,8 +5,8 @@
 
 use cloudless_documents_package::markdown::testing::{canonicalize, parse};
 use cloudless_documents_package::markdown::{
-    Block, Inline, Link, MAX_NESTING, Marks, MergeError, Merged, PreservedKind, SchemaViolation,
-    export, lost_tokens, merge, read_tree, write_tree,
+    Align, Block, Inline, Link, MAX_NESTING, Marks, MergeError, Merged, PreservedKind,
+    SchemaViolation, export, lost_tokens, merge, read_tree, write_tree,
 };
 use loro::{Container, ContainerTrait, ExportMode, Frontiers, LoroDoc, ValueOrContainer};
 use proptest::prelude::*;
@@ -195,7 +195,101 @@ proptest! {
         prop_assert_eq!(read_tree(&server).unwrap(), read_tree(&human).unwrap());
     }
 
-    /// P8: a person and an agent edit different rows of one table that stays a Preserved Block
+    /// Verifies: TEAM.SYS.DOCS-R11. P8: a person types in any cell of a structured table while an
+    /// agent, from the same base, edits any body cell (the same one included) and may add a
+    /// column anywhere. Both edits survive, the person's lands in its own cell (moved over by the
+    /// new column), and the table is never duplicated.
+    #[test]
+    fn concurrent_edits_to_one_table_both_survive(
+        body in prop::collection::vec(prop::collection::vec("[a-z]{1,6}", 2), 1..5),
+        human_cell in (any::<prop::sample::Index>(), any::<prop::sample::Index>()),
+        agent_cell in (any::<prop::sample::Index>(), any::<prop::sample::Index>()),
+        new_column in prop::option::of(0usize..=2),
+    ) {
+        let text = |s: &str| vec![Inline::Text(s.into(), Marks::default())];
+        let mut rows: Vec<Vec<Vec<Inline>>> = vec![vec![text("first"), text("second")]];
+        rows.extend(body.iter().map(|row| row.iter().map(|cell| text(cell)).collect()));
+        let table = Block::Table { align: vec![None, None], rows: rows.clone() };
+        let server = doc_with(&[para("before"), table, para("after")]);
+        let human = peer_copy(&server, HUMAN);
+        let base = latest(&server);
+
+        let (hr, hc) = (human_cell.0.index(rows.len()), human_cell.1.index(2));
+        human_types_in_cell(&human, 1, (hr, hc), false, "HUMAN");
+
+        let (ar, ac) = (1 + agent_cell.0.index(body.len()), agent_cell.1.index(2));
+        let mut revised = rows.clone();
+        revised[ar][ac].push(Inline::Text("AGENT".into(), Marks::default()));
+        if let Some(at) = new_column {
+            for (index, row) in revised.iter_mut().enumerate() {
+                row.insert(at, text(if index == 0 { "added" } else { "new" }));
+            }
+        }
+        let width = revised[0].len();
+        let revision = to_markdown(&[
+            para("before"),
+            Block::Table { align: vec![None; width], rows: revised },
+            para("after"),
+        ]);
+        server.import(&human.export(ExportMode::all_updates()).unwrap()).unwrap();
+        merge_into(&server, &base, &revision, AGENT);
+        sync(&server, &human);
+
+        let after = read_tree(&server).unwrap();
+        prop_assert_eq!(after.len(), 3);
+        let Block::Table { rows: merged, .. } = &after[1] else {
+            return Err(TestCaseError::fail(format!("not a table: {after:?}")));
+        };
+        let cell_text = |cell: &[Inline]| -> String {
+            cell.iter().map(|inline| match inline {
+                Inline::Text(text, _) => text.as_str(),
+                Inline::Break => "\n",
+            }).collect()
+        };
+        let all: Vec<String> = merged.iter().flatten().map(|cell| cell_text(cell)).collect();
+        prop_assert_eq!(all.iter().filter(|cell| cell.contains("HUMAN")).count(), 1, "{:?}", all);
+        prop_assert_eq!(all.iter().filter(|cell| cell.contains("AGENT")).count(), 1, "{:?}", all);
+        let column = hc + usize::from(new_column.is_some_and(|at| at <= hc));
+        let original = cell_text(&rows[hr][hc]);
+        let expected = if (hr, hc) == (ar, ac) {
+            format!("HUMAN{original}AGENT")
+        } else {
+            format!("HUMAN{original}")
+        };
+        prop_assert_eq!(cell_text(&merged[hr][column]), expected, "{:?}", all);
+        prop_assert_eq!(after.clone(), read_tree(&human).unwrap());
+    }
+
+    /// Verifies: TEAM.SYS.DOCS-R11. A revision of a stored table of any shape (ragged rows, empty
+    /// rows, mis-typed alignments) into any other table lands exactly, edits the table in place,
+    /// and merging that export back changes nothing.
+    #[test]
+    fn a_table_revised_into_any_table_lands_in_place(
+        from in table(word_text().boxed()),
+        to in table(word_text().boxed()),
+        empty_row in prop::option::weighted(0.2, any::<prop::sample::Index>()),
+    ) {
+        let mut from = from;
+        if let (Some(at), Block::Table { align, rows }) = (empty_row, &mut from) {
+            let at = at.index(rows.len() + 1);
+            rows.insert(at, Vec::new());
+            align.resize(rows[0].len(), None);
+        }
+        let revision = to_markdown(&[para("x"), to]);
+        prop_assume!(matches!(parse(&revision).as_slice(), [_, Block::Table { .. }]));
+        // A table with no cell at all shows nothing, so a revision cannot mention it (as with
+        // an empty paragraph) and it stays.
+        prop_assume!(matches!(&from, Block::Table { rows, .. } if rows.iter().any(|row| !row.is_empty())));
+        let doc = doc_with(&[para("x"), from]);
+        let ids = block_ids(&doc);
+        merge_into(&doc, &latest(&doc), &revision, AGENT);
+        prop_assert_eq!(export(&doc).unwrap(), revision.clone());
+        prop_assert_eq!(block_ids(&doc), ids);
+        let again = merge_into(&doc, &latest(&doc), &revision, AGENT ^ 1);
+        prop_assert_eq!(again.ops, 0);
+    }
+
+    /// P8b: a person and an agent edit different rows of one table that stays a Preserved Block
     /// (its header holds HTML) from one base. Both edits survive, the rows keep their characters,
     /// and the block is never duplicated.
     #[test]
@@ -599,6 +693,136 @@ fn a_same_kind_edit_keeps_the_block_identity() {
     assert_eq!(block_ids(&server), ids);
     // One character deleted and one inserted.
     assert_eq!(merged.ops, 2);
+}
+
+// ---------------------------------------------------------------- structured tables
+
+/// A two-column structured table: header `a | b`, alignments left and none, one body row.
+fn small_table() -> Block {
+    let text = |s: &str| vec![Inline::Text(s.into(), Marks::default())];
+    Block::Table {
+        align: vec![Some(Align::Left), None],
+        rows: vec![vec![text("a"), text("b")], vec![text("1"), text("2")]],
+    }
+}
+
+/// The map of cell (`row`, `column`) of the table at top-level block `block`.
+fn cell_map(doc: &LoroDoc, block: usize, row: usize, column: usize) -> loro::LoroMap {
+    let child = |map: &loro::LoroMap, index: usize| -> loro::LoroMap {
+        match map.get("children") {
+            Some(ValueOrContainer::Container(Container::List(list))) => match list.get(index) {
+                Some(ValueOrContainer::Container(Container::Map(map))) => map,
+                _ => panic!("no child {index}"),
+            },
+            _ => panic!("no children"),
+        }
+    };
+    child(&child(&block_map(doc, block), row), column)
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A revision that changes one cell edits that cell's text in place:
+/// the table, its rows and every cell keep their identity.
+#[test]
+fn a_table_cell_edit_keeps_every_identity() {
+    let server = doc_with(&[small_table()]);
+    let ids: Vec<_> = (0..2)
+        .flat_map(|row| (0..2).map(move |column| (row, column)))
+        .map(|(row, column)| cell_map(&server, 0, row, column).id())
+        .collect();
+    let table = block_ids(&server);
+    let merged = merge_into(
+        &server,
+        &latest(&server),
+        "| a | b |\n| :-- | --- |\n| 1 | 9 |\n",
+        AGENT,
+    );
+    assert_eq!(block_ids(&server), table);
+    let after: Vec<_> = (0..2)
+        .flat_map(|row| (0..2).map(move |column| (row, column)))
+        .map(|(row, column)| cell_map(&server, 0, row, column).id())
+        .collect();
+    assert_eq!(after, ids);
+    // One character deleted and one inserted.
+    assert_eq!(merged.ops, 2);
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A revision that only adds empty columns still widens the table:
+/// the header row gets every column, though body rows may stay short.
+#[test]
+fn a_revision_adding_only_empty_columns_widens_the_table() {
+    let text = |s: &str| vec![Inline::Text(s.into(), Marks::default())];
+    let server = doc_with(&[Block::Table {
+        align: vec![None],
+        rows: vec![vec![text("a")], vec![text("1")]],
+    }]);
+    let revision = "| a |  |  |\n| --- | --- | --- |\n| 1 |  |  |\n";
+    merge_into(&server, &latest(&server), revision, AGENT);
+    assert_eq!(export(&server).unwrap(), revision);
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. A table an older build kept as a Preserved Block, revised into a
+/// different table, is replaced by the structured table: the kinds differ.
+#[test]
+fn a_preserved_table_revised_into_a_structured_table_is_replaced() {
+    let server = doc_with(&[
+        kept(PreservedKind::Table, "| a |\n|---|\n| 1 |"),
+        para("rest"),
+    ]);
+    let ids = block_ids(&server);
+    merge_into(
+        &server,
+        &latest(&server),
+        "| a |\n| --- |\n| 2 |\n\nrest\n",
+        AGENT,
+    );
+    let after = read_tree(&server).unwrap();
+    assert!(matches!(after[0], Block::Table { .. }), "{after:?}");
+    assert_eq!(after.len(), 2);
+    let now = block_ids(&server);
+    assert_ne!(now[0], ids[0]);
+    assert_eq!(now[1], ids[1]);
+}
+
+/// Verifies: TEAM.SYS.DOCS-R11. Concurrent edits can leave a header cell in a body row or a body
+/// cell in the header row. A revision of the table names each paired cell for its row, and gives
+/// header cells exactly the revision's alignment and body cells none.
+#[test]
+fn a_table_revision_corrects_cell_names_and_alignments() {
+    let server = doc_with(&[small_table()]);
+    let header = cell_map(&server, 0, 0, 0);
+    header.insert("nodeName", "table_cell").unwrap();
+    let body = cell_map(&server, 0, 1, 1);
+    body.insert("nodeName", "table_header").unwrap();
+    let attributes = |map: &loro::LoroMap| match map.get("attributes") {
+        Some(ValueOrContainer::Container(Container::Map(map))) => map,
+        _ => panic!("no attributes"),
+    };
+    attributes(&body).insert("align", "right").unwrap();
+    server.commit();
+    merge_into(
+        &server,
+        &latest(&server),
+        "| a | b |\n| --- | :-: |\n| 1 | 3 |\n",
+        AGENT,
+    );
+    let name = |map: &loro::LoroMap| map.get("nodeName").unwrap().into_value().unwrap();
+    let align = |map: &loro::LoroMap| attributes(map).get("align");
+    assert_eq!(name(&cell_map(&server, 0, 0, 0)), "table_header".into());
+    assert_eq!(name(&cell_map(&server, 0, 0, 1)), "table_header".into());
+    assert_eq!(name(&cell_map(&server, 0, 1, 1)), "table_cell".into());
+    assert!(align(&cell_map(&server, 0, 0, 0)).is_none());
+    assert_eq!(
+        align(&cell_map(&server, 0, 0, 1))
+            .unwrap()
+            .into_value()
+            .unwrap(),
+        "center".into()
+    );
+    assert!(align(&cell_map(&server, 0, 1, 1)).is_none());
+    assert_eq!(
+        export(&server).unwrap(),
+        "| a | b |\n| --- | :-: |\n| 1 | 3 |\n"
+    );
 }
 
 #[test]

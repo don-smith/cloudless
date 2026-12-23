@@ -8,7 +8,7 @@ use loro::{ExportMode, LoroDoc};
 use serde::Deserialize;
 
 mod common;
-use common::{AGENT, HUMAN, human_types, peer_copy, sync};
+use common::{AGENT, HUMAN, human_inserts_row, human_types, human_types_in_cell, peer_copy, sync};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37,12 +37,30 @@ enum Base {
     Current,
 }
 
+/// A person's edit on their own replica: typing in a block (or a cell of a table block), or
+/// adding a table row.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HumanEdit {
+    Types(Typing),
+    InsertsRow(RowInsert),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HumanEdit {
+struct Typing {
     block: usize,
+    cell: Option<(usize, usize)>,
     at: At,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RowInsert {
+    block: usize,
+    insert_row: usize,
+    cells: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -74,7 +92,28 @@ fn run(scenario: &Scenario) -> Result<(), String> {
 
     let human = peer_copy(&server, HUMAN);
     for edit in &scenario.concurrent_human_edits {
-        human_types(&human, edit.block, edit.at == At::End, &edit.text);
+        match edit {
+            HumanEdit::Types(Typing {
+                block,
+                cell: None,
+                at,
+                text,
+            }) => human_types(&human, *block, *at == At::End, text),
+            HumanEdit::Types(Typing {
+                block,
+                cell: Some(cell),
+                at,
+                text,
+            }) => human_types_in_cell(&human, *block, *cell, *at == At::End, text),
+            HumanEdit::InsertsRow(RowInsert {
+                block,
+                insert_row,
+                cells,
+            }) => {
+                let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+                human_inserts_row(&human, *block, *insert_row, &cells);
+            }
+        }
     }
     server
         .import(&human.export(ExportMode::all_updates()).unwrap())

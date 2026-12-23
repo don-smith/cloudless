@@ -671,7 +671,7 @@ fn node_name(map: &LoroMap) -> Result<String, SchemaViolation> {
     }
 }
 
-fn is_named(map: &LoroMap, name: &str) -> bool {
+pub(super) fn is_named(map: &LoroMap, name: &str) -> bool {
     matches!(map.get(NODE_NAME), Some(ValueOrContainer::Value(LoroValue::String(n))) if n.as_str() == name)
 }
 
