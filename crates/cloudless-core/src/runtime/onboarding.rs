@@ -3,6 +3,11 @@
 use super::*;
 use crate::diag::fault;
 
+mod pairing;
+pub(crate) use pairing::respond_to_pairing;
+
+const INVITATION_LIFETIME_MS: i64 = 15 * 60 * 1_000;
+
 impl CoreRuntime {
     /// Issues an expiring invitation as the local manager.
     #[allow(dead_code)]
@@ -71,8 +76,6 @@ impl CoreRuntime {
         &self,
         workspace_id: WorkspaceId,
     ) -> Result<crate::WorkspaceInvitation, crate::OnboardingError> {
-        const INVITATION_LIFETIME_MS: i64 = 15 * 60 * 1_000;
-
         let operation = self.transport.begin_invitation().await?;
         #[cfg(test)]
         self.transport.pause_after_invitation_readiness().await;
@@ -535,8 +538,14 @@ fn import_validated_bootstrap_locked(
                 .memberships
                 .insert(snapshot.workspace_id(), imported.projection);
             principal_sync::publish_generation(&state, snapshot.workspace_id());
-            principal_sync::initialize(&mut state, snapshot.workspace_id())
-                .map_err(fault!(crate::OnboardingError::UncertainStorageOutcome))?;
+            if let Err(error) = principal_sync::initialize(&mut state, snapshot.workspace_id()) {
+                if bootstrap.is_pairing() {
+                    state.poisoned = true;
+                }
+                return Err(fault!(crate::OnboardingError::UncertainStorageOutcome)(
+                    error,
+                ));
+            }
             if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                 state.poisoned = true;
                 return Err(crate::OnboardingError::UncertainStorageOutcome);

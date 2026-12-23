@@ -1,11 +1,18 @@
 use crate::error::OnboardingError;
-use crate::invitation::{VerifiedInvitationClaim, decode_claim};
+use crate::invitation::{
+    InvitationKind, TOKEN_LEN, VerifiedInvitationClaim, VerifiedInvitationToken, decode_claim,
+    decode_token,
+};
 use crate::membership::MembershipEnvelope;
 use p2panda_core::Hash;
 
 use crate::{MembershipOperationId, MembershipVersion, PublicIdentity, WorkspaceId};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const JOIN_PERSON: u8 = 0;
+const CLAIM_DEVICE: u8 = 1;
+const COMPLETE_PAIRING: u8 = 2;
+const PAIRING_CLAIMED: u8 = 2;
 const SUCCESS_TAG: u8 = 0;
 const ERROR_TAG: u8 = 1;
 pub(super) const MAX_REQUEST_BODY_BYTES: usize = 1024;
@@ -29,6 +36,23 @@ pub(super) struct JoinRequest {
     pub(super) claim: VerifiedInvitationClaim,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairingRequestAction {
+    Claim,
+    Complete,
+}
+
+pub(crate) struct PairingRequest {
+    pub(crate) token: VerifiedInvitationToken,
+    pub(crate) genesis: MembershipOperationId,
+    pub(crate) action: PairingRequestAction,
+}
+
+pub(super) enum Request {
+    Join(Box<JoinRequest>),
+    PairDevice(PairingRequest),
+}
+
 #[derive(Clone)]
 pub(crate) struct SuccessResponse {
     pub(crate) workspace_id: WorkspaceId,
@@ -50,22 +74,61 @@ pub(super) struct ErrorResponse {
 
 pub(super) fn encode_request(request: &JoinRequest) -> Result<Vec<u8>, CodecError> {
     let claim_len = u16::try_from(request.claim.bytes.len()).map_err(|_| CodecError::Limit)?;
-    let mut body = Vec::with_capacity(3 + request.claim.bytes.len());
-    body.push(VERSION);
+    let mut body = Vec::with_capacity(4 + request.claim.bytes.len());
+    body.extend_from_slice(&[VERSION, JOIN_PERSON]);
     body.extend_from_slice(&claim_len.to_be_bytes());
     body.extend_from_slice(&request.claim.bytes);
     encode_frame(&body, MAX_REQUEST_BODY_BYTES)
 }
 
-pub(super) fn decode_request(frame: &[u8]) -> Result<JoinRequest, CodecError> {
+pub(super) fn encode_pairing_request(request: &PairingRequest) -> Result<Vec<u8>, CodecError> {
+    if request.token.kind != InvitationKind::Device {
+        return Err(CodecError::InvalidValue);
+    }
+    let tag = match request.action {
+        PairingRequestAction::Claim => CLAIM_DEVICE,
+        PairingRequestAction::Complete => COMPLETE_PAIRING,
+    };
+    let mut body = Vec::with_capacity(2 + TOKEN_LEN + 32);
+    body.extend_from_slice(&[VERSION, tag]);
+    body.extend_from_slice(&request.token.bytes);
+    body.extend_from_slice(request.genesis.as_bytes());
+    encode_frame(&body, MAX_REQUEST_BODY_BYTES)
+}
+
+pub(super) fn decode_request(frame: &[u8]) -> Result<Request, CodecError> {
     let body = decode_frame(frame, MAX_REQUEST_BODY_BYTES)?;
     let mut cursor = Cursor::new(body);
     require_version(&mut cursor)?;
-    let claim_len = usize::from(cursor.read_u16()?);
-    let claim = decode_claim(cursor.read(claim_len)?).map_err(|_| CodecError::InvalidValue)?;
+    let request = match cursor.read_u8()? {
+        JOIN_PERSON => {
+            let claim_len = usize::from(cursor.read_u16()?);
+            let claim =
+                decode_claim(cursor.read(claim_len)?).map_err(|_| CodecError::InvalidValue)?;
+            Request::Join(Box::new(JoinRequest { claim }))
+        }
+        tag @ (CLAIM_DEVICE | COMPLETE_PAIRING) => {
+            let token = decode_token(cursor.read(TOKEN_LEN)?, InvitationKind::Device)
+                .map_err(|_| CodecError::InvalidValue)?;
+            let genesis = MembershipOperationId::from_hash(Hash::from_bytes(cursor.read_array()?));
+            let action = if tag == CLAIM_DEVICE {
+                PairingRequestAction::Claim
+            } else {
+                PairingRequestAction::Complete
+            };
+            Request::PairDevice(PairingRequest {
+                token,
+                genesis,
+                action,
+            })
+        }
+        _ => return Err(CodecError::Malformed),
+    };
     cursor.finish()?;
-    Ok(JoinRequest { claim })
+    Ok(request)
 }
+
+pub(crate) const PAIRING_ACK_FRAME: [u8; 6] = [0, 0, 0, 2, VERSION, PAIRING_CLAIMED];
 
 /// Encodes with the production limits. The wire tests exercise the limits
 /// themselves through `encode_success_with_limits`, so only they call this.
@@ -284,10 +347,13 @@ enum RemoteErrorCode {
     AdmissionNoLongerCurrent = 10,
     UncertainStorageOutcome = 11,
     Shutdown = 12,
+    UpgradeRequired = 13,
+    PairingPending = 14,
+    PairingDeclined = 15,
 }
 
 impl RemoteErrorCode {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 15] = [
         Self::InvalidInput,
         Self::Authentication,
         Self::Expired,
@@ -300,6 +366,9 @@ impl RemoteErrorCode {
         Self::AdmissionNoLongerCurrent,
         Self::UncertainStorageOutcome,
         Self::Shutdown,
+        Self::UpgradeRequired,
+        Self::PairingPending,
+        Self::PairingDeclined,
     ];
 
     const fn from_error(error: OnboardingError) -> Self {
@@ -316,6 +385,9 @@ impl RemoteErrorCode {
             OnboardingError::AdmissionNoLongerCurrent => Self::AdmissionNoLongerCurrent,
             OnboardingError::UncertainStorageOutcome => Self::UncertainStorageOutcome,
             OnboardingError::Shutdown => Self::Shutdown,
+            OnboardingError::UpgradeRequired => Self::UpgradeRequired,
+            OnboardingError::PairingPending => Self::PairingPending,
+            OnboardingError::PairingDeclined => Self::PairingDeclined,
         }
     }
 
@@ -333,6 +405,9 @@ impl RemoteErrorCode {
             Self::AdmissionNoLongerCurrent => OnboardingError::AdmissionNoLongerCurrent,
             Self::UncertainStorageOutcome => OnboardingError::UncertainStorageOutcome,
             Self::Shutdown => OnboardingError::Shutdown,
+            Self::UpgradeRequired => OnboardingError::UpgradeRequired,
+            Self::PairingPending => OnboardingError::PairingPending,
+            Self::PairingDeclined => OnboardingError::PairingDeclined,
         }
     }
 }

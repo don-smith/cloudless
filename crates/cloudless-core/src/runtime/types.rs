@@ -279,6 +279,52 @@ impl MemberSnapshot {
     }
 }
 
+/// An opaque handle for the issuer's pending pairing claim, not a bearer token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PairingClaimId([u8; 32]);
+
+impl PairingClaimId {
+    pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for PairingClaimId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        crate::encoding::write_hex(&self.0, formatter)
+    }
+}
+
+impl FromStr for PairingClaimId {
+    type Err = crate::ValueParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        crate::encoding::hex_decode_fixed(value)
+            .map(Self)
+            .ok_or_else(|| crate::ValueParseError::new("pairing claim ID"))
+    }
+}
+
+/// The identity authenticated by Core for review on the issuing Installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingDevicePairing {
+    pub id: PairingClaimId,
+    pub device: PublicIdentity,
+    pub expires_at_unix_ms: i64,
+}
+
+/// A durable local Workspace import as the existing Person, not a new Person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevicePairing {
+    pub workspace: WorkspaceSummary,
+    pub membership: MembershipSnapshot,
+    pub person_id: crate::PrincipalId,
+}
+
 /// Public metadata for a workspace known to this installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSummary {

@@ -167,7 +167,7 @@ pub(super) fn maintain_and_publish(
     Ok(())
 }
 
-/// The Core side of `cloudless/membership-sync/1`.
+/// The Core side of `cloudless/membership-sync/2`.
 ///
 /// Every call takes the runtime lock briefly and runs on a blocking thread, so
 /// a replication session never holds the runtime mutex on a Tokio worker.

@@ -504,7 +504,7 @@ pub use types::*;
 // `test_hooks` reaches this through `use super::*`; nothing else in `runtime` needs it.
 #[cfg(any(test, feature = "test-hooks"))]
 use onboarding::map_invitation_onboarding_error;
-pub(crate) use onboarding::respond_to_join;
+pub(crate) use onboarding::{respond_to_join, respond_to_pairing};
 #[cfg(feature = "test-hooks")]
 use subscription::MEMBERSHIP_SUBSCRIPTIONS_OPENED;
 use subscription::MembershipSubscriber;

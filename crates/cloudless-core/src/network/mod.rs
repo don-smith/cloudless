@@ -18,7 +18,7 @@ use iroh_base::{PublicKey, SecretKey};
 use tokio::sync::Semaphore;
 
 use crate::diag::fault;
-pub(crate) use error::NetworkError;
+pub(crate) use error::{NetworkError, no_common_protocol};
 
 /// One extra Core protocol the runtime composition point registers with the
 /// shared Router. Keeping it opaque here is what lets this module own the

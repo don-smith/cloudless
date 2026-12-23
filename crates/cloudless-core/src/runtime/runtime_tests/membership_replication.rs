@@ -1,4 +1,4 @@
-//! Canonical membership reaches every Member, over `cloudless/membership-sync/1`.
+//! Canonical membership reaches every Member, over `cloudless/membership-sync/2`.
 //!
 //! Real components: real `CoreRuntime`s on temporary directories, real Iroh
 //! endpoints in loopback mode with the in-memory address book, real SQLite.

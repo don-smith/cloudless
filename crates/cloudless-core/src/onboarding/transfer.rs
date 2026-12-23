@@ -6,9 +6,10 @@ use iroh_tickets::endpoint::EndpointTicket;
 
 use crate::MembershipOperationId;
 use crate::error::ValueParseError;
-use crate::invitation::{InvitationToken, VerifiedInvitationToken};
+use crate::invitation::{InvitationKind, VerifiedInvitationToken, decode_token};
 
 const PREFIX: &str = "cloudless-workspace-v1.";
+const PAIRING_PREFIX: &str = "cloudless-device-pairing-v1.";
 /// Payload version 2 adds the Workspace genesis identifier after the token, so
 /// the joiner can anchor its own `create person` operation before it connects.
 const VERSION: u8 = 2;
@@ -18,14 +19,17 @@ const MAX_TICKET_BYTES: usize = 3 * 1024;
 const MAX_ADDRESSES: usize = 8;
 
 /// An opaque, bounded Workspace onboarding value suitable for copy and paste.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceInvitation(String);
+
+/// An opaque, bounded invitation to pair a fresh Installation to an existing Person.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DevicePairingInvitation(String);
 
 #[derive(Clone)]
 pub(crate) struct VerifiedWorkspaceInvitation {
     pub(crate) token: VerifiedInvitationToken,
-    /// Unauthenticated until the bootstrap arrives; a wrong value only makes
-    /// the issuer refuse the claim's group create.
+    /// The issuer checks this against its own immutable genesis before admission.
     pub(crate) genesis_id: MembershipOperationId,
     pub(crate) endpoint_addr: EndpointAddr,
 }
@@ -49,7 +53,7 @@ impl WorkspaceInvitation {
     }
 
     pub(crate) fn verified(&self) -> Result<VerifiedWorkspaceInvitation, ValueParseError> {
-        decode_transfer(&self.0)
+        decode_transfer(&self.0, PREFIX, InvitationKind::Person)
     }
 }
 
@@ -63,7 +67,50 @@ impl FromStr for WorkspaceInvitation {
     type Err = ValueParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        decode_transfer(value)?;
+        decode_transfer(value, PREFIX, InvitationKind::Person)?;
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl fmt::Debug for WorkspaceInvitation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WorkspaceInvitation(..)")
+    }
+}
+
+impl DevicePairingInvitation {
+    /// Returns sensitive transfer text for copying to the joining Installation.
+    #[must_use]
+    pub fn encoded(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_parts(
+        token: &VerifiedInvitationToken,
+        genesis_id: MembershipOperationId,
+        endpoint_addr: EndpointAddr,
+    ) -> Result<Self, ValueParseError> {
+        let ticket = EndpointTicket::new(endpoint_addr).to_string();
+        let payload = encode_payload(token, genesis_id, &ticket)?;
+        format!("{PAIRING_PREFIX}{}", encode_hex(&payload)).parse()
+    }
+
+    pub(crate) fn verified(&self) -> Result<VerifiedWorkspaceInvitation, ValueParseError> {
+        decode_transfer(&self.0, PAIRING_PREFIX, InvitationKind::Device)
+    }
+}
+
+impl fmt::Debug for DevicePairingInvitation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("DevicePairingInvitation(..)")
+    }
+}
+
+impl FromStr for DevicePairingInvitation {
+    type Err = ValueParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        decode_transfer(value, PAIRING_PREFIX, InvitationKind::Device)?;
         Ok(Self(value.to_owned()))
     }
 }
@@ -88,11 +135,15 @@ fn encode_payload(
     Ok(payload)
 }
 
-fn decode_transfer(value: &str) -> Result<VerifiedWorkspaceInvitation, ValueParseError> {
+fn decode_transfer(
+    value: &str,
+    prefix: &str,
+    kind: InvitationKind,
+) -> Result<VerifiedWorkspaceInvitation, ValueParseError> {
     if value.len() > MAX_TEXT_BYTES || !value.is_ascii() {
         return Err(invalid());
     }
-    let encoded = value.strip_prefix(PREFIX).ok_or_else(invalid)?;
+    let encoded = value.strip_prefix(prefix).ok_or_else(invalid)?;
     if encoded.bytes().any(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid());
     }
@@ -104,10 +155,7 @@ fn decode_transfer(value: &str) -> Result<VerifiedWorkspaceInvitation, ValuePars
     let mut cursor = Cursor::new(&payload[1..]);
     let token_len = usize::from(cursor.read_u16()?);
     let token_bytes = cursor.read(token_len)?;
-    let token = InvitationToken::from_str(&encode_hex(token_bytes))
-        .map_err(|_| invalid())?
-        .verified()
-        .map_err(|_| invalid())?;
+    let token = decode_token(token_bytes, kind).map_err(|_| invalid())?;
     let genesis_id = MembershipOperationId::from_hash(p2panda_core::Hash::from_bytes(copy_array(
         cursor.read(32)?,
     )));

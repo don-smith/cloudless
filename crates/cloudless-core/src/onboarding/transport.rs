@@ -23,7 +23,7 @@ fn map_network_error(error: NetworkError) -> OnboardingError {
     }
 }
 
-pub(crate) const ONBOARDING_ALPN: &[u8] = b"cloudless/workspace-join/1";
+pub(crate) const ONBOARDING_ALPN: &[u8] = b"cloudless/workspace-join/2";
 pub(crate) const INVITATION_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,8 +102,13 @@ impl Transport {
         issuer: Option<IssuerService>,
         protocols: Vec<crate::network::ProtocolRegistration>,
     ) -> Result<Arc<Self>, OnboardingError> {
+        let lifecycle = Arc::new(Lifecycle::new());
         let handler = Arc::new(match issuer {
-            Some(issuer) => OnboardingHandler::with_issuer(options.request_timeout, issuer),
+            Some(issuer) => OnboardingHandler::with_issuer(
+                options.request_timeout,
+                issuer,
+                Arc::clone(&lifecycle),
+            ),
             None => OnboardingHandler::new(options.request_timeout),
         });
         let mut registrations: Vec<crate::network::ProtocolRegistration> = vec![(
@@ -122,7 +127,7 @@ impl Transport {
         Ok(Arc::new(Self {
             network,
             handler,
-            lifecycle: Arc::new(Lifecycle::new()),
+            lifecycle,
             outbound: Arc::new(Semaphore::new(MAX_OUTBOUND_JOINS)),
             shutdown: OnceCell::new(),
             readiness: options.readiness,
@@ -178,6 +183,10 @@ impl Transport {
         })
     }
 
+    pub(crate) fn begin_pairing_decision(&self) -> Result<ActiveOperation, OnboardingError> {
+        self.lifecycle.begin()
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn begin_outbound(&self) -> Result<OutboundPermit, OnboardingError> {
         let operation = self.lifecycle.begin()?;
@@ -202,7 +211,13 @@ impl Transport {
         )
         .await
         .map_err(fault!(OnboardingError::Timeout))?
-        .map_err(fault!(OnboardingError::Authentication))
+        .map_err(|error| {
+            if crate::network::no_common_protocol(&error) {
+                OnboardingError::UpgradeRequired
+            } else {
+                fault!(OnboardingError::Authentication)(error)
+            }
+        })
     }
 
     #[allow(dead_code)]
@@ -481,7 +496,7 @@ struct BindOptions {
     request_timeout: Duration,
 }
 
-struct Lifecycle {
+pub(super) struct Lifecycle {
     state: AtomicU8,
     active: AtomicUsize,
     idle: Notify,
@@ -500,7 +515,7 @@ impl Lifecycle {
         }
     }
 
-    fn begin(self: &Arc<Self>) -> Result<ActiveOperation, OnboardingError> {
+    pub(super) fn begin(self: &Arc<Self>) -> Result<ActiveOperation, OnboardingError> {
         self.ensure_running()?;
         self.active.fetch_add(1, Ordering::AcqRel);
         if self.state.load(Ordering::Acquire) != RUNNING {

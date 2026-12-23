@@ -73,6 +73,8 @@ const WORKSPACE_ROWS: &[&str] = &[
     "DELETE FROM membership_sync_wakes WHERE workspace_id = ?1",
     "DELETE FROM workspace_membership_state WHERE workspace_id = ?1",
     "DELETE FROM used_invitation_nonces WHERE workspace_id = ?1",
+    "DELETE FROM device_pairing_imports WHERE workspace_id = ?1",
+    "DELETE FROM device_pairing_offers WHERE workspace_id = ?1",
     "DELETE FROM membership_transitions WHERE workspace_id = ?1",
     "DELETE FROM membership_dependencies WHERE operation_id IN
         (SELECT operation_id FROM membership_operations WHERE workspace_id = ?1)",

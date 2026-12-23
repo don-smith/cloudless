@@ -195,3 +195,172 @@ async fn join_carries_the_group_create_and_a_retry_recovers_the_same_admission()
     drop(joiner);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Verifies: TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09, TEAM.SYS.TRANS-R04, TEAM.SYS.TRANS-R05
+#[tokio::test]
+async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_approval() {
+    use cloudless_core::{
+        CoreRuntime, CoreRuntimeConfig, DevicePairingInvitation, MembershipRole, OnboardingError,
+    };
+
+    let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut nodes = Vec::new();
+    for dir in &dirs {
+        let path = dir.path().join("private");
+        std::fs::create_dir(&path).unwrap();
+        nodes.push(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(path))
+                .await
+                .unwrap(),
+        );
+    }
+    let [manager, issuer, joiner, stranger] = nodes.as_slice() else {
+        unreachable!()
+    };
+    let workspace = manager.create_workspace("Field Notes").unwrap();
+    let id = workspace.id();
+    let person_offer = manager.create_workspace_invitation(id).await.unwrap();
+    issuer.join_workspace(&person_offer).await.unwrap();
+    let person = issuer
+        .workspace_person(id, issuer.public_identity())
+        .unwrap()
+        .unwrap()
+        .id();
+    let before = issuer.membership_snapshot(id).unwrap();
+    assert!(DevicePairingInvitation::from_str(person_offer.encoded()).is_err());
+
+    let offer = issuer.create_device_pairing_invitation(id).await.unwrap();
+    let copied = DevicePairingInvitation::from_str(offer.encoded()).unwrap();
+    assert!(WorkspaceInvitation::from_str(offer.encoded()).is_err());
+    // Relabeling the transport text does not change the signed token kind.
+    assert!(
+        WorkspaceInvitation::from_str(&offer.encoded().replacen(
+            "cloudless-device-pairing-v1.",
+            "cloudless-workspace-v1.",
+            1
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        joiner.complete_device_pairing(&copied).await,
+        Err(OnboardingError::InvalidInput)
+    );
+    joiner.claim_device_pairing(&copied).await.unwrap();
+    joiner.claim_device_pairing(&copied).await.unwrap();
+    assert_eq!(issuer.membership_snapshot(id).unwrap(), before);
+    assert!(joiner.list_workspaces().unwrap().is_empty());
+    let pending = issuer.pending_device_pairings(id).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].device, joiner.public_identity());
+    assert!(manager.pending_device_pairings(id).unwrap().is_empty());
+    assert!(
+        manager
+            .approve_device_pairing(id, pending[0].id, "Wrong device")
+            .is_err()
+    );
+    assert_eq!(
+        stranger.claim_device_pairing(&copied).await,
+        Err(OnboardingError::AlreadyUsed)
+    );
+    assert_eq!(
+        joiner.complete_device_pairing(&copied).await,
+        Err(OnboardingError::PairingPending)
+    );
+    assert_eq!(
+        issuer.approve_device_pairing(id, pending[0].id, &"x".repeat(1024)),
+        Err(OnboardingError::InvalidInput)
+    );
+    assert_eq!(issuer.membership_snapshot(id).unwrap(), before);
+    issuer
+        .approve_device_pairing(id, pending[0].id, "Laptop")
+        .unwrap();
+    assert!(issuer.pending_device_pairings(id).unwrap().is_empty());
+    assert_eq!(
+        issuer.approve_device_pairing(id, pending[0].id, "Again"),
+        Err(OnboardingError::AlreadyUsed)
+    );
+
+    let paired = joiner.complete_device_pairing(&copied).await.unwrap();
+    assert_eq!(paired.workspace, workspace);
+    assert_eq!(paired.person_id, person);
+    assert_eq!(paired.membership, issuer.membership_snapshot(id).unwrap());
+    assert_eq!(
+        paired.membership.epoch().value(),
+        before.epoch().value() + 1
+    );
+    assert_eq!(
+        paired
+            .membership
+            .members()
+            .iter()
+            .find(|member| member.identity() == joiner.public_identity())
+            .unwrap()
+            .role(),
+        MembershipRole::Member
+    );
+    assert_eq!(
+        joiner.complete_device_pairing(&copied).await.unwrap(),
+        paired
+    );
+    assert_eq!(
+        stranger.complete_device_pairing(&copied).await,
+        Err(OnboardingError::AlreadyUsed)
+    );
+    assert!(stranger.list_workspaces().unwrap().is_empty());
+
+    issuer.remove_device(id, joiner.public_identity()).unwrap();
+    assert_eq!(
+        joiner.complete_device_pairing(&copied).await,
+        Err(OnboardingError::AdmissionNoLongerCurrent)
+    );
+    for node in &nodes {
+        node.shutdown().await.unwrap();
+    }
+}
+
+/// Verifies: TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09
+#[tokio::test]
+async fn declining_a_pairing_claim_spends_the_offer_without_an_attachment() {
+    use cloudless_core::{CoreRuntime, CoreRuntimeConfig, OnboardingError};
+    let issuer_dir = tempfile::tempdir().unwrap();
+    let joiner_dir = tempfile::tempdir().unwrap();
+    let issuer = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(issuer_dir.path()))
+        .await
+        .unwrap();
+    let joiner = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(joiner_dir.path()))
+        .await
+        .unwrap();
+    let workspace = issuer.create_workspace("Decline Pairing").unwrap().id();
+    let before = issuer.membership_snapshot(workspace).unwrap();
+    let offer = issuer
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    joiner.claim_device_pairing(&offer).await.unwrap();
+    let pending = issuer.pending_device_pairings(workspace).unwrap();
+    issuer
+        .decline_device_pairing(workspace, pending[0].id)
+        .unwrap();
+    assert!(
+        issuer
+            .pending_device_pairings(workspace)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        issuer.approve_device_pairing(workspace, pending[0].id, "Laptop"),
+        Err(OnboardingError::PairingDeclined)
+    );
+    assert_eq!(
+        joiner.claim_device_pairing(&offer).await,
+        Err(OnboardingError::PairingDeclined)
+    );
+    assert_eq!(
+        joiner.complete_device_pairing(&offer).await,
+        Err(OnboardingError::PairingDeclined)
+    );
+    assert_eq!(issuer.membership_snapshot(workspace).unwrap(), before);
+    assert!(joiner.list_workspaces().unwrap().is_empty());
+    joiner.shutdown().await.unwrap();
+    issuer.shutdown().await.unwrap();
+}

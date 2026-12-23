@@ -55,7 +55,7 @@ pub use membership::MembershipOperationId;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use membership::test_authoring;
-pub use onboarding::WorkspaceInvitation;
+pub use onboarding::{DevicePairingInvitation, WorkspaceInvitation};
 pub use principals::{
     AuthorResolution, PersonNameError, PrincipalId, PrincipalKind, WorkspacePerson,
     WorkspacePersonId, WorkspacePrincipal,
@@ -68,10 +68,11 @@ pub use runtime::RuntimeStateHold;
 #[doc(hidden)]
 pub use runtime::{AgentAddFaultForTests, MembershipApplyOutcomeForTests};
 pub use runtime::{
-    BlobStatusSubscription, CoreRuntime, CoreRuntimeConfig, MemberSnapshot, MembershipChange,
-    MembershipEpoch, MembershipRole, MembershipSnapshot, MembershipSnapshotDigest,
-    MembershipSubscription, MembershipTransition, MembershipVersion, PublicIdentity,
-    PublicSignature, SigningContext, WorkspaceId, WorkspaceSummary,
+    BlobStatusSubscription, CoreRuntime, CoreRuntimeConfig, DevicePairing, MemberSnapshot,
+    MembershipChange, MembershipEpoch, MembershipRole, MembershipSnapshot,
+    MembershipSnapshotDigest, MembershipSubscription, MembershipTransition, MembershipVersion,
+    PairingClaimId, PendingDevicePairing, PublicIdentity, PublicSignature, SigningContext,
+    WorkspaceId, WorkspaceSummary,
 };
 /// How many records subscriptions have decoded for one scope since the process
 /// began. See the `test-hooks` feature.

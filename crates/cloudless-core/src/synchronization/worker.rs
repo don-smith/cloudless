@@ -407,7 +407,8 @@ fn membership_outcome(
         MembershipSessionError::Transport(_) | MembershipSessionError::Unavailable => {
             SessionOutcome::Unreachable
         }
-        MembershipSessionError::Protocol(_)
+        MembershipSessionError::UpgradeRequired
+        | MembershipSessionError::Protocol(_)
         | MembershipSessionError::Invalid
         | MembershipSessionError::Timeout => SessionOutcome::Failed,
     };

@@ -140,7 +140,7 @@ impl CoreRuntime {
         if state.poisoned {
             return Err(crate::SynchronizationError::RuntimeUnavailable);
         }
-        let author = crate::synchronization::protection_control_author(grant)?;
+        let (author, _) = crate::synchronization::protection_grant_binding(grant)?;
         let projection = state
             .memberships
             .get(&workspace_id)

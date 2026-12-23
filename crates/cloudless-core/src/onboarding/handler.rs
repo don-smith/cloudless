@@ -10,8 +10,8 @@ use iroh_base::PublicKey;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
-use super::transport::RESPONSE_IO_TIMEOUT;
-use super::wire::{MAX_REQUEST_BODY_BYTES, decode_request, encode_error};
+use super::transport::{Lifecycle, RESPONSE_IO_TIMEOUT};
+use super::wire::{MAX_REQUEST_BODY_BYTES, Request, decode_request, encode_error};
 use crate::runtime::{Clock, RuntimeState};
 use crate::{OnboardingError, PublicIdentity};
 
@@ -22,7 +22,7 @@ pub(crate) struct OnboardingHandler {
     inbound: Arc<Semaphore>,
     peers: Arc<Mutex<HashSet<PublicKey>>>,
     request_timeout: Duration,
-    issuer: Option<IssuerService>,
+    issuer: Option<(IssuerService, Arc<Lifecycle>)>,
     #[cfg(test)]
     handled: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -57,9 +57,13 @@ impl OnboardingHandler {
         }
     }
 
-    pub(crate) fn with_issuer(request_timeout: Duration, issuer: IssuerService) -> Self {
+    pub(super) fn with_issuer(
+        request_timeout: Duration,
+        issuer: IssuerService,
+        lifecycle: Arc<Lifecycle>,
+    ) -> Self {
         let mut handler = Self::new(request_timeout);
-        handler.issuer = Some(issuer);
+        handler.issuer = Some((issuer, lifecycle));
         handler
     }
 
@@ -121,17 +125,32 @@ impl ProtocolHandler for OnboardingHandler {
         )
         .await;
         if let Ok(Ok(frame)) = frame {
-            let response = match decode_request(&frame) {
-                Ok(request) if request.claim.invitee.as_public_key() != connection.remote_id() => {
-                    encode_error(OnboardingError::Authentication).ok()
+            let response = match &self.issuer {
+                Some((issuer, lifecycle)) => {
+                    let peer = connection.remote_id();
+                    let result = match lifecycle.begin() {
+                        Ok(operation) => {
+                            let issuer = issuer.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let _operation = operation;
+                                issuer.respond(peer, &frame)
+                            })
+                            .await
+                            .unwrap_or(Err(OnboardingError::UncertainStorageOutcome))
+                        }
+                        Err(error) => Err(error),
+                    };
+                    result.or_else(encode_error).ok()
                 }
-                Ok(request) => self.issuer.as_ref().and_then(|issuer| {
-                    match issuer.respond(connection.remote_id(), request.claim) {
-                        Ok(response) => Some(response),
-                        Err(error) => encode_error(error).ok(),
+                None => match decode_request(&frame) {
+                    Err(_) => encode_error(OnboardingError::InvalidInput).ok(),
+                    Ok(Request::Join(request))
+                        if request.claim.invitee.as_public_key() != connection.remote_id() =>
+                    {
+                        encode_error(OnboardingError::Authentication).ok()
                     }
-                }),
-                Err(_) => encode_error(OnboardingError::InvalidInput).ok(),
+                    Ok(_) => None,
+                },
             };
             if let Some(response) = response {
                 #[cfg(test)]
@@ -172,15 +191,18 @@ impl IssuerService {
         Self { state, clock }
     }
 
-    fn respond(
-        &self,
-        peer: PublicKey,
-        claim: crate::invitation::VerifiedInvitationClaim,
-    ) -> Result<Vec<u8>, OnboardingError> {
+    fn respond(&self, peer: PublicKey, frame: &[u8]) -> Result<Vec<u8>, OnboardingError> {
         let state = self.state.upgrade().ok_or(OnboardingError::Shutdown)?;
         let peer = PublicIdentity::from_bytes(*peer.as_bytes())
             .map_err(|_| OnboardingError::Authentication)?;
-        crate::runtime::respond_to_join(&state, &self.clock, peer, claim)
+        match decode_request(frame).map_err(|_| OnboardingError::InvalidInput)? {
+            Request::Join(request) => {
+                crate::runtime::respond_to_join(&state, &self.clock, peer, request.claim)
+            }
+            Request::PairDevice(request) => {
+                crate::runtime::respond_to_pairing(&state, peer, request)
+            }
+        }
     }
 }
 

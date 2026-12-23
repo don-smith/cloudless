@@ -12,3 +12,23 @@ pub(crate) enum NetworkError {
     /// The router did not shut down cleanly.
     Shutdown,
 }
+
+/// A TLS no_application_protocol alert; timeouts and other handshake failures
+/// are not evidence that the peer needs an upgrade.
+pub(crate) fn no_common_protocol(error: &iroh::endpoint::ConnectError) -> bool {
+    use iroh::endpoint::{ConnectError, ConnectingError, ConnectionError, TransportErrorCode};
+    let alert = TransportErrorCode::crypto(120);
+    let connection_error = match error {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        _ => return false,
+    };
+    match connection_error {
+        ConnectionError::TransportError(error) => error.code == alert,
+        ConnectionError::ConnectionClosed(close) => close.error_code == alert,
+        _ => false,
+    }
+}

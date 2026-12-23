@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
-use iroh_base::PublicKey;
-
 use super::transfer::VerifiedWorkspaceInvitation;
 use super::transport::{OutboundPermit, Transport};
 use super::wire::{
-    JoinRequest, MAX_RESPONSE_BODY_BYTES, SuccessResponse, decode_error, decode_success,
+    JoinRequest, MAX_ERROR_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, PAIRING_ACK_FRAME, PairingRequest,
+    PairingRequestAction, SuccessResponse, decode_error, decode_success, encode_pairing_request,
     encode_request,
 };
 use crate::OnboardingError;
@@ -17,21 +16,58 @@ pub(crate) async fn join(
     invitation: VerifiedWorkspaceInvitation,
     claim: VerifiedInvitationClaim,
 ) -> Result<SuccessResponse, OnboardingError> {
-    exchange(transport, permit, invitation, claim).await
+    let request =
+        encode_request(&JoinRequest { claim }).map_err(|_| OnboardingError::InvalidInput)?;
+    let frame = exchange(
+        transport,
+        permit,
+        invitation,
+        request,
+        MAX_RESPONSE_BODY_BYTES,
+    )
+    .await?;
+    decode_bootstrap(transport, frame)
+}
+
+pub(crate) async fn pair_device(
+    transport: &Arc<Transport>,
+    permit: &OutboundPermit,
+    invitation: VerifiedWorkspaceInvitation,
+    action: PairingRequestAction,
+) -> Result<Option<SuccessResponse>, OnboardingError> {
+    let request = encode_pairing_request(&PairingRequest {
+        token: invitation.token.clone(),
+        genesis: invitation.genesis_id,
+        action,
+    })
+    .map_err(|_| OnboardingError::InvalidInput)?;
+    let limit = match action {
+        PairingRequestAction::Claim => MAX_ERROR_BODY_BYTES,
+        PairingRequestAction::Complete => MAX_RESPONSE_BODY_BYTES,
+    };
+    let frame = exchange(transport, permit, invitation, request, limit).await?;
+    match action {
+        PairingRequestAction::Claim if frame == PAIRING_ACK_FRAME => Ok(None),
+        PairingRequestAction::Claim => Err(response_error(&frame)),
+        PairingRequestAction::Complete => decode_bootstrap(transport, frame).map(Some),
+    }
 }
 
 async fn exchange(
     transport: &Arc<Transport>,
     permit: &OutboundPermit,
     invitation: VerifiedWorkspaceInvitation,
-    claim: VerifiedInvitationClaim,
-) -> Result<SuccessResponse, OnboardingError> {
+    request: Vec<u8>,
+    limit: usize,
+) -> Result<Vec<u8>, OnboardingError> {
     let expected_peer = invitation.token.inviter.as_public_key();
     if invitation.endpoint_addr.id != expected_peer {
         return Err(OnboardingError::Authentication);
     }
     let connection = transport.connect(invitation.endpoint_addr, permit).await?;
-    require_peer(connection.remote_id(), expected_peer)?;
+    if connection.remote_id() != expected_peer {
+        return Err(OnboardingError::Authentication);
+    }
     let (mut send, mut receive) = transport
         .response_io(async {
             connection
@@ -40,36 +76,29 @@ async fn exchange(
                 .map_err(|_| OnboardingError::Authentication)
         })
         .await?;
-    let request =
-        encode_request(&JoinRequest { claim }).map_err(|_| OnboardingError::InvalidInput)?;
-    #[allow(unused_mut)]
-    let mut frame = transport
+    transport
         .response_io(async {
             send.write_all(&request)
                 .await
                 .map_err(|_| OnboardingError::Authentication)?;
             send.finish().map_err(|_| OnboardingError::Authentication)?;
             receive
-                .read_to_end(MAX_RESPONSE_BODY_BYTES + 4)
+                .read_to_end(limit + 4)
                 .await
                 .map_err(|_| OnboardingError::Overload)
         })
-        .await?;
-    #[cfg(test)]
-    transport.alter_received_bootstrap(&mut frame);
-    if let Ok(response) = decode_success(&frame) {
-        return Ok(response);
-    }
-    if let Ok(response) = decode_error(&frame) {
-        return Err(response.error);
-    }
-    Err(OnboardingError::InvalidBootstrap)
+        .await
 }
 
-fn require_peer(actual: PublicKey, expected: PublicKey) -> Result<(), OnboardingError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(OnboardingError::Authentication)
-    }
+fn decode_bootstrap(
+    #[cfg_attr(not(test), allow(unused_variables))] transport: &Transport,
+    #[allow(unused_mut)] mut frame: Vec<u8>,
+) -> Result<SuccessResponse, OnboardingError> {
+    #[cfg(test)]
+    transport.alter_received_bootstrap(&mut frame);
+    decode_success(&frame).map_err(|_| response_error(&frame))
+}
+
+fn response_error(frame: &[u8]) -> OnboardingError {
+    decode_error(frame).map_or(OnboardingError::InvalidBootstrap, |response| response.error)
 }

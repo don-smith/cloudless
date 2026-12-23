@@ -26,6 +26,8 @@ use super::{
     authenticate, authenticate_canonical_copy, validate_context,
 };
 
+pub(crate) mod pairing;
+
 const VERSION_DOMAIN: &[u8] = b"cloudless.membership-version/v1";
 const SNAPSHOT_DOMAIN: &[u8] = b"cloudless.membership-snapshot/v1";
 
@@ -79,6 +81,16 @@ impl WorkspaceProjection {
 
     pub(crate) fn person_group(&self, identity: PublicIdentity) -> Option<MembershipOperationId> {
         self.current_devices.get(&identity).copied()
+    }
+
+    pub(crate) fn current_installation_admission(
+        &self,
+        identity: PublicIdentity,
+    ) -> Option<MembershipOperationId> {
+        let group = self.person_group(identity)?;
+        self.operations.values().find_map(|operation| {
+            (device_admission(operation) == Some((identity, group))).then_some(operation.id)
+        })
     }
 
     pub(crate) fn person_group_for_id(
@@ -624,6 +636,13 @@ pub(crate) struct ValidatedBootstrap {
     response: SuccessResponse,
     projection: WorkspaceProjection,
     prefixes: Vec<WorkspaceProjection>,
+    pairing: Option<PairingImport>,
+}
+
+struct PairingImport {
+    token_id: [u8; 32],
+    approver: PublicIdentity,
+    local: PublicIdentity,
 }
 
 pub(crate) struct ImportedWorkspace {
@@ -637,6 +656,85 @@ pub(crate) fn validate_bootstrap(
     claim: &VerifiedInvitationClaim,
     local_identity: PublicIdentity,
 ) -> Result<ValidatedBootstrap, crate::OnboardingError> {
+    if response.workspace_id != token.workspace_id
+        || response.creator != token.inviter
+        || claim.create_person.dependencies != [response.genesis_id]
+        || claim.token.bytes != token.bytes
+        || claim.invitee != local_identity
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    let bootstrap = validate_bootstrap_history(response)?;
+    let projection = &bootstrap.projection;
+    let admission = projection
+        .operations
+        .get(&bootstrap.response.admission_id)
+        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
+    let MembershipAction::Admit { target, proof } = &admission.action else {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    };
+    let group_create = projection
+        .operations
+        .get(&claim.create_person.id)
+        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
+    if admission.author != token.inviter
+        || *target != local_identity
+        || proof.claim.bytes != claim.bytes
+        || proof.claim.token.bytes != token.bytes
+        || group_create.canonical_bytes() != claim.create_person.canonical_bytes()
+        || !projection.contains_member(local_identity)
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    Ok(bootstrap)
+}
+
+pub(crate) fn validate_pairing_bootstrap(
+    response: SuccessResponse,
+    token: &VerifiedInvitationToken,
+    genesis: MembershipOperationId,
+    local: PublicIdentity,
+) -> Result<ValidatedBootstrap, crate::OnboardingError> {
+    if token.kind != crate::invitation::InvitationKind::Device
+        || response.workspace_id != token.workspace_id
+        || response.genesis_id != genesis
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    let mut bootstrap = validate_bootstrap_history(response)?;
+    let group = pairing::require_attachment(
+        &bootstrap.projection,
+        bootstrap.response.admission_id,
+        token.inviter,
+        local,
+        None,
+    )?;
+    if bootstrap.projection.person_group(token.inviter) != Some(group) {
+        return Err(crate::OnboardingError::AdmissionNoLongerCurrent);
+    }
+    bootstrap.pairing = Some(PairingImport {
+        token_id: *token.id.as_bytes(),
+        approver: token.inviter,
+        local,
+    });
+    Ok(bootstrap)
+}
+
+impl ValidatedBootstrap {
+    pub(crate) fn is_pairing(&self) -> bool {
+        self.pairing.is_some()
+    }
+
+    pub(crate) fn pairing_person_id(&self) -> Option<crate::PrincipalId> {
+        let local = self.pairing.as_ref()?.local;
+        let group = self.projection.person_group(local)?;
+        Some(crate::principals::derive(self.response.workspace_id, group))
+    }
+}
+
+fn validate_bootstrap_history(
+    response: SuccessResponse,
+) -> Result<ValidatedBootstrap, crate::OnboardingError> {
     crate::workspace::validate_name(&response.name)
         .map_err(|_| crate::OnboardingError::InvalidBootstrap)?;
     authenticate_canonical_copy(&response.genesis)
@@ -645,16 +743,12 @@ pub(crate) fn validate_bootstrap(
         authenticate_canonical_copy(envelope)
             .map_err(|_| crate::OnboardingError::InvalidBootstrap)?;
     }
-    if response.workspace_id != token.workspace_id
-        || response.creator != token.inviter
-        || response.genesis_id != response.genesis.id
+    if response.genesis_id != response.genesis.id
         || response.genesis.workspace_id != response.workspace_id
         || response.genesis.author != response.creator
         || response.genesis.authored_at_unix_ms != response.created_at_unix_ms
         || !response.genesis.dependencies.is_empty()
         || !matches!(response.genesis.action, MembershipAction::Create)
-        || claim.token.bytes != token.bytes
-        || claim.invitee != local_identity
     {
         return Err(crate::OnboardingError::InvalidBootstrap);
     }
@@ -695,31 +789,14 @@ pub(crate) fn validate_bootstrap(
         )
         .map_err(|_| crate::OnboardingError::InvalidBootstrap)?
     };
-    let admission = projection
-        .operations
-        .get(&response.admission_id)
-        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
-    let MembershipAction::Admit { target, proof } = &admission.action else {
-        return Err(crate::OnboardingError::InvalidBootstrap);
-    };
-    let group_create = projection
-        .operations
-        .get(&claim.create_person.id)
-        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
-    if admission.author != token.inviter
-        || *target != local_identity
-        || proof.claim.bytes != claim.bytes
-        || proof.claim.token.bytes != token.bytes
-        || group_create.canonical_bytes() != claim.create_person.canonical_bytes()
-        || projection.snapshot.version() != response.membership_version
-        || !projection.contains_member(local_identity)
-    {
+    if projection.snapshot.version() != response.membership_version {
         return Err(crate::OnboardingError::InvalidBootstrap);
     }
     Ok(ValidatedBootstrap {
         response,
         projection,
         prefixes,
+        pairing: None,
     })
 }
 
@@ -787,6 +864,35 @@ pub(crate) fn import_bootstrap_with_fault(
                 return Err(crate::OnboardingError::LocalConflict);
             }
             verify_creation_request(&transaction, response)?;
+            if let Some(pairing) = &bootstrap.pairing {
+                let receipt: Option<(Vec<u8>, Vec<u8>)> = transaction.query_row(
+                    "SELECT token_id, attachment FROM device_pairing_imports WHERE workspace_id=?1",
+                    [response.workspace_id.as_bytes().as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional().map_err(crate::diag::fault!(crate::OnboardingError::LocalConflict))?;
+                if !receipt.is_some_and(|(token, attachment)| {
+                    token == pairing.token_id && attachment == response.admission_id.as_bytes()
+                }) {
+                    return Err(crate::OnboardingError::LocalConflict);
+                }
+                pairing::require_attachment(
+                    existing,
+                    response.admission_id,
+                    pairing.approver,
+                    pairing.local,
+                    None,
+                )?;
+                // Recovery never replaces a prior valid import or overwrites a newer local
+                // roster. Ordinary replication reconciles any different delivery order.
+                return Ok(ImportedWorkspace {
+                    summary: crate::workspace::list(&transaction)
+                        .map_err(|_| crate::OnboardingError::LocalConflict)?
+                        .into_iter()
+                        .find(|entry| entry.id() == response.workspace_id)
+                        .ok_or(crate::OnboardingError::LocalConflict)?,
+                    projection: existing.clone(),
+                });
+            }
             let local_order = transition_order(
                 &transaction,
                 response.workspace_id,
@@ -929,6 +1035,12 @@ pub(crate) fn import_bootstrap_with_fault(
             crate::principals::edit::advance_generation(&transaction, response.workspace_id)
                 .map_err(|_| crate::OnboardingError::LocalConflict)?;
         }
+    }
+    if let Some(pairing) = &bootstrap.pairing {
+        transaction.execute(
+            "INSERT INTO device_pairing_imports (workspace_id, token_id, attachment) VALUES (?1,?2,?3)",
+            params![response.workspace_id.as_bytes().as_slice(), pairing.token_id.as_slice(), response.admission_id.as_bytes().as_slice()],
+        ).map_err(crate::diag::fault!(crate::OnboardingError::LocalConflict))?;
     }
     // A new joiner advertises itself to every Member it learned about, so the
     // imported set is due for replication immediately.
