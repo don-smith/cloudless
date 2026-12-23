@@ -87,7 +87,7 @@ button, input, select, textarea { font: inherit; }
 .markdown-copy-hint { margin: 0; font-size: .85rem; color: var(--cloudless-color-text-muted); }
 .markdown-copy-text { width: 100%; font-family: var(--cloudless-font-mono, ui-monospace, monospace); font-size: .85rem; }
 .markdown-copy-actions { display: flex; justify-content: flex-end; gap: .5rem; }
-.editor-surface { flex: 1; min-height: 0; overflow-y: auto; }
+.editor-surface { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
 .editor-surface .ProseMirror { min-height: 100%; padding: 1rem 1.4rem 3rem; outline: none; line-height: 1.55; }
 .editor-surface .ProseMirror[contenteditable="false"] { color: var(--cloudless-color-text-muted); }
 .editor-surface .ProseMirror > :first-child { margin-top: 0; }
@@ -104,6 +104,54 @@ button, input, select, textarea { font: inherit; }
 .editor-surface .ProseMirror .preserved-block { margin: 0 0 .7em; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: default; }
 .editor-surface .ProseMirror .preserved-block figcaption { padding: .2rem .6rem; border-bottom: 1px solid var(--cloudless-color-border); color: var(--cloudless-color-text-muted); font-size: .75rem; user-select: none; }
 .editor-surface .ProseMirror .preserved-block pre { margin: 0; border-radius: 0; background: transparent; white-space: pre; }
+/* A GFM table: a frame that scrolls sideways inside the Document, with a fade at each edge that has
+   more columns beyond it. While editing, room above it holds the docked table toolbar. */
+.editor-surface .ProseMirror .table-frame { position: relative; margin: 0 0 .9em; }
+.editor-surface .ProseMirror[contenteditable="true"] .table-frame, .editor-surface .ProseMirror[contenteditable="true"] > .table-frame:first-child { margin-top: 2.6rem; }
+.editor-surface .ProseMirror .table-scroll { overflow-x: auto; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); scrollbar-width: thin; scrollbar-color: var(--cloudless-color-border) transparent; }
+.editor-surface .ProseMirror .table-frame::before, .editor-surface .ProseMirror .table-frame::after { content: ""; position: absolute; z-index: 1; top: 1px; bottom: 1px; width: 1.75rem; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.editor-surface .ProseMirror .table-frame::before { left: 1px; background: linear-gradient(to right, color-mix(in srgb, var(--cloudless-color-text) 18%, transparent), transparent); }
+.editor-surface .ProseMirror .table-frame::after { right: 1px; background: linear-gradient(to left, color-mix(in srgb, var(--cloudless-color-text) 18%, transparent), transparent); }
+.editor-surface .ProseMirror .table-frame[data-more-start]::before, .editor-surface .ProseMirror .table-frame[data-more-end]::after { opacity: 1; }
+.editor-surface .ProseMirror .documents-table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: .95em; line-height: 1.45; }
+.editor-surface .ProseMirror .documents-table td, .editor-surface .ProseMirror .documents-table th { position: relative; min-width: 4.5rem; max-width: 28rem; padding: .4rem .7rem; vertical-align: top; text-align: left; border-right: 1px solid var(--cloudless-color-border); border-bottom: 1px solid var(--cloudless-color-border); overflow-wrap: break-word; }
+.editor-surface .ProseMirror .documents-table tr > :last-child { border-right: 0; }
+.editor-surface .ProseMirror .documents-table tr:last-child > * { border-bottom: 0; }
+.editor-surface .ProseMirror .documents-table th { font-weight: 650; background: color-mix(in srgb, var(--cloudless-color-accent) 8%, var(--cloudless-color-panel)); border-bottom: 2px solid color-mix(in srgb, var(--cloudless-color-accent) 40%, var(--cloudless-color-border)); }
+.editor-surface .ProseMirror .documents-table tr:nth-child(2n+3) > td { background: color-mix(in srgb, var(--cloudless-color-text) 3%, transparent); }
+.editor-surface .ProseMirror .documents-table [data-align="left"] { text-align: left; }
+.editor-surface .ProseMirror .documents-table [data-align="center"] { text-align: center; }
+.editor-surface .ProseMirror .documents-table [data-align="right"] { text-align: right; font-variant-numeric: tabular-nums; }
+/* A cell a short row lacks (concurrent edits), drawn until the next edit to the table fills it. */
+.editor-surface .ProseMirror .documents-table tr > td.table-pad, .editor-surface .ProseMirror .documents-table tr > th.table-pad { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--cloudless-color-text-muted) 35%, transparent) 5px 6.5px); }
+/* prosemirror-tables' cell selection. */
+.editor-surface .ProseMirror .documents-table .selectedCell::after { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--cloudless-color-accent) 18%, transparent); pointer-events: none; }
+.editor-surface .ProseMirror .documents-table .selectedCell { caret-color: transparent; }
+/* The docked table toolbar: an overlay beside the body, placed through the CSSOM. */
+.table-toolbar { position: absolute; z-index: 4; display: flex; align-items: center; gap: .1rem; padding: .15rem .25rem; border: 1px solid var(--cloudless-color-border); border-bottom: 0; border-radius: var(--cloudless-radius-control, 6px) var(--cloudless-radius-control, 6px) 0 0; background: color-mix(in srgb, var(--cloudless-color-accent) 5%, var(--cloudless-color-panel)); white-space: nowrap; }
+.table-toolbar[hidden] { display: none; }
+.table-toolbar-label { margin: 0 .2rem 0 .35rem; color: var(--cloudless-color-text-muted); font-size: .72rem; }
+.table-toolbar-separator { width: 1px; height: 1.2rem; margin: 0 .25rem; background: var(--cloudless-color-border); }
+.table-tool { display: inline-grid; place-items: center; width: 1.85rem; height: 1.85rem; padding: 0; border: 1px solid transparent; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; }
+.table-tool svg, .editor-insert-table svg, .table-picker-close svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.table-tool:hover:not(:disabled) { color: var(--cloudless-color-accent); border-color: color-mix(in srgb, var(--cloudless-color-accent) 45%, transparent); background: color-mix(in srgb, var(--cloudless-color-accent) 8%, transparent); }
+.table-tool[aria-pressed="true"] { color: var(--cloudless-color-accent); border-color: var(--cloudless-color-accent); background: color-mix(in srgb, var(--cloudless-color-accent) 16%, var(--cloudless-color-panel)); }
+.table-tool--danger:hover:not(:disabled) { color: var(--cloudless-color-danger); border-color: color-mix(in srgb, var(--cloudless-color-danger) 45%, transparent); background: color-mix(in srgb, var(--cloudless-color-danger) 8%, transparent); }
+.table-tool:disabled { opacity: .35; cursor: default; }
+.table-tool:focus-visible, .table-picker-close:focus-visible { outline: 2px solid var(--cloudless-color-accent); outline-offset: -2px; }
+/* The insert-table size picker in the main toolbar. */
+.table-picker-control { position: relative; display: inline-flex; }
+.editor-insert-table { display: inline-grid; place-items: center; }
+.editor-insert-table:hover:not(:disabled) { color: var(--cloudless-color-accent); }
+.table-picker { position: absolute; z-index: 9; top: calc(100% + 4px); left: 0; padding: .5rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); }
+.table-picker[hidden] { display: none; }
+.table-picker-grid { display: grid; grid-template-columns: repeat(8, 1.15rem); gap: 3px; margin-top: 1.4rem; }
+.table-picker-cell { width: 1.15rem; height: 1.15rem; padding: 0; border: 1px solid var(--cloudless-color-border); border-radius: 2px; background: var(--cloudless-color-background); cursor: pointer; }
+.table-picker-cell.is-chosen { border-color: var(--cloudless-color-accent); background: color-mix(in srgb, var(--cloudless-color-accent) 30%, var(--cloudless-color-panel)); }
+.table-picker-cell:focus-visible { outline: 2px solid var(--cloudless-color-accent); outline-offset: 1px; }
+.table-picker-caption { width: 10.8rem; margin: .45rem 0 0; color: var(--cloudless-color-text-muted); font-size: .75rem; }
+.table-picker-close { position: absolute; top: .25rem; right: .25rem; display: grid; place-items: center; width: 1.4rem; height: 1.4rem; padding: 0; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; }
+.table-picker-close:hover { color: var(--cloudless-color-accent); }
 .editor-surface .ProseMirror ul, .editor-surface .ProseMirror ol { margin: 0 0 .7em; padding-left: 1.6rem; }
 .editor-surface .ProseMirror li > p { margin: 0 0 .2em; }
 .editor-surface .ProseMirror hr { border: 0; border-top: 1px solid var(--cloudless-color-border); margin: 1em 0; }

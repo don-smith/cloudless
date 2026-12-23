@@ -163,7 +163,8 @@ const EXPECTED_ALL_NODES = [
 ].join("\n");
 
 const FRONT_MATTER = '---\ntitle: "a | b"\n---';
-const TABLE = "| a  | b |\n|:---|--:|\n| 1  | 2 |";
+// A table the editor cannot carry as a structured table (its header holds HTML) stays preserved.
+const TABLE = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 const HTML_BLOCK = '<div class="x">\n  <b>kept</b>\n</div>';
 const PRESERVED_MARKDOWN = `${FRONT_MATTER}\n\nFirst paragraph.\n\n${TABLE}\n\nSecond paragraph.\n\n${HTML_BLOCK}\n\nThird paragraph.\n`;
 const PRESERVED_TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
@@ -193,6 +194,84 @@ async function copyMarkdown(h, view, engine, expected) {
   }
   return { path: "clipboard", copied: await h.pasteClipboard() };
 }
+
+
+/** A cell of the `index`th table of `view` (pad cells are not cells). */
+function cell(h, view, row, column, index = 0) {
+  return h.editor(view).locator("table").nth(index).locator("tr").nth(row).locator(":scope > :is(th, td):not(.table-pad)").nth(column);
+}
+
+/** Clicks into a cell and puts the caret at the end of its text. */
+async function caretInCell(h, view, row, column, index = 0) {
+  await cell(h, view, row, column, index).click();
+  await press(h, LINE_END);
+}
+
+function tableToolbar(h, view) {
+  return h.frame(view).locator(".table-toolbar");
+}
+
+/** Presses a docked table toolbar button by its name. */
+async function tableTool(h, view, name) {
+  const button = tableToolbar(h, view).getByRole("button", { name, exact: true });
+  await button.waitFor({ state: "visible" });
+  assert.equal(await button.isDisabled(), false, `${name} is enabled`);
+  await button.click();
+  await sleep(SELECTION_SETTLE_MS);
+}
+
+/** The cell texts of every row of the first table of `view`, as the view shows them. */
+async function shownCells(h, view) {
+  return h.rawFrame(view).evaluate(() => [...document.getElementById("cloudless-package-host").shadowRoot
+    .querySelectorAll(".ProseMirror table tr")].map((row) => [...row.children].map((cell) => (cell.classList.contains("table-pad") ? "(pad)" : cell.textContent))));
+}
+
+async function padCells(h, view) {
+  return h.editor(view).locator(".table-pad").count();
+}
+
+/** Saves a screenshot of `view`'s frame when `FRAME_SCENARIOS_SCREENSHOTS` names a folder. */
+async function screenshot(h, view, name) {
+  const folder = process.env.FRAME_SCENARIOS_SCREENSHOTS;
+  if (!folder) return null;
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, `${name}.png`);
+  const reports = h.csp.length;
+  const logged = h.console.length;
+  await h.page.locator(`iframe[title="${view}"]`).screenshot({ path: file, caret: "initial" });
+  // In WebKit a screenshot injects a style element into every frame, which the frame policy
+  // refuses and reports. Those reports are the screenshot's own, not the editor's.
+  await sleep(300);
+  const own = (entry) => entry.directive === "style-src-elem" || /Refused to apply a stylesheet/.test(entry.text ?? "");
+  h.csp.splice(reports, Infinity, ...h.csp.slice(reports).filter((entry) => !own(entry)));
+  h.console.splice(logged, Infinity, ...h.console.slice(logged).filter((entry) => !own(entry)));
+  return file;
+}
+
+/** Waits until every record so far has reached the Backends, and checks no more are written. */
+async function quiet(h, ms = 1500) {
+  await h.settle();
+  const records = h.workspace.records.length;
+  await sleep(ms);
+  await h.delivery;
+  assert.equal(h.workspace.records.length, records, "no Installation keeps writing (no repair storm)");
+}
+
+const SPRINT_TABLE = [
+  "| Work item | Owner | Status | Due |",
+  "| --- | --- | :-: | --: |",
+  "| Editable tables in **Documents** | Don | In progress | Jan 12 |",
+  "| Loro table `round-trip` in the Rust core | Agent | Review | Jan 9 |",
+  "| Column alignment control | Priya | Planned | Jan 16 |",
+  "| Task list checkboxes | Agent | Done | Jan 5 |",
+  "| Migration of *preserved* tables, see [ADR 0060](https://example.com/adr) | Don | Blocked | Jan 23 |",
+].join("\n");
+const WIDE_TABLE = [
+  `| ${Array.from({ length: 14 }, (_, index) => `Column ${index + 1}`).join(" | ")} |`,
+  `|${" --- |".repeat(14)}`,
+  ...Array.from({ length: 4 }, (_, row) => `| ${Array.from({ length: 14 }, (_, column) => `Value ${row + 1}.${column + 1}`).join(" | ")} |`),
+].join("\n");
+const TABLES_MARKDOWN = `# Sprint plan\n\n${SPRINT_TABLE}\n\nThe Status column is centred and the Due column is right-aligned.\n\n## Package overview (wide)\n\n${WIDE_TABLE}\n\nA wide table scrolls sideways inside its own frame.\n`;
 
 export const SCENARIOS = [
   {
@@ -787,10 +866,10 @@ export const SCENARIOS = [
       assert.equal(markdown.split(TABLE).length, 2, "the block moved, not copied");
 
       // A cell edit from another Installation's agent appears in the frame.
-      h.workspace.installation("B").revise(markdown.replace("| 1  |", "| 9  |"));
+      h.workspace.installation("B").revise(markdown.replace("| 1 |", "| 9 |"));
       markdown = await h.converge(["A1", "B1"]);
-      assert.ok(markdown.includes(TABLE.replace("| 1  |", "| 9  |")), markdown);
-      assert.ok((await frames(h, "A1")).some(([, source]) => source === TABLE.replace("| 1  |", "| 9  |")));
+      assert.ok(markdown.includes(TABLE.replace("| 1 |", "| 9 |")), markdown);
+      assert.ok((await frames(h, "A1")).some(([, source]) => source === TABLE.replace("| 1 |", "| 9 |")));
 
       // From the keyboard: the arrow moves onto the block as a whole, and Backspace removes it.
       const withBlock = markdown;
@@ -812,9 +891,228 @@ export const SCENARIOS = [
       // Copy as Markdown gives the verbatim source.
       const { path, copied } = await copyMarkdown(h, "A1", engine, markdown);
       assert.equal(copied, markdown);
-      for (const source of [FRONT_MATTER, HTML_BLOCK, TABLE.replace("| 1  |", "| 9  |")]) assert.ok(copied.includes(source), source);
+      for (const source of [FRONT_MATTER, HTML_BLOCK, TABLE.replace("| 1 |", "| 9 |")]) assert.ok(copied.includes(source), source);
       assert.deepEqual(h.workspace.refusals, []);
       return `${path}: ${Buffer.byteLength(copied)} bytes; three frames on both Installations`;
+    },
+  },
+  {
+    name: "a table through the insert picker, the keyboard and the docked toolbar, with alignment",
+    async run(h) {
+      await h.addView("A1", "A");
+      await h.addView("B1", "B");
+      await h.editor("A1").click();
+      await type(h, "Plan");
+      await press(h, "Enter");
+      assert.equal(await tableToolbar(h, "A1").isVisible(), false, "no table toolbar outside a table");
+
+      // The insert picker: a 3 × 2 table, the first header's text selected for typing over.
+      const insert = h.frame("A1").locator('.editor-toolbar [aria-label="Insert table"]');
+      await insert.click();
+      const picker = h.frame("A1").locator(".table-picker");
+      await picker.waitFor({ state: "visible" });
+      await picker.getByRole("button", { name: "Close", exact: true }).click();
+      await picker.waitFor({ state: "hidden" });
+      await insert.click();
+      await picker.getByRole("button", { name: "3 by 2 table", exact: true }).hover();
+      assert.match(await picker.locator(".table-picker-caption").innerText(), /^3 × 2/);
+      await picker.getByRole("button", { name: "3 by 2 table", exact: true }).click();
+      await picker.waitFor({ state: "hidden" });
+      await tableToolbar(h, "A1").waitFor({ state: "visible" });
+
+      // The keyboard: Tab through the cells, Tab in the last cell adds a row, Enter the cell below.
+      await type(h, "Name");
+      await press(h, "Tab");
+      await type(h, "Role");
+      await press(h, "Tab");
+      await type(h, "Due");
+      await press(h, "Tab");
+      await type(h, "Ann");
+      await press(h, "Tab");
+      await type(h, "Dev");
+      await press(h, "Tab");
+      await type(h, "Jan 5");
+      await press(h, "Tab");
+      await type(h, "Bob");
+      await press(h, "Shift+Tab");
+      await type(h, "Jan 6");
+      await press(h, "Shift+Enter");
+      await press(h, "Enter");
+      await press(h, "Enter");
+      await type(h, "Mar 3");
+      assert.deepEqual(await shownCells(h, "A1"), [["Name", "Role", "Due"], ["Ann", "Dev", "Jan 6"], ["Bob", "", ""], ["", "", "Mar 3"]]);
+
+      // The toolbar: a column, an alignment, a row removed.
+      await caretInCell(h, "A1", 0, 2);
+      await tableTool(h, "A1", "Insert column right");
+      await caretInCell(h, "A1", 0, 3);
+      await type(h, "Notes");
+      await caretInCell(h, "A1", 1, 2);
+      await tableTool(h, "A1", "Align column right");
+      assert.equal(await tableToolbar(h, "A1").getByRole("button", { name: "Align column right", exact: true }).getAttribute("aria-pressed"), "true");
+      await caretInCell(h, "A1", 2, 0);
+      await tableTool(h, "A1", "Delete row");
+      await caretInCell(h, "A1", 0, 0);
+      assert.equal(await tableToolbar(h, "A1").getByRole("button", { name: "Delete row", exact: true }).isDisabled(), true, "the header row is never deleted alone");
+      assert.equal(await tableToolbar(h, "A1").getByRole("button", { name: "Insert row above", exact: true }).isDisabled(), true, "no row above the header");
+
+      const expected = "Plan\n\n| Name | Role | Due | Notes |\n| --- | --- | --: | --- |\n| Ann | Dev | Jan 6 |  |\n|  |  | Mar 3 |  |\n";
+      assert.equal(await h.converge(["A1", "B1"]), expected);
+      assert.equal(await cell(h, "B1", 1, 2).evaluate((element) => getComputedStyle(element).textAlign), "right");
+      assert.equal(await cell(h, "B1", 0, 2).evaluate((element) => getComputedStyle(element).textAlign), "right");
+      assert.equal(await cell(h, "B1", 1, 1).evaluate((element) => getComputedStyle(element).textAlign), "left");
+      // The toolbar follows the caret out of the table, and never shows on the other Installation.
+      await h.editor("A1").locator(":scope > p").first().click();
+      await tableToolbar(h, "A1").waitFor({ state: "hidden" });
+      assert.equal(await tableToolbar(h, "B1").isVisible(), false);
+      await assertNoMarkdown(h, "A1");
+      await assertNoMarkdown(h, "B1");
+      assert.deepEqual(h.workspace.refusals, []);
+      return JSON.stringify(expected);
+    },
+  },
+  {
+    name: "two peers offline then online: a column added beside a row added and typed",
+    async run(h, { engine }) {
+      await h.addView("A1", "A");
+      await h.addView("B1", "B");
+      h.workspace.installation("A").revise("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+      await h.converge(["A1", "B1"]);
+      await h.setOnline("B", false);
+      // A adds a column and names it.
+      await caretInCell(h, "A1", 0, 1);
+      await tableTool(h, "A1", "Insert column right");
+      await caretInCell(h, "A1", 0, 2);
+      await type(h, "C");
+      // B, offline, adds a row from the keyboard and types in it.
+      await caretInCell(h, "B1", 1, 1);
+      await press(h, "Tab");
+      await type(h, "x");
+      await press(h, "Tab");
+      await type(h, "y");
+      await h.settle();
+      assert.ok(authored(h, "B").length > 0, "B appended its edits locally while offline");
+      await h.setOnline("B", true);
+      const merged = await h.converge(["A1", "B1"]);
+      // Stored ragged, written rectangular: B's row lacks the new column until the next local edit.
+      assert.equal(merged, "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 |  |\n| x | y |  |\n");
+      assert.deepEqual(await shownCells(h, "A1"), [["A", "B", "C"], ["1", "2", ""], ["x", "y", "(pad)"]]);
+      assert.equal(await padCells(h, "B1"), 1);
+      await quiet(h);
+      const shot = await screenshot(h, "B1", `${engine}-two-peers-pad-cell`);
+      // The next local edit to the table fills the row, on both Installations.
+      await caretInCell(h, "A1", 2, 0);
+      await type(h, "z");
+      const filled = await h.converge(["A1", "B1"]);
+      assert.equal(filled, "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 |  |\n| xz | y |  |\n");
+      assert.equal(await padCells(h, "A1"), 0);
+      assert.equal(await padCells(h, "B1"), 0);
+      await quiet(h);
+      assert.deepEqual(h.workspace.refusals, []);
+      return `${JSON.stringify(filled)}${shot ? `; ${shot}` : ""}`;
+    },
+  },
+  {
+    name: "per-person undo of a table command",
+    async run(h) {
+      await h.addView("A1", "A");
+      await h.addView("B1", "B");
+      h.workspace.installation("A").revise("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+      await h.converge(["A1", "B1"]);
+      await caretInCell(h, "A1", 1, 0);
+      await tableTool(h, "A1", "Insert row below");
+      assert.equal(await h.converge(["A1", "B1"]), "| A | B |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n");
+      await caretInCell(h, "B1", 1, 1);
+      await type(h, " typed");
+      await h.converge(["A1", "B1"]);
+      await h.editor("A1").focus();
+      await press(h, `${MOD}+z`);
+      const undone = await h.converge(["A1", "B1"]);
+      assert.equal(undone, "| A | B |\n| --- | --- |\n| 1 | 2 typed |\n");
+      await press(h, `${MOD}+Shift+KeyZ`);
+      assert.equal(await h.converge(["A1", "B1"]), "| A | B |\n| --- | --- |\n| 1 | 2 typed |\n|  |  |\n");
+      return JSON.stringify(undone);
+    },
+  },
+  {
+    name: "tables read as tables in light and dark, and a wide one scrolls in its frame",
+    async run(h, { engine }) {
+      const shots = [];
+      for (const theme of ["light", "dark"]) {
+        const view = `${theme}`;
+        // One Installation each: the panels the light view collapses stay collapsed on its own.
+        await h.addView(view, theme === "light" ? "A" : "B", { theme });
+        if (theme === "light") {
+          h.workspace.installation("A").revise(TABLES_MARKDOWN);
+        }
+        assert.equal(await h.converge([view]), TABLES_MARKDOWN);
+        // The editor at the width a person reads at: the side panels out of the way.
+        for (const name of ["Collapse Comments", "Collapse Collections"]) {
+          const collapse = h.frame(view).getByRole("button", { name, exact: true });
+          if (await collapse.isVisible()) await collapse.click();
+        }
+        await caretInCell(h, view, 2, 2);
+        await tableToolbar(h, view).waitFor({ state: "visible" });
+        const look = await h.rawFrame(view).evaluate(() => {
+          const root = document.getElementById("cloudless-package-host").shadowRoot;
+          const [first, wide] = root.querySelectorAll(".ProseMirror .table-frame");
+          const header = first.querySelector("th");
+          const body = first.querySelector("td");
+          const centred = first.querySelectorAll("tr")[1].children[2];
+          const toolbar = root.querySelector(".table-toolbar").getBoundingClientRect();
+          const scroller = wide.querySelector(".table-scroll");
+          return {
+            headerBackground: getComputedStyle(header).backgroundColor,
+            bodyBackground: getComputedStyle(body).backgroundColor,
+            headerWeight: Number(getComputedStyle(header).fontWeight),
+            rule: getComputedStyle(body).borderRightStyle,
+            centred: getComputedStyle(centred).textAlign,
+            boxShadow: getComputedStyle(root.querySelector(".table-toolbar")).boxShadow,
+            toolbarBottom: toolbar.bottom,
+            frameTop: first.getBoundingClientRect().top,
+            toolbarLeft: toolbar.left,
+            frameLeft: first.getBoundingClientRect().left,
+            wideScrolls: scroller.scrollWidth > scroller.clientWidth,
+            wideInside: wide.getBoundingClientRect().right <= root.querySelector(".editor-surface").getBoundingClientRect().right + 1,
+            moreEnd: wide.dataset.moreEnd ?? null,
+            styled: root.querySelector(".ProseMirror").outerHTML.match(/<(?:table|tr|td|th)[^>]*\sstyle=/) !== null,
+          };
+        });
+        assert.notEqual(look.headerBackground, look.bodyBackground, "the header row is tinted");
+        assert.ok(look.headerWeight >= 600, "the header is bold");
+        assert.equal(look.rule, "solid", "cells are ruled");
+        assert.equal(look.centred, "center", "a centred column is centred");
+        assert.equal(look.boxShadow, "none", "no shadow");
+        assert.ok(Math.abs(look.toolbarBottom - look.frameTop) <= 2, `the toolbar docks to the table's top edge (${look.toolbarBottom} vs ${look.frameTop})`);
+        assert.ok(Math.abs(look.toolbarLeft - look.frameLeft) <= 2, "the toolbar starts at the table's left edge");
+        assert.ok(look.wideScrolls && look.wideInside, "the wide table scrolls inside its frame");
+        assert.equal(look.moreEnd, "true", "the wide table shows there is more to its right");
+        assert.equal(look.styled, false, "no inline style in the body");
+        shots.push(await screenshot(h, view, `${engine}-${theme}-table-toolbar`));
+        // Scrolled part way: both edges show more.
+        await h.rawFrame(view).evaluate(() => {
+          const root = document.getElementById("cloudless-package-host").shadowRoot;
+          const wide = root.querySelectorAll(".ProseMirror .table-frame")[1];
+          wide.scrollIntoView({ block: "center" });
+          const scroller = wide.querySelector(".table-scroll");
+          scroller.scrollLeft = Math.round((scroller.scrollWidth - scroller.clientWidth) / 2);
+        });
+        await h.waitFor(() => h.rawFrame(view).evaluate(() => {
+          const wide = document.getElementById("cloudless-package-host").shadowRoot.querySelectorAll(".ProseMirror .table-frame")[1];
+          return wide.dataset.moreStart === "true" && wide.dataset.moreEnd === "true";
+        }), `${view} shows more on both sides`);
+        await cell(h, view, 1, 6, 1).click();
+        shots.push(await screenshot(h, view, `${engine}-${theme}-wide-table`));
+        if (theme === "light") {
+          await h.editor(view).locator(":scope > p").last().click();
+          await h.frame(view).locator('.editor-toolbar [aria-label="Insert table"]').click();
+          await h.frame(view).locator(".table-picker").getByRole("button", { name: "4 by 3 table", exact: true }).hover();
+          shots.push(await screenshot(h, view, `${engine}-${theme}-insert-picker`));
+          await press(h, "Escape");
+          await h.frame(view).locator(".table-picker").waitFor({ state: "hidden" });
+        }
+      }
+      return shots.filter(Boolean).join(", ") || "rendering checked (set FRAME_SCENARIOS_SCREENSHOTS to keep screenshots)";
     },
   },
   {

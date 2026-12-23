@@ -423,6 +423,131 @@ describe("the rendered editor", () => {
   });
 });
 
+describe("tables in the rendered editor", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — the docked table toolbar and the insert-table picker.
+  function tableOf(rows: string[][]): Node {
+    return schema.node("table", null, rows.map((cells, row) => schema.node("table_row", null, cells.map((text) =>
+      schema.node(row === 0 ? "table_header" : "table_cell", null, text ? [schema.text(text)] : [])))));
+  }
+
+  async function editorWithTable(): Promise<{ editor: DocumentEditor; view: EditorView; doc: LoroDoc }> {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const doc = genesisPeer(57n);
+    editor.bind(doc, true);
+    await nextTask();
+    const view = editor.editorView!;
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, [
+      schema.node("paragraph", null, [schema.text("intro")]),
+      tableOf([["A", "B"], ["1", "2"]]),
+    ]));
+    return { editor, view, doc };
+  }
+
+  function cellStart(view: EditorView, text: string): number {
+    let found = -1;
+    view.state.doc.descendants((node, pos) => { if (found < 0 && node.isText && node.text === text) found = pos; });
+    return found;
+  }
+
+  it("docks the table toolbar to the table while the caret is in it and the editor is editable", async () => {
+    const { editor, view, doc } = await editorWithTable();
+    const toolbar = editor.element.querySelector<HTMLElement>(".table-toolbar")!;
+    expect(toolbar.getAttribute("role")).toBe("toolbar");
+    expect(toolbar.closest(".ProseMirror")).toBeNull();
+    expect(toolbar.parentElement?.classList.contains("editor-surface")).toBe(true);
+    select(view, 2);
+    expect(toolbar.hidden).toBe(true);
+    select(view, cellStart(view, "A") + 1);
+    expect(toolbar.hidden).toBe(false);
+    const button = (label: string) => toolbar.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const labels = [...toolbar.querySelectorAll("button")].map((element) => element.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "Insert row above", "Insert row below", "Delete row",
+      "Insert column left", "Insert column right", "Delete column",
+      "Align column left", "Align column center", "Align column right",
+      "Delete table",
+    ]);
+    for (const element of toolbar.querySelectorAll("button")) {
+      // One tooltip: the title, which is also the accessible name; the button shows an icon.
+      expect(element.title).toBe(element.getAttribute("aria-label"));
+      expect(element.querySelector("svg")).not.toBeNull();
+      expect(element.textContent).toBe("");
+    }
+    // In the header row: no row above it, and it cannot be deleted alone.
+    expect(button("Insert row above").disabled).toBe(true);
+    expect(button("Delete row").disabled).toBe(true);
+    expect(button("Insert row below").disabled).toBe(false);
+    button("Align column center").click();
+    expect(button("Align column center").getAttribute("aria-pressed")).toBe("true");
+    expect(view.state.doc.child(1).firstChild!.firstChild!.attrs.align).toBe("center");
+    button("Insert row below").click();
+    expect(view.state.doc.child(1).childCount).toBe(3);
+    select(view, cellStart(view, "2") + 1);
+    expect(button("Delete row").disabled).toBe(false);
+    // Read only: no toolbar, and its commands do nothing.
+    editor.bind(doc, false);
+    expect(toolbar.hidden).toBe(true);
+    button("Delete table").click();
+    expect(view.state.doc.child(1).type.name).toBe("table");
+    editor.bind(doc, true);
+    expect(toolbar.hidden).toBe(false);
+    button("Delete table").click();
+    expect(view.state.doc.childCount).toBe(1);
+    expect(toolbar.hidden).toBe(true);
+    editor.destroy();
+    expect(toolbar.isConnected).toBe(false);
+  });
+
+  it("inserts a table of the size chosen in the picker", async () => {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const doc = genesisPeer(58n);
+    editor.bind(doc, true);
+    await nextTask();
+    const view = editor.editorView!;
+    const insert = editor.element.querySelector<HTMLButtonElement>('.editor-toolbar [aria-label="Insert table"]')!;
+    const picker = editor.element.querySelector<HTMLElement>(".table-picker")!;
+    expect(insert.title).toBe("Insert table");
+    expect(insert.querySelector("svg")).not.toBeNull();
+    expect(insert.disabled).toBe(false);
+    expect(picker.hidden).toBe(true);
+    insert.click();
+    expect(picker.hidden).toBe(false);
+    expect(insert.getAttribute("aria-expanded")).toBe("true");
+    const cells = [...picker.querySelectorAll<HTMLButtonElement>(".table-picker-cell")];
+    expect(cells).toHaveLength(64);
+    // Three columns by two rows: the second row, third column.
+    const chosen = cells[8 + 2]!;
+    expect(chosen.getAttribute("aria-label")).toBe("3 by 2 table");
+    chosen.dispatchEvent(new Event("mouseenter"));
+    expect(picker.querySelectorAll(".is-chosen")).toHaveLength(6);
+    expect(picker.querySelector(".table-picker-caption")?.textContent).toMatch(/^3 × 2/);
+    chosen.click();
+    expect(picker.hidden).toBe(true);
+    const table = view.state.doc.firstChild!;
+    expect(table.type.name).toBe("table");
+    expect([table.childCount, table.firstChild!.childCount]).toEqual([2, 3]);
+    // Escape and the X both close it without inserting anything.
+    insert.click();
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(picker.hidden).toBe(true);
+    insert.click();
+    picker.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    expect(picker.hidden).toBe(true);
+    expect(view.state.doc.childCount).toBe(2);
+    // Arrow keys move through the grid.
+    insert.click();
+    cells[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(document.activeElement === cells[1] || editor.element.contains(document.activeElement)).toBe(true);
+    // Read only: the control is disabled and the picker closes.
+    editor.bind(doc, false);
+    expect(insert.disabled).toBe(true);
+    expect(picker.hidden).toBe(true);
+    editor.destroy();
+  });
+});
+
 describe("Preserved Blocks", () => {
   const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/25-preserved-all-kinds.loro");
   const TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";

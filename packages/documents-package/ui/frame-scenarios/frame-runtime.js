@@ -21,6 +21,24 @@ const THEME = `:root {
   --cloudless-color-danger: #b42318; --cloudless-color-focus: #2f6fde; --cloudless-font-body: system-ui, sans-serif;
   --cloudless-font-mono: ui-monospace, monospace; --cloudless-radius-control: 6px; --cloudless-radius-panel: 8px;
 }`;
+// The desktop app's light and dark theme values, for scenarios that look at the rendering.
+const APP_THEMES = {
+  light: `:root {
+  --cloudless-color-background: #f4f7f6; --cloudless-color-panel: #ffffff; --cloudless-color-text: #17211f;
+  --cloudless-color-text-muted: #596864; --cloudless-color-border: #c5d0cd; --cloudless-color-accent: #0b725d;
+  --cloudless-color-danger: #b42318; --cloudless-color-focus: #075db7; --cloudless-font-body: system-ui, sans-serif;
+  --cloudless-font-mono: ui-monospace, monospace; --cloudless-radius-control: 0; --cloudless-radius-panel: 0;
+  color-scheme: light; background: var(--cloudless-color-panel); color: var(--cloudless-color-text);
+}`,
+  dark: `:root {
+  --cloudless-color-background: #101817; --cloudless-color-panel: #182321; --cloudless-color-text: #e9f0ee;
+  --cloudless-color-text-muted: #a8b8b4; --cloudless-color-border: #40534f; --cloudless-color-accent: #7de2c4;
+  --cloudless-color-danger: #ffb6ad; --cloudless-color-focus: #8fc7ff; --cloudless-font-body: system-ui, sans-serif;
+  --cloudless-font-mono: ui-monospace, monospace; --cloudless-radius-control: 0; --cloudless-radius-panel: 0;
+  color-scheme: dark; background: var(--cloudless-color-panel); color: var(--cloudless-color-text);
+}`,
+};
+const theme = APP_THEMES[new URLSearchParams(location.search).get("theme")] ?? THEME;
 
 let navigate = null;
 let navigationAbort = null;
@@ -98,7 +116,7 @@ const links = {
 async function mount(message) {
   try {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(THEME);
+    sheet.replaceSync(theme);
     document.adoptedStyleSheets = [sheet];
     const host = document.getElementById("cloudless-package-host");
     const root = host.attachShadow({ mode: "open" });

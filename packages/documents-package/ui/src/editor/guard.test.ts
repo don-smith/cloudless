@@ -12,12 +12,13 @@ import type { Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  BLOCK_BUDGET_BYTES, RECORD_LIMIT_BYTES, TEXT_BUDGET_BYTES, estimateFragmentBytes, estimateNodeBytes,
-  estimateTransactionBytes, guardPlugin, planPaste, textBytes,
+  BLOCK_BUDGET_BYTES, MAX_TABLE_CELLS, RECORD_LIMIT_BYTES, TEXT_BUDGET_BYTES, estimateFragmentBytes, estimateNodeBytes,
+  estimateTransactionBytes, guardPlugin, planPaste, tableCells, tableOverflow, textBytes,
 } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { MARK_EXPAND, schema } from "./schema";
 import { EXPORT_BUDGET_BYTES } from "./session";
+import { tableCommands } from "./tables";
 import { editorCommands, editorPlugins, initialDocument } from "./view";
 
 const GENESIS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/00-genesis.loro");
@@ -266,6 +267,72 @@ describe("structural edits", () => {
     expect(sizes.length).toBe(1);
     expect(sizes[0]!).toBeGreaterThan(60_000);
     expect(sizes[0]!).toBeLessThanOrEqual(RECORD_LIMIT_BYTES);
+  });
+});
+
+describe("tables", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — a structural table command is costed as the whole table, typing
+  // in a cell as a text edit, and a full table's commands still fit one record.
+  function tableOf(columns: number, rows: number): Node {
+    return schema.node("table", null, Array.from({ length: rows }, (_, row) => schema.node("table_row", null,
+      Array.from({ length: columns }, (_, column) => schema.node(row === 0 ? "table_header" : "table_cell", null, [schema.text(`r${row}c${column}`)])))));
+  }
+
+  /** The position of the start of the text of cell (`row`, `column`) of the first block. */
+  function cellText(content: Node, row: number, column: number): number {
+    const table = content.child(0);
+    let pos = 1;
+    for (let index = 0; index < row; index += 1) pos += table.child(index).nodeSize;
+    pos += 1;
+    for (let index = 0; index < column; index += 1) pos += table.child(row).child(index).nodeSize;
+    return pos + 1;
+  }
+
+  it("cost typing in a cell as a text edit and a structural command as the whole table", () => {
+    const content = doc(tableOf(4, 30), paragraph("after"));
+    const state = EditorState.create({ schema, doc: content, selection: TextSelection.create(content, cellText(content, 5, 2)) });
+    const typing = state.tr.insertText("abc");
+    expect(estimateTransactionBytes(typing)).toBe(3);
+    let added: Transaction | null = null;
+    tableCommands.rowBelow(state, (tr) => { added = tr; });
+    expect(added).not.toBeNull();
+    expect(estimateTransactionBytes(added!)).toBeGreaterThanOrEqual(estimateNodeBytes(content.child(0)));
+  });
+
+  it("estimate a structural command on a full table within one record, and apply it", async () => {
+    const content = doc(tableOf(10, 100));
+    expect(estimateNodeBytes(content.child(0))).toBeLessThan(BLOCK_BUDGET_BYTES);
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(GENESIS)));
+    loro.configTextStyle(MARK_EXPAND);
+    loro.setPeerId(5n);
+    updateLoroToPmState(loro as unknown as LoroDocType, new Map(), EditorState.create({ schema, doc: content }));
+    loro.setPeerId(78n);
+    const sizes: number[] = [];
+    loro.subscribeLocalUpdates((update) => { sizes.push(update.byteLength); });
+    const host = new Host();
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ schema, doc: initialDocument(loro), plugins: editorPlugins(loro, host, () => true) }),
+    });
+    views.push(view);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, cellText(view.state.doc, 50, 4))));
+    expect(tableCommands.columnDelete(view.state, view.dispatch, view)).toBe(true);
+    expect(host.refusals).toEqual([]);
+    expect(view.state.doc.child(0).firstChild!.childCount).toBe(9);
+    expect(sizes.length).toBe(1);
+    expect(sizes[0]!).toBeLessThanOrEqual(RECORD_LIMIT_BYTES);
+  });
+
+  it("count the cells a table writes, padded to its widest row, beyond the budget", () => {
+    const ragged = schema.node("table", null, [
+      schema.node("table_row", null, Array.from({ length: 11 }, () => schema.node("table_header"))),
+      ...Array.from({ length: 99 }, () => schema.node("table_row", null, Array.from({ length: 10 }, () => schema.node("table_cell")))),
+    ]);
+    expect(tableCells(ragged)).toBe(1_100);
+    expect(tableOverflow(doc(ragged, paragraph("x"), tableOf(2, 2)))).toBe(1_100 - MAX_TABLE_CELLS);
+    expect(tableOverflow(doc(schema.node("blockquote", null, [ragged])))).toBe(100);
+    expect(tableOverflow(doc(tableOf(10, 100)))).toBe(0);
   });
 });
 

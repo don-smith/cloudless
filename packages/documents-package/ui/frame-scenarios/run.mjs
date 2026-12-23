@@ -4,6 +4,12 @@
 // `allow-scripts` frames under the Shell's frame policy, and runs every scenario in WebKit (the
 // shipped engine) and Chromium. `node run.mjs webkit` runs one browser; `--only <name>` one
 // scenario. Not part of `npm test`: it needs the Playwright browsers, which it installs.
+//
+// A host that cannot run a browser itself (WebKit needs Ubuntu's system libraries) can run it in
+// Playwright's container and connect to it: start `npx playwright run-server --port 3333` in
+// `mcr.microsoft.com/playwright` with the host network, and set
+// `FRAME_SCENARIOS_WEBKIT_ENDPOINT=ws://127.0.0.1:3333/` (or `…_CHROMIUM_ENDPOINT`).
+// `FRAME_SCENARIOS_SCREENSHOTS=<folder>` keeps the screenshots the table scenarios take.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,6 +28,7 @@ const engines = [["webkit", webkit], ["chromium", chromium]].filter(([name]) => 
   const named = args.filter((arg) => arg === "webkit" || arg === "chromium");
   return named.length === 0 || named.includes(name);
 });
+const endpoint = (engine) => process.env[`FRAME_SCENARIOS_${engine.toUpperCase()}_ENDPOINT`];
 
 function step(label, command, commandArgs) {
   console.log(`> ${label}`);
@@ -31,7 +38,8 @@ function step(label, command, commandArgs) {
 if (process.env.FRAME_SCENARIOS_SKIP_BUILD !== "1") {
   step("build the Documents UI", "npm", ["--workspace", "@cloudless/documents-package-ui", "run", "build"]);
   step("build the Rust Markdown authority", "cargo", ["build", "--quiet", "--locked", "-p", "cloudless-documents-package", "--example", "frame_scenarios"]);
-  step("install the Playwright browsers", "npx", ["playwright", "install", ...engines.map(([name]) => name)]);
+  const local = engines.map(([name]) => name).filter((name) => !endpoint(name));
+  if (local.length > 0) step("install the Playwright browsers", "npx", ["playwright", "install", ...local]);
 }
 const binary = path.join(repository, "target/debug/examples/frame_scenarios");
 if (!fs.existsSync(binary)) throw new Error(`missing ${binary}`);
@@ -43,7 +51,7 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const results = [];
 
 for (const [engine, type] of engines) {
-  const browser = await type.launch();
+  const browser = endpoint(engine) ? await type.connect(endpoint(engine)) : await type.launch();
   for (const scenario of SCENARIOS) {
     if (only !== null && scenario.name !== only) continue;
     const started = Date.now();
