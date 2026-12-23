@@ -325,7 +325,7 @@ describe("Board columns", () => {
   const shut = (view: MountedBacklog) => view.all(".board-column.is-collapsed").map((element) => element.dataset.status);
 
   // Verifies: TEAM.SYS.BACKLOG-R08, TEAM.SYS.BACKLOG-R07 — a column collapses to a strip, opens from it, and is remembered
-  it("collapses a column to a strip with its name and count, opens it from the strip, and remembers it", async () => {
+  it("collapses a column to a strip with its icon, name and count, opens it from the strip, and remembers it", async () => {
     const view = await board();
     view.labelled("Collapse Done").click();
     expect(shut(view)).toEqual(["done"]);
@@ -333,6 +333,12 @@ describe("Board columns", () => {
     const strip = view.labelled("Open Done");
     expect(strip.hidden).toBe(false);
     expect(strip.textContent).toBe("Done1");
+    // The status icon leads the strip, upright: only the name is turned.
+    const label = strip.querySelector(".board-column-strip-label")!;
+    expect(label.firstElementChild!.classList.contains("status-icon")).toBe(true);
+    expect(label.firstElementChild!.classList.contains("status-done")).toBe(true);
+    expect(backlogCss).toMatch(/\.board-column-strip-title \{[^}]*writing-mode: vertical-rl;/);
+    expect(backlogCss).not.toMatch(/\.board-column-strip-label \{[^}]*writing-mode/);
     expect(view.root.activeElement).toBe(strip);
     // Its cells show no cards, and its track is narrow.
     const cell = view.q('.board-cell[data-status="done"]');
@@ -373,10 +379,13 @@ describe("Board columns", () => {
     expect(rows(BETA)).toEqual(Array(5).fill("5"));
     expect(view.all(".board-lane").map((lane) => lane.style.gridRow)).toEqual(["2", "4"]);
     // A last, flexible row takes what a strip needs beyond the lanes, so a strip never grows the header row.
-    expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe("auto auto auto auto auto 1fr");
+    expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe("auto auto auto auto auto 1fr var(--board-bottom)");
     // The columns line their rows up with the Board's, and a strip spans the column's full height.
     expect(backlogCss).toMatch(/\.board-column \{[^}]*grid-row: 1 \/ -1;[^}]*grid-template-rows: subgrid;/);
     expect(backlogCss).toMatch(/\.board-column-strip \{[^}]*grid-row: 1 \/ -1;/);
+    // A strip is the Board's visible height and stays in view, whatever the cards or the scroll.
+    expect(backlogCss).toMatch(/\.board \{[^}]*container-type: size;/);
+    expect(backlogCss).toMatch(/\.board-column-strip \{[^}]*position: sticky;[^}]*height: calc\(100cqh - var\(--board-header-top\) - 1px\);/);
 
     const headers = () => view.all(".board-column-header").filter((header) => !header.hidden).map((header) => header.outerHTML);
     const before = headers().filter((html) => !html.includes('data-status="not_ready"'));
@@ -574,7 +583,7 @@ describe("Board columns", () => {
     expect(form.closest(".board-column-header")).toBe(header);
     expect(view.q(".board-grid").style.getPropertyValue("--board-rows")).toBe(rows);
     // With no lanes, only the header row and the flexible row a collapsed strip grows into.
-    expect(rows).toBe("auto 1fr");
+    expect(rows).toBe("auto 1fr var(--board-bottom)");
     // It drops down over the Board, so it takes no grid row and never grows the header.
     expect(backlogCss).toMatch(/\.board-column-create \{[^}]*position: absolute;[^}]*top: 100%;/);
     expect(view.root.activeElement).toBe(view.labelled("Epic for the new Ticket"));

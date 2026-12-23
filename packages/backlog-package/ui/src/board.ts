@@ -13,8 +13,9 @@
  * Each column header has a `+` that creates a Ticket with the column's status, and a collapse
  * button. The New Ticket form drops down from the header, under the `+`, over the column's cards:
  * it takes no grid row, so it changes no row's height, and it never moves when lanes come, go or
- * reorder, so the focus and caret stay in it. A collapsed column is one strip its full height with
- * its name and count; clicking it opens the column. Which columns are collapsed is remembered in
+ * reorder, so the focus and caret stay in it. A collapsed column is one strip the Board's visible
+ * height, kept in view as the Board scrolls, with its status icon, name and count; clicking it
+ * opens the column. Which columns are collapsed is remembered in
  * the one `layout` map, under `BOARD_COLUMN_ID` (TEAM.SYS.BACKLOG-R07).
  *
  * Drop targets for moving cards are the cells (`.board-cell`): `data-status`, and the lane's
@@ -76,11 +77,12 @@ const COLLAPSED_TRACK = "2.5rem";
 
 /**
  * The grid rows: the column headers, then each lane's header row and cell row, then a flexible row.
- * A collapsed column's strip spans every row; what its name and count need beyond the lanes goes
- * into the last row, so a strip never makes the header row taller (with no lanes, for example).
+ * A collapsed column's strip spans every row; what its height needs beyond the lanes goes into the
+ * flexible row, so a strip never makes the header row taller (with no lanes, for example). The very
+ * last row is the space below the cards, so a collapsed strip reaches the Board's bottom edge.
  */
 function rowsFor(lanes: number): string {
-  return ["auto", ...Array<string>(lanes * 2).fill("auto"), "1fr"].join(" ");
+  return ["auto", ...Array<string>(lanes * 2).fill("auto"), "1fr", "var(--board-bottom)"].join(" ");
 }
 
 /** A lane's header row and cell row in the grid, from its place. */
@@ -161,7 +163,7 @@ export class BoardView implements BacklogView {
       count.className = "board-count";
       const add = icon("plus", `New Ticket in ${name}`, () => this.newTicket.open(status));
       add.classList.add("board-column-add");
-      // The collapsed column: one strip the column's full height, with its name and count.
+      // The collapsed column: one strip the Board's visible height, with its icon, name and count.
       const strip = document.createElement("button");
       const collapse = icon("collapse", `Collapse ${name}`, () => {
         this.setCollapsed(status, true);
@@ -183,7 +185,8 @@ export class BoardView implements BacklogView {
       stripName.textContent = name;
       const stripCount = document.createElement("span");
       stripCount.className = "board-count";
-      stripLabel.append(stripName, stripCount);
+      // The icon stays upright; only the name is turned.
+      stripLabel.append(statusIcon(status), stripName, stripCount);
       strip.append(stripLabel);
       const open = () => {
         this.setCollapsed(status, false);

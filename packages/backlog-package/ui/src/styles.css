@@ -144,7 +144,7 @@ button, input, textarea { font: inherit; }
  * cards, not the Board: as the Board's `scroll-padding-top`, focusing a control in a header (which
  * sits at the top already) would scroll the Board back to near its top.
  */
-.board { --board-header-top: .6rem; --board-header-height: calc(var(--board-header-top) + 2.5rem); flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem .75rem; }
+.board { --board-header-top: .6rem; --board-header-height: calc(var(--board-header-top) + 2.5rem); --board-bottom: .75rem; container-type: size; flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem; }
 .board .backlog-card { scroll-margin-top: var(--board-header-height); }
 .board-grid { display: grid; grid-template-columns: var(--board-columns); grid-template-rows: var(--board-rows); column-gap: .5rem; min-width: min-content; }
 .board-column { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
@@ -164,9 +164,17 @@ button, input, textarea { font: inherit; }
 .board-column-header:has(.board-column-create:not(:empty)) { z-index: 5; }
 .board-column-create .ticket-create, .ticket-column-create .ticket-create { flex-wrap: wrap; margin: 0; }
 .board-column-create .ticket-create-epic, .ticket-column-create .ticket-create-epic { flex: 1 1 100%; }
-/* A collapsed column: one strip its full height, with its name and count; a click opens it. */
-.board-column-strip { z-index: 2; grid-row: 1 / -1; display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: var(--board-header-top); padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
-.board-column-strip-label { position: sticky; top: .4rem; display: flex; flex-direction: column; align-items: center; gap: .4rem; }
+/*
+ * A collapsed column: one strip the Board's visible height, with its icon, name and count; a click
+ * opens it. It stays in view while the Board scrolls, so neither the cards in the open columns nor
+ * the scroll change its height or move it, and it reaches the Board's bottom edge. The Board is a
+ * size container, so `100cqh` is its visible height. Its space below the cards is the grid's last
+ * row (`--board-bottom`), not padding, so a strip's column reaches the Board's bottom and the sticky
+ * strip is never pushed up at the end of the scroll; the pixel spare keeps a rounded scroll position
+ * from nudging it.
+ */
+.board-column-strip { position: sticky; z-index: 2; top: var(--board-header-top); grid-row: 1 / -1; align-self: start; display: flex; flex-direction: column; align-items: center; box-sizing: border-box; width: 100%; height: calc(100cqh - var(--board-header-top) - 1px); margin-top: var(--board-header-top); padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
+.board-column-strip-label { display: flex; flex-direction: column; align-items: center; gap: .4rem; }
 .board-column.is-collapsed:hover .board-column-strip { border-color: var(--cloudless-color-accent); }
 .board-column-strip-title { writing-mode: vertical-rl; white-space: nowrap; }
 /* Its cells lie over the strip, empty, and let the pointer through to it: a click or drop anywhere on
