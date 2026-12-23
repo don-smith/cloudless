@@ -517,7 +517,7 @@ async fn concurrent_revocation_and_agent_add_converge_with_both_keys_out() {
     fs::remove_dir_all(person_directory).unwrap();
 }
 
-// Verifies: TEAM.SYS.MEM-R04, TEAM.SYS.MEM-R05, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R07, TEAM.SYS.ID-R06
+// Verifies: TEAM.SYS.MEM-R04, TEAM.SYS.MEM-R05, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R07, TEAM.SYS.ID-R06, TEAM.SYS.ID-R09
 #[tokio::test]
 async fn concurrent_attachment_and_device_removal_converge_without_losing_the_named_person() {
     use cloudless_core::test_authoring::{TestAction, identity_of, sign_operation};
@@ -545,8 +545,6 @@ async fn concurrent_attachment_and_device_removal_converge_without_losing_the_na
         .join_workspace_with_person_name(&invitation, "Same Person")
         .await
         .unwrap();
-    person.pause_sync_scheduler_for_tests(true);
-    manager.pause_sync_scheduler_for_tests(true);
     let original = person.public_identity();
     let person_key = person.installation_secret_for_tests();
     let manager_key = manager.installation_secret_for_tests();
@@ -555,6 +553,34 @@ async fn concurrent_attachment_and_device_removal_converge_without_losing_the_na
         .unwrap()
         .unwrap()
         .id();
+    let mut profiles = manager.subscribe_principals(workspace).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !manager
+            .principal(workspace, principal_id)
+            .unwrap()
+            .is_some_and(|profile| profile.name() == Some("Same Person"))
+        {
+            profiles.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the accepted name edit reaches the observing Manager");
+    person.pause_sync_scheduler_for_tests(true);
+    manager.pause_sync_scheduler_for_tests(true);
+    // Use the actual authenticated edit observed by a peer. An unwitnessed edit
+    // must not be carried merely because the copied replica saw it before removal.
+    let accepted_edit: Vec<u8> = rusqlite::Connection::open(manager_dir.join("core.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT edit_id FROM principal_name_winners WHERE hex(workspace_id)=?1 AND principal_id=?2",
+            rusqlite::params![
+                workspace.to_string().to_uppercase(),
+                principal_id.as_bytes().as_slice()
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let retained_name_edit = Some(accepted_edit.try_into().unwrap());
     let group = person.person_group_for_tests(workspace, original).unwrap();
     let time = i64::try_from(
         SystemTime::now()
@@ -613,7 +639,7 @@ async fn concurrent_attachment_and_device_removal_converge_without_losing_the_na
         TestAction::RemoveDevice {
             group,
             device: original,
-            retained_name_edit: None,
+            retained_name_edit,
         },
         &common_heads,
     );
@@ -725,6 +751,13 @@ async fn concurrent_attachment_and_device_removal_converge_without_losing_the_na
         drop(peer);
         let peer = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
         assert_eq!(peer.membership_snapshot(workspace).unwrap(), after);
+        assert_eq!(
+            peer.principal(workspace, principal_id)
+                .unwrap()
+                .unwrap()
+                .name(),
+            Some("Same Person")
+        );
         let mut durable = peer
             .subscribe_membership_bounded(workspace, base_epoch, 2)
             .unwrap();

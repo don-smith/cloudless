@@ -138,15 +138,26 @@ fn authorized_author(
     id: PrincipalId,
     author: PublicIdentity,
 ) -> bool {
-    projection.contains_installation_member(author)
-        && registry(projection)
+    let Some(group) = projection.person_group(author) else {
+        return false;
+    };
+    derive(projection.workspace_id(), group) == id
+        || projection
+            .principal_anchors()
             .into_iter()
-            .any(|(candidate, _, kind, _, anchor)| {
-                candidate == id
-                    && match kind {
-                        PrincipalKind::Person => projection.person_original(anchor) == Some(author),
-                        PrincipalKind::Agent => projection.agent_custodian(anchor) == Some(author),
-                    }
+            .any(|(anchor, _, agent)| {
+                agent == Some((group, author))
+                    && derive_agent(projection.workspace_id(), anchor) == id
+            })
+}
+
+fn eligible_edit(projection: &WorkspaceProjection, edit: &PrincipalNameEdit) -> bool {
+    authorized_author(projection, edit.person, edit.author)
+        || projection
+            .person_group_for_id(edit.person)
+            .is_some_and(|group| {
+                projection.person_devices(group).next().is_some()
+                    && projection.retains_name_edit(group, edit.author, edit.id)
             })
 }
 
@@ -228,9 +239,7 @@ pub(crate) fn accept(
     bytes: &[u8],
 ) -> Result<bool, EditError> {
     let edit = PrincipalNameEdit::decode(bytes)?;
-    if edit.workspace != projection.workspace_id()
-        || !authorized_author(projection, edit.person, edit.author)
-    {
+    if edit.workspace != projection.workspace_id() || !eligible_edit(projection, &edit) {
         return Err(EditError::Unauthorized);
     }
     let transaction = connection
@@ -260,7 +269,7 @@ pub(crate) fn accept(
             .find(|(id, _, _, _, _)| *id == edit.person)
             .ok_or(EditError::Unauthorized)?;
         let owner =
-            super::name_owner(projection, operation, key, kind).map_err(EditError::Storage)?;
+            super::name_anchor_key(projection, operation, key, kind).map_err(EditError::Storage)?;
         let changed = transaction.execute(
             "INSERT INTO principal_names (workspace_id, principal_id, anchor_operation_id, owner_public_identity, name) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(workspace_id, principal_id) DO UPDATE SET name = excluded.name
@@ -323,7 +332,8 @@ pub(crate) fn complete_pending(
         .into_iter()
         .find(|(id, _, _, _, _)| *id == winner.person)
         .ok_or(EditError::Unauthorized)?;
-    let owner = super::name_owner(projection, operation, key, kind).map_err(EditError::Storage)?;
+    let owner =
+        super::name_anchor_key(projection, operation, key, kind).map_err(EditError::Storage)?;
     if !authorized_author(projection, winner.person, winner.author) {
         return Err(EditError::Unauthorized);
     }
@@ -339,6 +349,95 @@ pub(crate) fn complete_pending(
         .commit()
         .map_err(|_| EditError::Storage(StorageError::UncertainOutcome))?;
     Ok(true)
+}
+
+/// Reset the private log cursor when a new witness can make old deliveries
+/// eligible, or when a previous winner no longer qualifies. The ordinary
+/// bounded replay then finds the best eligible edit regardless of arrival order.
+pub(crate) fn rebase_on_membership(
+    connection: &mut Connection,
+    projection: &WorkspaceProjection,
+    local: PublicIdentity,
+) -> Result<(), EditError> {
+    let workspace = projection.workspace_id();
+    let version = projection.snapshot().version();
+    let previous: Option<(Vec<u8>, i64)> = connection.query_row(
+        "SELECT membership_version, witness_count FROM principal_name_membership WHERE workspace_id=?1",
+        [workspace.as_bytes().as_slice()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|_| EditError::Storage(StorageError::Database))?;
+    if previous
+        .as_ref()
+        .is_some_and(|(seen, _)| seen == version.as_bytes())
+    {
+        return Ok(());
+    }
+    let witnesses = projection.retained_name_edit_count() as i64;
+    let mut rescan = witnesses > previous.map_or(0, |(_, count)| count);
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| EditError::Storage(StorageError::Database))?;
+    for (id, _, kind, _, group) in registry(projection) {
+        if kind != PrincipalKind::Person {
+            continue;
+        }
+        let winner = stored_winner(&tx, workspace, id)?;
+        let invalidated = winner
+            .as_ref()
+            .is_some_and(|edit| !eligible_edit(projection, edit));
+        if invalidated {
+            tx.execute(
+                "DELETE FROM principal_name_winners WHERE workspace_id=?1 AND principal_id=?2",
+                params![workspace.as_bytes().as_slice(), id.as_bytes().as_slice()],
+            )
+            .map_err(|_| EditError::Storage(StorageError::Database))?;
+            rescan = true;
+        }
+        let overlay = pending_intent(&tx, workspace, id)?.is_some();
+        if overlay && projection.person_group(local) == Some(group) {
+            continue;
+        }
+        if overlay {
+            tx.execute(
+                "DELETE FROM pending_principal_name_edits WHERE workspace_id=?1 AND principal_id=?2",
+                params![workspace.as_bytes().as_slice(), id.as_bytes().as_slice()],
+            ).map_err(|_| EditError::Storage(StorageError::Database))?;
+        }
+        if invalidated || overlay {
+            if let Some(edit) = winner.filter(|_| !invalidated) {
+                tx.execute(
+                    "UPDATE principal_names SET name=?3 WHERE workspace_id=?1 AND principal_id=?2",
+                    params![
+                        workspace.as_bytes().as_slice(),
+                        id.as_bytes().as_slice(),
+                        edit.name
+                    ],
+                )
+                .map_err(|_| EditError::Storage(StorageError::Database))?;
+            } else {
+                tx.execute(
+                    "DELETE FROM principal_names WHERE workspace_id=?1 AND principal_id=?2",
+                    params![workspace.as_bytes().as_slice(), id.as_bytes().as_slice()],
+                )
+                .map_err(|_| EditError::Storage(StorageError::Database))?;
+            }
+            advance_generation(&tx, workspace)?;
+        }
+    }
+    if rescan {
+        tx.execute(
+            "DELETE FROM principal_name_consumption WHERE workspace_id=?1",
+            [workspace.as_bytes().as_slice()],
+        )
+        .map_err(|_| EditError::Storage(StorageError::Database))?;
+    }
+    tx.execute(
+        "INSERT INTO principal_name_membership (workspace_id, membership_version, witness_count) VALUES (?1,?2,?3)
+         ON CONFLICT(workspace_id) DO UPDATE SET membership_version=excluded.membership_version, witness_count=excluded.witness_count",
+        params![workspace.as_bytes().as_slice(), version.as_bytes().as_slice(), witnesses],
+    ).map_err(|_| EditError::Storage(StorageError::Database))?;
+    tx.commit()
+        .map_err(|_| EditError::Storage(StorageError::UncertainOutcome))
 }
 
 pub(crate) fn next_counter(
@@ -610,6 +709,122 @@ mod tests {
         );
         drop(db);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Verifies: TEAM.SYS.ID-R09
+    #[test]
+    fn exact_name_witness_beats_uncheckpointed_edits_in_either_replay_order() {
+        let (db, base, original, person) = fixture();
+        let workspace = base.workspace_id();
+        let creator = base.creator();
+        let genesis =
+            MembershipEnvelope::sign(&original, workspace, 1, MembershipAction::Create, vec![])
+                .unwrap();
+        let created = MembershipEnvelope::sign(
+            &original,
+            workspace,
+            1,
+            MembershipAction::CreatePerson { creator },
+            vec![genesis.id],
+        )
+        .unwrap();
+        let attached = MembershipEnvelope::sign(
+            &original,
+            workspace,
+            1,
+            MembershipAction::AttachPerson { group: created.id },
+            vec![created.id],
+        )
+        .unwrap();
+        let device = SecretKey::from_bytes(&[39; 32]);
+        let device_key = PublicIdentity::from_bytes(*device.public().as_bytes()).unwrap();
+        let paired = MembershipEnvelope::sign(
+            &original,
+            workspace,
+            2,
+            MembershipAction::AttachDevice {
+                group: created.id,
+                device: device_key,
+                label: "Laptop".into(),
+            },
+            vec![attached.id],
+        )
+        .unwrap();
+        let mut operations = [genesis, created.clone(), attached, paired.clone()]
+            .into_iter()
+            .map(|op| (op.id, op))
+            .collect::<BTreeMap<_, _>>();
+        let current = crate::membership::projection::replay(
+            workspace,
+            creator,
+            base.genesis_id(),
+            operations.clone(),
+        )
+        .unwrap();
+        let prior = PrincipalNameEdit::sign(&original, workspace, person, 1, "Original").unwrap();
+        let shared = PrincipalNameEdit::sign(&device, workspace, person, 2, "Witnessed").unwrap();
+        let late =
+            PrincipalNameEdit::sign(&device, workspace, person, 3, "Uncheckpointed").unwrap();
+        let removal = MembershipEnvelope::sign(
+            &original,
+            workspace,
+            3,
+            MembershipAction::RemoveDevice {
+                group: created.id,
+                device: device_key,
+                retained_name_edit: Some(shared.id()),
+            },
+            vec![paired.id],
+        )
+        .unwrap();
+        operations.insert(removal.id, removal);
+        let removed = crate::membership::projection::replay(
+            workspace,
+            creator,
+            base.genesis_id(),
+            operations,
+        )
+        .unwrap();
+        let mut before = db;
+        rebase_on_membership(&mut before, &current, creator).unwrap();
+        for edit in [&prior, &shared, &late] {
+            assert!(accept(&mut before, &current, edit.canonical_bytes()).unwrap());
+        }
+        rebase_on_membership(&mut before, &removed, creator).unwrap();
+        assert_eq!(
+            lookup_id(&before, &removed, person)
+                .unwrap()
+                .unwrap()
+                .name(),
+            None
+        );
+
+        let mut after = crate::storage::memory_schema_for_test();
+        for db in [&mut before, &mut after] {
+            assert_eq!(
+                accept(db, &removed, late.canonical_bytes()),
+                Err(EditError::Unauthorized)
+            );
+            for edit in [&shared, &prior] {
+                accept(db, &removed, edit.canonical_bytes()).unwrap();
+            }
+            assert_eq!(
+                lookup_id(db, &removed, person).unwrap().unwrap().name(),
+                Some("Witnessed")
+            );
+            assert_eq!(
+                set(db, &removed, device_key, "Former member"),
+                Err(PrincipalError::NotOwnPerson)
+            );
+            let newer =
+                PrincipalNameEdit::sign(&original, workspace, person, 3, "Surviving writer")
+                    .unwrap();
+            assert!(accept(db, &removed, newer.canonical_bytes()).unwrap());
+            assert_eq!(
+                lookup_id(db, &removed, person).unwrap().unwrap().name(),
+                Some("Surviving writer")
+            );
+        }
     }
 
     #[test]

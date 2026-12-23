@@ -349,7 +349,8 @@ async fn a_pre_cutover_workspace_reopens_with_the_same_membership_identity_and_d
     let connection = database(&directory);
     connection
         .execute_batch(
-            "DROP TABLE device_pairing_imports;
+            "DROP TABLE principal_name_membership;
+        DROP TABLE device_pairing_imports;
         DROP TABLE device_pairing_offers;
         PRAGMA user_version=23;",
         )

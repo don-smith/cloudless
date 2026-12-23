@@ -652,49 +652,48 @@ pub fn router() -> Router<BacklogActive> {
         |context: Context<BacklogActive>, _: Empty| async move {
             let (sender, subscription) = event_channel(4);
             let principals = context.state().principals.clone();
+            let mut changes = context.state().changes.subscribe();
             tokio::spawn(async move {
                 loop {
-                    let mut cursor = match principals.current().await {
-                        Ok(snapshot) => {
-                            let cursor = snapshot.cursor;
-                            for event in name_parts(snapshot) {
-                                if sender.send(event).await.is_err() {
-                                    return;
-                                }
-                            }
-                            cursor
-                        }
+                    let mut snapshot = match principals.current().await {
+                        Ok(snapshot) => snapshot,
                         Err(_) => {
                             if sender.send(names_unavailable()).await.is_err() {
                                 return;
                             }
-                            // negative-wait: backoff before asking an unavailable capability again.
                             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             continue;
                         }
                     };
-                    if let Ok(mut stream) = principals.subscribe(cursor).await {
+                    let mut parts = resolved_name_parts(&context, &principals, &snapshot).await;
+                    for event in &parts {
+                        if sender.send(event.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                    if let Ok(mut stream) = principals.subscribe(snapshot.cursor).await {
                         loop {
-                            let result = tokio::select! {
-                                result = stream.next() => result,
+                            tokio::select! {
+                                result = stream.next() => match result {
+                                    Some(Ok(next)) if next.cursor >= snapshot.cursor => snapshot = next,
+                                    Some(Ok(_)) => continue,
+                                    Some(Err(_)) | None => break,
+                                },
+                                result = changes.changed() => if result.is_err() { break; },
                                 () = sender.closed() => {
                                     stream.close().await;
                                     return;
                                 }
-                            };
-                            match result {
-                                Some(Ok(snapshot)) => {
-                                    if snapshot.cursor >= cursor {
-                                        cursor = snapshot.cursor;
-                                        for event in name_parts(snapshot) {
-                                            if sender.send(event).await.is_err() {
-                                                stream.close().await;
-                                                return;
-                                            }
-                                        }
+                            }
+                            let next = resolved_name_parts(&context, &principals, &snapshot).await;
+                            if parts != next {
+                                for event in &next {
+                                    if sender.send(event.clone()).await.is_err() {
+                                        stream.close().await;
+                                        return;
                                     }
                                 }
-                                Some(Err(_)) | None => break,
+                                parts = next;
                             }
                         }
                         stream.close().await;
@@ -702,7 +701,6 @@ pub fn router() -> Router<BacklogActive> {
                     if sender.send(names_unavailable()).await.is_err() {
                         return;
                     }
-                    // negative-wait: backoff before resubscribing to the roster.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
             });
@@ -755,18 +753,36 @@ fn names_unavailable() -> JsonValue {
     json!({ "available": false, "cursor": "0", "principals": [] })
 }
 
+async fn resolved_name_parts(
+    context: &Context<BacklogActive>,
+    principals: &Principals,
+    snapshot: &PrincipalSnapshot,
+) -> Vec<JsonValue> {
+    let state = context.state().clone();
+    let authors = context
+        .blocking(move |_| state.store.record_authors().map_err(storage_failed))
+        .await
+        .unwrap_or_default();
+    let aliases = principals.display_author_keys(snapshot, &authors).await;
+    name_parts(snapshot, &aliases)
+}
+
 /// The roster as `backlog.names` events of at most 64 Principals each.
 ///
 /// The capability bounds the roster to 1,024 Principals, so there are at most 16 parts.
-pub(crate) fn name_parts(snapshot: PrincipalSnapshot) -> Vec<JsonValue> {
+pub(crate) fn name_parts(
+    snapshot: &PrincipalSnapshot,
+    aliases: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<JsonValue> {
     const PRINCIPALS_PER_EVENT: usize = 64;
     let principals: Vec<JsonValue> = snapshot
         .principals
-        .into_iter()
+        .iter()
         .map(|principal| {
             json!({
                 "principalId": principal.principal_id,
                 "identity": principal.keys.first(),
+                "authorKeys": aliases.get(&principal.principal_id).unwrap_or(&principal.keys),
                 "kind": match principal.kind {
                     PrincipalKind::Person => "person",
                     PrincipalKind::Agent => "agent",
@@ -2012,9 +2028,9 @@ mod tests {
             first,
             json!({ "available": true, "cursor": "3", "part": 0, "parts": 1, "principals": [
                 { "principalId": person(), "identity": "d".repeat(64), "kind": "person",
-                  "name": "Alice", "fingerprint": "dddddddddddd" },
+                  "authorKeys": ["d".repeat(64)], "name": "Alice", "fingerprint": "dddddddddddd" },
                 { "principalId": agent(), "identity": "b".repeat(64), "kind": "agent",
-                  "name": "Helper", "fingerprint": "bbbbbbbbbbbb" }
+                  "authorKeys": ["b".repeat(64)], "name": "Helper", "fingerprint": "bbbbbbbbbbbb" }
             ] })
         );
         names.close().await;
@@ -2037,7 +2053,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let parts = name_parts(snapshot);
+        let parts = name_parts(&snapshot, &Default::default());
         assert_eq!(parts.len(), 16);
         for (index, part) in parts.iter().enumerate() {
             assert_eq!(part["part"], index);
@@ -2045,11 +2061,14 @@ mod tests {
             assert_eq!(part["principals"].as_array().unwrap().len(), 64);
             assert!(serde_json::to_vec(part).unwrap().len() < 256 * 1024);
         }
-        let empty = name_parts(PrincipalSnapshot {
-            workspace_id: "a".repeat(32),
-            cursor: 0,
-            principals: Vec::new(),
-        });
+        let empty = name_parts(
+            &PrincipalSnapshot {
+                workspace_id: "a".repeat(32),
+                cursor: 0,
+                principals: Vec::new(),
+            },
+            &Default::default(),
+        );
         assert_eq!(
             empty,
             vec![

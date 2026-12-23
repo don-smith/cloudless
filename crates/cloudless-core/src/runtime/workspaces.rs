@@ -851,6 +851,32 @@ impl CoreRuntime {
             .map_err(crate::PersonNameError::Storage)
     }
 
+    /// Current Agents custodied by this Installation, not its other devices.
+    pub fn local_agent_candidates(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<crate::WorkspacePrincipal>, crate::PersonNameError> {
+        let state = self.binding_state()?;
+        let projection = state
+            .memberships
+            .get(&workspace)
+            .ok_or(crate::PersonNameError::WorkspaceNotFound)?;
+        if !projection.contains_installation_member(self.public_identity) {
+            return Ok(Vec::new());
+        }
+        crate::principals::registry(projection)
+            .into_iter()
+            .filter(|(_, _, kind, _, anchor)| {
+                *kind == crate::PrincipalKind::Agent
+                    && projection.agent_custodian(*anchor) == Some(self.public_identity)
+            })
+            .map(|(id, _, _, _, _)| {
+                crate::principals::lookup_id(&state.connection, projection, id)
+                    .map(|row| row.expect("current Agent has an anchor"))
+            })
+            .collect()
+    }
+
     /// The Agent a Package Instance is bound to, or `None` when it has no
     /// binding or the bound Agent is no longer a current Workspace Agent.
     pub fn bound_agent(

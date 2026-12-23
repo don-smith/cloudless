@@ -224,6 +224,182 @@ async fn named_join_retry_preserves_one_person_and_allows_later_rename() {
     std::fs::remove_dir_all(creator_path).unwrap();
 }
 
+/// Verifies: TEAM.SYS.ID-R06, TEAM.SYS.ID-R09
+#[tokio::test]
+async fn paired_device_can_rename_the_shared_person() {
+    let original_path = directory();
+    let paired_path = directory();
+    let original = open(&original_path).await;
+    let paired = open(&paired_path).await;
+    let workspace = original
+        .create_workspace_with_person_name("Team", "Original name")
+        .unwrap()
+        .id();
+    let person = original
+        .workspace_person(workspace, original.public_identity())
+        .unwrap()
+        .unwrap()
+        .id();
+    let offer = original
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    paired.claim_device_pairing(&offer).await.unwrap();
+    let claim = original.pending_device_pairings(workspace).unwrap();
+    original
+        .approve_device_pairing(workspace, claim[0].id, "Laptop")
+        .unwrap();
+    paired.complete_device_pairing(&offer).await.unwrap();
+
+    paired
+        .set_own_person_name(workspace, "Shared name")
+        .unwrap();
+    let (_, rows) = paired.principals_snapshot(workspace).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id(), person);
+    assert_eq!(rows[0].name(), Some("Shared name"));
+    assert_eq!(rows[0].keys().len(), 2);
+    assert!(rows[0].keys().contains(&original.public_identity()));
+    assert!(rows[0].keys().contains(&paired.public_identity()));
+    assert_eq!(
+        paired
+            .workspace_person(workspace, paired.public_identity())
+            .unwrap(),
+        Some(rows[0].clone())
+    );
+    paired.shutdown().await.unwrap();
+    original.shutdown().await.unwrap();
+}
+
+/// Verifies: TEAM.SYS.ID-R06, TEAM.SYS.ID-R09
+#[tokio::test]
+async fn a_late_member_resolves_the_removed_original_devices_name_and_author() {
+    use cloudless_core::{AuthorResolution, PrincipalId, PrincipalKind};
+
+    async fn sees_name(
+        runtime: &CoreRuntime,
+        workspace: WorkspaceId,
+        person: PrincipalId,
+        expected: &str,
+    ) {
+        let mut changes = runtime.subscribe_principals(workspace).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while runtime
+                .principal(workspace, person)
+                .unwrap()
+                .and_then(|row| row.name().map(str::to_owned))
+                .as_deref()
+                != Some(expected)
+            {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("observer resolves the shared Person name");
+    }
+
+    let manager_path = directory();
+    let original_path = directory();
+    let paired_path = directory();
+    let late_path = directory();
+    let manager = open(&manager_path).await;
+    let original = open(&original_path).await;
+    let paired = open(&paired_path).await;
+    let late = open(&late_path).await;
+    let workspace = manager.create_workspace("Team").unwrap().id();
+    let original_key = original.public_identity();
+    original
+        .join_workspace(&invite(&manager, workspace).await)
+        .await
+        .unwrap();
+    let person = original
+        .workspace_person(workspace, original_key)
+        .unwrap()
+        .unwrap()
+        .id();
+    let offer = original
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    paired.claim_device_pairing(&offer).await.unwrap();
+    let claim = original.pending_device_pairings(workspace).unwrap();
+    original
+        .approve_device_pairing(workspace, claim[0].id, "Laptop")
+        .unwrap();
+    paired.complete_device_pairing(&offer).await.unwrap();
+    for (node, peer) in [
+        (&manager, &original),
+        (&original, &manager),
+        (&manager, &paired),
+        (&paired, &manager),
+        (&original, &paired),
+        (&paired, &original),
+    ] {
+        node.remember_loopback_peer_for_tests(peer);
+    }
+    original
+        .set_own_person_name(workspace, "Original edit")
+        .unwrap();
+    sees_name(&paired, workspace, person, "Original edit").await;
+    paired.remove_device(workspace, original_key).unwrap();
+    original.shutdown().await.unwrap();
+
+    let mut changes = manager.subscribe_principals(workspace).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while manager
+            .workspace_principal(workspace, original_key)
+            .unwrap()
+            .is_some()
+            || manager
+                .workspace_principal(workspace, paired.public_identity())
+                .unwrap()
+                .is_none()
+        {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    late.join_workspace(&invite(&manager, workspace).await)
+        .await
+        .unwrap();
+    late.remember_loopback_peer_for_tests(&manager);
+    late.remember_loopback_peer_for_tests(&paired);
+    manager.remember_loopback_peer_for_tests(&late);
+    paired.remember_loopback_peer_for_tests(&late);
+    assert!(
+        late.workspace_principal(workspace, original_key)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        late.resolve_authors(workspace, &[original_key, paired.public_identity()])
+            .unwrap(),
+        vec![
+            AuthorResolution::Resolved {
+                principal_id: person,
+                kind: PrincipalKind::Person
+            };
+            2
+        ]
+    );
+    sees_name(&late, workspace, person, "Original edit").await;
+    late.shutdown().await.unwrap();
+    drop(late);
+    let reopened = open(&late_path).await;
+    assert_eq!(
+        reopened
+            .principal(workspace, person)
+            .unwrap()
+            .unwrap()
+            .name(),
+        Some("Original edit")
+    );
+    reopened.shutdown().await.unwrap();
+    paired.shutdown().await.unwrap();
+    manager.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn forged_person_anchor_is_rejected_without_changing_membership() {
     let path = directory();

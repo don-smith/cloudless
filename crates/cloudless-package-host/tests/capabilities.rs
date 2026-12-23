@@ -123,7 +123,7 @@ async fn reserved_principal_package_cannot_be_admitted_or_granted() {
 #[tokio::test]
 async fn principal_capability_negotiates_only_supported_major_and_minor() {
     let requirements = [
-        serde_json::json!({"identity":"cloudless.principals","major":2,"minMinor":0,"maxMinor":0}),
+        serde_json::json!({"identity":"cloudless.principals","major":3,"minMinor":0,"maxMinor":0}),
     ];
     let fixture = common::Fixture::node_with_capabilities(
         &[("unsupported", "team.cloudless.unsupported")],
@@ -146,6 +146,186 @@ async fn principal_capability_negotiates_only_supported_major_and_minor() {
             .iter()
             .any(|entry| entry.code == PackageErrorCode::CapabilityVersionUnsupported)
     );
+}
+
+/// Verifies: TEAM.SYS.PKG-R03, TEAM.SYS.ID-R06
+#[tokio::test]
+async fn live_principals_grants_keep_legacy_views_and_stream_all_keys_in_v2() {
+    let fixture = common::Fixture::node_with_capabilities(&[
+        ("a", "team.cloudless.a"), ("b", "team.cloudless.b"), ("c", "team.cloudless.c"),
+    ], &[serde_json::json!({"identity":"cloudless.principals","major":1,"minMinor":0,"maxMinor":0})]).await;
+    for (directory, identity, major, minor) in [
+        ("b", "team.cloudless.b", 1, 1),
+        ("c", "team.cloudless.c", 2, 0),
+    ] {
+        common::write_node_package_with_capabilities(
+            &fixture._root.path().join("application").join(directory),
+            identity,
+            &[
+                serde_json::json!({"identity":"cloudless.principals","major":major,"minMinor":minor,"maxMinor":minor}),
+            ],
+        );
+    }
+    let workspace = fixture.core.list_workspaces().unwrap()[0].id();
+    let paired = common::open_core(fixture._root.path().join("paired")).await;
+    let host = PackageHost::open(fixture.config.clone(), fixture.core.clone())
+        .await
+        .unwrap();
+    let mounts = [
+        mount(&host, 0).await,
+        mount(&host, 1).await,
+        mount(&host, 2).await,
+    ];
+    for item in &mounts {
+        assert!(
+            fixture_request(
+                &host,
+                item,
+                "open",
+                "fixture.principals_open",
+                object([("afterCursor", PackageValue::String("0".into()))])
+            )
+            .await
+            .contains_key("streamId")
+        );
+    }
+    let original = PackageValue::String(fixture.core.public_identity().to_string());
+    let new_key = PackageValue::String(paired.public_identity().to_string());
+    let offer = fixture
+        .core
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    paired.claim_device_pairing(&offer).await.unwrap();
+    let claim = fixture.core.pending_device_pairings(workspace).unwrap();
+    fixture
+        .core
+        .approve_device_pairing(workspace, claim[0].id, "Device label")
+        .unwrap();
+    let admission = paired.complete_device_pairing(&offer).await.unwrap();
+    let principal_id = PackageValue::String(admission.person_id.to_string());
+
+    fn roster_keys(snapshot: &BTreeMap<String, PackageValue>) -> &PackageValue {
+        let PackageValue::Array(rows) = &snapshot["principals"] else {
+            panic!("missing roster")
+        };
+        assert_eq!(rows.len(), 1);
+        let PackageValue::Object(row) = &rows[0] else {
+            panic!("missing row")
+        };
+        assert_eq!(row.len(), 6, "never include a device label");
+        &row["keys"]
+    }
+    for (index, mount) in mounts.iter().enumerate() {
+        let v2 = index == 2;
+        let expected = PackageValue::Array(if v2 {
+            vec![original.clone(), new_key.clone()]
+        } else {
+            vec![original.clone()]
+        });
+        let snapshot = call(
+            &host,
+            mount.clone(),
+            "current",
+            capability("cloudless.principals", "current", object([])),
+        )
+        .await;
+        assert_eq!(roster_keys(&snapshot), &expected);
+        let lookup = call(
+            &host,
+            mount.clone(),
+            "lookup",
+            capability(
+                "cloudless.principals",
+                "lookup",
+                object([("identity", new_key.clone())]),
+            ),
+        )
+        .await;
+        let PackageValue::Object(row) = &lookup["principal"] else {
+            panic!("current key not found")
+        };
+        assert_eq!(row["principalId"], principal_id);
+        if v2 {
+            assert_eq!(row["keys"], expected);
+        } else {
+            assert_eq!(row["keys"], PackageValue::Array(vec![new_key.clone()]));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for attempt in 0.. {
+            let events = fixture_request(
+                &host,
+                mount,
+                &format!("events-{attempt}"),
+                "fixture.principals_events",
+                object([]),
+            )
+            .await;
+            if let Some(PackageValue::Array(events)) = events.get("events")
+                && let Some(PackageValue::Object(snapshot)) = events.last()
+            {
+                assert_eq!(roster_keys(snapshot), &expected);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "attachment wakes the subscription"
+            );
+            // poll-interval: wait for the independent process stream to deliver the attachment.
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+    fixture
+        .core
+        .remove_device(workspace, paired.public_identity())
+        .unwrap();
+    for (index, mount) in mounts.iter().enumerate() {
+        let lookup = call(
+            &host,
+            mount.clone(),
+            "removed",
+            capability(
+                "cloudless.principals",
+                "lookup",
+                object([("identity", new_key.clone())]),
+            ),
+        )
+        .await;
+        assert_eq!(lookup["principal"], PackageValue::Null);
+        let authors = call(
+            &host,
+            mount.clone(),
+            "authors",
+            capability(
+                "cloudless.principals",
+                "resolve_author",
+                object([(
+                    "identities",
+                    PackageValue::Array(vec![original.clone(), new_key.clone()]),
+                )]),
+            ),
+        )
+        .await;
+        if index == 0 {
+            assert_eq!(
+                authors["error"],
+                PackageValue::String("capability_request_invalid".into())
+            );
+        } else {
+            let PackageValue::Array(results) = &authors["authors"] else {
+                panic!("expected historical authors")
+            };
+            for (result, key) in results.iter().zip([&original, &new_key]) {
+                let PackageValue::Object(result) = result else {
+                    panic!("expected author result")
+                };
+                assert_eq!(&result["identity"], key);
+                assert_eq!(result["principalId"], principal_id);
+                assert_eq!(result["status"], PackageValue::String("resolved".into()));
+            }
+        }
+    }
+    paired.shutdown().await.unwrap();
 }
 
 #[tokio::test]

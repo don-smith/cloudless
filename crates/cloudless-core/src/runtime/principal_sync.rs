@@ -61,6 +61,7 @@ pub(super) fn initialize(
     };
     let local = PublicIdentity(state.secret_key.public());
     if !projection.contains_member(local) {
+        edit::rebase_on_membership(&mut state.connection, projection, local).map_err(edit_error)?;
         return Ok(());
     }
     if projection.creator() == local {
@@ -103,6 +104,8 @@ fn reconcile_page(
     let Some(projection) = state.memberships.get(&workspace).cloned() else {
         return Ok(());
     };
+    let local = PublicIdentity(state.secret_key.public());
+    edit::rebase_on_membership(&mut state.connection, &projection, local).map_err(edit_error)?;
     let scope = synchronization::scope_digest(SCOPE, workspace);
     // No key means no record can be authenticated or consumed yet.
     if synchronization::record_subscription::journal_of(&state.connection, scope)?.is_none() {
@@ -380,18 +383,13 @@ fn flush_pending(
         return Ok(());
     };
     let local = PublicIdentity(state.secret_key.public());
-    for (id, _, kind, steward, _) in principals::registry(&projection) {
+    for (id, _, kind, _, anchor) in principals::registry(&projection) {
         let owned = match kind {
-            principals::PrincipalKind::Person => {
-                principals::lookup_id(&state.connection, &projection, id)
-                    .map_err(|_| crate::SynchronizationError::Storage(StorageError::Database))?
-                    .is_some_and(|row| row.keys().contains(&local))
+            principals::PrincipalKind::Person => projection.person_group(local) == Some(anchor),
+            principals::PrincipalKind::Agent => {
+                projection.contains_installation_member(local)
+                    && projection.agent_custodian(anchor) == Some(local)
             }
-            principals::PrincipalKind::Agent => steward.is_some_and(|person| {
-                principals::registry(&projection)
-                    .iter()
-                    .any(|(candidate, key, _, _, _)| *candidate == person && *key == local)
-            }),
         };
         if owned {
             flush_principal(state, &projection, workspace, id, local)?;

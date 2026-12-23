@@ -63,6 +63,52 @@ async fn agent_custody_name_and_removal_survive_restart_without_resurrection() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+/// Verifies: TEAM.SYS.ID-R10, TEAM.SYS.PKG-R03
+#[tokio::test]
+async fn a_paired_device_does_not_inherit_agent_custody_or_bindings() {
+    let original_path = directory();
+    let paired_path = directory();
+    let original = open(&original_path).await;
+    let paired = open(&paired_path).await;
+    let workspace = original.create_workspace("Team").unwrap().id();
+    let agent = original.add_agent(workspace, "Local Agent").unwrap();
+    original
+        .bind_agent_package(workspace, agent, "team.cloudless.test")
+        .unwrap();
+    let offer = original
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    paired.claim_device_pairing(&offer).await.unwrap();
+    let claim = original.pending_device_pairings(workspace).unwrap();
+    original
+        .approve_device_pairing(workspace, claim[0].id, "Laptop")
+        .unwrap();
+    paired.complete_device_pairing(&offer).await.unwrap();
+    assert_eq!(
+        original.local_agent_candidates(workspace).unwrap()[0].id(),
+        agent
+    );
+    assert!(paired.principal(workspace, agent).unwrap().is_some());
+    assert!(paired.local_agent_candidates(workspace).unwrap().is_empty());
+    assert_eq!(
+        paired
+            .bound_agent(workspace, "team.cloudless.test")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        paired.bind_agent_package(workspace, agent, "team.cloudless.test"),
+        Err(PersonNameError::NotOwnPerson)
+    );
+    assert_eq!(
+        paired.rename_principal(workspace, agent, "Not my Agent"),
+        Err(PersonNameError::NotOwnPerson)
+    );
+    paired.shutdown().await.unwrap();
+    original.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn non_steward_cannot_rename_or_bind_remote_agent_but_manager_can_remove_one() {
     let manager_path = directory();

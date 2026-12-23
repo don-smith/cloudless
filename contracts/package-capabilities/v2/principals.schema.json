@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cloudless.dev/contracts/package-capabilities/v2/principals.schema.json",
+  "title": "Workspace Principals capability 2.0",
+  "description": "Presentation and historical attribution, never membership authority. Each Person holds all current device keys: original first while current, then remaining keys in stable identity order. An Agent has one key. A snapshot has at most 1,024 current keys in total, not per Person. The cursor is a durable coalescing profile generation, not a membership epoch or record cursor.",
+  "$defs": {
+    "cursor": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "workspaceId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "identity": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "principalId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principalId",
+        "kind",
+        "stewardPrincipalId",
+        "keys",
+        "name",
+        "fingerprint"
+      ],
+      "properties": {
+        "principalId": {
+          "$ref": "#/$defs/principalId"
+        },
+        "kind": {
+          "enum": [
+            "person",
+            "agent"
+          ]
+        },
+        "stewardPrincipalId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/principalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/identity"
+          },
+          "uniqueItems": true
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "agent"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stewardPrincipalId": {
+                "$ref": "#/$defs/principalId"
+              },
+              "keys": {
+                "maxItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "stewardPrincipalId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "cursor",
+        "principals"
+      ],
+      "properties": {
+        "workspaceId": {
+          "$ref": "#/$defs/workspaceId"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "principals": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/principal"
+          }
+        }
+      }
+    },
+    "currentCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "method": {
+          "const": "current"
+        }
+      }
+    },
+    "lookupCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "method": {
+          "const": "lookup"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "principalId": {
+          "$ref": "#/$defs/principalId"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "identity"
+          ]
+        },
+        {
+          "required": [
+            "principalId"
+          ]
+        }
+      ]
+    },
+    "lookupResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ],
+      "properties": {
+        "principal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/principal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "subscribe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grant",
+        "method",
+        "afterCursor"
+      ],
+      "properties": {
+        "grant": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "method": {
+          "const": "subscribe"
+        },
+        "afterCursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    "authorResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identity",
+        "status",
+        "principalId",
+        "kind"
+      ],
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "status": {
+          "enum": [
+            "resolved",
+            "unknown",
+            "ambiguous"
+          ]
+        },
+        "principalId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/principalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "enum": [
+            "person",
+            "agent",
+            null
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "resolved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "principalId": {
+                "$ref": "#/$defs/principalId"
+              },
+              "kind": {
+                "enum": [
+                  "person",
+                  "agent"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "principalId": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "resolveAuthorCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "identities"
+      ],
+      "properties": {
+        "method": {
+          "const": "resolve_author"
+        },
+        "identities": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/identity"
+          }
+        }
+      }
+    },
+    "resolveAuthorResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authors"
+      ],
+      "properties": {
+        "authors": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/authorResolution"
+          }
+        }
+      }
+    }
+  }
+}

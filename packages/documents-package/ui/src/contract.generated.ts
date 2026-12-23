@@ -134,6 +134,7 @@ export type PanelLayoutEntry = {
 };
 
 export type PersonName = {
+  readonly "authorKeys"?: readonly string[];
   readonly "fingerprint": string;
   readonly "identity": string;
   readonly "name": string | null;

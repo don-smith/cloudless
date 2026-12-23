@@ -1,5 +1,7 @@
 //! Current Workspace Principals and historical authors, independently of membership authority.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use cloudless_package_protocol::JsonValue;
 
 use super::{
@@ -9,6 +11,7 @@ use crate::capability::CapabilitySubscription;
 use crate::{BackendError, CapabilityClient, Initialization, object};
 
 pub const IDENTITY: &str = "cloudless.principals";
+const MAX_CURRENT_KEYS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrincipalKind {
@@ -34,7 +37,7 @@ pub struct PrincipalSnapshot {
     pub principals: Vec<Principal>,
 }
 
-fn decode_principal(value: &JsonValue) -> Result<Principal, BackendError> {
+fn decode_principal(value: &JsonValue, major: u16) -> Result<Principal, BackendError> {
     let principal_id = string_field(value, "principalId")?;
     let fingerprint = string_field(value, "fingerprint")?;
     if !is_lower_hex(&principal_id, 64) || fingerprint.is_empty() || fingerprint.len() > 64 {
@@ -55,7 +58,10 @@ fn decode_principal(value: &JsonValue) -> Result<Principal, BackendError> {
     let keys = field(value, "keys")?
         .as_array()
         .ok_or_else(invalid_response)?;
-    if keys.len() != 1 {
+    if keys.is_empty()
+        || keys.len() > MAX_CURRENT_KEYS
+        || ((major == 1 || kind == PrincipalKind::Agent) && keys.len() != 1)
+    {
         return Err(invalid_response());
     }
     let keys = keys
@@ -68,6 +74,9 @@ fn decode_principal(value: &JsonValue) -> Result<Principal, BackendError> {
             Ok(key.to_owned())
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if major == 2 && keys.iter().collect::<BTreeSet<_>>().len() != keys.len() {
+        return Err(invalid_response());
+    }
     let name = match field(value, "name")? {
         JsonValue::Null => None,
         JsonValue::String(name) if !name.trim().is_empty() && name.len() <= 256 => {
@@ -85,19 +94,32 @@ fn decode_principal(value: &JsonValue) -> Result<Principal, BackendError> {
     })
 }
 
-fn decode_snapshot(value: &JsonValue) -> Result<PrincipalSnapshot, BackendError> {
+fn decode_snapshot(value: &JsonValue, major: u16) -> Result<PrincipalSnapshot, BackendError> {
     let workspace_id = string_field(value, "workspaceId")?;
     if !is_lower_hex(&workspace_id, 32) {
         return Err(invalid_response());
     }
-    let principals = field(value, "principals")?
+    let rows = field(value, "principals")?
         .as_array()
-        .ok_or_else(invalid_response)?
-        .iter()
-        .map(decode_principal)
-        .collect::<Result<Vec<_>, _>>()?;
-    if principals.len() > 1024 {
+        .ok_or_else(invalid_response)?;
+    if rows.len() > MAX_CURRENT_KEYS {
         return Err(invalid_response());
+    }
+    let principals = rows
+        .iter()
+        .map(|row| decode_principal(row, major))
+        .collect::<Result<Vec<_>, _>>()?;
+    if major == 2 {
+        let mut keys = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for row in &principals {
+            if !ids.insert(&row.principal_id)
+                || row.keys.iter().any(|key| !keys.insert(key))
+                || keys.len() > MAX_CURRENT_KEYS
+            {
+                return Err(invalid_response());
+            }
+        }
     }
     Ok(PrincipalSnapshot {
         workspace_id,
@@ -153,6 +175,7 @@ fn decode_author(value: &JsonValue, identity: &str) -> Result<AuthorResolution, 
 pub struct Principals {
     client: CapabilityClient,
     grant: String,
+    major: u16,
     minor: u16,
 }
 
@@ -163,9 +186,15 @@ impl Principals {
         initialization: &Initialization,
         client: CapabilityClient,
     ) -> Result<Self, BackendError> {
+        let grant = grant_for(initialization, IDENTITY)?;
+        let version = initialization.capability(IDENTITY).expect("grant");
+        if !matches!(version.major, 1 | 2) {
+            return Err(unsupported_version());
+        }
         Ok(Self {
-            grant: grant_for(initialization, IDENTITY)?,
-            minor: initialization.capability(IDENTITY).expect("grant").minor,
+            grant,
+            major: version.major,
+            minor: version.minor,
             client,
         })
     }
@@ -178,6 +207,7 @@ impl Principals {
                 .client
                 .call(&self.grant, "current", super::empty())
                 .await?,
+            self.major,
         )
     }
 
@@ -209,7 +239,7 @@ impl Principals {
             .await?;
         match field(&result, "principal")? {
             JsonValue::Null => Ok(None),
-            value => decode_principal(value).map(Some),
+            value => decode_principal(value, self.major).map(Some),
         }
     }
 
@@ -219,12 +249,8 @@ impl Principals {
         &self,
         identities: &[String],
     ) -> Result<Vec<AuthorResolution>, BackendError> {
-        if self.minor < 1 {
-            return Err(BackendError::new(
-                "package.capability_version_unsupported",
-                false,
-                super::empty(),
-            ));
+        if self.major == 1 && self.minor == 0 {
+            return Err(unsupported_version());
         }
         if identities.len() > 256 || identities.iter().any(|key| !is_lower_hex(key, 64)) {
             return Err(invalid_request());
@@ -256,6 +282,49 @@ impl Principals {
             .collect()
     }
 
+    /// Presentation-only aliases for current rows, including known historical record authors.
+    /// Historical aliases are never current keys. Unavailable or unknown history leaves the
+    /// current rows usable; refetch after a profile invalidation or new records.
+    pub async fn display_author_keys(
+        &self,
+        snapshot: &PrincipalSnapshot,
+        record_authors: &[String],
+    ) -> BTreeMap<String, Vec<String>> {
+        let mut aliases = snapshot
+            .principals
+            .iter()
+            .map(|row| (row.principal_id.clone(), row.keys.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if self.major == 1 && self.minor == 0 {
+            return aliases;
+        }
+        let current = snapshot
+            .principals
+            .iter()
+            .flat_map(|row| row.keys.iter())
+            .collect::<BTreeSet<_>>();
+        let historical = record_authors
+            .iter()
+            .filter(|key| !current.contains(key) && is_lower_hex(key, 64))
+            .take(MAX_CURRENT_KEYS)
+            .cloned()
+            .collect::<Vec<_>>();
+        for batch in historical.chunks(256) {
+            if let Ok(resolutions) = self.resolve_author(batch).await {
+                for (author, resolution) in batch.iter().zip(resolutions) {
+                    if let AuthorResolution::Resolved { principal_id, .. } = resolution
+                        && let Some(keys) = aliases.get_mut(&principal_id)
+                        && !keys.contains(author)
+                        && keys.len() < MAX_CURRENT_KEYS
+                    {
+                        keys.push(author.clone());
+                    }
+                }
+            }
+        }
+        aliases
+    }
+
     /// Resumes after a durable profile cursor; each notification carries a fresh snapshot.
     /// # Errors
     /// Returns a Host stream error when subscription cannot be opened.
@@ -273,12 +342,24 @@ impl Principals {
                 ]),
             )
             .await?;
-        Ok(PrincipalSubscription { inner })
+        Ok(PrincipalSubscription {
+            inner,
+            major: self.major,
+        })
     }
+}
+
+fn unsupported_version() -> BackendError {
+    BackendError::new(
+        "package.capability_version_unsupported",
+        false,
+        super::empty(),
+    )
 }
 
 pub struct PrincipalSubscription {
     inner: CapabilitySubscription,
+    major: u16,
 }
 
 impl PrincipalSubscription {
@@ -287,7 +368,7 @@ impl PrincipalSubscription {
         self.inner
             .recv()
             .await
-            .map(|value| value.and_then(|value| decode_snapshot(&value)))
+            .map(|value| value.and_then(|value| decode_snapshot(&value, self.major)))
     }
 
     pub async fn close(&mut self) {
@@ -328,18 +409,18 @@ mod tests {
             "keys":["b".repeat(64)], "name":null, "fingerprint":"abcd1234"});
         let snapshot = json!({"workspaceId":"c".repeat(32), "cursor":"3", "principals":[row]});
         assert_eq!(
-            decode_snapshot(&snapshot).unwrap().principals[0].kind,
+            decode_snapshot(&snapshot, 1).unwrap().principals[0].kind,
             PrincipalKind::Person
         );
         let mut agent = snapshot;
         agent["principals"][0]["kind"] = json!("agent");
-        assert!(decode_snapshot(&agent).is_err());
+        assert!(decode_snapshot(&agent, 1).is_err());
         agent["principals"][0]["stewardPrincipalId"] = json!("d".repeat(64));
         assert_eq!(
-            decode_snapshot(&agent).unwrap().principals[0].kind,
+            decode_snapshot(&agent, 1).unwrap().principals[0].kind,
             PrincipalKind::Agent
         );
         agent["principals"][0]["keys"] = json!([]);
-        assert!(decode_snapshot(&agent).is_err());
+        assert!(decode_snapshot(&agent, 1).is_err());
     }
 }

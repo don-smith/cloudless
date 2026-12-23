@@ -493,7 +493,8 @@ impl GenerationCapabilities {
             }
             CapabilityKind::Membership => self.membership(method, object, started).await,
             CapabilityKind::Principals => {
-                self.principals(method, object, grant.minor, started).await
+                self.principals(method, object, PrincipalVersion::from(grant), started)
+                    .await
             }
             CapabilityKind::AgentBinding => self.agent_binding(method, object, started).await,
             CapabilityKind::Signing => self.signing(method, object, started).await,
@@ -667,7 +668,7 @@ impl GenerationCapabilities {
             };
         let after_profile_cursor =
             if grant.descriptor.kind == CapabilityKind::Principals && method == "subscribe" {
-                exact_fields(object, &["grant", "method", "afterCursor"])?;
+                validate_principal_request(PrincipalVersion::from(grant), "subscribe", object)?;
                 Some(decimal_field(object, "afterCursor")?)
             } else {
                 None
@@ -712,6 +713,7 @@ impl GenerationCapabilities {
                     core_workspace,
                     stream_id,
                     after_profile_cursor.expect("validated profile cursor"),
+                    PrincipalVersion::from(grant),
                     initial_credit,
                     command_receiver,
                     output,
@@ -881,15 +883,15 @@ impl GenerationCapabilities {
         &self,
         method: &str,
         object: &Map<String, Value>,
-        minor: u16,
+        version: PrincipalVersion,
         started: Arc<AtomicBool>,
     ) -> Result<Value, PackageErrorCode> {
         let workspace = cloudless_core::WorkspaceId::from_str(self.scope.workspace_id.as_str())
             .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
         let core = Arc::clone(&self.core);
         match method {
-            "resolve_author" if minor >= 1 => {
-                blobs::validate("principals", minor, "resolveAuthorCall", object)?;
+            "resolve_author" if version != PrincipalVersion::V1_0 => {
+                validate_principal_request(version, "resolveAuthorCall", object)?;
                 let identities = object["identities"]
                     .as_array()
                     .expect("validated identities")
@@ -917,12 +919,17 @@ impl GenerationCapabilities {
                 }).await?
             }
             "current" => {
-                exact_fields(object, &["method"])?;
+                validate_principal_request(version, "currentCall", object)?;
                 self.limiter
-                    .run(started, move || principal_snapshot(&core, workspace))
+                    .run(started, move || {
+                        principal_snapshot(&core, workspace, version)
+                    })
                     .await?
             }
             "lookup" => {
+                if version == PrincipalVersion::V2_0 {
+                    validate_principal_request(version, "lookupCall", object)?;
+                }
                 let principal_id = if object.contains_key("principalId") {
                     exact_fields(object, &["method", "principalId"])?;
                     Some(
@@ -952,7 +959,7 @@ impl GenerationCapabilities {
                             )
                         }
                         .map_err(|_| PackageErrorCode::CapabilityUnavailable)?;
-                        Ok(json!({"principal":principal.as_ref().map(principal_value)}))
+                        Ok(json!({"principal":principal.as_ref().map(|row| principal_value(row, version, identity))}))
                     })
                     .await?
             }
@@ -997,23 +1004,11 @@ impl GenerationCapabilities {
                         let bound = core
                             .bound_agent(workspace, &package)
                             .map_err(binding_error)?;
-                        let (_, principals) =
-                            core.principals_snapshot(workspace).map_err(binding_error)?;
-                        let own_key = core.public_identity();
-                        let own_person = principals
-                            .iter()
-                            .find(|principal| {
-                                principal.kind() == cloudless_core::PrincipalKind::Person
-                                    && principal.keys().contains(&own_key)
-                            })
-                            .map(cloudless_core::WorkspacePrincipal::id);
+                        let principals = core
+                            .local_agent_candidates(workspace)
+                            .map_err(binding_error)?;
                         let agents = principals
                             .iter()
-                            .filter(|principal| {
-                                principal.kind() == cloudless_core::PrincipalKind::Agent
-                                    && own_person.is_some()
-                                    && principal.steward_principal_id() == own_person
-                            })
                             .map(|agent| {
                                 let mut row = bound_agent_value(agent);
                                 row["bound"] = Value::Bool(bound == Some(agent.id()));
@@ -1668,13 +1663,18 @@ impl Registry {
             max_minor: 0,
             kind: CapabilityKind::Membership,
         });
-        registry.register(Descriptor {
-            family: CapabilityFamily::new("cloudless.principals"),
-            major: 1,
-            min_minor: 0,
-            max_minor: 1,
-            kind: CapabilityKind::Principals,
-        });
+        for version in cloudless_package_contract::capability_versions::SUPPORTED_VERSIONS
+            .iter()
+            .filter(|version| version.family == "cloudless.principals")
+        {
+            registry.register(Descriptor {
+                family: CapabilityFamily::new(version.family),
+                major: version.major,
+                min_minor: version.min_minor,
+                max_minor: version.max_minor,
+                kind: CapabilityKind::Principals,
+            });
+        }
         registry.register(Descriptor {
             family: CapabilityFamily::new("cloudless.agent-binding"),
             major: 1,
@@ -1807,34 +1807,143 @@ async fn await_credit(
     true
 }
 
-fn principal_value(principal: &cloudless_core::WorkspacePrincipal) -> Value {
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum PrincipalVersion {
+    V1_0,
+    V1_1,
+    V2_0,
+}
+
+impl From<&BoundGrant> for PrincipalVersion {
+    fn from(grant: &BoundGrant) -> Self {
+        match (grant.descriptor.major, grant.minor) {
+            (1, 0) => Self::V1_0,
+            (1, 1) => Self::V1_1,
+            (2, 0) => Self::V2_0,
+            _ => unreachable!("negotiated principals version"),
+        }
+    }
+}
+
+fn validate_principal_request(
+    version: PrincipalVersion,
+    definition: &str,
+    object: &Map<String, Value>,
+) -> Result<(), PackageErrorCode> {
+    type Validators = BTreeMap<PrincipalVersion, BTreeMap<&'static str, jsonschema::Validator>>;
+    static VALIDATORS: std::sync::OnceLock<Validators> = std::sync::OnceLock::new();
+    let validators = VALIDATORS.get_or_init(|| {
+        [
+            (
+                PrincipalVersion::V1_0,
+                include_str!("../../../contracts/package-capabilities/v1/principals.schema.json"),
+            ),
+            (
+                PrincipalVersion::V1_1,
+                include_str!(
+                    "../../../contracts/package-capabilities/v1/principals-1.1.schema.json"
+                ),
+            ),
+            (
+                PrincipalVersion::V2_0,
+                include_str!("../../../contracts/package-capabilities/v2/principals.schema.json"),
+            ),
+        ]
+        .into_iter()
+        .map(|(version, text)| {
+            let schema: Value = serde_json::from_str(text).expect("principals schema");
+            let definitions = [
+                "currentCall",
+                "lookupCall",
+                "subscribe",
+                "resolveAuthorCall",
+            ];
+            let validators = definitions
+                .into_iter()
+                .filter(|name| schema["$defs"].get(*name).is_some())
+                .map(|name| {
+                    let validator = jsonschema::validator_for(
+                        &json!({"$defs":schema["$defs"], "$ref":format!("#/$defs/{name}")}),
+                    )
+                    .expect("principals request validator");
+                    (name, validator)
+                })
+                .collect();
+            (version, validators)
+        })
+        .collect()
+    });
+    if validators[&version]
+        .get(definition)
+        .is_some_and(|validator| validator.is_valid(&Value::Object(object.clone())))
+    {
+        Ok(())
+    } else {
+        Err(PackageErrorCode::CapabilityRequestInvalid)
+    }
+}
+
+fn principal_value(
+    principal: &cloudless_core::WorkspacePrincipal,
+    version: PrincipalVersion,
+    queried_key: Option<PublicIdentity>,
+) -> Value {
+    let keys = if version == PrincipalVersion::V2_0 {
+        principal
+            .keys()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    } else {
+        vec![queried_key.unwrap_or(principal.keys()[0]).to_string()]
+    };
+    principal_row(
+        principal.id().to_string(),
+        principal.kind(),
+        principal.steward_principal_id().map(|id| id.to_string()),
+        keys,
+        principal.name(),
+    )
+}
+
+fn principal_row(
+    id: String,
+    kind: cloudless_core::PrincipalKind,
+    steward: Option<String>,
+    keys: Vec<String>,
+    name: Option<&str>,
+) -> Value {
+    let fingerprint = &keys[0][..12];
     json!({
-        "principalId":principal.id().to_string(),
-        "kind":match principal.kind() {
+        "principalId":id,
+        "kind":match kind {
             cloudless_core::PrincipalKind::Person => "person",
             cloudless_core::PrincipalKind::Agent => "agent",
         },
-        "stewardPrincipalId":principal.steward_principal_id().map(|id| id.to_string()),
-        "keys":principal.keys().iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "name":principal.name(),
-        "fingerprint":principal.fingerprint(),
+        "stewardPrincipalId":steward,
+        "keys":keys,
+        "name":name,
+        "fingerprint":fingerprint,
     })
 }
 
 fn principal_snapshot(
     core: &CoreRuntime,
     workspace: cloudless_core::WorkspaceId,
+    version: PrincipalVersion,
 ) -> Result<Value, PackageErrorCode> {
     let (cursor, principals) = core
         .principals_snapshot(workspace)
         .map_err(|_| PackageErrorCode::CapabilityUnavailable)?;
-    if principals.len() > 1024 {
+    if principals.len() > 1024
+        || principals.iter().map(|row| row.keys().len()).sum::<usize>() > 1024
+    {
         return Err(PackageErrorCode::CapabilityUnavailable);
     }
     Ok(json!({
         "workspaceId":workspace.to_string(),
         "cursor":cursor.to_string(),
-        "principals":principals.iter().map(principal_value).collect::<Vec<_>>(),
+        "principals":principals.iter().map(|row| principal_value(row, version, None)).collect::<Vec<_>>(),
     }))
 }
 
@@ -1949,6 +2058,7 @@ async fn run_principal_stream(
     workspace: cloudless_core::WorkspaceId,
     stream_id: String,
     mut after_cursor: u64,
+    version: PrincipalVersion,
     mut credit: u64,
     mut commands: mpsc::Receiver<StreamCommand>,
     output: HostStreamSender,
@@ -1999,9 +2109,10 @@ async fn run_principal_stream(
             continue;
         }
         let snapshot_core = core.clone();
-        let snapshot =
-            tokio::task::spawn_blocking(move || principal_snapshot(&snapshot_core, workspace))
-                .await;
+        let snapshot = tokio::task::spawn_blocking(move || {
+            principal_snapshot(&snapshot_core, workspace, version)
+        })
+        .await;
         let Ok(Ok(snapshot)) = snapshot else {
             break;
         };
@@ -3211,6 +3322,44 @@ mod tests {
             assert_eq!(descriptor.min_minor, version.min_minor);
             assert_eq!(descriptor.max_minor, version.max_minor);
             assert_eq!(minor, version.max_minor);
+        }
+    }
+
+    /// Verifies: TEAM.SYS.PKG-R03
+    #[test]
+    fn largest_principal_response_and_event_fit_the_process_frame() {
+        use cloudless_package_protocol::{
+            Frame, MAX_FRAME_BYTES, MAX_ID_BYTES, decode_frame, encode_frame,
+        };
+        let escaping = "\\\"".repeat(128);
+        // A one-key Agent row carries more overhead than a Person row. At the
+        // same total key count, combining Person keys can only shrink the result.
+        let principals = (0..1024)
+            .map(|n| {
+                principal_row(
+                    format!("{n:064x}"),
+                    cloudless_core::PrincipalKind::Agent,
+                    Some("e".repeat(64)),
+                    vec![format!("{n:064x}")],
+                    Some(&escaping),
+                )
+            })
+            .collect::<Vec<_>>();
+        let snapshot = json!({"workspaceId":"e".repeat(32), "cursor":u64::MAX.to_string(), "principals":principals});
+        let id = format!("p:{}", "v".repeat(MAX_ID_BYTES - 2));
+        for message in [
+            json!({"kind":"response", "id":id, "payload":snapshot}),
+            json!({"kind":"event", "streamId":id, "sequence":u64::MAX.to_string(), "payload":snapshot}),
+        ] {
+            let frame = Frame::try_from(message).unwrap();
+            let encoded = encode_frame(&frame).unwrap();
+            assert!(encoded.len() - 4 <= MAX_FRAME_BYTES);
+            assert_eq!(decode_frame(&encoded).unwrap().as_value(), frame.as_value());
+            eprintln!(
+                "principals {:?} encoded frame: {} bytes including prefix",
+                frame.kind(),
+                encoded.len()
+            );
         }
     }
 

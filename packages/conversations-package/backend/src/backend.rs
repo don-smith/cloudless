@@ -542,63 +542,53 @@ pub(crate) fn router_observing(
         |context: Context<ConversationsActive>, _: Empty| async move {
             let (sender, subscription) = event_channel(4);
             let principals = context.state().principals.clone();
+            let mut changes = context.state().changes.subscribe();
             tokio::spawn(async move {
                 loop {
-                    let mut cursor = match principals.current().await {
-                        Ok(snapshot) => {
-                            let cursor = snapshot.cursor;
-                            for event in principal_snapshots(snapshot) {
-                                if sender.send(event).await.is_err() {
-                                    return;
-                                }
-                            }
-                            cursor
-                        }
+                    let mut snapshot = match principals.current().await {
+                        Ok(snapshot) => snapshot,
                         Err(_) => {
-                            if sender
-                                .send(
-                                    json!({ "available": false, "cursor": "0", "principals": [] }),
-                                )
-                                .await
-                                .is_err()
-                            {
+                            if sender.send(json!({ "available": false, "cursor": "0", "principals": [] })).await.is_err() {
                                 return;
                             }
                             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             continue;
                         }
                     };
-                    if let Ok(mut stream) = principals.subscribe(cursor).await {
+                    let mut parts = resolved_name_parts(&context, &principals, &snapshot).await;
+                    for event in &parts {
+                        if sender.send(event.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                    if let Ok(mut stream) = principals.subscribe(snapshot.cursor).await {
                         loop {
-                            let result = tokio::select! {
-                                result = stream.next() => result,
+                            tokio::select! {
+                                result = stream.next() => match result {
+                                    Some(Ok(next)) if next.cursor >= snapshot.cursor => snapshot = next,
+                                    Some(Ok(_)) => continue,
+                                    Some(Err(_)) | None => break,
+                                },
+                                result = changes.changed() => if result.is_err() { break; },
                                 () = sender.closed() => {
                                     stream.close().await;
                                     return;
                                 }
-                            };
-                            match result {
-                                Some(Ok(snapshot)) => {
-                                    if snapshot.cursor >= cursor {
-                                        cursor = snapshot.cursor;
-                                        for event in principal_snapshots(snapshot) {
-                                            if sender.send(event).await.is_err() {
-                                                stream.close().await;
-                                                return;
-                                            }
-                                        }
+                            }
+                            let next = resolved_name_parts(&context, &principals, &snapshot).await;
+                            if parts != next {
+                                for event in &next {
+                                    if sender.send(event.clone()).await.is_err() {
+                                        stream.close().await;
+                                        return;
                                     }
                                 }
-                                Some(Err(_)) | None => break,
+                                parts = next;
                             }
                         }
                         stream.close().await;
                     }
-                    if sender
-                        .send(json!({ "available": false, "cursor": "0", "principals": [] }))
-                        .await
-                        .is_err()
-                    {
+                    if sender.send(json!({ "available": false, "cursor": "0", "principals": [] })).await.is_err() {
                         return;
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -632,16 +622,33 @@ pub(crate) fn router_observing(
     )
 }
 
-fn principal_snapshots(snapshot: PrincipalSnapshot) -> Vec<JsonValue> {
+async fn resolved_name_parts(
+    context: &Context<ConversationsActive>,
+    principals: &Principals,
+    snapshot: &PrincipalSnapshot,
+) -> Vec<JsonValue> {
+    let state = context.state().clone();
+    let authors = context
+        .blocking(move |_| state.store.record_authors().map_err(|_| storage_failed()))
+        .await
+        .unwrap_or_default();
+    let aliases = principals.display_author_keys(snapshot, &authors).await;
+    principal_snapshots(snapshot, &aliases)
+}
+
+fn principal_snapshots(
+    snapshot: &PrincipalSnapshot,
+    aliases: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<JsonValue> {
     // Capability bounds the roster to 1,024 Principals and each name to 256 bytes.
     // 64 entries fit the bridge budget even with JSON-escaped names.
     const PRINCIPALS_PER_EVENT: usize = 64;
     let principals: Vec<_> = snapshot
         .principals
-        .into_iter()
+        .iter()
         .map(|principal| {
             json!({
-                "identity": principal.keys[0], "principalId": principal.principal_id,
+                "identity": principal.keys[0], "authorKeys": aliases.get(&principal.principal_id).unwrap_or(&principal.keys), "principalId": principal.principal_id,
                 "kind": match principal.kind {
                     cloudless_package_sdk::capabilities::principals::PrincipalKind::Person => "person",
                     cloudless_package_sdk::capabilities::principals::PrincipalKind::Agent => "agent",
@@ -3814,7 +3821,7 @@ mod session_tests {
                 })
                 .collect(),
         };
-        let events = principal_snapshots(snapshot);
+        let events = principal_snapshots(&snapshot, &Default::default());
         assert!(events.len() > 1);
         assert_eq!(
             events
@@ -3843,7 +3850,7 @@ mod session_tests {
                 })
                 .collect(),
         };
-        let renamed = principal_snapshots(escaping);
+        let renamed = principal_snapshots(&escaping, &Default::default());
         assert_eq!(
             renamed
                 .iter()
@@ -3855,18 +3862,21 @@ mod session_tests {
             && serde_json::to_vec(part).unwrap().len() <= HISTORY_REPLY_BUDGET));
     }
 
+    /// Verifies: TEAM.SYS.PKG-R03
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn principal_changes_relabel_without_mutating_signed_message_author() {
         let directory = tempfile::tempdir().unwrap();
-        let principals = ScriptedCapability::new().calls(|method, _| match method {
+        let former_author = "f".repeat(64);
+        let principals = ScriptedCapability::new().calls(|method, payload| match method {
             "current" => Ok(
                 json!({ "workspaceId": "a".repeat(32), "cursor": "0", "principals": [
                 { "principalId": "c".repeat(64), "kind": "person", "stewardPrincipalId": null,
-                  "keys": ["d".repeat(64)], "name": "Alice", "fingerprint": "dddddddddddd" },
+                  "keys": ["d".repeat(64), "f".repeat(64)], "name": "Alice", "fingerprint": "dddddddddddd" },
                 { "principalId": "e".repeat(64), "kind": "agent", "stewardPrincipalId": "c".repeat(64),
                   "keys": ["b".repeat(64)], "name": "Helper", "fingerprint": "bbbbbbbbbbbb" }
             ] }),
             ),
+            "resolve_author" => Ok(json!({"authors":[{"identity":payload["identities"][0],"status":"resolved","principalId":"c".repeat(64),"kind":"person"}]})),
             _ => Err(BackendError::new(
                 "capability_unavailable",
                 false,
@@ -3880,7 +3890,7 @@ mod session_tests {
                 .installation(ALICE, "Alice")
                 .data_directory(directory.path())
                 .capability(RECORD_LOG, scripted_log())
-                .capability("cloudless.principals", principals.clone())
+                .capability_version("cloudless.principals", principals.clone(), 2, 0)
                 .start()
                 .await;
         harness.activate().await.unwrap();
@@ -3900,6 +3910,20 @@ mod session_tests {
                 None,
             )
             .unwrap();
+        let old_message =
+            DomainRecord::message_post(GENERAL_ID, &former_author, "from an old device").unwrap();
+        store
+            .ingest(
+                &hex(64, 2),
+                &hex(82, 0),
+                &former_author,
+                old_message.kind(),
+                "sig",
+                &old_message.encode(),
+                b"sealed old",
+                None,
+            )
+            .unwrap();
         let mut changes = harness
             .subscribe("conversations.principals", json!({}))
             .await
@@ -3907,6 +3931,10 @@ mod session_tests {
         let first = changes.next_event().await.unwrap().unwrap();
         wait_for_opens(&principals, 1).await;
         assert_eq!(first["principals"][0]["name"], "Alice");
+        assert_eq!(
+            first["principals"][0]["authorKeys"],
+            json!(["d".repeat(64), former_author])
+        );
         assert_eq!(first["principals"][1]["identity"], signed_author);
         assert_eq!(first["principals"][1]["kind"], "agent");
         assert_eq!(first["principals"][1]["stewardPrincipalId"], "c".repeat(64));
@@ -3934,6 +3962,16 @@ mod session_tests {
             .unwrap()
             .unwrap();
         assert_eq!(renamed["principals"][0]["name"], "Alice 🌻");
+        assert_eq!(
+            renamed["principals"][0]["authorKeys"],
+            json!(["d".repeat(64), former_author])
+        );
+        assert!(
+            principals
+                .recorded_calls()
+                .iter()
+                .any(|call| call.method == "resolve_author")
+        );
         assert_eq!(renamed["principals"][1]["name"], "Helper renamed");
         assert_eq!(
             store

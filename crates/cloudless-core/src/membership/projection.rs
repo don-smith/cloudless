@@ -60,6 +60,7 @@ pub(crate) struct WorkspaceProjection {
     /// derived from signed facts, not the order in which peers saw them.
     conflicted_keys: BTreeSet<PublicIdentity>,
     current_devices: BTreeMap<PublicIdentity, MembershipOperationId>,
+    retained_name_edits: BTreeSet<(MembershipOperationId, PublicIdentity, [u8; 32])>,
 }
 
 impl WorkspaceProjection {
@@ -81,6 +82,29 @@ impl WorkspaceProjection {
 
     pub(crate) fn person_group(&self, identity: PublicIdentity) -> Option<MembershipOperationId> {
         self.current_devices.get(&identity).copied()
+    }
+
+    pub(crate) fn person_devices(
+        &self,
+        group: MembershipOperationId,
+    ) -> impl Iterator<Item = PublicIdentity> + '_ {
+        self.current_devices
+            .iter()
+            .filter_map(move |(&key, &owner)| (owner == group).then_some(key))
+    }
+
+    pub(crate) fn retained_name_edit_count(&self) -> usize {
+        self.retained_name_edits.len()
+    }
+
+    pub(crate) fn retains_name_edit(
+        &self,
+        group: MembershipOperationId,
+        key: PublicIdentity,
+        edit_id: [u8; 32],
+    ) -> bool {
+        !self.conflicted_keys.contains(&key)
+            && self.retained_name_edits.contains(&(group, key, edit_id))
     }
 
     pub(crate) fn current_installation_admission(
@@ -279,6 +303,7 @@ impl WorkspaceProjection {
             agent_keys,
             conflicted_keys: BTreeSet::new(),
             current_devices,
+            retained_name_edits: BTreeSet::new(),
         }
     }
 
@@ -2007,6 +2032,7 @@ fn replay_until(
         MembershipCrdt::process(MembershipCrdt::init(), &OperationAdapter(genesis.clone()))
             .map_err(|_| MembershipError::AuthorizationRejected)?;
     let mut processed = BTreeSet::from([genesis_id]);
+    let mut retained_name_edits = BTreeSet::new();
 
     while processed.len() < operations.len() {
         ensure_membership_deadline(deadline)?;
@@ -2048,14 +2074,26 @@ fn replay_until(
                 ensure_membership_deadline(deadline)
             })?;
             authority::authorize(operation, creator, &ancestry)?;
-            if let MembershipAction::RemoveDevice { group, device, .. } = operation.action
-                && operation.author == creator
-                && !ancestry.device_of(creator, group)
-                && !has_other_current_device(
-                    &state, &ancestry, &ancestors, operation, group, device,
-                )?
+            if let MembershipAction::RemoveDevice {
+                group,
+                device,
+                retained_name_edit,
+            } = operation.action
             {
-                return Err(MembershipError::AuthorizationRejected);
+                let check_last_device =
+                    operation.author == creator && !ancestry.device_of(creator, group);
+                if check_last_device || retained_name_edit.is_some() {
+                    let members =
+                        causal_person_devices(&state, &ancestry, &ancestors, operation, group)?;
+                    if check_last_device && !members.iter().any(|key| *key != device) {
+                        return Err(MembershipError::AuthorizationRejected);
+                    }
+                    if let Some(id) = retained_name_edit
+                        && members.contains(&device)
+                    {
+                        retained_name_edits.insert((group, device, id));
+                    }
+                }
             }
             state = MembershipCrdt::process(state, &OperationAdapter(operation.clone()))
                 .map_err(|_| MembershipError::AuthorizationRejected)?;
@@ -2175,17 +2213,17 @@ fn replay_until(
         agent_keys,
         conflicted_keys,
         current_devices,
+        retained_name_edits,
     })
 }
 
-fn has_other_current_device(
+fn causal_person_devices(
     state: &MembershipCrdtState,
     ledger: &Ledger,
     ancestors: &BTreeSet<MembershipOperationId>,
     operation: &MembershipEnvelope,
     group: MembershipOperationId,
-    target: PublicIdentity,
-) -> Result<bool, MembershipError> {
+) -> Result<Vec<PublicIdentity>, MembershipError> {
     let heads = state.heads();
     let causal_members = if heads.len() == operation.dependencies.len()
         && heads.iter().all(|id| {
@@ -2213,15 +2251,16 @@ fn has_other_current_device(
             Resolver::process(causal.inner).map_err(|_| MembershipError::AuthorizationRejected)?;
         causal.root_members(AuthId::person(group))
     };
-    Ok(causal_members.into_iter().any(|(member, access)| {
-        if let GroupMember::Individual(AuthId::Installation(bytes)) = member
-            && let Ok(key) = PublicIdentity::from_bytes(bytes)
-        {
-            access.is_manage() && key != target && ledger.device_of(key, group)
-        } else {
-            false
-        }
-    }))
+    Ok(causal_members
+        .into_iter()
+        .filter_map(|(member, access)| {
+            let GroupMember::Individual(AuthId::Installation(bytes)) = member else {
+                return None;
+            };
+            let key = PublicIdentity::from_bytes(bytes).ok()?;
+            (access.is_manage() && ledger.device_of(key, group)).then_some(key)
+        })
+        .collect())
 }
 
 fn dependency_context(
