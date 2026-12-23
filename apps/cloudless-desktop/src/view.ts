@@ -13,6 +13,14 @@ import type { ShellRoute } from "./shell";
 import { ADDRESS_ICONS, entryLabel, tierTag, WORKSPACE_CHOOSER_TITLE } from "./address-bar";
 import type { SettingsTab } from "./shell-address";
 import type { NavigationEntry } from "./shell-navigation";
+import { removablePersonIdentities } from "./member-presentation";
+
+export type MemberRemovalTarget = Readonly<{ workspaceId: string; identity: string }>;
+
+type MemberRemoval = Readonly<{
+  identity: string;
+  outcome: "pending" | "committed" | "uncertain" | "stale";
+}>;
 
 export type ShellModel = Readonly<{
   installation: Installation | null;
@@ -24,8 +32,11 @@ export type ShellModel = Readonly<{
   error: ShellErrorCode | null;
   notice: string | null;
   membershipRefreshUnavailable: string | null;
+  memberRemovals: Readonly<Record<string, MemberRemoval>>;
   /** The settings group whose action produced `error` or `notice`; null shows it at the top of the screen. */
   feedbackSection: FeedbackSection | null;
+  /** The origin of Person removal feedback. Other action results are unscoped. */
+  feedbackWorkspaceId?: string;
 }>;
 
 /** A group of the Workspace settings or chooser screen that shows its own action results (`TEAM.SYS.SHELL-R08`). */
@@ -41,6 +52,7 @@ const initialModel: ShellModel = {
   error: null,
   notice: null,
   membershipRefreshUnavailable: null,
+  memberRemovals: {},
   feedbackSection: null,
 };
 
@@ -153,16 +165,11 @@ export class ShellController {
   }
 
   public async refreshMembership(workspaceId: string): Promise<void> {
-    await this.perform(async () => {
-      const membership = await this.bridge.currentMembership(workspaceId);
-      this.set({
-        memberships: this.mergeMemberships({ [workspaceId]: membership }),
-        notice: "Membership refreshed",
-        membershipRefreshUnavailable: this.model.membershipRefreshUnavailable === workspaceId
-          ? null : this.model.membershipRefreshUnavailable,
-      });
-      await this.loadOptionalPrincipals(workspaceId);
-    }, "members");
+    const removal = this.model.memberRemovals[workspaceId];
+    if (removal?.outcome === "pending") return;
+    await this.perform(
+      () => this.refreshRoster(workspaceId, removal, "Membership refreshed"), "members", removal ? workspaceId : undefined,
+    );
   }
 
   public async joinWorkspace(invitation: string, personName: string): Promise<void> {
@@ -196,6 +203,7 @@ export class ShellController {
         workspaces,
         memberships,
         principals,
+        memberRemovals: this.memberRemovalsAfter(workspaceId),
         activeWorkspaceId: this.model.activeWorkspaceId === workspaceId ? workspaces[0]?.id ?? null : this.model.activeWorkspaceId,
         notice: `Deleted ${name}`,
         // The deleted Workspace's page is gone, so the result shows at the top of the next screen.
@@ -239,6 +247,72 @@ export class ShellController {
       this.set({ notice: "Agent removed" });
       await this.refreshAfterAgentMutation(workspaceId);
     }, "members");
+  }
+
+  public async removeMember(workspaceId: string, identity: string): Promise<void> {
+    if (this.model.loading || !canRemoveMember(this.model, { workspaceId, identity })) return;
+    await this.perform(async () => {
+      this.set({ memberRemovals: this.memberRemovalsAfter(workspaceId, { identity, outcome: "pending" }) });
+      let outcome: MemberRemoval["outcome"] = "committed";
+      try {
+        await this.bridge.removeWorkspaceMember(workspaceId, identity);
+      } catch (error) {
+        if (isBridgeError(error) && error.code === "uncertain_storage_outcome") {
+          outcome = "uncertain";
+        } else if (isBridgeError(error) && error.code === "member_not_removable") {
+          outcome = "stale";
+        } else {
+          this.set({ memberRemovals: this.memberRemovalsAfter(workspaceId) });
+          throw error;
+        }
+      }
+      const removal = { identity, outcome };
+      this.set({
+        memberRemovals: this.memberRemovalsAfter(workspaceId, removal),
+        ...(outcome === "committed" ? { notice: "Member removed" } : {}),
+        ...(outcome === "stale" ? { error: "member_not_removable" as const } : {}),
+        ...(outcome !== "uncertain" ? this.memberRemovalFeedback(workspaceId) : {}),
+      });
+      // The mutation is never replayed. If the read fails, keep Person removal blocked for this Workspace.
+      await this.refreshRoster(workspaceId, removal).catch(() => undefined);
+    }, "members", workspaceId);
+  }
+
+  private memberRemovalFeedback(workspaceId: string): Pick<ShellModel, "feedbackSection" | "feedbackWorkspaceId"> {
+    return { feedbackSection: "members", feedbackWorkspaceId: workspaceId };
+  }
+
+  private memberRemovalsAfter(workspaceId: string, removal?: MemberRemoval): ShellModel["memberRemovals"] {
+    const memberRemovals = { ...this.model.memberRemovals };
+    if (removal) memberRemovals[workspaceId] = removal;
+    else delete memberRemovals[workspaceId];
+    return memberRemovals;
+  }
+
+  private async refreshRoster(workspaceId: string, removal: MemberRemoval | undefined, notice?: string): Promise<void> {
+    const membership = await this.bridge.currentMembership(workspaceId);
+    if (membership.workspaceId !== workspaceId) throw { code: "invalid_input", retryable: false };
+    const memberships = this.mergeMemberships({ [workspaceId]: membership });
+    let result: Partial<ShellModel> = notice ? { notice } : {};
+    // A read started before this mutation cannot reconcile its outcome.
+    if (removal && this.model.memberRemovals[workspaceId] === removal) {
+      const present = memberships[workspaceId]?.members.some(({ identity }) => identity === removal.identity);
+      if (removal.outcome === "committed" && present) return;
+      result = { ...result, memberRemovals: this.memberRemovalsAfter(workspaceId) };
+      if (removal.outcome === "uncertain") {
+        result = { ...result, ...(present
+          ? { notice: null, error: "member_removal_unconfirmed" }
+          : { notice: "This Person is no longer a Workspace Member" }) };
+      }
+    }
+    this.set({
+      memberships,
+      membershipRefreshUnavailable: this.model.membershipRefreshUnavailable === workspaceId
+        ? null : this.model.membershipRefreshUnavailable,
+      ...(removal && (result.error || result.notice) ? this.memberRemovalFeedback(workspaceId) : {}),
+      ...result,
+    });
+    await this.loadOptionalPrincipals(workspaceId);
   }
 
   public async renameAgent(workspaceId: string, agentId: string, name: string): Promise<void> {
@@ -329,18 +403,29 @@ export class ShellController {
   }
 
   /** Runs one action; its result shows in `section`, or at the top of the screen when none is given. */
-  private async perform(operation: () => Promise<void>, section: FeedbackSection | null = null): Promise<void> {
-    this.set({ loading: true, error: null, notice: null, feedbackSection: section });
+  private async perform(
+    operation: () => Promise<void>, section: FeedbackSection | null = null, removalWorkspaceId?: string,
+  ): Promise<void> {
+    this.set({ loading: true, error: null, notice: null, feedbackSection: section, feedbackWorkspaceId: undefined });
     try {
       await operation();
     } catch (error: unknown) {
-      this.set({ error: isBridgeError(error) ? error.code : "invalid_input" });
+      this.set({
+        error: isBridgeError(error) ? error.code : "invalid_input",
+        ...(removalWorkspaceId !== undefined ? this.memberRemovalFeedback(removalWorkspaceId) : {}),
+      });
     } finally {
       this.set({ loading: false });
     }
   }
 
   private set(change: Partial<ShellModel>): void {
+    if (change.error || change.notice) {
+      // A late result must not move the other message into or out of its Workspace.
+      if (this.model.feedbackWorkspaceId !== change.feedbackWorkspaceId) {
+        change = { error: null, notice: null, feedbackWorkspaceId: undefined, ...change };
+      }
+    }
     this.model = { ...this.model, ...change };
     if ("notice" in change) this.scheduleNoticeHide(change.notice ?? null);
     this.update(this.model);
@@ -361,6 +446,11 @@ export class ShellController {
     this.timers.clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
   }
+}
+
+export function canRemoveMember(model: ShellModel, { workspaceId, identity }: MemberRemovalTarget): boolean {
+  return !model.memberRemovals[workspaceId]
+    && removablePersonIdentities(model.installation, model.workspaces.find(({ id }) => id === workspaceId), model.memberships[workspaceId]).has(identity);
 }
 
 /**
@@ -385,6 +475,8 @@ export type ShellRendererInput = Readonly<{
   packagePage?: string;
   /** The Agent whose name is being edited in place, by Principal ID. */
   editingAgentId?: string | null;
+  pendingMemberRemovalIndex?: number;
+  hidePersonRemoval?: boolean;
   /** The Add Personal Package flow is open, so its + button is hidden until the flow closes. */
   packageInstallOpen?: boolean;
   /** Home's launcher and Recent, for the `home` route. */
@@ -417,23 +509,32 @@ export function renderShell(
   route: ShellRoute,
   input: ShellRendererInput = {},
 ): string {
-  const error = presentation.error
+  const workspaceId = routeWorkspaceId(route);
+  const showFeedback = presentation.feedbackWorkspaceId === undefined || presentation.feedbackWorkspaceId === workspaceId;
+  const error = showFeedback && presentation.error
     ? renderStatusMessage(
       { message: presentation.error.message, failed: true },
       "data-workspace-error-dismiss",
       presentation.error.canRetry ? '<button id="retry" type="button">Retry</button>' : "",
     )
     : "";
-  const refreshWarning = presentation.membershipRefreshUnavailable && routeWorkspaceId(route) === presentation.membershipRefreshUnavailable
+  const refreshWarning = presentation.membershipRefreshUnavailable && workspaceId === presentation.membershipRefreshUnavailable
     ? renderStatusMessage(
       { message: "Agent change succeeded, but members could not be refreshed. Check the roster before another change.", failed: true },
       "data-membership-refresh-dismiss",
       '<button id="retry-membership-refresh" type="button">Refresh members</button>',
     )
     : "";
-  const status = presentation.loading
-    ? null
-    : presentation.notice === null ? null : renderStatusMessage({ message: presentation.notice, failed: false }, "");
+  const removal = presentation.memberRemoval?.workspaceId === workspaceId ? presentation.memberRemoval.outcome : null;
+  const removalWarning = !presentation.loading && removal !== null && removal !== "pending"
+    ? renderStatusMessage({ message: {
+      committed: "Member removed, but the roster could not be refreshed. Refresh members before another removal.",
+      uncertain: "Cloudless could not confirm the removal or refresh the roster. Refresh members or restart Cloudless before another removal.",
+      stale: "The roster could not be refreshed. Refresh members before another removal.",
+    }[removal], failed: false, persistent: true }, null, '<button id="retry-member-removal-refresh" type="button">Refresh members</button>')
+    : "";
+  const status = showFeedback && !presentation.loading && presentation.notice !== null
+    ? renderStatusMessage({ message: presentation.notice, failed: false }, "") : null;
   const result = error || status || "";
   /**
    * The result of the last action, shown in the group that started it, or at the top of the
@@ -441,7 +542,7 @@ export function renderShell(
    */
   const feedbackFor = (section: FeedbackSection | null): string => {
     const own = presentation.feedbackSection === section ? result : "";
-    const extra = section === "members" ? refreshWarning : "";
+    const extra = section === "members" ? refreshWarning + removalWarning : "";
     return own || extra ? `<div class="status-message-slot">${own}${extra}</div>` : "";
   };
   const topFeedback = (sections: readonly FeedbackSection[]): string =>
@@ -494,15 +595,23 @@ export function renderShell(
           ? `<button type="button" class="member-name-edit" data-edit-agent="${index}" aria-label="Rename agent ${escape(member.name)}" title="Rename"${disabled}><strong>${escape(member.name)}</strong>${EDIT_ICON}</button>`
           : `<strong>${escape(member.name)}</strong>`;
       const details = [member.indicator, member.duplicateName ? "Duplicate name" : null].filter((value) => value !== null);
+      const removable = removal === null && member.canRemovePerson && !input.hidePersonRemoval;
+      const confirming = removable && input.pendingMemberRemovalIndex === index;
       const remove = member.canRemoveAgent
         ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
+        : removable && !confirming
+          ? `<button type="button" class="icon-button member-remove" data-remove-member="${index}" aria-label="Remove member ${escape(member.name)}" title="Remove member"${disabled}>${REMOVE_ICON}</button>`
+          : "";
+      const confirmation = confirming
+        ? `<div class="member-removal-confirmation" data-member-removal-confirmation role="group" aria-labelledby="member-removal-question" aria-describedby="member-removal-warning"><p id="member-removal-question">Remove ${escape(member.name)}?</p><p id="member-removal-warning">Removing this member does not erase data they already received.</p><div class="member-actions"><button type="button" class="secondary" data-cancel-member-removal>Cancel</button><button type="button" class="danger" data-confirm-member-removal${disabled}>Remove member</button></div></div>`
         : "";
-      return `<li class="member-row"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span></li>`;
+      return `<li class="member-row${confirming ? " member-row--confirming" : ""}"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span>${confirmation}</li>`;
     }).join("");
     const members = memberRows || (workspace.membershipLoaded
       ? '<li class="empty-state">No Members are listed.</li>'
       : '<li class="empty-state">Membership is loading.</li>');
-    groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form><div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`)}
+    const refresh = removalWarning ? "" : `<div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`;
+    groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form>${refresh}`)}
     ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}`;
   } else {
     groups = settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from Home and the address bar list, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>');

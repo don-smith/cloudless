@@ -250,6 +250,16 @@ async fn open_runtime_modules(
     Ok((runtime, packages))
 }
 
+const REVIEWED_SHELL_COMMAND_COUNT: usize = 40;
+
+const _: () = assert!(
+    commands::COMMAND_NAMES.len()
+        + package_commands::COMMAND_NAMES.len()
+        + update_commands::COMMAND_NAMES.len()
+        == REVIEWED_SHELL_COMMAND_COUNT,
+    "Desktop command count does not match the reviewed Shell command count"
+);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -261,12 +271,6 @@ pub fn run() {
         println!("{}", update::qualification());
         return;
     }
-    debug_assert_eq!(
-        commands::COMMAND_NAMES.len()
-            + package_commands::COMMAND_NAMES.len()
-            + update_commands::COMMAND_NAMES.len(),
-        39
-    );
     let app = shell_menu::install(update::configure(tauri::Builder::default()))
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(
@@ -305,6 +309,7 @@ pub fn run() {
             commands::rename_workspace_principal,
             commands::add_workspace_agent,
             commands::remove_workspace_agent,
+            commands::remove_workspace_member,
             commands::rename_workspace,
             commands::delete_workspace,
             package_commands::package_catalog_snapshot,
@@ -455,14 +460,15 @@ mod tests {
                     .as_str()
                     .is_some_and(|name| name.starts_with("allow-")))
                 .count(),
-            39
+            REVIEWED_SHELL_COMMAND_COUNT
         );
     }
 
-    /// Verifies: TEAM.SYS.SHELL-R05
+    /// Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R05
     #[test]
-    fn package_management_permissions_are_granted_only_to_the_main_shell() {
-        let management = [
+    fn management_permissions_are_granted_only_to_the_main_shell() {
+        let shell_only = [
+            "allow-remove-workspace-member",
             "allow-package-choose-directory",
             "allow-package-inspect-directory",
             "allow-package-install",
@@ -479,14 +485,14 @@ mod tests {
             let capability: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
             let permissions = capability["permissions"].as_array().unwrap();
-            let granted = management
+            let granted = shell_only
                 .iter()
                 .filter(|name| permissions.iter().any(|value| value == **name))
                 .count();
             if capability["identifier"] == "main-shell" {
                 main_shell += 1;
                 assert_eq!(capability["webviews"], serde_json::json!(["main"]));
-                assert_eq!(granted, management.len());
+                assert_eq!(granted, shell_only.len());
             } else {
                 assert_eq!(granted, 0, "{}", capability["identifier"]);
             }

@@ -1,4 +1,4 @@
-import type { Installation, Membership, PrincipalsSnapshot } from "./contracts";
+import type { Installation, Membership, PrincipalsSnapshot, Workspace } from "./contracts";
 
 export type MemberPresentation = Readonly<{
   name: string;
@@ -9,10 +9,24 @@ export type MemberPresentation = Readonly<{
   canRemoveAgent: boolean;
   canRenameAgent: boolean;
   agentId: string | null;
+  canRemovePerson: boolean;
 }>;
+
+export function removablePersonIdentities(
+  installation: Installation | null,
+  workspace: Workspace | undefined,
+  membership: Membership | undefined,
+): ReadonlySet<string> {
+  if (!installation || !workspace || workspace.createdBy !== installation.identity || membership?.workspaceId !== workspace.id) return new Set();
+  const self = membership.members.find(({ identity }) => identity === installation.identity);
+  if (self?.kind !== "person" || self.role !== "manager") return new Set();
+  return new Set(membership.members.filter(({ kind, role, identity }) =>
+    kind === "person" && role === "member" && identity !== self.identity).map(({ identity }) => identity));
+}
 
 export async function presentMembers(
   installation: Installation,
+  workspace: Workspace,
   membership: Membership,
   snapshot?: PrincipalsSnapshot,
 ): Promise<readonly MemberPresentation[]> {
@@ -22,6 +36,7 @@ export async function presentMembers(
     if (principal.name) counts.set(principal.name, (counts.get(principal.name) ?? 0) + 1);
   }
   const self = membership.members.find(({ identity }) => identity === installation.identity);
+  const removable = removablePersonIdentities(installation, workspace, membership);
   return membership.members.map((member) => {
     const principal = scoped.find(({ principalId }) => principalId === member.principalId);
     const steward = scoped.find(({ principalId }) => principalId === member.stewardPrincipalId);
@@ -34,6 +49,7 @@ export async function presentMembers(
       canRemoveAgent: member.kind === "agent" && (self?.role === "manager" || (self?.kind === "person" && self.principalId === member.stewardPrincipalId)),
       canRenameAgent: member.kind === "agent" && self?.kind === "person" && self.principalId === member.stewardPrincipalId,
       agentId: member.kind === "agent" ? member.principalId : null,
+      canRemovePerson: removable.has(member.identity),
     };
   });
 }

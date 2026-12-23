@@ -161,11 +161,11 @@ async function harness(custom?: { identity: string; tier: PackageTier; cold: boo
       remove: async () => { throw new Error('unused'); }, writeOverride: async () => { throw new Error('unused'); },
       restart: noop, restartPackage: noop, authoringCatalog: async () => [],
     } satisfies PackageManagementBridge,
-    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, copyInvitation: actions.copyInvitation ?? noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
+    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, removeMember: noop, copyInvitation: actions.copyInvitation ?? noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
   });
   cleanup.push(async () => { await mounts.unmount(); for (const port of ports) port.close(); shell.dispose(); frame.toolbar.remove(); });
-  const model = { installation: fixture.installation, workspaces: [fixture.workspace], memberships: { [fixture.workspace.id]: fixture.membership as Membership }, principals: {}, activeWorkspaceId: fixture.workspace.id, loading: false, error: null, notice: null, membershipRefreshUnavailable: null, feedbackSection: null };
+  const model = { installation: fixture.installation, workspaces: [fixture.workspace], memberships: { [fixture.workspace.id]: fixture.membership as Membership }, principals: {}, activeWorkspaceId: fixture.workspace.id, loading: false, error: null, notice: null, membershipRefreshUnavailable: null, memberRemovals: {}, feedbackSection: null };
   await shell.updateWorkspace(model);
   shell.updatePackages(snapshot);
   await shell.navigate({ kind: 'package-instance', instance: custom?.cold ? { ...key, packageIdentity: 'org.example.source' } : destinationKey });

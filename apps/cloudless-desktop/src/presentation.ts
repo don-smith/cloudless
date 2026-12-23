@@ -17,8 +17,10 @@ export type ShellPresentation = Readonly<{
   loading: boolean;
   notice: string | null;
   membershipRefreshUnavailable: string | null;
+  memberRemoval: Readonly<{ workspaceId: string; outcome: ShellModel["memberRemovals"][string]["outcome"] }> | null;
   /** Where `error` and `notice` show; null is the top of the screen. */
   feedbackSection: FeedbackSection | null;
+  feedbackWorkspaceId?: string;
   error: Readonly<{ message: string; canRetry: boolean }> | null;
 }>;
 
@@ -45,12 +47,13 @@ export async function buildShellPresentation(
 ): Promise<ShellPresentation> {
   const workspace = model.workspaces.find(({ id }) => id === selectedWorkspaceId) ?? null;
   const membership = workspace ? model.memberships[workspace.id] : undefined;
-  const members = model.installation && membership
-    ? await presentMembers(model.installation, membership, model.principals[workspace!.id])
+  const members = model.installation && workspace && membership
+    ? await presentMembers(model.installation, workspace, membership, model.principals[workspace.id])
     : [];
   const activeWorkspaceIndex = model.activeWorkspaceId === null
     ? null
     : model.workspaces.findIndex(({ id }) => id === model.activeWorkspaceId);
+  const removal = workspace ? model.memberRemovals[workspace.id] : undefined;
 
   return {
     activeWorkspaceIndex: activeWorkspaceIndex === -1 ? null : activeWorkspaceIndex,
@@ -67,7 +70,9 @@ export async function buildShellPresentation(
     loading: model.loading,
     notice: model.notice,
     membershipRefreshUnavailable: model.membershipRefreshUnavailable,
+    memberRemoval: workspace && removal ? { workspaceId: workspace.id, outcome: removal.outcome } : null,
     feedbackSection: model.feedbackSection,
+    feedbackWorkspaceId: model.feedbackWorkspaceId,
     // Retry reloads the Workspaces, which answers a load failure; a group's own action is retried from its control.
     error: model.error ? { message: errorMessage(model.error), canRetry: model.feedbackSection === null } : null,
   };
@@ -156,6 +161,10 @@ function errorMessage(code: ShellErrorCode): string {
     not_workspace_creator: "Only the Installation that created this Workspace can delete it.",
     workspace_has_members: "This Workspace has other Members, so it cannot be deleted.",
     workspace_deletion_failed: "The Workspace's Packages could not be stopped, so nothing was deleted. Try again.",
+    member_removal_forbidden: "Only the Workspace creator can remove a Person.",
+    member_not_removable: "This Person can no longer be removed from the Workspace.",
+    member_removal_failed: "Cloudless could not remove this Person.",
+    member_removal_unconfirmed: "Cloudless could not confirm the removal. This Person is still on the current roster.",
   };
   return messages[code];
 }
