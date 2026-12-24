@@ -32,7 +32,7 @@ export interface CloudlessBridge {
   removeWorkspacePerson(workspaceId: string, personId: string): Promise<void>;
   removeWorkspaceDevice(workspaceId: string, deviceIdentity: string): Promise<void>;
   principalsSnapshot(workspaceId: string): Promise<PrincipalsSnapshot>;
-  subscribePrincipals(workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void): Promise<void>;
+  subscribePrincipals(workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void, syncStatus: (upgradeRequired: boolean) => void): Promise<void>;
   currentMembership(workspaceId: string): Promise<Membership>;
 }
 
@@ -57,9 +57,10 @@ export const bridge: CloudlessBridge = Object.freeze({
   removeWorkspacePerson: (workspaceId: string, personId: string) => invoke<void>("remove_workspace_person", { workspaceId, personId }),
   removeWorkspaceDevice: (workspaceId: string, deviceIdentity: string) => invoke<void>("remove_workspace_device", { workspaceId, deviceIdentity }),
   principalsSnapshot: (workspaceId: string) => invoke<PrincipalsSnapshot>("principals_snapshot", { workspaceId }),
-  subscribePrincipals: async (workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void) => {
-    const onEvent = new Channel<{ kind: "snapshot"; snapshot: PrincipalsSnapshot } | { kind: "terminated" }>((event) => {
+  subscribePrincipals: async (workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void, syncStatus: (upgradeRequired: boolean) => void) => {
+    const onEvent = new Channel<{ kind: "snapshot"; snapshot: PrincipalsSnapshot } | { kind: "sync_status"; upgradeRequired: boolean } | { kind: "terminated" }>((event) => {
       if (event.kind === "terminated") terminated();
+      else if (event.kind === "sync_status") syncStatus(event.upgradeRequired);
       else listener(event.snapshot);
     });
     await invoke("subscribe_principals", { workspaceId, afterCursor, onEvent });

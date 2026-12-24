@@ -517,6 +517,25 @@ describe("persistent Shell frame", () => {
     ]);
   });
 
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
+  it("shows background upgrade guidance only in the affected open Workspace and clears it with the status", async () => {
+    const test = harness();
+    const message = "Update all devices in this Workspace before retrying.";
+    await test.shell.updateWorkspace(model());
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
+    const pending = { ...model(), workspaceUpgradeRequired: { [workspace.id]: true } };
+    await test.shell.updateWorkspace(pending);
+    expect(test.frame.notifications?.innerHTML).toContain(message);
+    expect(test.frame.notifications?.hidden).toBe(false);
+    await test.shell.navigate({ kind: "home", workspaceId: otherWorkspace.id });
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
+    await test.shell.navigate({ kind: "home", workspaceId: workspace.id });
+    expect(test.frame.notifications?.innerHTML).toContain(message);
+    const cleared = { ...model(), workspaceUpgradeRequired: { [workspace.id]: false } };
+    await test.shell.updateWorkspace(cleared);
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
+  });
+
   it("keeps a failed Package snapshot visible and retries it from the owning screens", async () => {
     const screen = new SettingsRegion();
     let refreshes = 0;
@@ -831,7 +850,7 @@ describe("persistent Shell frame", () => {
 describe("Workspace Agent Shell controls", () => {
   const agentId = "e".repeat(64);
   const agentIdentity = "f".repeat(64);
-  const agent = { identity: agentIdentity, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64) };
+  const agent = { identity: agentIdentity, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), localAgentCustody: true };
   const principal = { principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), keys: [agentIdentity], name: "Helper", fingerprint: agentIdentity.slice(0, 12) };
 
   it("routes name-only add, ID-only removal and steward rename through settings", async () => {

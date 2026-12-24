@@ -77,11 +77,11 @@ describe("Workspace Agent presentation", () => {
     expect(rows[0]!.canRemoveAgent).toBe(false);
   });
 
-  it("allows the steward to rename and remove, but not unrelated members", async () => {
-    const steward = { identity: remote, displayName: "Steward" };
-    const stewardRoster = { ...roster, members: roster.members.map((member) => member.identity === remote ? { ...member, role: "member" as const } : { ...member, role: "member" as const }) };
-    expect((await presentMembers(steward, workspace, stewardRoster, profiles))[2]).toMatchObject({ canRemoveAgent: true, canRenameAgent: true });
-    const unrelated = { ...stewardRoster, members: [...stewardRoster.members, { identity: "9".repeat(64), role: "member" as const, principalId: "8".repeat(64), kind: "person" as const, stewardPrincipalId: null }] };
+  it("allows the custodian to rename and remove, but not unrelated members", async () => {
+    const custodian = { identity: remote, displayName: "Steward" };
+    const custodianRoster = { ...roster, members: [...membership.members, { ...agent, localAgentCustody: true }] };
+    expect((await presentMembers(custodian, workspace, custodianRoster, profiles))[2]).toMatchObject({ canRemoveAgent: true, canRenameAgent: true });
+    const unrelated = { ...roster, members: [...roster.members, { identity: "9".repeat(64), role: "member" as const, principalId: "8".repeat(64), kind: "person" as const, stewardPrincipalId: null }] };
     expect((await presentMembers({ identity: "9".repeat(64), displayName: "Member" }, workspace, unrelated, profiles))[2]).toMatchObject({ canRemoveAgent: false, canRenameAgent: false });
   });
 });

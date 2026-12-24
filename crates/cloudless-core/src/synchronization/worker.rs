@@ -27,7 +27,8 @@ use crate::network::Network;
 use crate::runtime::RuntimeState;
 use crate::synchronization::limits::SchedulerLimits;
 use crate::synchronization::scheduler::{
-    DueJob, JobKey, SchedulerAction, SchedulerCore, SessionOutcome,
+    DueJob, JobKey, PeerOutcome as ScheduledPeerOutcome, SchedulerAction, SchedulerCore,
+    SessionOutcome,
 };
 use crate::synchronization::{LogSessionError, Refusal, SyncServices};
 use crate::{PublicIdentity, WorkspaceId};
@@ -350,7 +351,9 @@ fn report_health(
         SessionOutcome::Unreachable => {
             (Some(crate::synchronization::PeerOutcome::Unreachable), None)
         }
-        SessionOutcome::Failed | SessionOutcome::RefusedNotAuthorized => {
+        SessionOutcome::Failed
+        | SessionOutcome::RefusedNotAuthorized
+        | SessionOutcome::UpgradeRequired => {
             (Some(crate::synchronization::PeerOutcome::Failed), None)
         }
         // Backpressure says nothing new about reachability. Keep a prior
@@ -379,6 +382,7 @@ fn record_outcome(
         LogSessionError::LocalNotAuthorized => SessionOutcome::LocalNotAuthorized,
         LogSessionError::Cancelled => SessionOutcome::Cancelled,
         LogSessionError::PeerBusy => SessionOutcome::Busy,
+        LogSessionError::UpgradeRequired => SessionOutcome::UpgradeRequired,
         // A peer that could not be reached at all is a different thing from one
         // that answered and then failed.
         LogSessionError::Transport(_) => SessionOutcome::Unreachable,
@@ -407,8 +411,8 @@ fn membership_outcome(
         MembershipSessionError::Transport(_) | MembershipSessionError::Unavailable => {
             SessionOutcome::Unreachable
         }
-        MembershipSessionError::UpgradeRequired
-        | MembershipSessionError::Protocol(_)
+        MembershipSessionError::UpgradeRequired => SessionOutcome::UpgradeRequired,
+        MembershipSessionError::Protocol(_)
         | MembershipSessionError::Invalid
         | MembershipSessionError::Timeout => SessionOutcome::Failed,
     };
@@ -772,8 +776,24 @@ impl Driver {
                 SchedulerAction::ForceMembership { workspace, peer } => {
                     core.force_membership(workspace, peer);
                 }
-                // Session health is reported to subscriptions by the health
-                // registry; the scheduler only says what it saw.
+                // Package availability is reported separately by the runner.
+                SchedulerAction::Health {
+                    key,
+                    outcome:
+                        outcome @ (ScheduledPeerOutcome::UpgradeRequired
+                        | ScheduledPeerOutcome::Reachable),
+                } if !matches!(key, JobKey::Blobs { .. }) => {
+                    let local = self.local;
+                    crate::blocking::run_with_state(&self.state, move |state| {
+                        state.observe_workspace_sync_compatibility(
+                            &key,
+                            local,
+                            outcome == ScheduledPeerOutcome::UpgradeRequired,
+                        );
+                    })
+                    .await?;
+                }
+                // Ordinary failures neither signal nor disprove an incompatible version.
                 SchedulerAction::Health { .. } => {}
             }
         }

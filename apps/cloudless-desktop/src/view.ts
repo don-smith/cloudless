@@ -28,6 +28,7 @@ export type ShellModel = Readonly<{
   memberships: Readonly<Record<string, Membership>>;
   principals: Readonly<Record<string, PrincipalsSnapshot>>;
   activeWorkspaceId: string | null;
+  workspaceUpgradeRequired?: Readonly<Partial<Record<string, boolean>>>;
   loading: boolean;
   error: ShellErrorCode | null;
   notice: string | null;
@@ -279,6 +280,7 @@ export class ShellController {
         workspaces,
         memberships,
         principals,
+        workspaceUpgradeRequired: Object.fromEntries(Object.entries(this.model.workspaceUpgradeRequired ?? {}).filter(([id]) => id !== workspaceId)),
         memberRemovals: this.memberRemovalsAfter(workspaceId),
         pendingPairings: Object.fromEntries(Object.entries(this.model.pendingPairings).filter(([id]) => id !== workspaceId)),
         activeWorkspaceId: this.model.activeWorkspaceId === workspaceId ? workspaces[0]?.id ?? null : this.model.activeWorkspaceId,
@@ -484,7 +486,11 @@ export class ShellController {
         if (this.disposed || !this.model.workspaces.some(({ id }) => id === workspaceId)) return;
         this.set({ memberships: this.mergeMemberships({ [workspaceId]: membership }) });
       }).catch(() => undefined);
-    }, terminated).catch(terminated);
+    }, terminated, (upgradeRequired) => {
+      if (this.disposed || this.watched.get(workspaceId) !== attempt || !this.model.workspaces.some(({ id }) => id === workspaceId)) return;
+      if (upgradeRequired === (this.model.workspaceUpgradeRequired?.[workspaceId] === true)) return;
+      this.set({ workspaceUpgradeRequired: { ...this.model.workspaceUpgradeRequired, [workspaceId]: upgradeRequired } });
+    }).catch(terminated);
   }
 
   private async loadMemberships(workspaces: readonly Workspace[]): Promise<Record<string, Membership>> {

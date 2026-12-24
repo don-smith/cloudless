@@ -20,6 +20,8 @@ export type Member = Readonly<{
   stewardPrincipalId: string | null;
   /** Present only for a labeled current Installation; never a Principal Name. */
   deviceLabel?: string;
+  /** Private roster only: custody of this Agent belongs to this Installation. */
+  localAgentCustody?: boolean;
 }>;
 
 export type Membership = Readonly<{

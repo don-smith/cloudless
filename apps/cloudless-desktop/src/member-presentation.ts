@@ -74,6 +74,7 @@ export async function presentMembers(
   const self = membership.members.find(({ identity }) => identity === installation.identity);
   return Array.from(byPrincipal, ([principalId, group]) => {
     const member = group[0]!;
+    const hasLocalAgentCustody = self?.kind === "person" && member.localAgentCustody === true;
     const principal = scoped.find((row) => row.principalId === principalId);
     const steward = scoped.find((row) => row.principalId === member.stewardPrincipalId);
     const devices = member.kind === "person" && (self?.principalId === principalId || isManager(self, workspace))
@@ -91,8 +92,8 @@ export async function presentMembers(
       role: group.some(({ role }) => role === "manager") ? "Manager" : "Member",
       indicator: member.kind === "agent" ? `Agent · stewarded by ${steward?.name ?? "an unnamed Member"}` : null,
       devices,
-      canRemoveAgent: member.kind === "agent" && (isManager(self, workspace) || (self?.kind === "person" && self.principalId === member.stewardPrincipalId)),
-      canRenameAgent: member.kind === "agent" && self?.kind === "person" && self.principalId === member.stewardPrincipalId,
+      canRemoveAgent: member.kind === "agent" && (hasLocalAgentCustody || isManager(self, workspace)),
+      canRenameAgent: member.kind === "agent" && hasLocalAgentCustody,
       agentId: member.kind === "agent" ? principalId : null,
       canRemovePerson: canRemovePerson(self, workspace, group),
     };

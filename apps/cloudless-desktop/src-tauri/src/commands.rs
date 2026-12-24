@@ -397,6 +397,16 @@ fn roster(
             member.device_label = device.label;
         }
     }
+    let local_agents: std::collections::BTreeSet<_> = roster
+        .locally_custodied_agents
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    for member in &mut membership.members {
+        if member.kind == crate::dto::PrincipalKindDto::Agent {
+            member.local_agent_custody = Some(local_agents.contains(&member.principal_id));
+        }
+    }
     Ok(membership)
 }
 
@@ -613,13 +623,16 @@ pub async fn subscribe_principals(
             let runtime = state.runtime();
             let watch_runtime = Arc::clone(&runtime);
             let lease = state.lifecycle.blocking_work();
-            let mut changes = tauri::async_runtime::spawn_blocking(move || {
-                let _lease = lease;
-                watch_runtime.subscribe_principals(workspace)
-            })
-            .await
-            .map_err(|_| BridgeError::shutdown())?
-            .map_err(BridgeError::from)?;
+            let (mut changes, mut upgrade_required) =
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _lease = lease;
+                    Ok::<_, BridgeError>((
+                        watch_runtime.subscribe_principals(workspace)?,
+                        watch_runtime.subscribe_workspace_upgrade_required(workspace)?,
+                    ))
+                })
+                .await
+                .map_err(|_| BridgeError::shutdown())??;
             if *changes.borrow() < after {
                 return Err(BridgeError::invalid_input());
             }
@@ -630,6 +643,7 @@ pub async fn subscribe_principals(
                 forward_principals(
                     &lifecycle,
                     &mut changes,
+                    &mut upgrade_required,
                     after,
                     || {
                         let runtime = Arc::clone(&runtime);
@@ -655,15 +669,21 @@ pub async fn subscribe_principals(
 }
 
 #[derive(serde::Serialize)]
-#[serde(tag = "kind", content = "snapshot", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum PrincipalsStreamEvent {
-    Snapshot(PrincipalsSnapshotDto),
+    Snapshot { snapshot: PrincipalsSnapshotDto },
+    SyncStatus { upgrade_required: bool },
     Terminated,
 }
 
 async fn forward_principals<F, Read, Send>(
     lifecycle: &crate::lifecycle::Lifecycle,
     changes: &mut tokio::sync::watch::Receiver<u64>,
+    upgrade_required: &mut tokio::sync::watch::Receiver<bool>,
     after: u64,
     mut read: F,
     mut send: Send,
@@ -673,8 +693,18 @@ async fn forward_principals<F, Read, Send>(
     Send: FnMut(PrincipalsStreamEvent) -> bool,
 {
     let mut cursor = after;
+    let mut prior_upgrade_required = None;
     loop {
         if lifecycle.status().phase != crate::lifecycle::Phase::Running {
+            break;
+        }
+        // This is independent of the Principal cursor and also sent on reconnect.
+        let required = *upgrade_required.borrow_and_update();
+        if prior_upgrade_required.replace(required) != Some(required)
+            && !send(PrincipalsStreamEvent::SyncStatus {
+                upgrade_required: required,
+            })
+        {
             break;
         }
         let generation = *changes.borrow_and_update();
@@ -690,7 +720,7 @@ async fn forward_principals<F, Read, Send>(
             };
             if next > cursor {
                 cursor = next;
-                if !send(PrincipalsStreamEvent::Snapshot(snapshot)) {
+                if !send(PrincipalsStreamEvent::Snapshot { snapshot }) {
                     break;
                 }
             }
@@ -699,6 +729,7 @@ async fn forward_principals<F, Read, Send>(
         tokio::select! { biased;
             _ = lifecycle.cancelled() => break,
             result = changes.changed() => if result.is_err() { break; },
+            result = upgrade_required.changed() => if result.is_err() { break; },
         }
     }
     let _ = send(PrincipalsStreamEvent::Terminated);
@@ -894,6 +925,101 @@ mod tests {
         creator.shutdown().await.unwrap();
     }
 
+    /// Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08, TEAM.SYS.ID-R09
+    #[tokio::test]
+    async fn private_roster_projects_agent_custody_only_on_the_exact_steward_installation() {
+        use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
+
+        let directory = tempfile::tempdir().unwrap();
+        let open = |name| {
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(
+                directory.path().join(name),
+            ))
+        };
+        let creator = open("creator").await.unwrap();
+        let custodian = open("custodian").await.unwrap();
+        let sibling = open("sibling").await.unwrap();
+        for (first, second) in [
+            (&creator, &custodian),
+            (&creator, &sibling),
+            (&custodian, &sibling),
+        ] {
+            first.remember_loopback_peer_for_tests(second);
+            second.remember_loopback_peer_for_tests(first);
+        }
+        let workspace = creator.create_workspace("Team").unwrap().id();
+        let invitation = creator
+            .create_workspace_invitation(workspace)
+            .await
+            .unwrap();
+        custodian.join_workspace(&invitation).await.unwrap();
+        let offer = custodian
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        sibling.claim_device_pairing(&offer).await.unwrap();
+        let claim = custodian.pending_device_pairings(workspace).unwrap()[0];
+        custodian
+            .approve_device_pairing(workspace, claim.id, "Travel laptop")
+            .unwrap();
+        let paired = sibling.complete_device_pairing(&offer).await.unwrap();
+        let mut creator_changes = creator.subscribe_principals(workspace).unwrap();
+        let mut sibling_changes = sibling.subscribe_principals(workspace).unwrap();
+        let agent = custodian.add_agent(workspace, "Agent").unwrap();
+
+        let read_agent = |runtime: &CoreRuntime| {
+            roster(runtime, workspace)
+                .unwrap()
+                .members
+                .into_iter()
+                .find(|row| row.principal_id == agent.to_string())
+        };
+        for (runtime, changes) in [
+            (&creator, &mut creator_changes),
+            (&sibling, &mut sibling_changes),
+        ] {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while read_agent(runtime).is_none() {
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("the Agent reaches the other current Installations");
+        }
+        for (runtime, has_custody) in [(&custodian, true), (&sibling, false), (&creator, false)] {
+            let row = read_agent(runtime).unwrap();
+            assert_eq!(row.steward_principal_id, Some(paired.person_id.to_string()));
+            assert_eq!(
+                serde_json::to_value(row)
+                    .unwrap()
+                    .get("localAgentCustody")
+                    .and_then(serde_json::Value::as_bool),
+                Some(has_custody),
+                "only the exact Installation has custody, not its paired sibling or the creator"
+            );
+        }
+        assert!(
+            sibling
+                .rename_principal(workspace, agent, "Sibling")
+                .is_err()
+        );
+        assert!(sibling.remove_agent(workspace, agent).is_err());
+        assert!(
+            creator
+                .rename_principal(workspace, agent, "Creator")
+                .is_err()
+        );
+        custodian
+            .rename_principal(workspace, agent, "Custodian")
+            .unwrap();
+        let other_agent = custodian.add_agent(workspace, "Another Agent").unwrap();
+        custodian.remove_agent(workspace, other_agent).unwrap();
+        creator.remove_agent(workspace, agent).unwrap();
+        for runtime in [&creator, &custodian, &sibling] {
+            runtime.shutdown().await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn roster_remains_consistent_when_an_agent_is_removed_between_reads() {
         let directory = tempfile::tempdir().unwrap();
@@ -970,11 +1096,13 @@ mod tests {
     #[tokio::test]
     async fn post_start_name_read_failure_signals_termination() {
         let (wake, mut changes) = tokio::sync::watch::channel(1_u64);
+        let (_status, mut upgrade_required) = tokio::sync::watch::channel(false);
         let mut reads = 0;
         let mut events = Vec::new();
         forward_principals(
             &crate::lifecycle::Lifecycle::new(),
             &mut changes,
+            &mut upgrade_required,
             0,
             || {
                 reads += 1;
@@ -986,7 +1114,7 @@ mod tests {
                 async move { snapshot }
             },
             |event| {
-                if matches!(event, PrincipalsStreamEvent::Snapshot(_)) {
+                if matches!(event, PrincipalsStreamEvent::Snapshot { .. }) {
                     wake.send(2).unwrap();
                 }
                 events.push(event);
@@ -998,13 +1126,61 @@ mod tests {
         assert!(matches!(
             events.as_slice(),
             [
-                PrincipalsStreamEvent::Snapshot(_),
+                PrincipalsStreamEvent::SyncStatus {
+                    upgrade_required: false
+                },
+                PrincipalsStreamEvent::Snapshot { .. },
                 PrincipalsStreamEvent::Terminated
             ]
         ));
         assert_eq!(
-            serde_json::to_value(&events[1]).unwrap(),
+            serde_json::to_value(events.last().unwrap()).unwrap(),
             serde_json::json!({"kind": "terminated"})
+        );
+    }
+
+    /// Verifies: TEAM.SYS.SHELL-R05, TEAM.SYS.TRANS-R06
+    #[tokio::test]
+    async fn private_principal_stream_forwards_background_status_without_advancing_the_cursor() {
+        let (_profiles, mut changes) = tokio::sync::watch::channel(3_u64);
+        let (status, mut upgrade_required) = tokio::sync::watch::channel(false);
+        let mut status = Some(status);
+        let mut events = Vec::new();
+        forward_principals(
+            &crate::lifecycle::Lifecycle::new(),
+            &mut changes,
+            &mut upgrade_required,
+            3,
+            || async { panic!("background status must not read a new Principal snapshot") },
+            |event| {
+                events.push(serde_json::to_value(event).unwrap());
+                match events.len() {
+                    1 => {
+                        status.as_ref().unwrap().send(true).unwrap();
+                    }
+                    2 => {
+                        status.as_ref().unwrap().send(false).unwrap();
+                    }
+                    3 => {
+                        status.take();
+                    }
+                    _ => {}
+                }
+                true
+            },
+        )
+        .await;
+        assert_eq!(
+            events,
+            serde_json::json!([
+                {"kind": "sync_status", "upgradeRequired": false},
+                {"kind": "sync_status", "upgradeRequired": true},
+                {"kind": "sync_status", "upgradeRequired": false},
+                {"kind": "terminated"},
+            ])
+            .as_array()
+            .unwrap()
+            .as_slice()
         );
     }
 

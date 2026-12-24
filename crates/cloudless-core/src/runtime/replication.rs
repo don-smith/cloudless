@@ -98,7 +98,9 @@ pub(super) fn after_membership_applied(
     let workspace = transition.workspace_id();
     for &key in &applied.delta.revoked_keys {
         state.peer_sessions.cancel(key);
-        if key.as_bytes() == state.secret_key.public().as_bytes()
+        let local_revoked = key.as_bytes() == state.secret_key.public().as_bytes();
+        state.forget_workspace_sync_peer(workspace, key, local_revoked);
+        if local_revoked
             && let Err(error) = state.connection.execute(
                 "DELETE FROM sync_scope_key_demands WHERE workspace_id = ?1",
                 [workspace.as_bytes().as_slice()],

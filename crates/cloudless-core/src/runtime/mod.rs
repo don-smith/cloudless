@@ -87,6 +87,7 @@ pub(crate) struct RuntimeState {
     /// membership stream waits instead of polling.
     membership_epochs: BTreeMap<WorkspaceId, tokio::sync::watch::Sender<u64>>,
     profile_generations: BTreeMap<WorkspaceId, tokio::sync::watch::Sender<u64>>,
+    workspace_sync: BTreeMap<WorkspaceId, workspace_sync::WorkspaceSyncStatus>,
     name_replay_scans: BTreeMap<WorkspaceId, principal_sync::ReplayScan>,
     #[cfg(test)]
     person_name_open_error_once: bool,
@@ -106,6 +107,7 @@ impl RuntimeState {
         self.subscribers.remove(&workspace_id);
         self.membership_epochs.remove(&workspace_id);
         self.profile_generations.remove(&workspace_id);
+        self.workspace_sync.remove(&workspace_id);
         self.name_replay_scans.remove(&workspace_id);
     }
 }
@@ -231,6 +233,7 @@ impl CoreRuntime {
             record_heads,
             membership_epochs: BTreeMap::new(),
             profile_generations: BTreeMap::new(),
+            workspace_sync: BTreeMap::new(),
             name_replay_scans: BTreeMap::new(),
             #[cfg(test)]
             person_name_open_error_once: false,
@@ -490,6 +493,7 @@ mod sync_receiver;
 #[cfg(any(test, feature = "test-hooks"))]
 mod test_hooks;
 mod types;
+mod workspace_sync;
 mod workspaces;
 
 pub use subscription::MembershipSubscription;

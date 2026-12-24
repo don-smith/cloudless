@@ -293,6 +293,8 @@ pub struct WorkspaceDeviceRoster {
     pub membership: MembershipSnapshot,
     pub principals: Vec<crate::WorkspacePrincipal>,
     pub devices: Vec<WorkspaceRosterDevice>,
+    /// Current Agent IDs whose custody belongs to this exact Installation.
+    pub locally_custodied_agents: Vec<crate::PrincipalId>,
 }
 
 /// An opaque handle for the issuer's pending pairing claim, not a bearer token.

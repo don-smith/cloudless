@@ -62,6 +62,60 @@ async function rendered(source: ShellModel, route: ShellRoute): Promise<string> 
 }
 
 describe("Shell Workspace screens", () => {
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08, TEAM.SYS.ID-R09
+  it("shows Agent rename and removal only to the custodian, with removal also available to the original creator", async () => {
+    const custodian = membership.members[0]!;
+    const sibling = { ...custodian, identity: "7".repeat(64) };
+    const agent = {
+      kind: "agent", role: "member", principalId: "8".repeat(64), identity: "9".repeat(64),
+      stewardPrincipalId: custodian.principalId,
+    } as const;
+    const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
+    for (const [identity, localAgentCustody, rename, remove] of [
+      [sibling.identity, false, false, false],
+      [custodian.identity, true, true, true],
+      [workspace.createdBy, false, false, true],
+    ] as const) {
+      const roster = { ...membership, members: [...membership.members, sibling, { ...agent, localAgentCustody }] };
+      const html = await rendered(model({ installation: { ...installation, identity }, memberships: { [workspace.id]: roster } }), route);
+      expect(html).toContain("Unnamed Agent");
+      expect(html.includes("data-edit-agent"), "rename").toBe(rename);
+      expect(html.includes("data-remove-agent"), "remove").toBe(remove);
+    }
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R05
+  it("accepts background status updates for an open Workspace without onboarding or a Principal snapshot change", async () => {
+    const statuses = new Map<string, (upgradeRequired: boolean) => void>();
+    const otherWorkspace = { ...workspace, id: "f".repeat(32) };
+    const join = vi.fn();
+    const claim = vi.fn();
+    const complete = vi.fn();
+    const controller = new ShellController(fakeBridge({
+      listWorkspaces: async () => [workspace, otherWorkspace],
+      currentMembership: async (workspaceId) => ({ ...membership, workspaceId }),
+      subscribePrincipals: async (id, _cursor, _next, _terminated, syncStatus) => { statuses.set(id, syncStatus); },
+      joinWorkspace: join,
+      claimDevicePairing: claim,
+      completeDevicePairing: complete,
+    }), () => undefined);
+    await controller.load();
+    const principals = controller.snapshot().principals;
+    statuses.get(workspace.id)!(true);
+    statuses.get(otherWorkspace.id)!(false);
+    expect(controller.snapshot().workspaceUpgradeRequired).toEqual({ [workspace.id]: true });
+    expect(controller.snapshot().principals).toBe(principals);
+    expect(controller.snapshot().error).toBeNull();
+    statuses.get(workspace.id)!(false);
+    expect(controller.snapshot().workspaceUpgradeRequired).toEqual({ [workspace.id]: false });
+    expect(join).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    controller.dispose();
+    statuses.get(workspace.id)!(true);
+    expect(controller.snapshot().workspaceUpgradeRequired?.[workspace.id]).toBe(false);
+  });
+
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.ID-R06
   it("keeps a replicated device label across a roster refresh without naming the Person after it", async () => {
     let roster = membership;
@@ -1058,7 +1112,7 @@ describe("Agent rename authorization feedback", () => {
   it("shows rename and removal to the Agent's steward, but reports a refused rename without leaking identifiers", async () => {
     const agentId = "e".repeat(64);
     const agentKey = "f".repeat(64);
-    const agent = { identity: agentKey, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64) };
+    const agent = { identity: agentKey, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), localAgentCustody: true };
     const agentProfile = { principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), keys: [agentKey], name: "Helper", fingerprint: agentKey.slice(0, 12) };
     const source = model({
       memberships: { [workspace.id]: { ...membership, members: [...membership.members, agent] } },

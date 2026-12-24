@@ -3,7 +3,14 @@
 //! Real components: real `CoreRuntime`s on temporary directories, real Iroh
 //! endpoints in loopback mode with the in-memory address book, real SQLite.
 
+use iroh::endpoint::Connection;
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use std::collections::BTreeSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use std::time::Duration;
 
 use super::super::ProbeOutcome;
@@ -1536,33 +1543,26 @@ async fn scope_key_demand_only_verified_matching_grant_retires_pending() {
     cluster.finish().await;
 }
 
+#[derive(Debug)]
+struct LegacyRoute(Arc<AtomicUsize>);
+impl ProtocolHandler for LegacyRoute {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let probe = async {
+            let (mut send, mut recv) = connection.accept_bi().await.ok()?;
+            let input = recv.read_to_end(32).await.ok()?;
+            send.write_all(&input).await.ok()?;
+            send.finish().ok()?;
+            send.stopped().await.ok()
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), probe).await;
+        Ok(())
+    }
+}
+
 /// Verifies: TEAM.SYS.TRANS-R05, TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upgraded_runtime_does_not_negotiate_any_legacy_membership_dependent_route() {
-    use iroh::endpoint::Connection;
-    use iroh::protocol::{AcceptError, ProtocolHandler};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    #[derive(Debug)]
-    struct LegacyRoute(Arc<AtomicUsize>);
-    impl ProtocolHandler for LegacyRoute {
-        async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            let probe = async {
-                let (mut send, mut recv) = connection.accept_bi().await.ok()?;
-                let input = recv.read_to_end(32).await.ok()?;
-                send.write_all(&input).await.ok()?;
-                send.finish().ok()?;
-                send.stopped().await.ok()
-            };
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), probe).await;
-            Ok(())
-        }
-    }
-
     let cluster = SyncCluster::start_paused("runtime-cutover", &["current"]).await;
     let current = cluster.node("current");
     let workspace = current.create_workspace("Cutover").unwrap().id();
@@ -1676,6 +1676,145 @@ async fn upgraded_runtime_does_not_negotiate_any_legacy_membership_dependent_rou
     assert_eq!(served.load(Ordering::Relaxed), routes.len());
     old_client.shutdown().await.unwrap();
     legacy.shutdown().await.unwrap();
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn background_sync_distinguishes_legacy_current_peers_from_offline_peers() {
+    background_upgrade_status_clears(true).await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn background_sync_clears_upgrade_guidance_after_the_same_peer_upgrades() {
+    background_upgrade_status_clears(false).await;
+}
+
+async fn background_upgrade_status_clears(remove_peer: bool) {
+    let mut cluster = SyncCluster::start_paused(
+        "background-upgrade",
+        &["current", "old", "offline", "healthy"],
+    )
+    .await;
+    let workspace = cluster
+        .node("current")
+        .create_workspace("Existing Workspace")
+        .unwrap()
+        .id();
+    let unrelated = cluster
+        .node("current")
+        .create_workspace("Unrelated")
+        .unwrap()
+        .id();
+    for name in ["old", "offline", "healthy"] {
+        cluster.admit("current", name, workspace).await;
+    }
+    let old_identity = cluster.identity("old");
+    let offline_identity = cluster.identity("offline");
+    let old_fixture_identity = cluster.node("old").state.lock().unwrap().secret_key.clone();
+    cluster.stop("old").await;
+    cluster.stop("offline").await;
+    cluster.stop("current").await;
+    cluster.restart_paused("current").await;
+    let current = cluster.node("current");
+    // Before the previous-version endpoint comes up, ordinary reachability failures are not incompatibility.
+    current.remember_peer_address_for_test(iroh_base::EndpointAddr::new(
+        offline_identity.as_public_key(),
+    ));
+    let mut status = current
+        .subscribe_workspace_upgrade_required(workspace)
+        .unwrap();
+    assert!(!*status.borrow_and_update());
+    cluster.resume(&["current"]);
+    cluster
+        .observe_until(
+            "an offline peer is backed off by the ordinary scheduler",
+            DEFAULT_DEADLINE,
+            |cluster| {
+                cluster
+                    .node("current")
+                    .sync_worker
+                    .snapshot_for_test()
+                    .iter()
+                    .any(|peer| peer.peer == offline_identity && peer.failures > 0)
+            },
+        )
+        .await;
+    assert!(!*status.borrow());
+
+    let served = Arc::new(AtomicUsize::new(0));
+    let legacy = crate::network::Network::bind(
+        old_fixture_identity,
+        iroh::RelayMode::Disabled,
+        true,
+        vec![
+            (
+                b"cloudless/membership-sync/1".to_vec(),
+                Box::new(LegacyRoute(Arc::clone(&served))),
+            ),
+            (
+                b"cloudless/package-sync/2".to_vec(),
+                Box::new(LegacyRoute(Arc::clone(&served))),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    current.remember_peer_address_for_test(legacy.endpoint().addr());
+    tokio::time::timeout(DEFAULT_DEADLINE, status.changed())
+        .await
+        .expect("ordinary background sync reports a known version mismatch")
+        .unwrap();
+    assert!(*status.borrow_and_update());
+    assert_eq!(served.load(Ordering::Relaxed), 0);
+    assert!(
+        !*current
+            .subscribe_workspace_upgrade_required(unrelated)
+            .unwrap()
+            .borrow()
+    );
+    // The healthy peer is paused: only the current client's scheduler can pull its Agent.
+    let healthy_agent = cluster
+        .node("healthy")
+        .add_agent(workspace, "Healthy Agent")
+        .unwrap();
+    current.sync_now_for_test();
+    cluster
+        .observe_until(
+            "background sync with the healthy peer",
+            DEFAULT_DEADLINE,
+            |_| {
+                current
+                    .principal(workspace, healthy_agent)
+                    .unwrap()
+                    .is_some()
+                    && current.sync_quiet_for_test()
+            },
+        )
+        .await;
+    assert!(
+        *status.borrow(),
+        "a healthy peer does not clear a different peer's mismatch"
+    );
+
+    if remove_peer {
+        current.revoke_member(workspace, old_identity).unwrap();
+        assert!(
+            !*status.borrow(),
+            "an incompatible former peer no longer needs guidance"
+        );
+        legacy.shutdown().await.unwrap();
+    } else {
+        legacy.shutdown().await.unwrap();
+        cluster.restart_paused("old").await;
+        cluster.node("current").sync_now_for_test();
+        tokio::time::timeout(DEFAULT_DEADLINE, status.changed())
+            .await
+            .expect("successful background sync with the updated peer clears guidance")
+            .unwrap();
+        assert!(!*status.borrow());
+    }
     cluster.finish().await;
 }
 

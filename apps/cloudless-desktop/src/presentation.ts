@@ -150,6 +150,8 @@ export function lifecycleDescriptor(
   }
 }
 
+export const WORKSPACE_UPGRADE_GUIDANCE = "These Installations use incompatible Cloudless versions. Update all devices in this Workspace before retrying.";
+
 function errorMessage(code: ShellErrorCode): string {
   const messages: Record<ShellErrorCode, string> = {
     clipboard_write: "The invitation could not be copied to the clipboard. Try again.",
@@ -163,7 +165,7 @@ function errorMessage(code: ShellErrorCode): string {
     invalid_bootstrap: "The received Workspace history is invalid.",
     local_conflict: "Local Workspace state conflicts with this Workspace Invitation.",
     admission_no_longer_current: "This admission is no longer current.",
-    upgrade_required: "These Installations use incompatible Cloudless versions. Update all devices in this Workspace before retrying.",
+    upgrade_required: WORKSPACE_UPGRADE_GUIDANCE,
     pairing_pending: "This device is waiting for approval. Approve its request on the existing device, then finish pairing here.",
     pairing_declined: "The existing device declined this pairing request. A fresh invitation is needed.",
     roster_read_failed: "Cloudless could not read the roster. Refresh members, or restart Cloudless if the problem persists.",

@@ -122,7 +122,7 @@ impl CoreRuntime {
         crate::workspace::list(&state.connection)
     }
 
-    fn lock_workspace_state(
+    pub(super) fn lock_workspace_state(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, RuntimeState>, WorkspaceError> {
         let state = self.state.lock().map_err(fault!(WorkspaceError::Storage(
@@ -731,7 +731,7 @@ impl CoreRuntime {
         })
     }
 
-    /// The private Shell roster includes labels for current Installation devices.
+    /// The private Shell roster includes device labels and Installation-local Agent custody.
     pub fn device_roster(
         &self,
         workspace: WorkspaceId,
@@ -740,6 +740,15 @@ impl CoreRuntime {
             membership: projection.snapshot(),
             principals,
             devices: projection.roster_devices(),
+            locally_custodied_agents: projection
+                .principal_anchors()
+                .into_iter()
+                .filter(|(_, _, agent)| {
+                    agent.is_some_and(|(_, custodian)| custodian == self.public_identity)
+                        && projection.contains_installation_member(self.public_identity)
+                })
+                .map(|(anchor, _, _)| crate::principals::derive_agent(workspace, anchor))
+                .collect(),
         })
     }
 

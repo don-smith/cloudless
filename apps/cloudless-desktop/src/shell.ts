@@ -12,6 +12,7 @@ import type { InstallationPackageVisibility } from "./package-visibility";
 import {
   buildPackageNavigationPresentation,
   buildShellPresentation,
+  WORKSPACE_UPGRADE_GUIDANCE,
   type PackageInstancePresentation,
   type PackageNavigationPresentation,
   type ShellPresentation,
@@ -591,12 +592,17 @@ export class Shell {
     const feedback = this.linkFeedback?.current() ?? null;
     const ownsSnapshotFailure = (route.kind === "workspace-settings" && route.tab === "packages") || route.kind === "package-page";
     const snapshotFailure = ownsSnapshotFailure ? "" : renderPackageSnapshotFailure(this.packageSnapshotFailed && !this.packageSnapshotFailureDismissed, this.packageSnapshot !== null);
-    row.hidden = feedback === null && !snapshotFailure;
+    const workspaceId = routeWorkspaceId(route);
+    const upgradeNotice = workspaceId !== null && this.workspaceModel?.workspaceUpgradeRequired?.[workspaceId] === true
+      && this.workspaceModel.workspaces.some(({ id }) => id === workspaceId)
+      ? renderStatusMessage({ message: WORKSPACE_UPGRADE_GUIDANCE, failed: true }, null)
+      : "";
+    row.hidden = feedback === null && !snapshotFailure && !upgradeNotice;
     if (row.hidden) { row.innerHTML = ""; return; }
     const actions = feedback?.failed
       ? `${this.lastLink ? '<button type="button" data-link-retry>Retry link</button>' : ""}${this.linkRecovery ? '<button type="button" data-link-manage>Configuration</button>' : ""}${route.kind === "package-instance" ? '<button type="button" data-link-reload>Reload UI</button>' : ""}`
       : "";
-    row.innerHTML = `${snapshotFailure ? `<div class="status-message-slot">${snapshotFailure}</div>` : ""}${feedback ? renderStatusMessageSlot(feedback, "data-link-dismiss", actions) : ""}`;
+    row.innerHTML = `${upgradeNotice ? `<div class="status-message-slot">${upgradeNotice}</div>` : ""}${snapshotFailure ? `<div class="status-message-slot">${snapshotFailure}</div>` : ""}${feedback ? renderStatusMessageSlot(feedback, "data-link-dismiss", actions) : ""}`;
     if (!hasQueries(row)) return;
     row.querySelector("[data-link-dismiss]")?.addEventListener("click", () => { this.linkFeedback.clear(); this.renderNotifications(); });
     row.querySelector("[data-link-retry]")?.addEventListener("click", () => { if (this.lastLink) void this.routeAddress(this.lastLink, "push"); });
