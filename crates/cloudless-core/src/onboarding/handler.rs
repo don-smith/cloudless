@@ -200,7 +200,7 @@ impl IssuerService {
                 crate::runtime::respond_to_join(&state, &self.clock, peer, request.claim)
             }
             Request::PairDevice(request) => {
-                crate::runtime::respond_to_pairing(&state, peer, request)
+                crate::runtime::respond_to_pairing(&state, peer, *request)
             }
         }
     }

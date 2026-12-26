@@ -1,11 +1,12 @@
 //! The issuer's pairing offer and its single atomic attachment commit.
 
 use super::*;
-use crate::onboarding::wire::{PAIRING_ACK_FRAME, PairingRequest, PairingRequestAction};
-use crate::{OnboardingError, PairingClaimId, PendingDevicePairing};
+use crate::OnboardingError;
+use crate::invitation::InvitationKind;
+use crate::onboarding::wire::PairingRequest;
 
-// Uncompleted offers consume a slot through expiry, including declined offers.
-// Completed offers are bounded by the Workspace's canonical operation limit.
+// Open offers consume a slot through expiry. Spent offers are bounded by the
+// Workspace's canonical operation limit.
 const MAX_OPEN_OFFERS: i64 = 32;
 const STORAGE: OnboardingError = OnboardingError::LocalConflict;
 
@@ -13,19 +14,15 @@ struct Offer {
     issuer: PublicIdentity,
     group: MembershipOperationId,
     expires_at: i64,
-    claimant: Option<PublicIdentity>,
-    declined: bool,
-    attachment: Option<MembershipOperationId>,
+    redemption: Option<(PublicIdentity, MembershipOperationId)>,
 }
 
-type OfferRow = (
-    Vec<u8>,
-    Vec<u8>,
-    i64,
-    Option<Vec<u8>>,
-    bool,
-    Option<Vec<u8>>,
-);
+type OfferRow = (Vec<u8>, Vec<u8>, i64, Option<Vec<u8>>, Option<Vec<u8>>);
+
+pub(crate) struct PairingExport {
+    pub(crate) applied: Option<(WorkspaceProjection, AppliedMembership)>,
+    pub(crate) response: Vec<u8>,
+}
 
 fn identity(bytes: &[u8]) -> Result<PublicIdentity, OnboardingError> {
     PublicIdentity::from_bytes(fixed(bytes).map_err(|_| STORAGE)?).map_err(|_| STORAGE)
@@ -38,11 +35,11 @@ fn operation(bytes: &[u8]) -> Result<MembershipOperationId, OnboardingError> {
 fn read_offer(
     connection: &Connection,
     workspace: WorkspaceId,
-    id: PairingClaimId,
+    id: Hash,
 ) -> Result<Offer, OnboardingError> {
     let row: Option<OfferRow> = connection
         .query_row(
-            "SELECT issuer, person_group, expires_at_unix_ms, claimant, declined, attachment
+            "SELECT issuer, person_group, expires_at_unix_ms, recipient, attachment
          FROM device_pairing_offers WHERE workspace_id=?1 AND token_id=?2",
             params![workspace.as_bytes().as_slice(), id.as_bytes().as_slice()],
             |row| {
@@ -52,21 +49,24 @@ fn read_offer(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(crate::diag::fault!(STORAGE))?;
-    let (issuer, group, expires_at, claimant, declined, attachment) =
-        row.ok_or(OnboardingError::Expired)?;
+    let (issuer, group, expires_at, recipient, attachment) = row.ok_or(OnboardingError::Expired)?;
+    let redemption = match (recipient, attachment) {
+        (None, None) => None,
+        (Some(recipient), Some(attachment)) => {
+            Some((identity(&recipient)?, operation(&attachment)?))
+        }
+        _ => return Err(STORAGE),
+    };
     Ok(Offer {
         issuer: identity(&issuer)?,
         group: operation(&group)?,
         expires_at,
-        claimant: claimant.as_deref().map(identity).transpose()?,
-        declined,
-        attachment: attachment.as_deref().map(operation).transpose()?,
+        redemption,
     })
 }
 
@@ -123,133 +123,12 @@ pub(crate) fn issue(
     ))
 }
 
-pub(crate) fn pending(
-    connection: &Connection,
-    projection: &WorkspaceProjection,
-    issuer: PublicIdentity,
-    now: i64,
-) -> Result<Vec<PendingDevicePairing>, OnboardingError> {
-    let group = projection
-        .person_group(issuer)
-        .ok_or(OnboardingError::Authentication)?;
-    let mut query = connection.prepare(
-        "SELECT token_id, claimant, expires_at_unix_ms FROM device_pairing_offers
-         WHERE workspace_id=?1 AND issuer=?2 AND person_group=?3 AND expires_at_unix_ms>?4
-         AND claimant IS NOT NULL AND declined=0 AND attachment IS NULL ORDER BY expires_at_unix_ms, token_id",
-    ).map_err(crate::diag::fault!(STORAGE))?;
-    let rows = query
-        .query_map(
-            params![
-                projection.workspace_id.as_bytes().as_slice(),
-                issuer.as_bytes().as_slice(),
-                group.as_bytes().as_slice(),
-                now
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        )
-        .map_err(crate::diag::fault!(STORAGE))?;
-    rows.map(|row| {
-        let (id, device, expires_at_unix_ms) = row.map_err(crate::diag::fault!(STORAGE))?;
-        Ok(PendingDevicePairing {
-            id: PairingClaimId::from_bytes(fixed(&id).map_err(|_| STORAGE)?),
-            device: identity(&device)?,
-            expires_at_unix_ms,
-        })
-    })
-    .collect()
-}
-
-pub(crate) fn respond(
-    connection: &mut Connection,
-    local: PublicIdentity,
-    peer: PublicIdentity,
-    request: PairingRequest,
-    now: i64,
-) -> Result<Vec<u8>, OnboardingError> {
-    let PairingRequest {
-        token,
-        genesis,
-        action,
-    } = request;
-    if token.inviter != local || token.issued_at_unix_ms > now {
-        return Err(OnboardingError::Authentication);
-    }
-    let workspace = token.workspace_id;
-    let id = PairingClaimId::from_bytes(*token.id.as_bytes());
-    let behavior = match action {
-        PairingRequestAction::Claim => TransactionBehavior::Immediate,
-        PairingRequestAction::Complete => TransactionBehavior::Deferred,
-    };
-    let transaction = connection
-        .transaction_with_behavior(behavior)
-        .map_err(crate::diag::fault!(STORAGE))?;
-    let offer = read_offer(&transaction, workspace, id)?;
-    if let Some(claimant) = offer.claimant
-        && claimant != peer
-    {
-        return Err(OnboardingError::AlreadyUsed);
-    }
-    if offer.declined {
-        return Err(OnboardingError::PairingDeclined);
-    }
-    if offer.attachment.is_none() && offer.expires_at <= now {
-        return Err(OnboardingError::Expired);
-    }
-    let durable = load_and_replay(&transaction).map_err(crate::diag::fault!(STORAGE))?;
-    let projection = durable.get(&workspace).ok_or(STORAGE)?;
-    if projection.genesis_id != genesis {
-        return Err(OnboardingError::Authentication);
-    }
-    current_issuer(projection, &offer, local)?;
-    if let Some(attachment) = offer.attachment {
-        require_attachment(projection, attachment, local, peer, Some(offer.group))?;
-        return match action {
-            PairingRequestAction::Claim => Ok(PAIRING_ACK_FRAME.to_vec()),
-            PairingRequestAction::Complete => encode_current_bootstrap_with_limits(
-                &transaction,
-                projection,
-                attachment,
-                BootstrapLimits::CURRENT,
-            )
-            .map_err(map_membership),
-        };
-    }
-    if projection.has_membership_history(peer) {
-        return Err(OnboardingError::AdmissionNoLongerCurrent);
-    }
-    if action == PairingRequestAction::Complete {
-        return Err(if offer.claimant.is_some() {
-            OnboardingError::PairingPending
-        } else {
-            OnboardingError::InvalidInput
-        });
-    }
-    if offer.claimant.is_none() {
-        transaction
-            .execute(
-                "UPDATE device_pairing_offers SET claimant=?1 WHERE token_id=?2",
-                params![peer.as_bytes().as_slice(), id.as_bytes().as_slice()],
-            )
-            .map_err(crate::diag::fault!(STORAGE))?;
-        transaction.commit().map_err(crate::diag::fault!(
-            OnboardingError::UncertainStorageOutcome
-        ))?;
-    }
-    Ok(PAIRING_ACK_FRAME.to_vec())
-}
-
 /// Confirms the exact operation supplies the device's effective admission.
-/// Authenticated causal replay has already checked the approver at attachment time.
+/// Authenticated causal replay has already checked the issuer at attachment time.
 pub(super) fn require_attachment(
     projection: &WorkspaceProjection,
     attachment: MembershipOperationId,
-    approver: PublicIdentity,
+    issuer: PublicIdentity,
     device: PublicIdentity,
     expected_group: Option<MembershipOperationId>,
 ) -> Result<MembershipOperationId, OnboardingError> {
@@ -265,7 +144,7 @@ pub(super) fn require_attachment(
     else {
         return Err(OnboardingError::InvalidBootstrap);
     };
-    if operation.author != approver
+    if operation.author != issuer
         || attached != device
         || expected_group.is_some_and(|expected| expected != group)
     {
@@ -277,51 +156,63 @@ pub(super) fn require_attachment(
     Ok(group)
 }
 
-pub(crate) enum Decision<'a> {
-    Approve(&'a str),
-    Decline,
-}
-
-pub(crate) fn decide(
+pub(crate) fn redeem(
     connection: &mut Connection,
     secret: &SecretKey,
-    workspace: WorkspaceId,
-    claim_id: PairingClaimId,
-    decision: Decision<'_>,
+    peer: PublicIdentity,
+    request: PairingRequest,
     now: i64,
     mut fault: impl FnMut(RedemptionBoundary) -> Result<(), StorageError>,
-) -> Result<Option<(WorkspaceProjection, AppliedMembership)>, OnboardingError> {
+) -> Result<PairingExport, OnboardingError> {
+    let PairingRequest {
+        token,
+        genesis,
+        label,
+    } = request;
     let issuer = identity(secret.public().as_bytes())?;
+    if token.kind != InvitationKind::Device
+        || token.inviter != issuer
+        || token.issued_at_unix_ms > now
+    {
+        return Err(OnboardingError::Authentication);
+    }
+    let workspace = token.workspace_id;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(crate::diag::fault!(STORAGE))?;
-    let offer = read_offer(&transaction, workspace, claim_id)?;
-    let durable = load_and_replay(&transaction).map_err(crate::diag::fault!(STORAGE))?;
-    let projection = durable.get(&workspace).ok_or(STORAGE)?;
-    current_issuer(projection, &offer, issuer)?;
-    if offer.attachment.is_some() {
-        return Err(OnboardingError::AlreadyUsed);
+    let offer = read_offer(&transaction, workspace, token.id)?;
+    if offer.expires_at != token.expires_at_unix_ms {
+        return Err(OnboardingError::Authentication);
     }
-    if offer.declined {
-        return Err(OnboardingError::PairingDeclined);
-    }
-    if offer.expires_at <= now {
+    if let Some((recipient, _)) = offer.redemption {
+        if recipient != peer {
+            return Err(OnboardingError::AlreadyUsed);
+        }
+    } else if offer.expires_at <= now {
         return Err(OnboardingError::Expired);
     }
-    let claimant = offer.claimant.ok_or(OnboardingError::InvalidInput)?;
-    let Decision::Approve(label) = decision else {
-        transaction
-            .execute(
-                "UPDATE device_pairing_offers SET declined=1 WHERE token_id=?1",
-                [claim_id.as_bytes().as_slice()],
-            )
-            .map_err(crate::diag::fault!(STORAGE))?;
-        transaction.commit().map_err(crate::diag::fault!(
-            OnboardingError::UncertainStorageOutcome
-        ))?;
-        return Ok(None);
-    };
-    if projection.has_membership_history(claimant) {
+    let durable = load_and_replay(&transaction).map_err(crate::diag::fault!(STORAGE))?;
+    verify_transition_evidence(&transaction, &durable).map_err(crate::diag::fault!(STORAGE))?;
+    let projection = durable.get(&workspace).ok_or(STORAGE)?;
+    if projection.genesis_id != genesis {
+        return Err(OnboardingError::Authentication);
+    }
+    current_issuer(projection, &offer, issuer)?;
+    if let Some((_, attachment)) = offer.redemption {
+        require_attachment(projection, attachment, issuer, peer, Some(offer.group))?;
+        let response = encode_current_bootstrap_with_limits(
+            &transaction,
+            projection,
+            attachment,
+            BootstrapLimits::CURRENT,
+        )
+        .map_err(map_membership)?;
+        return Ok(PairingExport {
+            applied: None,
+            response,
+        });
+    }
+    if projection.has_membership_history(peer) {
         return Err(OnboardingError::AdmissionNoLongerCurrent);
     }
     let envelope = MembershipEnvelope::sign(
@@ -330,8 +221,8 @@ pub(crate) fn decide(
         now,
         MembershipAction::AttachDevice {
             group: offer.group,
-            device: claimant,
-            label: label.to_owned(),
+            device: peer,
+            label,
         },
         projection.heads(),
     )
@@ -349,9 +240,9 @@ pub(crate) fn decide(
         operations,
     )
     .map_err(map_membership)?;
-    require_attachment(&candidate, envelope.id, issuer, claimant, Some(offer.group))?;
+    require_attachment(&candidate, envelope.id, issuer, peer, Some(offer.group))?;
     persist_candidate_rows(&transaction, &envelope, &candidate).map_err(map_membership)?;
-    encode_current_bootstrap_with_limits(
+    let response = encode_current_bootstrap_with_limits(
         &transaction,
         &candidate,
         envelope.id,
@@ -360,10 +251,11 @@ pub(crate) fn decide(
     .map_err(map_membership)?;
     transaction
         .execute(
-            "UPDATE device_pairing_offers SET attachment=?1 WHERE token_id=?2",
+            "UPDATE device_pairing_offers SET recipient=?1, attachment=?2 WHERE token_id=?3",
             params![
+                peer.as_bytes().as_slice(),
                 envelope.id.as_bytes().as_slice(),
-                claim_id.as_bytes().as_slice()
+                token.id.as_bytes().as_slice()
             ],
         )
         .map_err(crate::diag::fault!(STORAGE))?;
@@ -375,7 +267,10 @@ pub(crate) fn decide(
         OnboardingError::UncertainStorageOutcome
     ))?;
     let applied = applied_result(&candidate, &envelope, Some(projection), false);
-    Ok(Some((candidate, applied)))
+    Ok(PairingExport {
+        applied: Some((candidate, applied)),
+        response,
+    })
 }
 
 fn map_membership(error: MembershipError) -> OnboardingError {

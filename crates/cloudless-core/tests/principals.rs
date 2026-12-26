@@ -79,12 +79,7 @@ async fn a_paired_device_does_not_inherit_agent_custody_or_bindings() {
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    paired.claim_device_pairing(&offer).await.unwrap();
-    let claim = original.pending_device_pairings(workspace).unwrap();
-    original
-        .approve_device_pairing(workspace, claim[0].id, "Laptop")
-        .unwrap();
-    paired.complete_device_pairing(&offer).await.unwrap();
+    paired.link_device(&offer, "Laptop").await.unwrap();
     assert_eq!(
         original.local_agent_candidates(workspace).unwrap()[0].id(),
         agent
@@ -437,15 +432,9 @@ async fn device_roster_reads_replicated_labels_for_current_installations() {
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    joiner.claim_device_pairing(&offer).await.unwrap();
-    let claim = issuer.pending_device_pairings(workspace).unwrap()[0];
-    assert_eq!(claim.device, device);
-    issuer
-        .approve_device_pairing(workspace, claim.id, "Travel laptop")
-        .unwrap();
     assert_eq!(
         joiner
-            .complete_device_pairing(&offer)
+            .link_device(&offer, "Travel laptop")
             .await
             .unwrap()
             .person_id,

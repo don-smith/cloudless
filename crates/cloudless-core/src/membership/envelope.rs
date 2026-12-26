@@ -18,7 +18,7 @@ const REMOVE_AGENT_KEY_TAG: u8 = 6;
 const ATTACH_DEVICE_TAG: u8 = 7;
 const REMOVE_DEVICE_TAG: u8 = 8;
 const REVOKE_PERSON_TAG: u8 = 9;
-const MAX_DEVICE_LABEL_BYTES: usize = 256;
+pub(crate) const MAX_DEVICE_LABEL_BYTES: usize = 256;
 const MEMBER_ACCESS: u8 = 1;
 const DOMAIN: &str = "cloudless.membership-operation/v1";
 /// The Agent key signs this domain over `workspace || person_group || steward`
@@ -146,7 +146,7 @@ pub(crate) enum MembershipAction {
     },
 }
 
-fn device_label(label: &str) -> Result<(), MembershipError> {
+pub(crate) fn validate_device_label(label: &str) -> Result<(), MembershipError> {
     if label.len() > MAX_DEVICE_LABEL_BYTES {
         return Err(MembershipError::DecodeLimit);
     }
@@ -463,7 +463,7 @@ fn encode_unsigned(
             device,
             label,
         } => {
-            device_label(label)?;
+            validate_device_label(label)?;
             bytes.push(ATTACH_DEVICE_TAG);
             bytes.push(PERSON_GROUP_TAG);
             bytes.extend_from_slice(group.as_bytes());
@@ -592,7 +592,7 @@ fn decode_unsigned(
             }
             let label = std::str::from_utf8(reader.take(len)?)
                 .map_err(|_| MembershipError::MalformedAction)?;
-            device_label(label)?;
+            validate_device_label(label)?;
             MembershipAction::AttachDevice {
                 group,
                 device,

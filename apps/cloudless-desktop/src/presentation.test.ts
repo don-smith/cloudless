@@ -73,7 +73,6 @@ function model(change: Partial<ShellModel> = {}): ShellModel {
     notice: null,
     membershipRefreshUnavailable: null,
     memberRemovals: {},
-    pendingPairings: {},
     feedbackSection: null,
     ...change,
   };

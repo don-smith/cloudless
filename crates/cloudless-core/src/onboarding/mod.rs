@@ -94,6 +94,50 @@ mod tests {
         assert_eq!(decoded.claim.bytes, request().claim.bytes);
     }
 
+    /// Verifies: TEAM.SYS.TRANS-R05
+    #[test]
+    fn device_redemption_has_a_distinct_bounded_request() {
+        use super::wire::{PairingRequest, encode_pairing_request};
+        use crate::invitation::{InvitationKind, sign_token_for_kind};
+
+        let token = sign_token_for_kind(
+            &secret(7),
+            WorkspaceId::from_bytes([3; 16]),
+            1_000,
+            301_000,
+            [9; 32],
+            InvitationKind::Device,
+        )
+        .unwrap();
+        let request = PairingRequest {
+            token,
+            genesis: genesis_id(),
+            label: "é".repeat(128),
+        };
+        let frame = encode_pairing_request(&request).unwrap();
+        assert_eq!(&frame[4..6], &[2, 3]);
+        let Request::PairDevice(decoded) = decode_request(&frame).unwrap() else {
+            panic!("device redemption request expected");
+        };
+        assert_eq!(decoded.label, request.label);
+        assert_eq!(decoded.genesis, request.genesis);
+        // The prior claim and completion frames carried only the token and genesis.
+        for retired_tag in [1, 2] {
+            let mut body = vec![2, retired_tag];
+            body.extend_from_slice(&request.token.bytes);
+            body.extend_from_slice(request.genesis.as_bytes());
+            assert!(decode_request(&encode_frame(&body, MAX_REQUEST_BODY_BYTES).unwrap()).is_err());
+        }
+        let person = self::request().claim.token;
+        assert!(
+            encode_pairing_request(&PairingRequest {
+                token: person,
+                ..request
+            })
+            .is_err()
+        );
+    }
+
     #[test]
     fn success_golden_vector_round_trips_with_a_big_endian_frame() {
         let response = success("A".to_owned());
@@ -127,8 +171,6 @@ mod tests {
             (OnboardingError::UncertainStorageOutcome, 11, false),
             (OnboardingError::Shutdown, 12, true),
             (OnboardingError::UpgradeRequired, 13, false),
-            (OnboardingError::PairingPending, 14, true),
-            (OnboardingError::PairingDeclined, 15, false),
         ];
         for (error, code, retryable) in cases {
             let frame = encode_error(error).unwrap();

@@ -56,9 +56,8 @@ export type Invitation = Readonly<{
   sensitivity: "bearer_admission";
 }>;
 
-export type PendingDevicePairing = Readonly<{ id: string; deviceIdentity: string }>;
 
-export type CompletedDevicePairing = Readonly<{
+export type LinkedDevice = Readonly<{
   workspace: Workspace;
   packageError: BridgeError | null;
 }>;
@@ -75,8 +74,6 @@ export type BridgeErrorCode =
   | "local_conflict"
   | "admission_no_longer_current"
   | "upgrade_required"
-  | "pairing_pending"
-  | "pairing_declined"
   | "device_removal_forbidden"
   | "device_not_removable"
   | "device_removal_failed"
@@ -94,7 +91,7 @@ export type BridgeErrorCode =
   | "member_removal_failed";
 
 /** A failure the Shell can show: a bridge code, or one raised by the webview itself. */
-export type ShellErrorCode = BridgeErrorCode | "clipboard_write" | "member_removal_unconfirmed" | "device_removal_unconfirmed" | "pairing_request_read_failed" | "paired_roster_read_failed";
+export type ShellErrorCode = BridgeErrorCode | "clipboard_write" | "member_removal_unconfirmed" | "device_removal_unconfirmed" | "paired_roster_read_failed";
 
 export type BridgeError = Readonly<{
   code: BridgeErrorCode;

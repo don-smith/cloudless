@@ -232,7 +232,6 @@ function model(activeWorkspaceId: string | null = workspace.id): ShellModel {
     notice: null,
     membershipRefreshUnavailable: null,
     memberRemovals: {},
-    pendingPairings: {},
     feedbackSection: null,
   };
 }
@@ -264,6 +263,7 @@ function harness(
     refresh?: () => Promise<PackageHostSnapshot>;
     hide?: () => Promise<void>;
     copy?: (text: string) => Promise<void>;
+    linkDevice?: (invitation: string, label: string) => Promise<boolean>;
     lifecycle?: (action: "suspend" | "recover" | "dispose", instance: PackageInstanceKey) => Promise<PackageLifecycleResult>;
   }> = {},
   toolbar: HTMLElement = document.createElement("header"),
@@ -341,10 +341,7 @@ function harness(
       removePerson: async (id, personId) => { calls.push(`remove-person:${id}:${personId}`); },
       removeDevice: async (id, device) => { calls.push(`remove-device:${id}:${device}`); },
       copyDevicePairingInvitation: async (id) => { calls.push(`copy-pairing:${id}`); return true; },
-      claimDevicePairing: async () => { calls.push("claim-pairing"); },
-      completeDevicePairing: async () => { calls.push("complete-pairing"); },
-      refreshDevicePairings: async (id) => { calls.push(`refresh-pairing:${id}`); },
-      decideDevicePairing: async (id, claim, label) => { calls.push(`decide-pairing:${id}:${claim}:${label}`); },
+      linkDevice: packageBehavior.linkDevice ?? (async () => false),
       copyInvitation: async () => undefined,
       refreshMembership: async (id) => { calls.push(`refresh:${id}`); },
       retry: async () => { calls.push("retry"); },
@@ -799,7 +796,7 @@ describe("persistent Shell frame", () => {
     expect(test.calls).not.toContain("retry");
   });
 
-  it("keeps internal protocol state off Workspace screens and scopes identities to Members and pairing", async () => {
+  it("keeps internal protocol state off Workspace screens and does not render Installation identities", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
@@ -839,9 +836,7 @@ describe("persistent Shell frame", () => {
         "secret-diagnostic-recovery",
         "secret-diagnostic-id",
       ]) expect(html).not.toContain(forbidden);
-      if (route.kind !== "workspace-chooser" && !(route.kind === "workspace-settings" && route.tab === "members")) {
-        for (const { identity } of membership.members) expect(html).not.toContain(identity.slice(0, 12));
-      }
+      for (const { identity } of membership.members) expect(html).not.toContain(identity.slice(0, 12));
     }
   });
 });
@@ -1096,11 +1091,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
     createDevicePairingInvitation: async () => fixture.invitation as Invitation,
-    claimDevicePairing: async () => undefined,
-    completeDevicePairing: async () => ({ workspace, packageError: null }),
-    pendingDevicePairings: async () => [],
-    approveDevicePairing: async () => undefined,
-    declineDevicePairing: async () => undefined,
+    linkDevice: async () => ({ workspace, packageError: null }),
     removeWorkspaceDevice: async () => undefined,
     removeWorkspacePerson: async () => undefined,
   };
@@ -1143,10 +1134,7 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
       removePerson: (id, person) => controller.removePerson(id, person),
       removeDevice: (id, device) => controller.removeDevice(id, device),
       copyDevicePairingInvitation: (id) => controller.copyDevicePairingInvitation(id),
-      claimDevicePairing: (invitation) => controller.claimDevicePairing(invitation),
-      completeDevicePairing: (invitation) => controller.completeDevicePairing(invitation),
-      refreshDevicePairings: (id) => controller.refreshDevicePairings(id),
-      decideDevicePairing: (id, claim, label) => controller.decideDevicePairing(id, claim, label),
+      linkDevice: (invitation, label) => controller.linkDevice(invitation, label),
       renameAgent: (id, agent, name) => controller.renameAgent(id, agent, name),
       copyInvitation: (id) => controller.copyInvitation(id),
       refreshMembership: (id) => controller.refreshMembership(id),
@@ -2346,26 +2334,42 @@ describe("Members tab Person removal", () => {
     const laptop = { ...target, identity: "7".repeat(64), deviceLabel: "Laptop" };
     const pairedRoster = { ...roster, members: [...roster.members, laptop] };
     await shell.updateWorkspace(withRoster(pairedRoster));
-    screen.querySelector<HTMLButtonElement>(`[data-remove-device="${laptop.identity}"]`)!.click();
+    expect(screen.innerHTML).not.toContain(laptop.identity.slice(0, 12));
+    screen.querySelector<HTMLButtonElement>('[aria-label="Remove device Laptop"]')!.click();
     expect(screen.querySelector("[data-member-removal-confirmation]")?.textContent).toContain("Remove Laptop");
+    expect(screen.innerHTML).not.toContain(laptop.identity.slice(0, 12));
     await shell.updateWorkspace(withRoster({ ...pairedRoster, members: [...pairedRoster.members].reverse() }));
     screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.click();
     expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${laptop.identity}`]);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04
-  it("submits separate claim and finish actions and clears the pairing invitation", async () => {
+  it("links in one submission with a friendly label and no visible Installation identity", async () => {
     const screen = document.body.appendChild(document.createElement("main"));
-    const test = harness(screen);
-    await test.shell.updateWorkspace({ ...model(null), workspaces: [], memberships: {} });
+    const choice = { ...model(null), workspaces: [], memberships: {} };
+    const link = vi.fn(async () => {
+      await test.shell.updateWorkspace({ ...choice, loading: true, feedbackSection: "pair-device" });
+      return pending;
+    });
+    let complete!: (retain: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { complete = resolve; });
+    const test = harness(screen, { linkDevice: link });
+    await test.shell.updateWorkspace(choice);
     const form = screen.querySelector<HTMLFormElement>("#pair-device")!;
+    expect(screen.textContent).not.toContain(installation.identity);
+    expect(form.querySelectorAll('button[type="submit"]').length).toBe(1);
     const input = form.querySelector<HTMLTextAreaElement>("#pairing-invitation")!;
-    for (const action of ["claim", "finish"]) {
-      input.value = "synthetic pairing invitation";
-      form.requestSubmit(form.querySelector<HTMLButtonElement>(`button[value="${action}"]`)!);
-      expect(input.value).toBe("");
-    }
-    expect(test.calls.filter((call) => call.endsWith("-pairing"))).toEqual(["claim-pairing", "complete-pairing"]);
+    input.value = "synthetic pairing invitation";
+    form.querySelector<HTMLInputElement>("#pairing-device-label")!.value = "Travel laptop";
+    form.requestSubmit();
+    form.requestSubmit();
+    expect(link).toHaveBeenCalledExactlyOnceWith("synthetic pairing invitation", "Travel laptop");
+    await vi.waitFor(() => { expect(screen.textContent).toContain("Linking…"); });
+    expect(screen.querySelector("#pairing-invitation")).toBe(input);
+    complete(false);
+    await test.shell.updateWorkspace(model());
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    expect(screen.querySelector("#pairing-invitation")).toBeNull();
   });
 
   // Verifies: TEAM.SYS.SHELL-R04

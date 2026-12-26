@@ -198,7 +198,7 @@ async fn join_carries_the_group_create_and_a_retry_recovers_the_same_admission()
 
 /// Verifies: TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09, TEAM.SYS.TRANS-R04, TEAM.SYS.TRANS-R05
 #[tokio::test]
-async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_approval() {
+async fn ordinary_join_creates_a_person_and_one_step_pairing_links_the_same_person() {
     use cloudless_core::{
         CoreRuntime, CoreRuntimeConfig, DevicePairingInvitation, MembershipRole, OnboardingError,
     };
@@ -206,10 +206,8 @@ async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_appro
     let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
     let mut nodes = Vec::new();
     for dir in &dirs {
-        let path = dir.path().join("private");
-        std::fs::create_dir(&path).unwrap();
         nodes.push(
-            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(path))
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
                 .await
                 .unwrap(),
         );
@@ -226,61 +224,31 @@ async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_appro
         .unwrap()
         .unwrap()
         .id();
+    assert_ne!(
+        person,
+        issuer
+            .workspace_person(id, manager.public_identity())
+            .unwrap()
+            .unwrap()
+            .id()
+    );
+    assert!(issuer.create_workspace_invitation(id).await.is_err());
     let before = issuer.membership_snapshot(id).unwrap();
     assert!(DevicePairingInvitation::from_str(person_offer.encoded()).is_err());
 
     let offer = issuer.create_device_pairing_invitation(id).await.unwrap();
     let copied = DevicePairingInvitation::from_str(offer.encoded()).unwrap();
     assert!(WorkspaceInvitation::from_str(offer.encoded()).is_err());
-    // Relabeling the transport text does not change the signed token kind.
-    assert!(
-        WorkspaceInvitation::from_str(&offer.encoded().replacen(
-            "cloudless-device-pairing-v1.",
-            "cloudless-workspace-v1.",
-            1
-        ))
-        .is_err()
-    );
     assert_eq!(
-        joiner.complete_device_pairing(&copied).await,
+        joiner.link_device(&copied, &"é".repeat(129)).await,
         Err(OnboardingError::InvalidInput)
     );
-    joiner.claim_device_pairing(&copied).await.unwrap();
-    joiner.claim_device_pairing(&copied).await.unwrap();
     assert_eq!(issuer.membership_snapshot(id).unwrap(), before);
     assert!(joiner.list_workspaces().unwrap().is_empty());
-    let pending = issuer.pending_device_pairings(id).unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].device, joiner.public_identity());
-    assert!(manager.pending_device_pairings(id).unwrap().is_empty());
-    assert!(
-        manager
-            .approve_device_pairing(id, pending[0].id, "Wrong device")
-            .is_err()
-    );
-    assert_eq!(
-        stranger.claim_device_pairing(&copied).await,
-        Err(OnboardingError::AlreadyUsed)
-    );
-    assert_eq!(
-        joiner.complete_device_pairing(&copied).await,
-        Err(OnboardingError::PairingPending)
-    );
-    assert_eq!(
-        issuer.approve_device_pairing(id, pending[0].id, &"x".repeat(1024)),
-        Err(OnboardingError::InvalidInput)
-    );
-    assert_eq!(issuer.membership_snapshot(id).unwrap(), before);
-    issuer
-        .approve_device_pairing(id, pending[0].id, "Laptop")
-        .unwrap();
-    assert!(issuer.pending_device_pairings(id).unwrap().is_empty());
-    assert_eq!(
-        issuer.approve_device_pairing(id, pending[0].id, "Again"),
-        Err(OnboardingError::AlreadyUsed)
-    );
-
-    let paired = joiner.complete_device_pairing(&copied).await.unwrap();
+    let paired = joiner
+        .link_device(&copied, "Travel laptop")
+        .await
+        .expect("one submission links the device");
     assert_eq!(paired.workspace, workspace);
     assert_eq!(paired.person_id, person);
     assert_eq!(paired.membership, issuer.membership_snapshot(id).unwrap());
@@ -299,18 +267,35 @@ async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_appro
         MembershipRole::Member
     );
     assert_eq!(
-        joiner.complete_device_pairing(&copied).await.unwrap(),
+        joiner
+            .link_device(&copied, "Different label")
+            .await
+            .unwrap(),
         paired
     );
     assert_eq!(
-        stranger.complete_device_pairing(&copied).await,
+        stranger.link_device(&copied, "Another laptop").await,
         Err(OnboardingError::AlreadyUsed)
     );
     assert!(stranger.list_workspaces().unwrap().is_empty());
+    for runtime in [issuer, joiner] {
+        assert_eq!(
+            runtime
+                .device_roster(id)
+                .unwrap()
+                .devices
+                .iter()
+                .find(|device| device.identity == joiner.public_identity())
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Travel laptop")
+        );
+    }
 
     issuer.remove_device(id, joiner.public_identity()).unwrap();
     assert_eq!(
-        joiner.complete_device_pairing(&copied).await,
+        joiner.link_device(&copied, "Different label").await,
         Err(OnboardingError::AdmissionNoLongerCurrent)
     );
     for node in &nodes {
@@ -319,48 +304,53 @@ async fn an_ordinary_member_pairs_a_fresh_installation_only_after_explicit_appro
 }
 
 /// Verifies: TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09
-#[tokio::test]
-async fn declining_a_pairing_claim_spends_the_offer_without_an_attachment() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_device_redemption_admits_one_fresh_installation() {
     use cloudless_core::{CoreRuntime, CoreRuntimeConfig, OnboardingError};
-    let issuer_dir = tempfile::tempdir().unwrap();
-    let joiner_dir = tempfile::tempdir().unwrap();
-    let issuer = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(issuer_dir.path()))
-        .await
-        .unwrap();
-    let joiner = CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(joiner_dir.path()))
-        .await
-        .unwrap();
-    let workspace = issuer.create_workspace("Decline Pairing").unwrap().id();
-    let before = issuer.membership_snapshot(workspace).unwrap();
+
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut nodes = Vec::new();
+    for dir in &dirs {
+        nodes.push(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
+                .await
+                .unwrap(),
+        );
+    }
+    let [issuer, first, second] = nodes.as_slice() else {
+        unreachable!()
+    };
+    let workspace = issuer.create_workspace("Single redemption").unwrap().id();
+    let before = issuer
+        .membership_snapshot(workspace)
+        .unwrap()
+        .epoch()
+        .value();
     let offer = issuer
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    joiner.claim_device_pairing(&offer).await.unwrap();
-    let pending = issuer.pending_device_pairings(workspace).unwrap();
-    issuer
-        .decline_device_pairing(workspace, pending[0].id)
-        .unwrap();
+    let (a, b) = tokio::join!(
+        first.link_device(&offer, "First laptop"),
+        second.link_device(&offer, "Second laptop")
+    );
+    let (paired, winner, loser) = match (a, b) {
+        (Ok(paired), Err(OnboardingError::AlreadyUsed)) => (paired, first, second),
+        (Err(OnboardingError::AlreadyUsed), Ok(paired)) => (paired, second, first),
+        _ => panic!("a single redemption must yield exactly one import and one AlreadyUsed"),
+    };
+    let after = issuer.membership_snapshot(workspace).unwrap();
+    assert_eq!(after.epoch().value(), before + 1);
+    assert_eq!(after, paired.membership);
+    assert_eq!(winner.list_workspaces().unwrap(), vec![paired.workspace]);
+    assert!(loser.list_workspaces().unwrap().is_empty());
     assert!(
-        issuer
-            .pending_device_pairings(workspace)
-            .unwrap()
-            .is_empty()
+        !after
+            .members()
+            .iter()
+            .any(|member| member.identity() == loser.public_identity())
     );
-    assert_eq!(
-        issuer.approve_device_pairing(workspace, pending[0].id, "Laptop"),
-        Err(OnboardingError::PairingDeclined)
-    );
-    assert_eq!(
-        joiner.claim_device_pairing(&offer).await,
-        Err(OnboardingError::PairingDeclined)
-    );
-    assert_eq!(
-        joiner.complete_device_pairing(&offer).await,
-        Err(OnboardingError::PairingDeclined)
-    );
-    assert_eq!(issuer.membership_snapshot(workspace).unwrap(), before);
-    assert!(joiner.list_workspaces().unwrap().is_empty());
-    joiner.shutdown().await.unwrap();
-    issuer.shutdown().await.unwrap();
+    for node in &nodes {
+        node.shutdown().await.unwrap();
+    }
 }

@@ -28,16 +28,18 @@ async fn pairing_grants_require_the_attachment_and_local_revocation_overrides_a_
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    device.claim_device_pairing(&offer).await.unwrap();
     assert!(matches!(
         receiver.protection_bundle_for(workspace, package, target),
         Err(SyncRejection::NotMember)
     ));
-    let pending = issuer.pending_device_pairings(workspace).unwrap()[0];
-    issuer
-        .approve_device_pairing(workspace, pending.id, "Laptop")
-        .unwrap();
-    let paired = device.complete_device_pairing(&offer).await.unwrap();
+    let paired = device.link_device(&offer, "Laptop").await.unwrap();
+    assert_eq!(
+        cluster
+            .node("outsider")
+            .link_device(&offer, "Outsider")
+            .await,
+        Err(OnboardingError::AlreadyUsed)
+    );
     let bundle = receiver
         .protection_bundle_for(workspace, package, target)
         .unwrap()
@@ -84,7 +86,7 @@ async fn pairing_grants_require_the_attachment_and_local_revocation_overrides_a_
 
     // Pause only after an authenticated, still-current bootstrap has arrived.
     device.hold_next_join_after_response_for_test();
-    let (result, ()) = tokio::join!(device.complete_device_pairing(&offer), async {
+    let (result, ()) = tokio::join!(device.link_device(&offer, "Laptop"), async {
         tokio::time::timeout(
             DEFAULT_DEADLINE,
             device.wait_for_join_held_after_response_for_test(),
@@ -100,7 +102,7 @@ async fn pairing_grants_require_the_attachment_and_local_revocation_overrides_a_
     });
     assert_eq!(result, Err(OnboardingError::AdmissionNoLongerCurrent));
     assert_eq!(
-        device.complete_device_pairing(&offer).await,
+        device.link_device(&offer, "Laptop").await,
         Err(OnboardingError::AdmissionNoLongerCurrent)
     );
     assert!(matches!(
@@ -125,5 +127,56 @@ async fn pairing_grants_require_the_attachment_and_local_revocation_overrides_a_
         .open_records(workspace, package, &[record.sealed_record().to_vec()])
         .unwrap();
     assert_eq!(retained[0].canonical(), b"seed");
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09, TEAM.SYS.TRANS-R05
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_issuer_cannot_redeem_or_recover_even_if_its_prior_attachment_survives() {
+    let cluster = SyncCluster::start_paused(
+        "pairing-issuer-removal",
+        &["manager", "issuer", "device", "fresh"],
+    )
+    .await;
+    let manager = cluster.node("manager");
+    let issuer = cluster.node("issuer");
+    let device = cluster.node("device");
+    let fresh = cluster.node("fresh");
+    let workspace = manager.create_workspace("Issuer removal").unwrap().id();
+    let invitation = manager
+        .create_workspace_invitation(workspace)
+        .await
+        .unwrap();
+    issuer.join_workspace(&invitation).await.unwrap();
+    let used = issuer
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    let unused = issuer
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    device.link_device(&used, "Laptop").await.unwrap();
+    cluster
+        .replicate_membership("issuer", "manager", workspace)
+        .await;
+    manager
+        .remove_device(workspace, issuer.public_identity())
+        .unwrap();
+    cluster
+        .replicate_membership("manager", "issuer", workspace)
+        .await;
+    let members = cluster.members("issuer", workspace);
+    assert!(!members.contains(&issuer.public_identity()));
+    assert!(members.contains(&device.public_identity()));
+    assert_eq!(
+        device.link_device(&used, "Laptop").await,
+        Err(OnboardingError::AdmissionNoLongerCurrent)
+    );
+    assert_eq!(
+        fresh.link_device(&unused, "Fresh").await,
+        Err(OnboardingError::AdmissionNoLongerCurrent)
+    );
+    assert!(fresh.list_workspaces().unwrap().is_empty());
     cluster.finish().await;
 }

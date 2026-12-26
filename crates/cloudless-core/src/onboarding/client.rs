@@ -3,9 +3,8 @@ use std::sync::Arc;
 use super::transfer::VerifiedWorkspaceInvitation;
 use super::transport::{OutboundPermit, Transport};
 use super::wire::{
-    JoinRequest, MAX_ERROR_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, PAIRING_ACK_FRAME, PairingRequest,
-    PairingRequestAction, SuccessResponse, decode_error, decode_success, encode_pairing_request,
-    encode_request,
+    JoinRequest, MAX_RESPONSE_BODY_BYTES, PairingRequest, SuccessResponse, decode_error,
+    decode_success, encode_pairing_request, encode_request,
 };
 use crate::OnboardingError;
 use crate::invitation::VerifiedInvitationClaim;
@@ -33,24 +32,25 @@ pub(crate) async fn pair_device(
     transport: &Arc<Transport>,
     permit: &OutboundPermit,
     invitation: VerifiedWorkspaceInvitation,
-    action: PairingRequestAction,
-) -> Result<Option<SuccessResponse>, OnboardingError> {
+    label: &str,
+) -> Result<SuccessResponse, OnboardingError> {
+    crate::membership::envelope::validate_device_label(label)
+        .map_err(|_| OnboardingError::InvalidInput)?;
     let request = encode_pairing_request(&PairingRequest {
         token: invitation.token.clone(),
         genesis: invitation.genesis_id,
-        action,
+        label: label.to_owned(),
     })
     .map_err(|_| OnboardingError::InvalidInput)?;
-    let limit = match action {
-        PairingRequestAction::Claim => MAX_ERROR_BODY_BYTES,
-        PairingRequestAction::Complete => MAX_RESPONSE_BODY_BYTES,
-    };
-    let frame = exchange(transport, permit, invitation, request, limit).await?;
-    match action {
-        PairingRequestAction::Claim if frame == PAIRING_ACK_FRAME => Ok(None),
-        PairingRequestAction::Claim => Err(response_error(&frame)),
-        PairingRequestAction::Complete => decode_bootstrap(transport, frame).map(Some),
-    }
+    let frame = exchange(
+        transport,
+        permit,
+        invitation,
+        request,
+        MAX_RESPONSE_BODY_BYTES,
+    )
+    .await?;
+    decode_bootstrap(transport, frame)
 }
 
 async fn exchange(

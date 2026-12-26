@@ -244,12 +244,7 @@ async fn paired_device_can_rename_the_shared_person() {
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    paired.claim_device_pairing(&offer).await.unwrap();
-    let claim = original.pending_device_pairings(workspace).unwrap();
-    original
-        .approve_device_pairing(workspace, claim[0].id, "Laptop")
-        .unwrap();
-    paired.complete_device_pairing(&offer).await.unwrap();
+    paired.link_device(&offer, "Laptop").await.unwrap();
 
     paired
         .set_own_person_name(workspace, "Shared name")
@@ -321,12 +316,7 @@ async fn a_late_member_resolves_the_removed_original_devices_name_and_author() {
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    paired.claim_device_pairing(&offer).await.unwrap();
-    let claim = original.pending_device_pairings(workspace).unwrap();
-    original
-        .approve_device_pairing(workspace, claim[0].id, "Laptop")
-        .unwrap();
-    paired.complete_device_pairing(&offer).await.unwrap();
+    paired.link_device(&offer, "Laptop").await.unwrap();
     for (node, peer) in [
         (&manager, &original),
         (&original, &manager),

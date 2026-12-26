@@ -1,11 +1,10 @@
-import type { PendingDevicePairing, ShellErrorCode } from "./contracts";
+import type { ShellErrorCode } from "./contracts";
 import { presentMembers, type MemberPresentation } from "./member-presentation";
 import type { PackageHostSnapshot } from "./package-contracts";
 import type { FeedbackSection, ShellModel } from "./view";
 
 export type ShellPresentation = Readonly<{
   activeWorkspaceIndex: number | null;
-  installationIdentity: string | null;
   workspace: Readonly<{
     name: string;
     ownPersonName: string;
@@ -14,7 +13,6 @@ export type ShellPresentation = Readonly<{
     membershipLoaded: boolean;
     canPairDevice: boolean;
     canInvitePerson: boolean;
-    pendingPairings: readonly PendingDevicePairing[] | undefined;
     /** This Installation created the Workspace and is its only Person (ADR 0050). */
     canDelete: boolean;
   }> | null;
@@ -63,7 +61,6 @@ export async function buildShellPresentation(
 
   return {
     activeWorkspaceIndex: activeWorkspaceIndex === -1 ? null : activeWorkspaceIndex,
-    installationIdentity: model.installation?.identity ?? null,
     workspace: workspace ? {
       name: workspace.name,
       ownPersonName: model.principals[workspace.id]?.principals.find(({ keys, kind }) => kind === "person" && keys.includes(model.installation?.identity ?? ""))?.name ?? "",
@@ -72,7 +69,6 @@ export async function buildShellPresentation(
       membershipLoaded: membership !== undefined && model.installation !== null,
       canPairDevice: self !== undefined,
       canInvitePerson: self?.role === "manager" && self.identity === workspace.createdBy,
-      pendingPairings: model.pendingPairings[workspace.id],
       canDelete: model.installation !== null && membership !== undefined
         && workspace.createdBy === model.installation.identity
         && membership.members.every(({ kind, identity }) => kind !== "person" || identity === model.installation?.identity),
@@ -84,7 +80,7 @@ export async function buildShellPresentation(
     feedbackSection: model.feedbackSection,
     feedbackWorkspaceId: model.feedbackWorkspaceId,
     // Retry reloads the Workspaces, which answers a load failure; a group's own action is retried from its control.
-    error: model.error ? { message: errorMessage(model.error), canRetry: model.feedbackSection === null } : null,
+    error: model.error ? { message: errorMessage(model.error, model.feedbackSection === "pair-device"), canRetry: model.feedbackSection === null } : null,
   };
 }
 
@@ -152,7 +148,18 @@ export function lifecycleDescriptor(
 
 export const WORKSPACE_UPGRADE_GUIDANCE = "These Installations use incompatible Cloudless versions. Update all devices in this Workspace before retrying.";
 
-function errorMessage(code: ShellErrorCode): string {
+function errorMessage(code: ShellErrorCode, linking: boolean): string {
+  if (linking) {
+    switch (code) {
+      case "invalid_input": return "Paste a current device pairing invitation and enter a device name of up to 256 UTF-8 bytes.";
+      case "expired": return "This pairing invitation has expired or is no longer available. Copy a new one on your existing device.";
+      case "already_used": return "Another device used this pairing invitation. Copy a new invitation on your existing device.";
+      case "readiness":
+      case "timeout": return "Cloudless could not reach the existing device in time. Keep it online and retry here with the same invitation.";
+      case "admission_no_longer_current": return "The issuing or linked device no longer has access. Check Members on a current device before trying again.";
+      case "uncertain_storage_outcome": return "Cloudless could not confirm the link. Restart and check whether the Workspace already opened. If it did not, retry with the same invitation.";
+    }
+  }
   const messages: Record<ShellErrorCode, string> = {
     clipboard_write: "The invitation could not be copied to the clipboard. Try again.",
     invalid_input: "The supplied value is invalid.",
@@ -166,10 +173,7 @@ function errorMessage(code: ShellErrorCode): string {
     local_conflict: "Local Workspace state conflicts with this Workspace Invitation.",
     admission_no_longer_current: "This admission is no longer current.",
     upgrade_required: WORKSPACE_UPGRADE_GUIDANCE,
-    pairing_pending: "This device is waiting for approval. Approve its request on the existing device, then finish pairing here.",
-    pairing_declined: "The existing device declined this pairing request. A fresh invitation is needed.",
     roster_read_failed: "Cloudless could not read the roster. Refresh members, or restart Cloudless if the problem persists.",
-    pairing_request_read_failed: "Cloudless could not read pairing requests. Refresh requests, or restart Cloudless if the problem persists.",
     paired_roster_read_failed: "This device joined, but Cloudless could not read the roster. Refresh members; do not pair again.",
     device_removal_forbidden: "Cloudless refused this device removal. Only a different device of that Person or the Workspace Manager can remove it.",
     device_not_removable: "This device can no longer be removed from the Workspace.",

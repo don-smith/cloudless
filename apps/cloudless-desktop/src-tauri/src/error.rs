@@ -24,8 +24,6 @@ pub enum BridgeErrorCode {
     LocalConflict,
     AdmissionNoLongerCurrent,
     UpgradeRequired,
-    PairingPending,
-    PairingDeclined,
     DeviceRemovalForbidden,
     DeviceNotRemovable,
     DeviceRemovalFailed,
@@ -126,8 +124,6 @@ impl From<OnboardingError> for BridgeError {
             OnboardingError::UncertainStorageOutcome => BridgeErrorCode::UncertainStorageOutcome,
             OnboardingError::Shutdown => BridgeErrorCode::Shutdown,
             OnboardingError::UpgradeRequired => BridgeErrorCode::UpgradeRequired,
-            OnboardingError::PairingPending => BridgeErrorCode::PairingPending,
-            OnboardingError::PairingDeclined => BridgeErrorCode::PairingDeclined,
             _ => BridgeErrorCode::InvalidInput,
         };
         Self::new(code, retryable)
@@ -253,8 +249,6 @@ mod tests {
                 BridgeError::member_removal(MembershipError::UnknownPersonGroup),
                 BridgeError::member_removal(MembershipError::RuntimeUnavailable),
                 BridgeError::from(OnboardingError::UpgradeRequired),
-                BridgeError::from(OnboardingError::PairingPending),
-                BridgeError::from(OnboardingError::PairingDeclined),
                 BridgeError::device_removal(MembershipError::AuthorizationRejected),
                 BridgeError::device_removal(MembershipError::CannotRevokeManager),
                 BridgeError::device_removal(MembershipError::RuntimeUnavailable),

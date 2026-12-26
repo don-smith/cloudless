@@ -9,7 +9,7 @@ use crate::error::ValueParseError;
 use crate::invitation::{InvitationKind, VerifiedInvitationToken, decode_token};
 
 const PREFIX: &str = "cloudless-workspace-v1.";
-const PAIRING_PREFIX: &str = "cloudless-device-pairing-v1.";
+const PAIRING_PREFIX: &str = "cloudless-device-pairing-v2.";
 /// Payload version 2 adds the Workspace genesis identifier after the token, so
 /// the joiner can anchor its own `create person` operation before it connects.
 const VERSION: u8 = 2;

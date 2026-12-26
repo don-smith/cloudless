@@ -26,11 +26,7 @@ function fakeBridge(overrides: Partial<CloudlessBridge> = {}): CloudlessBridge {
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
     createDevicePairingInvitation: async () => fixture.invitation as Invitation,
-    claimDevicePairing: async () => undefined,
-    completeDevicePairing: async () => ({ workspace, packageError: null }),
-    pendingDevicePairings: async () => [],
-    approveDevicePairing: async () => undefined,
-    declineDevicePairing: async () => undefined,
+    linkDevice: async () => ({ workspace, packageError: null }),
     removeWorkspaceDevice: async () => undefined,
     removeWorkspacePerson: async () => undefined,
     principalsSnapshot: async (workspaceId): Promise<PrincipalsSnapshot> => ({ ...fixture.principals, workspaceId, cursor: "0" } as PrincipalsSnapshot),
@@ -51,7 +47,6 @@ function model(change: Partial<ShellModel> = {}): ShellModel {
     notice: null,
     membershipRefreshUnavailable: null,
     memberRemovals: {},
-    pendingPairings: {},
     feedbackSection: null,
     ...change,
   };
@@ -89,15 +84,13 @@ describe("Shell Workspace screens", () => {
     const statuses = new Map<string, (upgradeRequired: boolean) => void>();
     const otherWorkspace = { ...workspace, id: "f".repeat(32) };
     const join = vi.fn();
-    const claim = vi.fn();
     const complete = vi.fn();
     const controller = new ShellController(fakeBridge({
       listWorkspaces: async () => [workspace, otherWorkspace],
       currentMembership: async (workspaceId) => ({ ...membership, workspaceId }),
       subscribePrincipals: async (id, _cursor, _next, _terminated, syncStatus) => { statuses.set(id, syncStatus); },
       joinWorkspace: join,
-      claimDevicePairing: claim,
-      completeDevicePairing: complete,
+      linkDevice: complete,
     }), () => undefined);
     await controller.load();
     const principals = controller.snapshot().principals;
@@ -109,7 +102,6 @@ describe("Shell Workspace screens", () => {
     statuses.get(workspace.id)!(false);
     expect(controller.snapshot().workspaceUpgradeRequired).toEqual({ [workspace.id]: false });
     expect(join).not.toHaveBeenCalled();
-    expect(claim).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
     controller.dispose();
     statuses.get(workspace.id)!(true);
@@ -140,51 +132,50 @@ describe("Shell Workspace screens", () => {
     controller.dispose();
   });
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09
-  it("keeps request, explicit approval and durable device import separate", async () => {
-    const requested = { id: "8".repeat(64), deviceIdentity: "7".repeat(64) };
-    const claim = vi.fn(async () => undefined);
-    const approve = vi.fn(async () => { requests = []; });
-    const complete = vi.fn(async () => ({ workspace, packageError: null }));
-    let requests = [requested];
-    const controller = new ShellController(fakeBridge({
-      listWorkspaces: async () => [],
-      claimDevicePairing: claim,
-      completeDevicePairing: complete,
-      pendingDevicePairings: async () => requests,
-      approveDevicePairing: approve,
-    }), () => undefined);
+  it("imports on a deliberate exact retry without storing the invitation in Shell state", async () => {
+    const link = vi.fn<CloudlessBridge["linkDevice"]>()
+      .mockRejectedValueOnce({ code: "timeout", retryable: true })
+      .mockResolvedValueOnce({ workspace, packageError: null });
+    const controller = new ShellController(fakeBridge({ listWorkspaces: async () => [], linkDevice: link }), () => undefined);
     await controller.load();
-    await controller.claimDevicePairing("synthetic pairing invitation");
-    expect(claim).toHaveBeenCalledExactlyOnceWith("synthetic pairing invitation");
-    expect(complete).not.toHaveBeenCalled();
+    const invitation = "synthetic pairing invitation";
+    const label = "Laptop";
+    expect(await controller.linkDevice(invitation, label)).toBe(true);
+    expect(link).toHaveBeenCalledExactlyOnceWith(invitation, label);
     expect(controller.snapshot().workspaces).toEqual([]);
-    expect(JSON.stringify(controller.snapshot())).not.toContain("synthetic pairing invitation");
-    const issuer = new ShellController(fakeBridge({ pendingDevicePairings: async () => requests, approveDevicePairing: approve }), () => undefined);
-    await issuer.load();
-    await issuer.decideDevicePairing(workspace.id, requested.id, "Laptop");
-    expect(approve).not.toHaveBeenCalled();
-    await issuer.refreshDevicePairings(workspace.id);
-    const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
-    expect(await rendered(issuer.snapshot(), route)).toContain(requested.deviceIdentity);
-    await issuer.decideDevicePairing(workspace.id, requested.id, "Laptop");
-    expect(approve).toHaveBeenCalledExactlyOnceWith(workspace.id, requested.id, "Laptop");
-    expect(await rendered(issuer.snapshot(), route)).toContain("Finish pairing on the new device");
-    expect(issuer.snapshot().pendingPairings[workspace.id]).toEqual([]);
-    await controller.completeDevicePairing("synthetic pairing invitation");
-    expect(complete).toHaveBeenCalledExactlyOnceWith("synthetic pairing invitation");
+    expect(JSON.stringify(controller.snapshot())).not.toContain(invitation);
+    expect(await rendered(controller.snapshot(), { kind: "workspace-chooser" })).toContain("retry here with the same invitation");
+    expect(await controller.linkDevice(invitation, label)).toBe(false);
+    expect(link.mock.calls).toEqual([[invitation, label], [invitation, label]]);
     expect(controller.snapshot().workspaces).toEqual([workspace]);
     expect(controller.snapshot().memberships[workspace.id]).toEqual(membership);
     controller.dispose();
-    issuer.dispose();
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R03
+  it("copies one private device invitation without storing or displaying it", async () => {
+    const value = "synthetic device invitation";
+    const issue = vi.fn(async (): Promise<Invitation> => ({ value, sensitivity: "bearer_admission" }));
+    const copy = vi.fn(async (text: Promise<string>) => { expect(await text).toBe(value); });
+    const controller = new ShellController(fakeBridge({ createDevicePairingInvitation: issue }), () => undefined, copy);
+    await controller.load();
+    expect(await controller.copyDevicePairingInvitation(workspace.id)).toBe(true);
+    expect(issue).toHaveBeenCalledExactlyOnceWith(workspace.id);
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(controller.snapshot())).not.toContain(value);
+    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
+    expect(html).toContain("expires after five minutes");
+    expect(html).not.toContain(value);
+    controller.dispose();
   });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R09
   it("keeps a successfully imported Workspace when the first roster read fails", async () => {
     const complete = vi.fn(async () => ({ workspace, packageError: null }));
     const read = vi.fn(async () => { throw { code: "roster_read_failed", retryable: true }; });
-    const controller = new ShellController(fakeBridge({ listWorkspaces: async () => [], completeDevicePairing: complete, currentMembership: read }), () => undefined);
+    const controller = new ShellController(fakeBridge({ listWorkspaces: async () => [], linkDevice: complete, currentMembership: read }), () => undefined);
     await controller.load();
-    await controller.completeDevicePairing("synthetic pairing invitation");
+    await controller.linkDevice("synthetic pairing invitation", "Laptop");
     expect(controller.snapshot()).toMatchObject({ workspaces: [workspace], activeWorkspaceId: workspace.id, error: "paired_roster_read_failed" });
     expect(complete).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(1);
@@ -576,7 +567,7 @@ describe("Shell Workspace screens", () => {
     expect(html).toContain("Membership refreshed");
     expect(controller.snapshot().memberships[workspace.id]?.members).toEqual(membership.members);
     expect(html).not.toContain(membership.version);
-    for (const member of membership.members) expect(html).toContain(member.identity.slice(0, 12));
+    for (const member of membership.members) expect(html).not.toContain(member.identity.slice(0, 12));
     expect(html).not.toContain("View identity");
     // The result shows in the Members group that started it, not at the top of the page.
     expect(controller.snapshot().feedbackSection).toBe("members");
@@ -1002,7 +993,7 @@ describe("shared bridge fixture", () => {
       "uncertain_storage_outcome", "shutdown", "not_steward", "principal_not_bound",
       "not_workspace_creator", "workspace_has_members", "workspace_deletion_failed",
       "member_removal_forbidden", "member_not_removable", "member_removal_failed",
-      "upgrade_required", "pairing_pending", "pairing_declined", "device_removal_forbidden", "device_not_removable", "device_removal_failed", "roster_read_failed",
+      "upgrade_required", "device_removal_forbidden", "device_not_removable", "device_removal_failed", "roster_read_failed",
     ]);
     expect(fixture.workspace.id).toMatch(/^[0-9a-f]{32}$/);
     expect(fixture.membership.version).toMatch(/^[0-9a-f]{64}$/);

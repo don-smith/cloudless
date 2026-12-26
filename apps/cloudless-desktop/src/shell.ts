@@ -89,10 +89,7 @@ type WorkspaceActions = Readonly<{
   /** Resolves `true` when the Invitation was copied. */
   copyInvitation(workspaceId: string): Promise<boolean | void>;
   copyDevicePairingInvitation(workspaceId: string): Promise<boolean | void>;
-  claimDevicePairing(invitation: string): Promise<void>;
-  completeDevicePairing(invitation: string): Promise<void>;
-  refreshDevicePairings(workspaceId: string): Promise<void>;
-  decideDevicePairing(workspaceId: string, claimId: string, label: string | null): Promise<void>;
+  linkDevice(invitation: string, label: string): Promise<boolean>;
   refreshMembership(workspaceId: string): Promise<void>;
   retry(): Promise<void>;
   dismissError(): void;
@@ -961,6 +958,10 @@ export class Shell {
     const membership = this.presentedMembership;
     const pending = this.pendingMemberRemoval;
     const screen = this.shellFrame.shellScreen;
+    // The sensitive textarea stays in this chooser only; never copy its value into a draft.
+    const pairingInput = hasQueries(screen) && this.renderedRoute?.kind === "workspace-chooser" && this.selectedRoute.kind === "workspace-chooser"
+      ? screen.querySelector<HTMLTextAreaElement>("#pairing-invitation") : null;
+    const pairingInputFocused = pairingInput !== null && screen.ownerDocument.activeElement === pairingInput;
     const memberRemovalFocus = pending && pending === this.renderedMemberRemoval
       ? ["[data-confirm-member-removal]", "[data-cancel-member-removal]"].find((selector) =>
         screen.querySelector(selector) === screen.ownerDocument.activeElement)
@@ -981,6 +982,14 @@ export class Shell {
       );
     } finally {
       this.replacingScreen = false;
+    }
+    if (pairingInput) {
+      const replacement = screen.querySelector<HTMLTextAreaElement>("#pairing-invitation");
+      if (replacement) {
+        pairingInput.readOnly = replacement.readOnly;
+        replacement.replaceWith(pairingInput);
+        if (pairingInputFocused) pairingInput.focus();
+      }
     }
     this.renderedRoute = this.selectedRoute;
     this.renderedMemberRemoval = pending;
@@ -1131,6 +1140,11 @@ export class Shell {
     const screen = this.shellFrame.shellScreen;
     const membership = this.presentedMembership;
     if (membership?.workspaceId !== workspaceId) return;
+    const deviceTarget = (button: HTMLButtonElement): string | undefined => {
+      const [member, device] = button.dataset.removeDevice?.split(":").map(Number) ?? [];
+      if (member === undefined || device === undefined) return undefined;
+      return this.workspacePresentation?.workspace?.members[member]?.devices[device]?.identity;
+    };
     const bind = (button: HTMLButtonElement, target: MemberRemovalTarget): void => {
       button.addEventListener("click", () => {
         if (this.workspaceModel?.loading || !screen.contains(button) || !this.isCurrentMemberRemoval(target)) return;
@@ -1144,7 +1158,7 @@ export class Shell {
       if (id) bind(button, { workspaceId, subject: { kind: "person", id } });
     });
     screen.querySelectorAll<HTMLButtonElement>("[data-remove-device]").forEach((button) => {
-      const id = button.dataset.removeDevice;
+      const id = deviceTarget(button);
       if (id) bind(button, { workspaceId, subject: { kind: "device", id } });
     });
     const target = this.pendingMemberRemoval;
@@ -1156,7 +1170,7 @@ export class Shell {
       const { subject } = target;
       if (subject.kind === "device") {
         Array.from(screen.querySelectorAll<HTMLButtonElement>("[data-remove-device]"))
-          .find((button) => button.dataset.removeDevice === subject.id)?.focus();
+          .find((button) => deviceTarget(button) === subject.id)?.focus();
       } else {
         const index = this.workspacePresentation?.workspace?.members.findIndex(({ principalId }) => principalId === subject.id);
         screen.querySelector<HTMLElement>(`[data-remove-member="${index}"]`)?.focus();
@@ -1190,23 +1204,7 @@ export class Shell {
         if (copied === true) this.confirmScreenCopy("#copy-device-pairing", `pairing:${workspaceId}`);
       });
     });
-    const refresh = screen.querySelector<HTMLButtonElement>("#refresh-device-pairings");
-    refresh?.addEventListener("click", () => {
-      if (isCurrent(refresh)) void this.options.workspaceActions.refreshDevicePairings(workspaceId);
-    });
-    screen.querySelectorAll<HTMLFormElement>("[data-pairing-claim]").forEach((form) => {
-      const id = form.dataset.pairingClaim;
-      if (!id) return;
-      form.addEventListener("submit", (event) => {
-        event.preventDefault();
-        if (!isCurrent(form)) return;
-        const label = form.querySelector<HTMLInputElement>("[data-pairing-label]")?.value.trim();
-        const decision = (event.submitter as HTMLButtonElement | null)?.value;
-        if (decision === "decline" || (decision === "approve" && label)) {
-          void this.options.workspaceActions.decideDevicePairing(workspaceId, id, decision === "decline" ? null : label!);
-        }
-      });
-    });
+
   }
 
   private bindPackageManagement(): void {
@@ -1318,17 +1316,17 @@ export class Shell {
         void this.options.workspaceActions.joinWorkspace(invitation, person.value);
       }
     });
-    this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#pair-device")?.addEventListener("submit", (event) => {
+    const pairForm = this.shellFrame.shellScreen.querySelector<HTMLFormElement>("#pair-device");
+    pairForm?.addEventListener("submit", (event) => {
       event.preventDefault();
-      const input = this.shellFrame.shellScreen.querySelector<HTMLTextAreaElement>("#pairing-invitation");
-      if (!input || this.workspaceModel?.loading || this.applicationUpdating || this.selectedRoute.kind !== "workspace-chooser") return;
-      const invitation = input.value.trim();
-      input.value = "";
-      if ((event.submitter as HTMLButtonElement | null)?.value === "finish") {
-        void this.options.workspaceActions.completeDevicePairing(invitation);
-      } else {
-        void this.options.workspaceActions.claimDevicePairing(invitation);
-      }
+      if (this.workspaceModel?.loading || this.applicationUpdating || this.selectedRoute.kind !== "workspace-chooser"
+        || !this.shellFrame.shellScreen.contains(pairForm)) return;
+      const input = pairForm.querySelector<HTMLTextAreaElement>("#pairing-invitation");
+      const label = pairForm.querySelector<HTMLInputElement>("#pairing-device-label")?.value.trim();
+      if (!input?.value.trim() || !label) return;
+      void this.options.workspaceActions.linkDevice(input.value.trim(), label).then((retainInvitation) => {
+        if (!retainInvitation) input.value = "";
+      });
     });
     const workspaceId = routeWorkspaceId(this.selectedRoute);
     if (workspaceId) {

@@ -374,10 +374,6 @@ pub enum OnboardingError {
     LocalConflict,
     /// The authenticated route has no compatible protocol; upgrade both Installations.
     UpgradeRequired,
-    /// The authenticated claimant is waiting for approval on the issuing device.
-    PairingPending,
-    /// The issuing device has declined the claim.
-    PairingDeclined,
     /// The recovered admission no longer grants current membership.
     AdmissionNoLongerCurrent,
     /// Storage may have committed and the runtime must be reopened.
@@ -392,11 +388,7 @@ impl OnboardingError {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Readiness
-                | Self::Timeout
-                | Self::Overload
-                | Self::Shutdown
-                | Self::PairingPending
+            Self::Readiness | Self::Timeout | Self::Overload | Self::Shutdown
         )
     }
 }
@@ -416,10 +408,6 @@ impl fmt::Display for OnboardingError {
             Self::UpgradeRequired => {
                 "incompatible Cloudless peer protocol; upgrade both Installations"
             }
-            Self::PairingPending => {
-                "approve the joining Installation on the device that issued the invitation"
-            }
-            Self::PairingDeclined => "the device pairing claim was declined",
             Self::AdmissionNoLongerCurrent => "the recovered admission is no longer current",
             Self::UncertainStorageOutcome => "workspace onboarding storage outcome is uncertain",
             Self::Shutdown => "workspace onboarding is unavailable during shutdown",

@@ -689,7 +689,7 @@ pub(crate) struct ValidatedBootstrap {
 
 struct PairingImport {
     token_id: [u8; 32],
-    approver: PublicIdentity,
+    issuer: PublicIdentity,
     local: PublicIdentity,
 }
 
@@ -762,7 +762,7 @@ pub(crate) fn validate_pairing_bootstrap(
     }
     bootstrap.pairing = Some(PairingImport {
         token_id: *token.id.as_bytes(),
-        approver: token.inviter,
+        issuer: token.inviter,
         local,
     });
     Ok(bootstrap)
@@ -926,7 +926,7 @@ pub(crate) fn import_bootstrap_with_fault(
                 pairing::require_attachment(
                     existing,
                     response.admission_id,
-                    pairing.approver,
+                    pairing.issuer,
                     pairing.local,
                     None,
                 )?;

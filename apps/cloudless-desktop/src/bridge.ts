@@ -1,10 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  CompletedDevicePairing,
+  LinkedDevice,
   Installation,
   Invitation,
   Membership,
-  PendingDevicePairing,
   PrincipalsSnapshot,
   Workspace,
   WorkspaceState,
@@ -17,11 +16,7 @@ export interface CloudlessBridge {
   createWorkspaceInvitation(workspaceId: string): Promise<Invitation>;
   joinWorkspace(invitation: string, personName: string): Promise<WorkspaceState>;
   createDevicePairingInvitation(workspaceId: string): Promise<Invitation>;
-  claimDevicePairing(invitation: string): Promise<void>;
-  pendingDevicePairings(workspaceId: string): Promise<readonly PendingDevicePairing[]>;
-  approveDevicePairing(workspaceId: string, claimId: string, label: string): Promise<void>;
-  declineDevicePairing(workspaceId: string, claimId: string): Promise<void>;
-  completeDevicePairing(invitation: string): Promise<CompletedDevicePairing>;
+  linkDevice(invitation: string, label: string): Promise<LinkedDevice>;
   /** Renames a Workspace on this Installation only (ADR 0049). */
   renameWorkspace(workspaceId: string, name: string): Promise<Workspace>;
   /** Deletes a Workspace and its data on this Installation; only its sole creator may (ADR 0050). */
@@ -44,11 +39,7 @@ export const bridge: CloudlessBridge = Object.freeze({
     invoke<Invitation>("create_workspace_invitation", { workspaceId }),
   joinWorkspace: (invitation: string, personName: string) => invoke<WorkspaceState>("join_workspace", { invitation, personName }),
   createDevicePairingInvitation: (workspaceId: string) => invoke<Invitation>("create_device_pairing_invitation", { workspaceId }),
-  claimDevicePairing: (invitation: string) => invoke<void>("claim_device_pairing", { invitation }),
-  pendingDevicePairings: (workspaceId: string) => invoke<PendingDevicePairing[]>("pending_device_pairings", { workspaceId }),
-  approveDevicePairing: (workspaceId: string, claimId: string, label: string) => invoke<void>("approve_device_pairing", { workspaceId, claimId, label }),
-  declineDevicePairing: (workspaceId: string, claimId: string) => invoke<void>("decline_device_pairing", { workspaceId, claimId }),
-  completeDevicePairing: (invitation: string) => invoke<CompletedDevicePairing>("complete_device_pairing", { invitation }),
+  linkDevice: (invitation: string, label: string) => invoke<LinkedDevice>("link_device", { invitation, label }),
   renameWorkspace: (workspaceId: string, name: string) => invoke<Workspace>("rename_workspace", { workspaceId, name }),
   deleteWorkspace: (workspaceId: string) => invoke<void>("delete_workspace", { workspaceId }),
   renameWorkspacePrincipal: (workspaceId: string, principalId: string, name: string) => invoke<void>("rename_workspace_principal", { workspaceId, principalId, name }),

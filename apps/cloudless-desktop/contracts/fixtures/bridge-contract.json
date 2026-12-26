@@ -128,14 +128,6 @@
       "retryable": false
     },
     {
-      "code": "pairing_pending",
-      "retryable": true
-    },
-    {
-      "code": "pairing_declined",
-      "retryable": false
-    },
-    {
       "code": "device_removal_forbidden",
       "retryable": false
     },

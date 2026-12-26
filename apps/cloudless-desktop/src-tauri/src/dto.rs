@@ -1,6 +1,6 @@
 use cloudless_core::{
-    MemberSnapshot, MembershipRole, MembershipSnapshot, PendingDevicePairing, PrincipalKind,
-    WorkspacePrincipal, WorkspaceSummary,
+    MemberSnapshot, MembershipRole, MembershipSnapshot, PrincipalKind, WorkspacePrincipal,
+    WorkspaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -160,26 +160,10 @@ pub struct WorkspaceStateDto {
     pub membership: MembershipDto,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingDevicePairingDto {
-    pub id: String,
-    pub device_identity: String,
-}
-
-impl From<PendingDevicePairing> for PendingDevicePairingDto {
-    fn from(value: PendingDevicePairing) -> Self {
-        Self {
-            id: value.id.to_string(),
-            device_identity: value.device.to_string(),
-        }
-    }
-}
-
 /// Core has durably imported the Workspace; Package activation is a separate outcome.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompletedDevicePairingDto {
+pub struct LinkedDeviceDto {
     pub workspace: WorkspaceDto,
     pub package_error: Option<crate::error::BridgeError>,
 }

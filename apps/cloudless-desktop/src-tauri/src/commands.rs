@@ -5,32 +5,26 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use cloudless_core::{
-    DevicePairingInvitation, PairingClaimId, PrincipalId, PublicIdentity, WorkspaceId,
-    WorkspaceInvitation,
+    DevicePairingInvitation, PrincipalId, PublicIdentity, WorkspaceId, WorkspaceInvitation,
 };
 use cloudless_package_host::{PackageHostCommand, ReconcileWorkspaces, WorkspaceDeletionFailure};
 use tauri::{State, ipc::Channel};
 
 use crate::DesktopState;
 use crate::dto::{
-    CompletedDevicePairingDto, InstallationDto, InvitationDto, InvitationSensitivity,
-    MembershipDto, PendingDevicePairingDto, PrincipalsSnapshotDto, WorkspaceDto,
-    WorkspacePrincipalDto, WorkspaceStateDto,
+    InstallationDto, InvitationDto, InvitationSensitivity, LinkedDeviceDto, MembershipDto,
+    PrincipalsSnapshotDto, WorkspaceDto, WorkspacePrincipalDto, WorkspaceStateDto,
 };
 use crate::error::BridgeError;
 
-pub const COMMAND_NAMES: [&str; 21] = [
+pub const COMMAND_NAMES: [&str; 17] = [
     "installation_details",
     "list_workspaces",
     "create_workspace",
     "create_workspace_invitation",
     "join_workspace",
     "create_device_pairing_invitation",
-    "claim_device_pairing",
-    "pending_device_pairings",
-    "approve_device_pairing",
-    "decline_device_pairing",
-    "complete_device_pairing",
+    "link_device",
     "current_membership",
     "principals_snapshot",
     "subscribe_principals",
@@ -253,114 +247,35 @@ pub async fn create_device_pairing_invitation(
 }
 
 #[tauri::command]
-pub async fn claim_device_pairing(
+pub async fn link_device(
     invitation: String,
-    state: State<'_, DesktopState>,
-) -> Result<(), BridgeError> {
-    let state = state.inner().clone();
-    let dispatch = state.clone();
-    dispatch
-        .dispatch(async move {
-            let invitation = DevicePairingInvitation::from_str(&invitation)
-                .map_err(|_| BridgeError::invalid_input())?;
-            state
-                .runtime()
-                .claim_device_pairing(&invitation)
-                .await
-                .map_err(BridgeError::from)
-        })
-        .await?
-}
-
-#[tauri::command]
-pub async fn pending_device_pairings(
-    workspace_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<Vec<PendingDevicePairingDto>, BridgeError> {
-    let state = state.inner().clone();
-    let dispatch = state.clone();
-    dispatch
-        .dispatch(async move {
-            let workspace =
-                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
-            blocking(&state, move |runtime| {
-                runtime
-                    .pending_device_pairings(workspace)
-                    .map(|claims| {
-                        claims
-                            .into_iter()
-                            .map(PendingDevicePairingDto::from)
-                            .collect()
-                    })
-                    .map_err(BridgeError::from)
-            })
-            .await
-        })
-        .await?
-}
-
-#[tauri::command]
-pub async fn approve_device_pairing(
-    workspace_id: String,
-    claim_id: String,
     label: String,
     state: State<'_, DesktopState>,
-) -> Result<(), BridgeError> {
-    decide_device_pairing(state.inner().clone(), workspace_id, claim_id, Some(label)).await
-}
-
-#[tauri::command]
-pub async fn decline_device_pairing(
-    workspace_id: String,
-    claim_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<(), BridgeError> {
-    decide_device_pairing(state.inner().clone(), workspace_id, claim_id, None).await
-}
-
-async fn decide_device_pairing(
-    state: DesktopState,
-    workspace_id: String,
-    claim_id: String,
-    label: Option<String>,
-) -> Result<(), BridgeError> {
-    let dispatch = state.clone();
-    dispatch
-        .dispatch(async move {
-            let workspace =
-                WorkspaceId::from_str(&workspace_id).map_err(|_| BridgeError::invalid_input())?;
-            let claim =
-                PairingClaimId::from_str(&claim_id).map_err(|_| BridgeError::invalid_input())?;
-            blocking(&state, move |runtime| {
-                match label {
-                    Some(label) => runtime.approve_device_pairing(workspace, claim, &label),
-                    None => runtime.decline_device_pairing(workspace, claim),
-                }
-                .map_err(BridgeError::from)
-            })
-            .await
-        })
-        .await?
-}
-
-#[tauri::command]
-pub async fn complete_device_pairing(
-    invitation: String,
-    state: State<'_, DesktopState>,
-) -> Result<CompletedDevicePairingDto, BridgeError> {
+) -> Result<LinkedDeviceDto, BridgeError> {
     let state = state.inner().clone();
     let dispatch = state.clone();
     dispatch
         .dispatch(async move {
-            let invitation = DevicePairingInvitation::from_str(&invitation)
-                .map_err(|_| BridgeError::invalid_input())?;
-            let paired = state.runtime().complete_device_pairing(&invitation).await?;
-            Ok(CompletedDevicePairingDto {
+            let paired = link_device_mutation(&state.runtime(), &invitation, &label).await?;
+            Ok(LinkedDeviceDto {
                 workspace: paired.workspace.into(),
                 package_error: reconcile_packages(&state).await.err(),
             })
         })
         .await?
+}
+
+async fn link_device_mutation(
+    runtime: &cloudless_core::CoreRuntime,
+    invitation: &str,
+    label: &str,
+) -> Result<cloudless_core::DevicePairing, BridgeError> {
+    let invitation =
+        DevicePairingInvitation::from_str(invitation).map_err(|_| BridgeError::invalid_input())?;
+    runtime
+        .link_device(&invitation, label)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -873,17 +788,9 @@ mod tests {
             .create_device_pairing_invitation(workspace)
             .await
             .unwrap();
-        device.claim_device_pairing(&offer).await.unwrap();
-        let claim = creator.pending_device_pairings(workspace).unwrap()[0];
-        let claim_dto = serde_json::to_value(PendingDevicePairingDto::from(claim)).unwrap();
-        assert_eq!(
-            claim_dto,
-            serde_json::json!({"id": claim.id.to_string(), "deviceIdentity": device.public_identity().to_string()})
-        );
-        creator
-            .approve_device_pairing(workspace, claim.id, "Travel laptop")
+        let imported = link_device_mutation(&device, offer.encoded(), "Travel laptop")
+            .await
             .unwrap();
-        let imported = device.complete_device_pairing(&offer).await.unwrap();
         let current = roster(&device, workspace).unwrap();
         let attached = current
             .members
@@ -957,12 +864,9 @@ mod tests {
             .create_device_pairing_invitation(workspace)
             .await
             .unwrap();
-        sibling.claim_device_pairing(&offer).await.unwrap();
-        let claim = custodian.pending_device_pairings(workspace).unwrap()[0];
-        custodian
-            .approve_device_pairing(workspace, claim.id, "Travel laptop")
+        let paired = link_device_mutation(&sibling, offer.encoded(), "Travel laptop")
+            .await
             .unwrap();
-        let paired = sibling.complete_device_pairing(&offer).await.unwrap();
         let mut creator_changes = creator.subscribe_principals(workspace).unwrap();
         let mut sibling_changes = sibling.subscribe_principals(workspace).unwrap();
         let agent = custodian.add_agent(workspace, "Agent").unwrap();
@@ -1195,11 +1099,7 @@ mod tests {
                 "create_workspace_invitation",
                 "join_workspace",
                 "create_device_pairing_invitation",
-                "claim_device_pairing",
-                "pending_device_pairings",
-                "approve_device_pairing",
-                "decline_device_pairing",
-                "complete_device_pairing",
+                "link_device",
                 "current_membership",
                 "principals_snapshot",
                 "subscribe_principals",

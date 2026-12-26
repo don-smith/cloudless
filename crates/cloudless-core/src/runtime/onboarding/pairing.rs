@@ -2,14 +2,14 @@
 
 use super::*;
 use crate::membership::projection::{self, ImportBoundary, RedemptionBoundary, pairing};
-use crate::onboarding::wire::{PairingRequest, PairingRequestAction};
-use crate::{
-    DevicePairing, DevicePairingInvitation, OnboardingError, PairingClaimId, PendingDevicePairing,
-};
+use crate::onboarding::wire::PairingRequest;
+use crate::{DevicePairing, DevicePairingInvitation, OnboardingError};
+
+const PAIRING_INVITATION_LIFETIME_MS: i64 = 5 * 60 * 1_000;
 
 impl CoreRuntime {
     /// Issues a copyable pairing offer as a current device of the local Person.
-    /// The offer does not admit any Installation and expires in 15 minutes.
+    /// One fresh Installation can redeem the offer within five minutes.
     pub async fn create_device_pairing_invitation(
         &self,
         workspace: WorkspaceId,
@@ -35,7 +35,7 @@ impl CoreRuntime {
                 secret_key,
                 workspace,
                 now,
-                now.saturating_add(INVITATION_LIFETIME_MS),
+                now.saturating_add(PAIRING_INVITATION_LIFETIME_MS),
                 nonce,
                 crate::invitation::InvitationKind::Device,
             )
@@ -54,105 +54,20 @@ impl CoreRuntime {
         .map_err(fault!(OnboardingError::UncertainStorageOutcome))?
     }
 
-    /// Presents this Installation's authenticated identity for review on the issuing device.
-    /// A successful claim grants no Workspace membership or bootstrap.
-    pub async fn claim_device_pairing(
+    /// Redeems the invitation and atomically imports the Workspace as the existing Person.
+    /// An exact retry can recover the same still-current attachment after expiry or reopen.
+    pub async fn link_device(
         &self,
         invitation: &DevicePairingInvitation,
-    ) -> Result<(), OnboardingError> {
-        let deadline = std::time::Instant::now() + crate::onboarding::transport::WHOLE_JOIN_TIMEOUT;
-        let permit = self.transport.begin_outbound().await?;
-        let verified = self.verify_pairing_invitation(invitation, deadline).await?;
-        self.transport
-            .whole_join_until(
-                crate::onboarding::client::pair_device(
-                    &self.transport,
-                    &permit,
-                    verified,
-                    PairingRequestAction::Claim,
-                ),
-                deadline,
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Returns pending claims to their issuing device only, without exposing bearer material.
-    pub fn pending_device_pairings(
-        &self,
-        workspace: WorkspaceId,
-    ) -> Result<Vec<PendingDevicePairing>, OnboardingError> {
-        let mut state = lock_pairing_state(&self.state)?;
-        let now = self.clock.now_unix_ms();
-        maintain_pairing_state(&mut state, now)?;
-        let projection = state
-            .memberships
-            .get(&workspace)
-            .ok_or(OnboardingError::LocalConflict)?;
-        pairing::pending(&state.connection, projection, self.public_identity, now)
-    }
-
-    /// Attaches the authenticated device from this exact claim to the issuer's Person.
-    /// The label is bounded presentation metadata, not proof of identity.
-    pub fn approve_device_pairing(
-        &self,
-        workspace: WorkspaceId,
-        claim: PairingClaimId,
         label: &str,
-    ) -> Result<(), OnboardingError> {
-        self.decide_device_pairing(workspace, claim, pairing::Decision::Approve(label), |_| {
-            Ok(())
-        })
-    }
-
-    /// Declines this exact claim. Neither the claimant nor a different Installation can reuse it.
-    pub fn decline_device_pairing(
-        &self,
-        workspace: WorkspaceId,
-        claim: PairingClaimId,
-    ) -> Result<(), OnboardingError> {
-        self.decide_device_pairing(workspace, claim, pairing::Decision::Decline, |_| Ok(()))
-    }
-
-    pub(super) fn decide_device_pairing(
-        &self,
-        workspace: WorkspaceId,
-        claim: PairingClaimId,
-        decision: pairing::Decision<'_>,
-        fault: impl FnMut(RedemptionBoundary) -> Result<(), StorageError>,
-    ) -> Result<(), OnboardingError> {
-        let _operation = self.transport.begin_pairing_decision()?;
-        let mut state = lock_pairing_state(&self.state)?;
-        let now = self.clock.now_unix_ms();
-        maintain_pairing_state(&mut state, now)?;
-        let RuntimeState {
-            connection,
-            secret_key,
-            ..
-        } = &mut *state;
-        let result = pairing::decide(
-            connection, secret_key, workspace, claim, decision, now, fault,
-        );
-        if let Some((projection, applied)) = mark_uncertain(&mut state, result)? {
-            state.memberships.insert(workspace, projection);
-            replication::after_membership_applied(&mut state, &applied);
-        }
-        Ok(())
-    }
-
-    /// Imports the approved attachment and Workspace atomically. An exact retry by this
-    /// Installation can confirm a prior import after reopening, but cannot restore revocation.
-    pub async fn complete_device_pairing(
-        &self,
-        invitation: &DevicePairingInvitation,
     ) -> Result<DevicePairing, OnboardingError> {
-        self.complete_device_pairing_inner(invitation, |_| Ok(()))
-            .await
+        self.link_device_inner(invitation, label, |_| Ok(())).await
     }
 
-    pub(super) async fn complete_device_pairing_inner(
+    async fn link_device_inner(
         &self,
         invitation: &DevicePairingInvitation,
+        label: &str,
         fault: impl FnMut(ImportBoundary) -> Result<(), StorageError> + Send + 'static,
     ) -> Result<DevicePairing, OnboardingError> {
         let deadline = std::time::Instant::now() + crate::onboarding::transport::WHOLE_JOIN_TIMEOUT;
@@ -165,12 +80,11 @@ impl CoreRuntime {
                     &self.transport,
                     &permit,
                     verified.clone(),
-                    PairingRequestAction::Complete,
+                    label,
                 ),
                 deadline,
             )
-            .await?
-            .ok_or(OnboardingError::InvalidBootstrap)?;
+            .await?;
         #[cfg(test)]
         self.transport
             .whole_join_until(
@@ -294,12 +208,31 @@ pub(crate) fn respond_to_pairing(
     peer: PublicIdentity,
     request: PairingRequest,
 ) -> Result<Vec<u8>, OnboardingError> {
+    respond_to_pairing_with_fault(state, peer, request, |_| Ok(()))
+}
+
+fn respond_to_pairing_with_fault(
+    state: &Mutex<RuntimeState>,
+    peer: PublicIdentity,
+    request: PairingRequest,
+    fault: impl FnMut(RedemptionBoundary) -> Result<(), StorageError>,
+) -> Result<Vec<u8>, OnboardingError> {
     let mut state = lock_pairing_state(state)?;
     let now = state.clock.now_unix_ms();
     maintain_pairing_state(&mut state, now)?;
-    let local = PublicIdentity(state.secret_key.public());
-    let result = pairing::respond(&mut state.connection, local, peer, request, now);
-    mark_uncertain(&mut state, result)
+    let workspace = request.token.workspace_id;
+    let RuntimeState {
+        connection,
+        secret_key,
+        ..
+    } = &mut *state;
+    let result = pairing::redeem(connection, secret_key, peer, request, now, fault);
+    let export = mark_uncertain(&mut state, result)?;
+    if let Some((projection, applied)) = export.applied {
+        state.memberships.insert(workspace, projection);
+        replication::after_membership_applied(&mut state, &applied);
+    }
+    Ok(export.response)
 }
 
 #[cfg(test)]

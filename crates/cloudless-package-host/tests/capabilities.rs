@@ -196,13 +196,7 @@ async fn live_principals_grants_keep_legacy_views_and_stream_all_keys_in_v2() {
         .create_device_pairing_invitation(workspace)
         .await
         .unwrap();
-    paired.claim_device_pairing(&offer).await.unwrap();
-    let claim = fixture.core.pending_device_pairings(workspace).unwrap();
-    fixture
-        .core
-        .approve_device_pairing(workspace, claim[0].id, "Device label")
-        .unwrap();
-    let admission = paired.complete_device_pairing(&offer).await.unwrap();
+    let admission = paired.link_device(&offer, "Device label").await.unwrap();
     let principal_id = PackageValue::String(admission.person_id.to_string());
 
     fn roster_keys(snapshot: &BTreeMap<String, PackageValue>) -> &PackageValue {

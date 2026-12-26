@@ -1,7 +1,7 @@
 import { copyButtonMarkup } from "@cloudless/package-ui-sdk";
 import type { CloudlessBridge } from "./bridge";
 import { isBridgeError } from "./contracts";
-import type { Installation, Membership, PendingDevicePairing, PrincipalsSnapshot, ShellErrorCode, Workspace } from "./contracts";
+import type { Installation, Membership, PrincipalsSnapshot, ShellErrorCode, Workspace } from "./contracts";
 import { buildShellPresentation, type ShellPresentation } from "./presentation";
 import {
   browserStatusMessageTimers,
@@ -34,7 +34,6 @@ export type ShellModel = Readonly<{
   notice: string | null;
   membershipRefreshUnavailable: string | null;
   memberRemovals: Readonly<Record<string, MemberRemoval>>;
-  pendingPairings: Readonly<Partial<Record<string, readonly PendingDevicePairing[]>>>;
   /** The settings group whose action produced `error` or `notice`; null shows it at the top of the screen. */
   feedbackSection: FeedbackSection | null;
   /** The Workspace that originated a scoped result, even if the selection has changed. */
@@ -55,7 +54,6 @@ const initialModel: ShellModel = {
   notice: null,
   membershipRefreshUnavailable: null,
   memberRemovals: {},
-  pendingPairings: {},
   feedbackSection: null,
 };
 
@@ -200,22 +198,19 @@ export class ShellController {
     }, "join");
   }
 
-  public async claimDevicePairing(invitation: string): Promise<void> {
-    if (this.model.loading) return;
+  /** True keeps the invitation in the open form for a deliberate retry. */
+  public async linkDevice(invitation: string, label: string): Promise<boolean> {
+    if (this.model.loading) return false;
+    let retainInvitation = false;
     await this.perform(async () => {
-      await this.bridge.claimDevicePairing(invitation);
-      this.set({ notice: "Request sent. Match this device’s identity and approve it on the existing device." });
-    }, "pair-device");
-  }
-
-  public async completeDevicePairing(invitation: string): Promise<void> {
-    if (this.model.loading) return;
-    await this.perform(async () => {
-      const paired = await this.bridge.completeDevicePairing(invitation);
+      const paired = await this.bridge.linkDevice(invitation, label).catch((error: unknown) => {
+        retainInvitation = isBridgeError(error) && (error.retryable || error.code === "invalid_input");
+        throw error;
+      });
       const { workspace } = paired;
       const existing = this.model.workspaces.filter(({ id }) => id !== workspace.id);
       this.set({ workspaces: [...existing, workspace], activeWorkspaceId: workspace.id,
-        notice: `Device paired to ${workspace.name}`, feedbackSection: null });
+        notice: `Device linked to ${workspace.name}`, feedbackSection: null });
       try {
         await this.refreshRoster(workspace.id, undefined);
       } catch {
@@ -225,43 +220,7 @@ export class ShellController {
       }
       if (paired.packageError) this.set({ error: paired.packageError.code, feedbackWorkspaceId: workspace.id });
     }, "pair-device");
-  }
-
-  public async refreshDevicePairings(workspaceId: string): Promise<void> {
-    if (this.model.loading) return;
-    await this.perform(() => this.readDevicePairings(workspaceId), "pairing", workspaceId);
-  }
-
-  private async readDevicePairings(workspaceId: string): Promise<void> {
-    this.set({ pendingPairings: { ...this.model.pendingPairings, [workspaceId]: undefined } });
-    try {
-      const pending = await this.bridge.pendingDevicePairings(workspaceId);
-      this.set({ pendingPairings: { ...this.model.pendingPairings, [workspaceId]: pending } });
-    } catch {
-      throw { code: "pairing_request_read_failed", retryable: true };
-    }
-  }
-
-  public async decideDevicePairing(workspaceId: string, claimId: string, label: string | null): Promise<void> {
-    if (this.model.loading || !this.model.pendingPairings[workspaceId]?.some(({ id }) => id === claimId)) return;
-    await this.perform(async () => {
-      const decide = () => label === null ? this.bridge.declineDevicePairing(workspaceId, claimId)
-        : this.bridge.approveDevicePairing(workspaceId, claimId, label);
-      try {
-        await decide();
-      } catch (error) {
-        if (!isBridgeError(error) || error.code !== "invalid_input") {
-          // An uncertain or stale decision is never replayed. Invalidate the old review and read current Core state.
-          await Promise.allSettled([this.readDevicePairings(workspaceId), this.refreshRoster(workspaceId, undefined)]);
-        }
-        throw error;
-      }
-      const reads = await Promise.allSettled([this.readDevicePairings(workspaceId), this.refreshRoster(workspaceId, undefined)]);
-      const action = label === null ? "declined" : "approved";
-      this.set({ notice: reads.some(({ status }) => status === "rejected")
-        ? `Pairing ${action}, but the current roster or requests could not be read. Refresh to check the current state.`
-        : label === null ? "Pairing declined." : "Pairing approved. Finish pairing on the new device.", feedbackWorkspaceId: workspaceId });
-    }, "pairing", workspaceId);
+    return retainInvitation;
   }
 
   /** Deletes the Workspace and all of its data on this Installation (ADR 0050). */
@@ -282,7 +241,6 @@ export class ShellController {
         principals,
         workspaceUpgradeRequired: Object.fromEntries(Object.entries(this.model.workspaceUpgradeRequired ?? {}).filter(([id]) => id !== workspaceId)),
         memberRemovals: this.memberRemovalsAfter(workspaceId),
-        pendingPairings: Object.fromEntries(Object.entries(this.model.pendingPairings).filter(([id]) => id !== workspaceId)),
         activeWorkspaceId: this.model.activeWorkspaceId === workspaceId ? workspaces[0]?.id ?? null : this.model.activeWorkspaceId,
         notice: `Deleted ${name}`,
         // The deleted Workspace's page is gone, so the result shows at the top of the next screen.
@@ -651,10 +609,11 @@ export function renderShell(
     // The settings page structure without tabs: Join first, because people join more often than they create.
     const join = settingsGroup("join-workspace", "Join a Workspace", "", `${feedbackFor("join")}<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>
       <textarea id="invitation-value" data-sensitive required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Join</button></form>`);
+    const linking = presentation.loading && presentation.feedbackSection === "pair-device";
     const pair = settingsGroup("pair-device", "Link this device", "Use a device pairing invitation from an existing device. Pairing does not create a new Person.", `${feedbackFor("pair-device")}
-      ${presentation.installationIdentity ? `<p>This device’s identity: <code class="pairing-identity">${escape(presentation.installationIdentity)}</code></p>` : ""}
-      <form id="pair-device"><label for="pairing-invitation">Device pairing invitation</label><textarea id="pairing-invitation" data-sensitive required maxlength="8192" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea>
-      <p>Send the request, compare the identity on both devices, and approve it on the existing device. Paste the same invitation again to finish pairing.</p><div class="member-actions"><button value="claim"${presentation.loading ? " disabled" : ""}>Send pairing request</button><button value="finish"${presentation.loading ? " disabled" : ""}>Finish pairing</button></div></form>`);
+      <form id="pair-device"><label for="pairing-invitation">Device pairing invitation</label><textarea id="pairing-invitation" data-sensitive required maxlength="8192" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"${linking ? " readonly" : ""}></textarea>
+      <label for="pairing-device-label">Device name</label><input id="pairing-device-label" required maxlength="256" autocomplete="off" placeholder="Travel laptop"${linking ? " readonly" : ""}>
+      <button type="submit"${presentation.loading ? " disabled" : ""}>${linking ? "Linking…" : "Link this device"}</button></form>`);
     const create = settingsGroup("create-workspace", "Create a Workspace", "", `${feedbackFor("create")}<form id="create-workspace"><label for="workspace-name">Workspace name</label>
       <input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Create</button></form>`);
     return `<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces</p><h1 id="chooser-heading" class="package-page-title">${WORKSPACE_CHOOSER_TITLE}</h1><p class="package-page-subtitle">Join a Workspace with a Workspace Invitation, or create a new one.</p></header><div class="workspace-settings-panel workspace-chooser-panel">${topFeedback(["create", "join", "pair-device"])}
@@ -701,11 +660,11 @@ export function renderShell(
       const confirming = removable && input.pendingMemberRemoval?.kind === "person" && input.pendingMemberRemoval.id === member.principalId;
       const pendingDevice = input.pendingMemberRemoval?.kind === "device"
         ? member.devices.find((device) => device.identity === input.pendingMemberRemoval?.id && device.canRemove) : undefined;
-      const devices = member.devices.map((device) => {
+      const devices = member.devices.map((device, deviceIndex) => {
         const canRemove = device.canRemove && removal === null && !input.hidePersonRemoval;
-        const details = [device.identity.slice(0, 12), device.isCurrent ? "This device" : null, device.isManager ? "Workspace Manager" : null].filter(Boolean).join(" · ");
-        return `<li class="member-device"><span title="${escape(device.identity)}">${escape(device.label)} <small>${escape(details)}</small></span>${canRemove && pendingDevice !== device
-          ? `<button type="button" class="secondary" data-remove-device="${escape(device.identity)}" aria-label="Remove device ${escape(device.label)} (${escape(device.identity.slice(0, 12))})"${disabled}>Remove a device</button>` : ""}</li>`;
+        const details = [device.isCurrent ? "This device" : null, device.isManager ? "Workspace Manager" : null].filter(Boolean).join(" · ");
+        return `<li class="member-device"><span>${escape(device.label)} <small>${escape(details)}</small></span>${canRemove && pendingDevice !== device
+          ? `<button type="button" class="secondary" data-remove-device="${index}:${deviceIndex}" aria-label="Remove device ${escape(device.label)}"${disabled}>Remove a device</button>` : ""}</li>`;
       }).join("");
       const remove = member.canRemoveAgent
         ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
@@ -714,7 +673,7 @@ export function renderShell(
           : "";
       const confirmingDevice = removal === null && !input.hidePersonRemoval ? pendingDevice : undefined;
       const confirmation = confirming || confirmingDevice
-        ? `<div class="member-removal-confirmation" data-member-removal-confirmation role="group" aria-labelledby="member-removal-question" aria-describedby="member-removal-warning"><p id="member-removal-question">${confirmingDevice ? `Remove ${escape(confirmingDevice.label)} (${escape(confirmingDevice.identity.slice(0, 12))}) from ${escape(member.name)}?` : `Remove ${escape(member.name)} and all their devices?`}</p><p id="member-removal-warning">${confirmingDevice ? "Removing this device does not erase data it already received." : "Removing this member does not erase data they already received."}</p><div class="member-actions"><button type="button" class="secondary" data-cancel-member-removal>Cancel</button><button type="button" class="danger" data-confirm-member-removal${disabled}>${confirmingDevice ? "Remove device" : "Remove Person"}</button></div></div>`
+        ? `<div class="member-removal-confirmation" data-member-removal-confirmation role="group" aria-labelledby="member-removal-question" aria-describedby="member-removal-warning"><p id="member-removal-question">${confirmingDevice ? `Remove ${escape(confirmingDevice.label)} from ${escape(member.name)}?` : `Remove ${escape(member.name)} and all their devices?`}</p><p id="member-removal-warning">${confirmingDevice ? "Removing this device does not erase data it already received." : "Removing this member does not erase data they already received."}</p><div class="member-actions"><button type="button" class="secondary" data-cancel-member-removal>Cancel</button><button type="button" class="danger" data-confirm-member-removal${disabled}>${confirmingDevice ? "Remove device" : "Remove Person"}</button></div></div>`
         : "";
       return `<li class="member-row${confirmation ? " member-row--confirming" : ""}"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span>${devices ? `<ul class="member-devices" aria-label="Devices for ${escape(member.name)}">${devices}</ul>` : ""}${confirmation}</li>`;
     }).join("");
@@ -724,23 +683,12 @@ export function renderShell(
     const refresh = removalWarning ? "" : `<div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`;
     groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. A Person and the Workspace Manager can view that Person’s devices. Manager rights stay with the original creator device. You can rename an Agent you added by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form>${refresh}`)}
     ${workspace.canInvitePerson ? settingsGroup("invitations", "Invite a Person", "Each Workspace Invitation admits one new Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`) : ""}
-    ${workspace.canPairDevice ? settingsGroup("pairing", "Add a device", "Pair a fresh installation to your Person. Update all Workspace devices before pairing.", `${feedbackFor("pairing")}${renderPairingRequests(workspace.pendingPairings, disabled)}`) : ""}`;
+    ${workspace.canPairDevice ? settingsGroup("pairing", "Add a device", "Pair a fresh installation to your Person. Update all Workspace devices before pairing.", `${feedbackFor("pairing")}<div><button type="button" id="copy-device-pairing" class="copy-action"${disabled}>${copyButtonMarkup("Copy device pairing invitation")}</button></div><p class="sensitive">Share the one-use invitation privately. It expires after five minutes.</p>`) : ""}`;
   } else {
     groups = settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from Home and the address bar list, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>');
   }
   return `<section class="shell-screen workspace-page" aria-labelledby="workspace-page-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspace</p><h1 id="workspace-page-heading" class="package-page-title">${escape(workspace.name)}</h1><p class="package-page-subtitle">${memberCount}</p></header>${renderSettingsTabs(tab)}<div id="workspace-settings-panel" class="workspace-settings-panel" role="tabpanel" aria-labelledby="workspace-settings-tab-${tab}">${topFeedback(sections)}
     ${groups}</div></section>`;
-}
-
-function renderPairingRequests(claims: readonly PendingDevicePairing[] | undefined, disabled: string): string {
-  const rows = claims?.map(({ id, deviceIdentity }) => `<li><form data-pairing-claim="${escape(id)}">
-    <p>Compare this authenticated device identity with the new device: <code class="pairing-identity">${escape(deviceIdentity)}</code></p>
-    <label for="pairing-label-${escape(id)}">Friendly device label</label><input id="pairing-label-${escape(id)}" data-pairing-label required maxlength="256" autocomplete="off" placeholder="Travel laptop"${disabled}>
-    <div class="member-actions"><button name="pairing-decision" value="approve"${disabled}>Approve device</button><button name="pairing-decision" value="decline" type="submit" formnovalidate class="secondary"${disabled}>Decline</button></div></form></li>`).join("") ?? "";
-  return `<div><button type="button" id="copy-device-pairing" class="copy-action"${disabled}>${copyButtonMarkup("Copy device pairing invitation")}</button></div>
-    <p class="sensitive">Share the one-use invitation privately. It expires after 15 minutes.</p>
-    <button type="button" class="secondary" id="refresh-device-pairings"${disabled}>Refresh pairing requests</button>
-    ${rows ? `<ul class="pairing-requests">${rows}</ul>` : claims ? '<p>No pending pairing requests.</p>' : ""}`;
 }
 
 /** The settings tabs. Each selects with a `replace` navigation to its own address. */

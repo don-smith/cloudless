@@ -4,15 +4,15 @@ use crate::invitation::{
     decode_token,
 };
 use crate::membership::MembershipEnvelope;
+use crate::membership::envelope::{MAX_DEVICE_LABEL_BYTES, validate_device_label};
 use p2panda_core::Hash;
 
 use crate::{MembershipOperationId, MembershipVersion, PublicIdentity, WorkspaceId};
 
 const VERSION: u8 = 2;
 const JOIN_PERSON: u8 = 0;
-const CLAIM_DEVICE: u8 = 1;
-const COMPLETE_PAIRING: u8 = 2;
-const PAIRING_CLAIMED: u8 = 2;
+// Request tags 1 and 2 belonged to the retired draft claim/complete flow.
+const REDEEM_DEVICE: u8 = 3;
 const SUCCESS_TAG: u8 = 0;
 const ERROR_TAG: u8 = 1;
 pub(super) const MAX_REQUEST_BODY_BYTES: usize = 1024;
@@ -36,21 +36,15 @@ pub(super) struct JoinRequest {
     pub(super) claim: VerifiedInvitationClaim,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairingRequestAction {
-    Claim,
-    Complete,
-}
-
 pub(crate) struct PairingRequest {
     pub(crate) token: VerifiedInvitationToken,
     pub(crate) genesis: MembershipOperationId,
-    pub(crate) action: PairingRequestAction,
+    pub(crate) label: String,
 }
 
 pub(super) enum Request {
     Join(Box<JoinRequest>),
-    PairDevice(PairingRequest),
+    PairDevice(Box<PairingRequest>),
 }
 
 #[derive(Clone)]
@@ -85,14 +79,13 @@ pub(super) fn encode_pairing_request(request: &PairingRequest) -> Result<Vec<u8>
     if request.token.kind != InvitationKind::Device {
         return Err(CodecError::InvalidValue);
     }
-    let tag = match request.action {
-        PairingRequestAction::Claim => CLAIM_DEVICE,
-        PairingRequestAction::Complete => COMPLETE_PAIRING,
-    };
-    let mut body = Vec::with_capacity(2 + TOKEN_LEN + 32);
-    body.extend_from_slice(&[VERSION, tag]);
+    validate_device_label(&request.label).map_err(|_| CodecError::InvalidValue)?;
+    let mut body = Vec::with_capacity(4 + TOKEN_LEN + 32 + request.label.len());
+    body.extend_from_slice(&[VERSION, REDEEM_DEVICE]);
     body.extend_from_slice(&request.token.bytes);
     body.extend_from_slice(request.genesis.as_bytes());
+    body.extend_from_slice(&(request.label.len() as u16).to_be_bytes());
+    body.extend_from_slice(request.label.as_bytes());
     encode_frame(&body, MAX_REQUEST_BODY_BYTES)
 }
 
@@ -107,28 +100,28 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, CodecError> {
                 decode_claim(cursor.read(claim_len)?).map_err(|_| CodecError::InvalidValue)?;
             Request::Join(Box::new(JoinRequest { claim }))
         }
-        tag @ (CLAIM_DEVICE | COMPLETE_PAIRING) => {
+        REDEEM_DEVICE => {
             let token = decode_token(cursor.read(TOKEN_LEN)?, InvitationKind::Device)
                 .map_err(|_| CodecError::InvalidValue)?;
             let genesis = MembershipOperationId::from_hash(Hash::from_bytes(cursor.read_array()?));
-            let action = if tag == CLAIM_DEVICE {
-                PairingRequestAction::Claim
-            } else {
-                PairingRequestAction::Complete
-            };
-            Request::PairDevice(PairingRequest {
+            let label_len = usize::from(cursor.read_u16()?);
+            if label_len > MAX_DEVICE_LABEL_BYTES {
+                return Err(CodecError::Limit);
+            }
+            let label = std::str::from_utf8(cursor.read(label_len)?)
+                .map_err(|_| CodecError::InvalidValue)?;
+            validate_device_label(label).map_err(|_| CodecError::InvalidValue)?;
+            Request::PairDevice(Box::new(PairingRequest {
                 token,
                 genesis,
-                action,
-            })
+                label: label.to_owned(),
+            }))
         }
         _ => return Err(CodecError::Malformed),
     };
     cursor.finish()?;
     Ok(request)
 }
-
-pub(crate) const PAIRING_ACK_FRAME: [u8; 6] = [0, 0, 0, 2, VERSION, PAIRING_CLAIMED];
 
 /// Encodes with the production limits. The wire tests exercise the limits
 /// themselves through `encode_success_with_limits`, so only they call this.
@@ -348,12 +341,10 @@ enum RemoteErrorCode {
     UncertainStorageOutcome = 11,
     Shutdown = 12,
     UpgradeRequired = 13,
-    PairingPending = 14,
-    PairingDeclined = 15,
 }
 
 impl RemoteErrorCode {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 13] = [
         Self::InvalidInput,
         Self::Authentication,
         Self::Expired,
@@ -367,8 +358,6 @@ impl RemoteErrorCode {
         Self::UncertainStorageOutcome,
         Self::Shutdown,
         Self::UpgradeRequired,
-        Self::PairingPending,
-        Self::PairingDeclined,
     ];
 
     const fn from_error(error: OnboardingError) -> Self {
@@ -386,8 +375,6 @@ impl RemoteErrorCode {
             OnboardingError::UncertainStorageOutcome => Self::UncertainStorageOutcome,
             OnboardingError::Shutdown => Self::Shutdown,
             OnboardingError::UpgradeRequired => Self::UpgradeRequired,
-            OnboardingError::PairingPending => Self::PairingPending,
-            OnboardingError::PairingDeclined => Self::PairingDeclined,
         }
     }
 
@@ -406,8 +393,6 @@ impl RemoteErrorCode {
             Self::UncertainStorageOutcome => OnboardingError::UncertainStorageOutcome,
             Self::Shutdown => OnboardingError::Shutdown,
             Self::UpgradeRequired => OnboardingError::UpgradeRequired,
-            Self::PairingPending => OnboardingError::PairingPending,
-            Self::PairingDeclined => OnboardingError::PairingDeclined,
         }
     }
 }

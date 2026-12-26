@@ -183,10 +183,6 @@ impl Transport {
         })
     }
 
-    pub(crate) fn begin_pairing_decision(&self) -> Result<ActiveOperation, OnboardingError> {
-        self.lifecycle.begin()
-    }
-
     #[allow(dead_code)]
     pub(crate) async fn begin_outbound(&self) -> Result<OutboundPermit, OnboardingError> {
         let operation = self.lifecycle.begin()?;
