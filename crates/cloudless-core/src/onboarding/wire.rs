@@ -1,11 +1,18 @@
 use crate::error::OnboardingError;
-use crate::invitation::{VerifiedInvitationClaim, decode_claim};
+use crate::invitation::{
+    InvitationKind, TOKEN_LEN, VerifiedInvitationClaim, VerifiedInvitationToken, decode_claim,
+    decode_token,
+};
 use crate::membership::MembershipEnvelope;
+use crate::membership::envelope::{MAX_DEVICE_LABEL_BYTES, validate_device_label};
 use p2panda_core::Hash;
 
 use crate::{MembershipOperationId, MembershipVersion, PublicIdentity, WorkspaceId};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const JOIN_PERSON: u8 = 0;
+// Request tags 1 and 2 belonged to the retired draft claim/complete flow.
+const REDEEM_DEVICE: u8 = 3;
 const SUCCESS_TAG: u8 = 0;
 const ERROR_TAG: u8 = 1;
 pub(super) const MAX_REQUEST_BODY_BYTES: usize = 1024;
@@ -29,6 +36,17 @@ pub(super) struct JoinRequest {
     pub(super) claim: VerifiedInvitationClaim,
 }
 
+pub(crate) struct PairingRequest {
+    pub(crate) token: VerifiedInvitationToken,
+    pub(crate) genesis: MembershipOperationId,
+    pub(crate) label: String,
+}
+
+pub(super) enum Request {
+    Join(Box<JoinRequest>),
+    PairDevice(Box<PairingRequest>),
+}
+
 #[derive(Clone)]
 pub(crate) struct SuccessResponse {
     pub(crate) workspace_id: WorkspaceId,
@@ -50,21 +68,59 @@ pub(super) struct ErrorResponse {
 
 pub(super) fn encode_request(request: &JoinRequest) -> Result<Vec<u8>, CodecError> {
     let claim_len = u16::try_from(request.claim.bytes.len()).map_err(|_| CodecError::Limit)?;
-    let mut body = Vec::with_capacity(3 + request.claim.bytes.len());
-    body.push(VERSION);
+    let mut body = Vec::with_capacity(4 + request.claim.bytes.len());
+    body.extend_from_slice(&[VERSION, JOIN_PERSON]);
     body.extend_from_slice(&claim_len.to_be_bytes());
     body.extend_from_slice(&request.claim.bytes);
     encode_frame(&body, MAX_REQUEST_BODY_BYTES)
 }
 
-pub(super) fn decode_request(frame: &[u8]) -> Result<JoinRequest, CodecError> {
+pub(super) fn encode_pairing_request(request: &PairingRequest) -> Result<Vec<u8>, CodecError> {
+    if request.token.kind != InvitationKind::Device {
+        return Err(CodecError::InvalidValue);
+    }
+    validate_device_label(&request.label).map_err(|_| CodecError::InvalidValue)?;
+    let mut body = Vec::with_capacity(4 + TOKEN_LEN + 32 + request.label.len());
+    body.extend_from_slice(&[VERSION, REDEEM_DEVICE]);
+    body.extend_from_slice(&request.token.bytes);
+    body.extend_from_slice(request.genesis.as_bytes());
+    body.extend_from_slice(&(request.label.len() as u16).to_be_bytes());
+    body.extend_from_slice(request.label.as_bytes());
+    encode_frame(&body, MAX_REQUEST_BODY_BYTES)
+}
+
+pub(super) fn decode_request(frame: &[u8]) -> Result<Request, CodecError> {
     let body = decode_frame(frame, MAX_REQUEST_BODY_BYTES)?;
     let mut cursor = Cursor::new(body);
     require_version(&mut cursor)?;
-    let claim_len = usize::from(cursor.read_u16()?);
-    let claim = decode_claim(cursor.read(claim_len)?).map_err(|_| CodecError::InvalidValue)?;
+    let request = match cursor.read_u8()? {
+        JOIN_PERSON => {
+            let claim_len = usize::from(cursor.read_u16()?);
+            let claim =
+                decode_claim(cursor.read(claim_len)?).map_err(|_| CodecError::InvalidValue)?;
+            Request::Join(Box::new(JoinRequest { claim }))
+        }
+        REDEEM_DEVICE => {
+            let token = decode_token(cursor.read(TOKEN_LEN)?, InvitationKind::Device)
+                .map_err(|_| CodecError::InvalidValue)?;
+            let genesis = MembershipOperationId::from_hash(Hash::from_bytes(cursor.read_array()?));
+            let label_len = usize::from(cursor.read_u16()?);
+            if label_len > MAX_DEVICE_LABEL_BYTES {
+                return Err(CodecError::Limit);
+            }
+            let label = std::str::from_utf8(cursor.read(label_len)?)
+                .map_err(|_| CodecError::InvalidValue)?;
+            validate_device_label(label).map_err(|_| CodecError::InvalidValue)?;
+            Request::PairDevice(Box::new(PairingRequest {
+                token,
+                genesis,
+                label: label.to_owned(),
+            }))
+        }
+        _ => return Err(CodecError::Malformed),
+    };
     cursor.finish()?;
-    Ok(JoinRequest { claim })
+    Ok(request)
 }
 
 /// Encodes with the production limits. The wire tests exercise the limits
@@ -149,7 +205,7 @@ pub(crate) fn decode_success(frame: &[u8]) -> Result<SuccessResponse, CodecError
 }
 
 pub(super) fn encode_error(error: OnboardingError) -> Result<Vec<u8>, CodecError> {
-    let code = RemoteErrorCode::from_error(error);
+    let code = RemoteErrorCode::from_error(error)?;
     encode_frame(
         &[
             VERSION,
@@ -284,10 +340,11 @@ enum RemoteErrorCode {
     AdmissionNoLongerCurrent = 10,
     UncertainStorageOutcome = 11,
     Shutdown = 12,
+    UpgradeRequired = 13,
 }
 
 impl RemoteErrorCode {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::InvalidInput,
         Self::Authentication,
         Self::Expired,
@@ -300,23 +357,27 @@ impl RemoteErrorCode {
         Self::AdmissionNoLongerCurrent,
         Self::UncertainStorageOutcome,
         Self::Shutdown,
+        Self::UpgradeRequired,
     ];
 
-    const fn from_error(error: OnboardingError) -> Self {
-        match error {
+    const fn from_error(error: OnboardingError) -> Result<Self, CodecError> {
+        Ok(match error {
             OnboardingError::InvalidInput => Self::InvalidInput,
             OnboardingError::Authentication => Self::Authentication,
             OnboardingError::Expired => Self::Expired,
             OnboardingError::AlreadyUsed => Self::AlreadyUsed,
             OnboardingError::Readiness => Self::Readiness,
             OnboardingError::Timeout => Self::Timeout,
+            // An interrupted exchange is observed locally; it is not an issuer response.
+            OnboardingError::ConnectionInterrupted => return Err(CodecError::InvalidValue),
             OnboardingError::Overload => Self::Overload,
             OnboardingError::InvalidBootstrap => Self::InvalidBootstrap,
             OnboardingError::LocalConflict => Self::LocalConflict,
             OnboardingError::AdmissionNoLongerCurrent => Self::AdmissionNoLongerCurrent,
             OnboardingError::UncertainStorageOutcome => Self::UncertainStorageOutcome,
             OnboardingError::Shutdown => Self::Shutdown,
-        }
+            OnboardingError::UpgradeRequired => Self::UpgradeRequired,
+        })
     }
 
     const fn error(self) -> OnboardingError {
@@ -333,6 +394,7 @@ impl RemoteErrorCode {
             Self::AdmissionNoLongerCurrent => OnboardingError::AdmissionNoLongerCurrent,
             Self::UncertainStorageOutcome => OnboardingError::UncertainStorageOutcome,
             Self::Shutdown => OnboardingError::Shutdown,
+            Self::UpgradeRequired => OnboardingError::UpgradeRequired,
         }
     }
 }

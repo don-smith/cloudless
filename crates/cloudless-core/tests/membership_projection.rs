@@ -278,6 +278,372 @@ mod groups {
         }
     }
 
+    // Verifies: TEAM.SYS.MEM-R02, TEAM.SYS.MEM-R07, TEAM.SYS.MEM-R08, TEAM.SYS.ID-R06
+    #[test]
+    fn current_non_manager_attaches_a_fresh_device_to_its_person() {
+        let fixture = Fixture::build();
+        let before = fixture.replay(&[]).unwrap();
+        let attachment = fixture.sign(
+            &MEMBER,
+            TestAction::AttachDevice {
+                group: fixture.member_group,
+                device: identity_of(&NEW_KEY),
+                label: "Second device".into(),
+            },
+            70,
+        );
+        let snapshot = fixture
+            .replay(&[attachment])
+            .expect("same-Person attachment applies");
+        assert_eq!(snapshot.epoch().value(), before.epoch().value() + 1);
+        assert_eq!(snapshot.members().len(), before.members().len() + 1);
+        assert!(snapshot.members().iter().any(|member| {
+            member.identity() == identity_of(&NEW_KEY) && member.role() == MembershipRole::Member
+        }));
+        assert!(
+            before
+                .members()
+                .iter()
+                .all(|member| snapshot.members().contains(member))
+        );
+    }
+
+    // Verifies: TEAM.SYS.MEM-R02, TEAM.SYS.MEM-R07, TEAM.SYS.ID-R06
+    #[test]
+    fn pre_device_membership_fixture_preserves_version_epoch_and_author_ids() {
+        use cloudless_core::test_authoring::replay_authors_for_tests;
+        use cloudless_core::{AuthorResolution, PrincipalKind};
+
+        let fixture = include_str!("fixtures/pre-device-membership-v1.txt");
+        let mut entries = fixture.lines().skip(1);
+        let metadata = entries
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        let workspace = metadata[1].parse().unwrap();
+        let epoch = metadata[2].parse::<u64>().unwrap();
+        let authors = entries
+            .by_ref()
+            .take(4)
+            .enumerate()
+            .map(|(i, line)| {
+                let fields = line.split_whitespace().collect::<Vec<_>>();
+                (
+                    fields[1].parse().unwrap(),
+                    AuthorResolution::Resolved {
+                        principal_id: fields[2].parse().unwrap(),
+                        kind: if i == 3 {
+                            PrincipalKind::Agent
+                        } else {
+                            PrincipalKind::Person
+                        },
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let operations = entries
+            .map(|line| {
+                let hex = line.strip_prefix("operation ").unwrap();
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect()
+            })
+            .collect::<Vec<Vec<u8>>>();
+        let keys = authors.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+        let replay = replay_for_tests(workspace, keys[0], &operations).unwrap();
+        assert_eq!(replay.epoch(), MembershipEpoch::new(epoch));
+        assert_eq!(replay.version().to_string(), metadata[3]);
+        assert_eq!(replay.members().len(), 3);
+        assert_eq!(
+            replay_authors_for_tests(workspace, keys[0], &operations, &keys).unwrap(),
+            authors
+                .into_iter()
+                .map(|(_, author)| author)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // Verifies: TEAM.SYS.MEM-R02, TEAM.SYS.MEM-R04, TEAM.SYS.MEM-R08
+    #[test]
+    fn device_authority_rejects_foreign_agents_reuse_and_last_device_removal() {
+        let f = Fixture::build();
+        let attach = |group, device| TestAction::AttachDevice {
+            group,
+            device: identity_of(&device),
+            label: "Device".into(),
+        };
+        let remove = |group, device| TestAction::RemoveDevice {
+            group,
+            device: identity_of(&device),
+            retained_name_edit: Some([51; 32]),
+        };
+        let cases = [
+            (
+                CREATOR,
+                attach(f.member_group, NEW_KEY),
+                MembershipError::NotManager,
+            ),
+            (
+                OUTSIDER,
+                attach(f.member_group, NEW_KEY),
+                MembershipError::NotManager,
+            ),
+            (
+                AGENT,
+                attach(f.member_group, NEW_KEY),
+                MembershipError::AgentKeyCannotAuthor,
+            ),
+            (
+                MEMBER,
+                attach(f.member_group, AGENT),
+                MembershipError::DuplicateMemberKey,
+            ),
+            (
+                MEMBER,
+                attach(f.member_group, REVOKED),
+                MembershipError::CausalReadmission,
+            ),
+            (
+                MEMBER,
+                remove(f.member_group, MEMBER),
+                MembershipError::AuthorizationRejected,
+            ),
+            (
+                MEMBER,
+                remove(f.creator_group, CREATOR),
+                MembershipError::CannotRevokeManager,
+            ),
+            (
+                CREATOR,
+                remove(f.member_group, MEMBER),
+                MembershipError::AuthorizationRejected,
+            ),
+            (
+                MEMBER,
+                TestAction::RevokePerson {
+                    group: f.member_group,
+                },
+                MembershipError::NotManager,
+            ),
+        ];
+        for (issuer, action, error) in cases {
+            assert_eq!(f.replay(&[f.sign(&issuer, action, 71)]).unwrap_err(), error);
+        }
+    }
+
+    // Verifies: TEAM.SYS.MEM-R02, TEAM.SYS.MEM-R07, TEAM.SYS.ID-R06
+    #[test]
+    fn conflicting_device_claims_never_reassign_the_key_after_group_revocation() {
+        use cloudless_core::AuthorResolution;
+        use cloudless_core::test_authoring::replay_authors_for_tests;
+        let f = Fixture::build();
+        let device = identity_of(&NEW_KEY);
+        let a = f.sign(
+            &CREATOR,
+            TestAction::AttachDevice {
+                group: f.creator_group,
+                device,
+                label: "A".into(),
+            },
+            71,
+        );
+        let b = f.sign(
+            &MEMBER,
+            TestAction::AttachDevice {
+                group: f.member_group,
+                device,
+                label: "B".into(),
+            },
+            72,
+        );
+        let revoke = sign_operation(
+            &CREATOR,
+            f.workspace,
+            73,
+            TestAction::RevokePerson {
+                group: f.member_group,
+            },
+            &[operation_id(&a), operation_id(&b)],
+        );
+        let claim = sign_operation(
+            &NEW_KEY,
+            f.workspace,
+            74,
+            TestAction::AttachDevice {
+                group: f.creator_group,
+                device: identity_of(&OUTSIDER),
+                label: "Forbidden".into(),
+            },
+            &[operation_id(&revoke)],
+        );
+        for order in [
+            [a.clone(), b.clone(), revoke.clone()],
+            [b.clone(), a.clone(), revoke.clone()],
+        ] {
+            let after = f.replay(&order).unwrap();
+            assert_eq!(after.members().len(), 1);
+            let mut operations = f.operations.clone();
+            operations.extend(order);
+            assert_eq!(
+                replay_authors_for_tests(
+                    f.workspace,
+                    identity_of(&CREATOR),
+                    &operations,
+                    &[device]
+                )
+                .unwrap(),
+                vec![AuthorResolution::Ambiguous]
+            );
+            operations.push(claim.clone());
+            assert!(replay_for_tests(f.workspace, identity_of(&CREATOR), &operations).is_err());
+        }
+    }
+
+    // Verifies: TEAM.SYS.MEM-R04, TEAM.SYS.MEM-R07, TEAM.SYS.MEM-R08
+    #[test]
+    fn simultaneous_own_person_removals_do_not_elect_a_revoked_device() {
+        let f = Fixture::build();
+        let attached = f.sign(
+            &MEMBER,
+            TestAction::AttachDevice {
+                group: f.member_group,
+                device: identity_of(&NEW_KEY),
+                label: "Second device".into(),
+            },
+            71,
+        );
+        let remove = |author, device| {
+            sign_operation(
+                &author,
+                f.workspace,
+                72,
+                TestAction::RemoveDevice {
+                    group: f.member_group,
+                    device: identity_of(&device),
+                    retained_name_edit: None,
+                },
+                &[operation_id(&attached)],
+            )
+        };
+        let original_removes_other = remove(MEMBER, NEW_KEY);
+        let other_removes_original = remove(NEW_KEY, MEMBER);
+        let snapshot = f
+            .replay(&[attached, original_removes_other, other_removes_original])
+            .unwrap();
+        assert_eq!(
+            snapshot
+                .members()
+                .iter()
+                .map(|member| member.identity())
+                .collect::<Vec<_>>(),
+            vec![identity_of(&CREATOR)]
+        );
+    }
+
+    // Verifies: TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R07, TEAM.SYS.MEM-R08
+    #[test]
+    fn manager_needs_an_effective_other_device_to_remove_a_foreign_persons_device() {
+        let f = Fixture::build();
+        let new = identity_of(&NEW_KEY);
+        let first = f.sign(
+            &MEMBER,
+            TestAction::AttachDevice {
+                group: f.member_group,
+                device: new,
+                label: "Second device".into(),
+            },
+            71,
+        );
+        let make_removal = |author, device, heads: &[MembershipOperationId]| {
+            sign_operation(
+                &author,
+                f.workspace,
+                75,
+                TestAction::RemoveDevice {
+                    group: f.member_group,
+                    device,
+                    retained_name_edit: None,
+                },
+                heads,
+            )
+        };
+        let manager_remove_original =
+            make_removal(CREATOR, identity_of(&MEMBER), &[operation_id(&first)]);
+        let effective = f.replay(&[first.clone(), manager_remove_original]).unwrap();
+        assert!(
+            effective
+                .members()
+                .iter()
+                .any(|member| member.identity() == new)
+        );
+        assert!(
+            !effective
+                .members()
+                .iter()
+                .any(|member| member.identity() == identity_of(&MEMBER))
+        );
+
+        let remove_approver = make_removal(MEMBER, new, &[operation_id(&first)]);
+        let suppressed = sign_operation(
+            &NEW_KEY,
+            f.workspace,
+            74,
+            TestAction::AttachDevice {
+                group: f.member_group,
+                device: identity_of(&OUTSIDER),
+                label: "Third device".into(),
+            },
+            &[operation_id(&first)],
+        );
+        let manager_tries_last = make_removal(
+            CREATOR,
+            identity_of(&MEMBER),
+            &[operation_id(&remove_approver), operation_id(&suppressed)],
+        );
+        assert_eq!(
+            f.replay(&[first, remove_approver, suppressed, manager_tries_last])
+                .unwrap_err(),
+            MembershipError::AuthorizationRejected
+        );
+    }
+
+    // Verifies: TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R07
+    #[test]
+    fn whole_person_revocation_overrides_a_concurrent_attachment() {
+        let f = Fixture::build();
+        let device = identity_of(&NEW_KEY);
+        let attach = f.sign(
+            &MEMBER,
+            TestAction::AttachDevice {
+                group: f.member_group,
+                device,
+                label: "Not current".into(),
+            },
+            71,
+        );
+        let revoke = f.sign(
+            &CREATOR,
+            TestAction::RevokePerson {
+                group: f.member_group,
+            },
+            72,
+        );
+        for order in [
+            [attach.clone(), revoke.clone()],
+            [revoke.clone(), attach.clone()],
+        ] {
+            let snapshot = f.replay(&order).unwrap();
+            assert_eq!(snapshot.members().len(), 1);
+            assert_eq!(snapshot.members()[0].identity(), identity_of(&CREATOR));
+            assert_eq!(
+                snapshot.epoch().value(),
+                f.replay(&[]).unwrap().epoch().value() + 2
+            );
+        }
+    }
+
     /// One matrix row: a name, the operations added to the fixture, and the
     /// replay verdict they must produce.
     type MatrixRow = (String, Vec<Vec<u8>>, Result<(), MembershipError>);

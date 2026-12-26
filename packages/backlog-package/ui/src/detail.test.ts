@@ -357,6 +357,16 @@ describe("Ticket assignee", () => {
     expect(labelled("Assignee").textContent).toBe("Unassigned");
   });
 
+  // Verifies: TEAM.SYS.PKG-R03
+  it("labels a removed device's work and lists its Person once as an assignee", async () => {
+    const historicalAuthor = "9".repeat(64);
+    const alice = { ...ALICE, authorKeys: [ALICE.identity, historicalAuthor] };
+    const { labelled, options, q } = await opened("Old work", undefined, [alice, BOB, HELPER]);
+    expect(q(".ticket-created").textContent).toContain("Alice");
+    labelled("Assignee").click();
+    expect(options("Assignee").filter((option) => option.textContent === "Alice")).toHaveLength(1);
+  });
+
   it("reassembles a roster sent in parts", async () => {
     const backlog = createFakeBacklog(seed());
     const { labelled, backlog: fake } = await opened("Write the guide", backlog, []);

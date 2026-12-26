@@ -779,7 +779,8 @@ export class ConversationsView {
     for (const cleanup of this.linkCleanups) cleanup();
     this.linkCleanups = [];
     this.history.replaceChildren();
-    const principals = new Map(state.principals.principals.map(principal => [principal.identity, principal]));
+    const principals = new Map(state.principals.principals.flatMap(principal =>
+      (principal.authorKeys ?? [principal.identity]).map(key => [key, principal] as const)));
     const counts = new Map<string, number>();
     for (const principal of state.principals.principals) {
       if (principal.name) counts.set(principal.name, (counts.get(principal.name) ?? 0) + 1);
@@ -805,7 +806,7 @@ export class ConversationsView {
       author.className = "message-author";
       const principal = principals.get(message.author);
       const name = principal?.name;
-      author.textContent = authorLabel(message.author, undefined, message.isLocal,
+      author.textContent = authorLabel(principal?.identity ?? message.author, undefined, message.isLocal,
         name, name !== null && name !== undefined && (counts.get(name) ?? 0) > 1);
       author.title = message.author;
       author.setAttribute(

@@ -15,11 +15,10 @@ const person = (identity: string, name: string | null) => ({ principalId: identi
 const names = (principals: PrincipalsSnapshot["principals"]): PrincipalsSnapshot => ({ workspaceId, cursor: "1", principals });
 
 describe("Workspace Person presentation", () => {
-  it("calls a Member unnamed until its name arrives, and never exposes an identity", async () => {
+  it("calls a Member unnamed until its name arrives, separate from the device label", async () => {
     const rows = await presentMembers(installation, workspace, membership);
     expect(rows[0]!.name).toBe("Unnamed Member");
-    expect(JSON.stringify(rows)).not.toContain(remote.slice(0, 12));
-    expect(JSON.stringify(rows)).not.toContain(local.slice(0, 12));
+    expect(rows[0]?.devices[0]?.label).toBe("Original device");
     expect(rows[1]!.name).not.toBe(installation.displayName);
   });
 
@@ -27,9 +26,50 @@ describe("Workspace Person presentation", () => {
     const rows = await presentMembers(installation, workspace, membership, names([person(remote, "👩‍💻"), person(local, "👩‍💻")]));
     expect(rows.map(({ name }) => name)).toEqual(["👩‍💻", "👩‍💻"]);
     expect(rows.map(({ duplicateName }) => duplicateName)).toEqual([true, true]);
-    expect(JSON.stringify(rows)).not.toContain(remote.slice(0, 12));
     const distinct = await presentMembers(installation, workspace, membership, names([person(remote, "Ada"), person(local, "Grace")]));
     expect(distinct.map(({ duplicateName }) => duplicateName)).toEqual([false, false]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08, TEAM.SYS.ID-R06
+  it("shows grouped devices only to their Person and the original Manager", async () => {
+    const original = membership.members[0]!;
+    const laptop = { ...original, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const creatorCompanion = { ...membership.members[1]!, identity: "8".repeat(64), role: "member" as const, deviceLabel: "Companion" };
+    const third = { ...original, identity: "9".repeat(64), principalId: "e".repeat(64) };
+    const roster = { ...membership, members: [...membership.members, laptop, creatorCompanion, third] };
+    const profiles = names([person(remote, "Ada"), person(local, "Grace")]);
+    const rows = (identity: string) => presentMembers({ ...installation, identity }, workspace, roster, profiles);
+    const manager = await rows(local);
+    expect(manager.map(({ name }) => name)).toEqual(["Ada", "Grace", "Unnamed Member"]);
+    expect(manager[0]?.devices.map(({ label, canRemove }) => [label, canRemove])).toEqual([["Original device", true], ["Laptop", true]]);
+    expect(manager[2]).toMatchObject({ canRemovePerson: true, devices: [{ canRemove: false }] });
+    const owner = await rows(laptop.identity);
+    expect(owner[0]).toMatchObject({ canRemovePerson: false, devices: [{ canRemove: true }, { canRemove: false, isCurrent: true }] });
+    expect(owner[1]?.devices).toEqual([]);
+    const companion = await rows(creatorCompanion.identity);
+    expect(companion[0]).toMatchObject({ canRemovePerson: false, devices: [] });
+    expect(companion[1]?.devices.every(({ canRemove }) => !canRemove)).toBe(true);
+    expect((await rows(third.identity))[0]?.devices).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("qualifies matching labels identically in the Manager and This device projections", async () => {
+    const original = membership.members[0]!;
+    const first = { ...original, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const second = { ...original, identity: "8".repeat(64), deviceLabel: "Laptop" };
+    const named = { ...original, identity: "9".repeat(64), deviceLabel: "Laptop (device 1)" };
+    const members = [...membership.members, second, named, first];
+    const devices = async (identity: string, rows: Membership["members"]) =>
+      (await presentMembers({ ...installation, identity }, workspace, { ...membership, members: rows }))
+        .find(({ principalId }) => principalId === original.principalId)!.devices;
+    const manager = await devices(local, members);
+    expect(manager.find(({ identity }) => identity === first.identity)).toMatchObject({ label: "Laptop (device 2)", canRemove: true });
+    expect(manager.find(({ identity }) => identity === second.identity)).toMatchObject({ label: "Laptop (device 3)", canRemove: true });
+    expect(manager.find(({ identity }) => identity === named.identity)?.label).toBe("Laptop (device 1)");
+    expect(manager.find(({ identity }) => identity === original.identity)?.label).toBe("Original device");
+    const own = await devices(second.identity, [...members].reverse());
+    expect(own.find(({ isCurrent }) => isCurrent)).toMatchObject({ label: "Laptop (device 3)", identity: second.identity, canRemove: false });
+    expect(own.find(({ identity }) => identity === first.identity)).toMatchObject({ label: "Laptop (device 2)", canRemove: true });
   });
 
   it("does not inherit names from a different Workspace", async () => {
@@ -57,11 +97,11 @@ describe("Workspace Agent presentation", () => {
     expect(rows[0]!.canRemoveAgent).toBe(false);
   });
 
-  it("allows the steward to rename and remove, but not unrelated members", async () => {
-    const steward = { identity: remote, displayName: "Steward" };
-    const stewardRoster = { ...roster, members: roster.members.map((member) => member.identity === remote ? { ...member, role: "member" as const } : { ...member, role: "member" as const }) };
-    expect((await presentMembers(steward, workspace, stewardRoster, profiles))[2]).toMatchObject({ canRemoveAgent: true, canRenameAgent: true });
-    const unrelated = { ...stewardRoster, members: [...stewardRoster.members, { identity: "9".repeat(64), role: "member" as const, principalId: "8".repeat(64), kind: "person" as const, stewardPrincipalId: null }] };
+  it("allows the custodian to rename and remove, but not unrelated members", async () => {
+    const custodian = { identity: remote, displayName: "Steward" };
+    const custodianRoster = { ...roster, members: [...membership.members, { ...agent, localAgentCustody: true }] };
+    expect((await presentMembers(custodian, workspace, custodianRoster, profiles))[2]).toMatchObject({ canRemoveAgent: true, canRenameAgent: true });
+    const unrelated = { ...roster, members: [...roster.members, { identity: "9".repeat(64), role: "member" as const, principalId: "8".repeat(64), kind: "person" as const, stewardPrincipalId: null }] };
     expect((await presentMembers({ identity: "9".repeat(64), displayName: "Member" }, workspace, unrelated, profiles))[2]).toMatchObject({ canRemoveAgent: false, canRenameAgent: false });
   });
 });

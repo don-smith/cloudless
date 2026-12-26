@@ -122,7 +122,7 @@ impl CoreRuntime {
         crate::workspace::list(&state.connection)
     }
 
-    fn lock_workspace_state(
+    pub(super) fn lock_workspace_state(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, RuntimeState>, WorkspaceError> {
         let state = self.state.lock().map_err(fault!(WorkspaceError::Storage(
@@ -444,9 +444,7 @@ impl CoreRuntime {
                 }
                 #[cfg(not(any(test, feature = "test-hooks")))]
                 let _ = defer_initialization;
-                if let Some(transition) = Self::transition_from_applied(applied) {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
+                replication::after_membership_applied(&mut state, &applied);
                 principal_sync::publish_generation(&state, workspace);
                 // A durable intent/wake recovers initialization independently of this add.
                 if let Err(error) = principal_sync::initialize(&mut state, workspace) {
@@ -543,7 +541,7 @@ impl CoreRuntime {
             .get(&workspace)
             .ok_or(crate::PersonNameError::WorkspaceNotFound)?
             .clone();
-        let (_, agent, kind, steward, _) = crate::principals::registry(&projection)
+        let (_, agent, kind, steward, anchor) = crate::principals::registry(&projection)
             .into_iter()
             .find(|(candidate, _, _, _, _)| *candidate == id)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
@@ -562,7 +560,8 @@ impl CoreRuntime {
             .map(|(anchor, _, _)| anchor)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
         if self.public_identity != projection.creator()
-            && projection.person_group(self.public_identity) != Some(group)
+            && (projection.person_group(self.public_identity) != Some(group)
+                || projection.agent_custodian(anchor) != Some(self.public_identity))
         {
             return Err(crate::PersonNameError::NotOwnPerson);
         }
@@ -589,9 +588,7 @@ impl CoreRuntime {
         };
         match applied {
             Ok(applied) if applied.accepted => {
-                if let Some(transition) = Self::transition_from_applied(applied) {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
+                replication::after_membership_applied(&mut state, &applied);
                 self.sync_worker.wake();
                 Ok(())
             }
@@ -723,12 +720,46 @@ impl CoreRuntime {
     }
 
     /// Membership and Principal presentation from one runtime state, after pending
-    /// membership transitions have been applied. A Shell roster must use this pair.
+    /// membership transitions have been applied.
     pub fn principal_roster(
         &self,
         workspace: WorkspaceId,
     ) -> Result<(crate::MembershipSnapshot, Vec<crate::WorkspacePrincipal>), crate::PersonNameError>
     {
+        self.read_roster(workspace, |projection, principals| {
+            (projection.snapshot(), principals)
+        })
+    }
+
+    /// The private Shell roster includes device labels and Installation-local Agent custody.
+    pub fn device_roster(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceDeviceRoster, crate::PersonNameError> {
+        self.read_roster(workspace, |projection, principals| WorkspaceDeviceRoster {
+            membership: projection.snapshot(),
+            principals,
+            devices: projection.roster_devices(),
+            locally_custodied_agents: projection
+                .principal_anchors()
+                .into_iter()
+                .filter(|(_, _, agent)| {
+                    agent.is_some_and(|(_, custodian)| custodian == self.public_identity)
+                        && projection.contains_installation_member(self.public_identity)
+                })
+                .map(|(anchor, _, _)| crate::principals::derive_agent(workspace, anchor))
+                .collect(),
+        })
+    }
+
+    fn read_roster<T>(
+        &self,
+        workspace: WorkspaceId,
+        present: impl FnOnce(
+            &crate::membership::WorkspaceProjection,
+            Vec<crate::WorkspacePrincipal>,
+        ) -> T,
+    ) -> Result<T, crate::PersonNameError> {
         let mut state = self
             .state
             .lock()
@@ -753,7 +784,7 @@ impl CoreRuntime {
                     .map(|row| row.expect("current Principal has an anchor"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((projection.snapshot(), rows))
+        Ok(present(projection, rows))
     }
 
     pub fn principals_snapshot(
@@ -826,11 +857,11 @@ impl CoreRuntime {
             .find(|(candidate, _, _, _, _)| *candidate == id)
             .ok_or(crate::PersonNameError::AgentNotFound)?;
         if row.2 != crate::PrincipalKind::Agent
-            || !crate::principals::registry(projection)
-                .iter()
-                .any(|(person_id, key, _, _, _)| {
-                    Some(*person_id) == row.3 && *key == self.public_identity
-                })
+            || projection.agent_custodian(row.4) != Some(self.public_identity)
+            || !projection.contains_installation_member(self.public_identity)
+            || crate::principals::agent_keys::load(&state.connection, workspace, id, row.1)
+                .map_err(crate::PersonNameError::Storage)?
+                .is_none()
         {
             return Err(crate::PersonNameError::NotOwnPerson);
         }
@@ -854,6 +885,32 @@ impl CoreRuntime {
             .map_err(crate::PersonNameError::Storage)
     }
 
+    /// Current Agents custodied by this Installation, not its other devices.
+    pub fn local_agent_candidates(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<crate::WorkspacePrincipal>, crate::PersonNameError> {
+        let state = self.binding_state()?;
+        let projection = state
+            .memberships
+            .get(&workspace)
+            .ok_or(crate::PersonNameError::WorkspaceNotFound)?;
+        if !projection.contains_installation_member(self.public_identity) {
+            return Ok(Vec::new());
+        }
+        crate::principals::registry(projection)
+            .into_iter()
+            .filter(|(_, _, kind, _, anchor)| {
+                *kind == crate::PrincipalKind::Agent
+                    && projection.agent_custodian(*anchor) == Some(self.public_identity)
+            })
+            .map(|(id, _, _, _, _)| {
+                crate::principals::lookup_id(&state.connection, projection, id)
+                    .map(|row| row.expect("current Agent has an anchor"))
+            })
+            .collect()
+    }
+
     /// The Agent a Package Instance is bound to, or `None` when it has no
     /// binding or the bound Agent is no longer a current Workspace Agent.
     pub fn bound_agent(
@@ -875,8 +932,11 @@ impl CoreRuntime {
         };
         Ok(crate::principals::registry(projection)
             .into_iter()
-            .find(|(candidate, _, kind, _, _)| {
-                *candidate == id && *kind == crate::PrincipalKind::Agent
+            .find(|(candidate, _, kind, _, anchor)| {
+                *candidate == id
+                    && *kind == crate::PrincipalKind::Agent
+                    && projection.agent_custodian(*anchor) == Some(self.public_identity)
+                    && projection.contains_installation_member(self.public_identity)
             })
             .map(|(id, _, _, _, _)| id))
     }

@@ -279,6 +279,32 @@ impl MemberSnapshot {
     }
 }
 
+/// A current Installation in the private Shell roster, never an Agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceRosterDevice {
+    pub person_id: crate::PrincipalId,
+    pub identity: PublicIdentity,
+    pub label: Option<String>,
+}
+
+/// Membership, Principals and device presentation from one Core state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceDeviceRoster {
+    pub membership: MembershipSnapshot,
+    pub principals: Vec<crate::WorkspacePrincipal>,
+    pub devices: Vec<WorkspaceRosterDevice>,
+    /// Current Agent IDs whose custody belongs to this exact Installation.
+    pub locally_custodied_agents: Vec<crate::PrincipalId>,
+}
+
+/// A durable local Workspace import as the existing Person, not a new Person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevicePairing {
+    pub workspace: WorkspaceSummary,
+    pub membership: MembershipSnapshot,
+    pub person_id: crate::PrincipalId,
+}
+
 /// Public metadata for a workspace known to this installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSummary {
@@ -449,6 +475,11 @@ pub enum MembershipChange {
     Revoked {
         /// The revoked installation.
         member: PublicIdentity,
+    },
+    /// The transition revoked the Workspace Person group as a whole.
+    PersonRevoked {
+        /// The canonical operation that created the group.
+        group: MembershipOperationId,
     },
 }
 

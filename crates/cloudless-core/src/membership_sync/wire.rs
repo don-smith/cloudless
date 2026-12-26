@@ -1,4 +1,4 @@
-//! The `cloudless/membership-sync/1` frame codec.
+//! The `cloudless/membership-sync/2` frame codec.
 //!
 //! A frame is a four-byte big-endian length followed by a postcard-encoded
 //! [`MembershipSyncFrame`]. The length is checked against the caller's cap

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-workspace-person"
+description = "Enables the remove_workspace_person command without any pre-configured scope."
+commands.allow = ["remove_workspace_person"]
+
+[[permission]]
+identifier = "deny-remove-workspace-person"
+description = "Denies the remove_workspace_person command without any pre-configured scope."
+commands.deny = ["remove_workspace_person"]

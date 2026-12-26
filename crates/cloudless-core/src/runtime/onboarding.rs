@@ -3,6 +3,11 @@
 use super::*;
 use crate::diag::fault;
 
+mod pairing;
+pub(crate) use pairing::respond_to_pairing;
+
+const INVITATION_LIFETIME_MS: i64 = 15 * 60 * 1_000;
+
 impl CoreRuntime {
     /// Issues an expiring invitation as the local manager.
     #[allow(dead_code)]
@@ -71,8 +76,6 @@ impl CoreRuntime {
         &self,
         workspace_id: WorkspaceId,
     ) -> Result<crate::WorkspaceInvitation, crate::OnboardingError> {
-        const INVITATION_LIFETIME_MS: i64 = 15 * 60 * 1_000;
-
         let operation = self.transport.begin_invitation().await?;
         #[cfg(test)]
         self.transport.pause_after_invitation_readiness().await;
@@ -426,14 +429,14 @@ impl CoreRuntime {
         );
         match result {
             Ok(export) => {
-                let accepted = export.applied.accepted;
-                let transition = Self::transition_from_applied(export.applied).ok_or(
-                    InvitationError::Membership(MembershipError::ConflictingGenesis),
-                )?;
-                if accepted {
-                    replication::after_membership_accepted(&mut state, &transition);
-                }
-                Ok(transition)
+                let transition = if export.applied.accepted {
+                    replication::after_membership_applied(&mut state, &export.applied)
+                } else {
+                    Self::transition_from_applied(&export.applied)
+                };
+                transition.ok_or(InvitationError::Membership(
+                    MembershipError::ConflictingGenesis,
+                ))
             }
             Err(error) => {
                 if matches!(
@@ -535,8 +538,14 @@ fn import_validated_bootstrap_locked(
                 .memberships
                 .insert(snapshot.workspace_id(), imported.projection);
             principal_sync::publish_generation(&state, snapshot.workspace_id());
-            principal_sync::initialize(&mut state, snapshot.workspace_id())
-                .map_err(fault!(crate::OnboardingError::UncertainStorageOutcome))?;
+            if let Err(error) = principal_sync::initialize(&mut state, snapshot.workspace_id()) {
+                if bootstrap.is_pairing() {
+                    state.poisoned = true;
+                }
+                return Err(fault!(crate::OnboardingError::UncertainStorageOutcome)(
+                    error,
+                ));
+            }
             if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                 state.poisoned = true;
                 return Err(crate::OnboardingError::UncertainStorageOutcome);
@@ -584,9 +593,7 @@ pub(crate) fn respond_to_join(
         _ => crate::OnboardingError::InvalidInput,
     })?;
     for applied in applied {
-        if let Some(transition) = CoreRuntime::transition_from_applied(applied) {
-            replication::after_membership_accepted(&mut state, &transition);
-        }
+        replication::after_membership_applied(&mut state, &applied);
     }
     let RuntimeState {
         connection,
@@ -604,10 +611,8 @@ pub(crate) fn respond_to_join(
         now_unix_ms,
     ) {
         Ok(export) => {
-            if export.applied.accepted
-                && let Some(transition) = CoreRuntime::transition_from_applied(export.applied)
-            {
-                replication::after_membership_accepted(&mut state, &transition);
+            if export.applied.accepted {
+                replication::after_membership_applied(&mut state, &export.applied);
             }
             Ok(export.response)
         }

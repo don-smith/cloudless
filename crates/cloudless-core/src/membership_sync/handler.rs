@@ -1,4 +1,4 @@
-//! The responder half of `cloudless/membership-sync/1`.
+//! The responder half of `cloudless/membership-sync/2`.
 //!
 //! Pushed operations are accepted from any authenticated peer, because a
 //! canonical membership operation authenticates itself. Disclosure is decided

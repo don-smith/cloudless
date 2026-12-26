@@ -172,7 +172,8 @@ describe("Workspace Person author presentation", () => {
     expect(namesClosed).toBe(true);
   });
 
-  it("keeps signed authors and relabels an old Message after a budget-crossing roster rename", async () => {
+  // Verifies: TEAM.SYS.PKG-R03
+  it("keeps a removed device's signed author and relabels its Message after a roster rename", async () => {
     const root = shadowRoot();
     const author = "b".repeat(64);
     const source = createFakePackageClient({ contract: uiContract, requests: {
@@ -181,7 +182,8 @@ describe("Workspace Person author presentation", () => {
     }, subscriptions: { "conversations.changes": () => undefined, "conversations.principals": () => undefined } });
     const unmount = await mount(createTestMountContext({ root, client: source.client }));
     const principals = Array.from({ length: 1024 }, (_, n) => ({
-      identity: n === 7 ? author : n.toString(16).padStart(64, "0"),
+      identity: n.toString(16).padStart(64, "0"),
+      ...(n === 7 ? { authorKeys: [n.toString(16).padStart(64, "0"), author] } : {}),
       principalId: n.toString(16).padStart(64, "0"), kind: "person" as const, stewardPrincipalId: null, name: "🌻".repeat(64), fingerprint: "f".repeat(12),
     }));
     const publish = async (cursor: string, name: string) => {

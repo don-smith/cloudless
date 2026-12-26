@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
@@ -53,4 +54,22 @@ test('lookup selects by exactly one of identity or principalId', () => {
   assert.deepEqual(lookup.required, ['method']);
   assert.deepEqual(lookup.oneOf.map((branch) => branch.required), [['identity'], ['principalId']]);
   assert.deepEqual(schema.$defs.lookupResult.required, ['principal']);
+});
+
+// Verifies: TEAM.SYS.PKG-R03
+test('principals 2.0 freezes a separate multi-key schema without changing legacy grants', async () => {
+  const v11 = await readFile(new URL('principals-1.1.schema.json', directory));
+  const v20 = await readFile(new URL('../v2/principals.schema.json', directory));
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  assert.equal(digest(v11), 'cd7e25c57042857f6b911725f810d5ccb5d6cbb51be8db0a5c705ad01df8b564');
+  assert.equal(digest(v20), 'debd67c795b94da5199b20e66cb05c10f9d252b452b6f390ca553e3a83d2ab31');
+  const legacy = JSON.parse(v11).$defs;
+  const full = JSON.parse(v20).$defs;
+  for (const [name, value] of Object.entries(legacy)) {
+    if (name !== 'principal') assert.deepEqual(full[name], value, name);
+  }
+  closed(full.principal.properties, Object.keys(legacy.principal.properties));
+  assert.equal(full.principal.properties.keys.maxItems, 1024);
+  assert.equal(full.principal.properties.keys.uniqueItems, true);
+  assert.equal(full.principal.allOf[0].then.properties.keys.maxItems, 1);
 });

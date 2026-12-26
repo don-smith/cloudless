@@ -45,6 +45,7 @@ export type PanelLayoutEntry = {
 };
 
 export type Principal = {
+  readonly "authorKeys"?: readonly string[];
   readonly "fingerprint": string;
   readonly "identity": string;
   readonly "kind": "person" | "agent";

@@ -43,6 +43,19 @@ pub enum TestAction {
         group: MembershipOperationId,
         agent: PublicIdentity,
     },
+    AttachDevice {
+        group: MembershipOperationId,
+        device: PublicIdentity,
+        label: String,
+    },
+    RemoveDevice {
+        group: MembershipOperationId,
+        device: PublicIdentity,
+        retained_name_edit: Option<[u8; 32]>,
+    },
+    RevokePerson {
+        group: MembershipOperationId,
+    },
 }
 
 fn secret(bytes: &[u8; 32]) -> SecretKey {
@@ -123,6 +136,25 @@ pub fn try_sign_operation(
         TestAction::RemoveAgentKey { group, agent } => {
             MembershipAction::RemoveAgentKey { group, agent }
         }
+        TestAction::AttachDevice {
+            group,
+            device,
+            label,
+        } => MembershipAction::AttachDevice {
+            group,
+            device,
+            label,
+        },
+        TestAction::RemoveDevice {
+            group,
+            device,
+            retained_name_edit,
+        } => MembershipAction::RemoveDevice {
+            group,
+            device,
+            retained_name_edit,
+        },
+        TestAction::RevokePerson { group } => MembershipAction::RevokePerson { group },
     };
     MembershipEnvelope::sign(
         &author,
@@ -221,6 +253,29 @@ pub fn replay_for_tests(
     creator: PublicIdentity,
     operations: &[Vec<u8>],
 ) -> Result<MembershipSnapshot, MembershipError> {
+    replay_fixture(workspace_id, creator, operations).map(|projection| projection.snapshot())
+}
+
+/// Resolves authors after replaying the fixture through the canonical seam.
+#[doc(hidden)]
+pub fn replay_authors_for_tests(
+    workspace: WorkspaceId,
+    creator: PublicIdentity,
+    operations: &[Vec<u8>],
+    authors: &[PublicIdentity],
+) -> Result<Vec<crate::AuthorResolution>, MembershipError> {
+    let projection = replay_fixture(workspace, creator, operations)?;
+    Ok(authors
+        .iter()
+        .map(|&author| crate::principals::resolve_author(&projection, author))
+        .collect())
+}
+
+fn replay_fixture(
+    workspace_id: WorkspaceId,
+    creator: PublicIdentity,
+    operations: &[Vec<u8>],
+) -> Result<super::WorkspaceProjection, MembershipError> {
     let mut map = BTreeMap::new();
     let mut genesis_id = None;
     for bytes in operations {
@@ -232,5 +287,4 @@ pub fn replay_for_tests(
     }
     let genesis_id = genesis_id.ok_or(MembershipError::ConflictingGenesis)?;
     super::projection::replay(workspace_id, creator, genesis_id, map)
-        .map(|projection| projection.snapshot())
 }

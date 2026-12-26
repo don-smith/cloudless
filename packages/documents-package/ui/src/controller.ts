@@ -430,10 +430,10 @@ export class DocumentsController {
 
   /** The current Workspace Person Name for an author identity, with duplicate detection. */
   labelFor(author: string, isLocal: boolean): string {
-    const person = this._state.names.persons.find((p) => p.identity === author);
+    const person = this._state.names.persons.find((p) => (p.authorKeys ?? [p.identity]).includes(author));
     const name = person?.name ?? null;
     const duplicate = name !== null && this._state.names.persons.filter((p) => p.name === name).length > 1;
-    return authorLabel(author, undefined, isLocal, name, duplicate);
+    return authorLabel(person?.identity ?? author, undefined, isLocal, name, duplicate);
   }
 
   /** Applies a roster event, reassembling multi-part rosters by cursor and part order. */

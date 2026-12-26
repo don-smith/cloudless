@@ -17,10 +17,12 @@ class FakeField {
     public readonly defaultValue: string,
     public readonly type = "text",
     className = "",
+    private readonly sensitive = false,
   ) {
     this.classList = { contains: (name) => className.split(" ").includes(name) };
   }
 
+  public hasAttribute(name: string): boolean { return this.sensitive && name === "data-sensitive"; }
   public focus(): void { this.ownerDocument.activeElement = this; }
   public setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
   public dispatchEvent(event: Event): boolean { this.events.push(event.type); return true; }
@@ -66,6 +68,13 @@ describe("form drafts across a re-render", () => {
     expect(fresh[2]!.events).toEqual([]);
     expect(document.activeElement).toBe(fresh[2]);
     expect([fresh[2]!.selectionStart, fresh[2]!.selectionEnd]).toEqual([0, 0]);
+  });
+
+  it("does not capture pasted invitation material even while the field has focus", () => {
+    const document: FakeDocument = { activeElement: null, defaultView: null };
+    const invitation = new FakeField(document, "pairing-invitation", "synthetic invitation", "", "textarea", "", true);
+    invitation.focus();
+    expect(captureDrafts(screen([invitation]))).toEqual([]);
   });
 
   it("skips a field that is gone or disabled after the render", () => {

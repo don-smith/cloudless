@@ -79,7 +79,7 @@ function model(change: Partial<ShellModel> = {}): ShellModel {
 }
 
 describe("display-safe Shell presentation", () => {
-  it("builds chooser, active Workspace, member, feedback, and error models without operational identifiers", async () => {
+  it("builds chooser, active Workspace, member, feedback, and error models without internal state identifiers", async () => {
     const unsafeMembership = { ...membership, epoch: "secret-membership-epoch" };
     const presented = await buildShellPresentation(model({
       memberships: { [workspace.id]: unsafeMembership },
@@ -100,7 +100,7 @@ describe("display-safe Shell presentation", () => {
       membership.version,
       String(workspace.createdAtUnixMs),
     ]) expect(serialized).not.toContain(forbidden);
-    for (const { identity } of membership.members) expect(serialized).not.toContain(identity.slice(0, 12));
+    expect(presented.workspace?.members[0]?.devices[0]?.identity).toBe(membership.members[0]?.identity);
   });
 
   it("represents loading, no-Workspace, and empty-membership states deliberately", async () => {

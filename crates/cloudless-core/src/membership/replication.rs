@@ -11,7 +11,7 @@ use crate::error::MembershipError;
 use crate::{MembershipOperationId, PublicIdentity};
 
 use super::MembershipAction;
-use super::projection::WorkspaceProjection;
+use super::projection::{WorkspaceProjection, device_admission};
 
 /// One session carries at most a whole accepted operation set, which every
 /// accepted mutation already preflights against the same bound.
@@ -157,24 +157,79 @@ fn former_person_closure(
     projection: &WorkspaceProjection,
     peer: PublicIdentity,
 ) -> BTreeSet<MembershipOperationId> {
-    let mut closure = BTreeSet::new();
     let unrevoked_conflict = projection.has_unrevoked_person_conflict(peer);
+    let groups = projection
+        .operations
+        .values()
+        .filter_map(device_admission)
+        .filter_map(|(device, group)| (peer == device).then_some(group))
+        .collect::<BTreeSet<_>>();
     let mut pending = projection
         .operations
-        .iter()
-        .filter(|(_, operation)| {
-            matches!(&operation.action, MembershipAction::Revoke { target, .. } if *target == peer)
-                || (unrevoked_conflict
-                    && (matches!(&operation.action, MembershipAction::AddAgentKey { agent, .. } if *agent == peer)
-                        || matches!(&operation.action, MembershipAction::Admit { target, .. } if *target == peer)))
+        .values()
+        .filter(|operation| match operation.action {
+            MembershipAction::Revoke { target, group } => target == peer || groups.contains(&group),
+            MembershipAction::RevokePerson { group } => groups.contains(&group),
+            MembershipAction::RemoveDevice { device, group, .. } => {
+                device == peer && groups.contains(&group)
+            }
+            MembershipAction::AddAgentKey { agent, .. } => unrevoked_conflict && agent == peer,
+            _ => {
+                unrevoked_conflict
+                    && device_admission(operation).is_some_and(|(device, _)| device == peer)
+            }
         })
-        .map(|(id, _)| *id)
+        .map(|operation| operation.id)
         .collect::<Vec<_>>();
-    while let Some(id) = pending.pop() {
-        if !closure.insert(id) {
-            continue;
+    if pending.is_empty() {
+        // An attachment can become ineffective without naming this device in a
+        // removal. Include only removal witnesses on its own approval lineage.
+        let mut checked = BTreeSet::new();
+        let mut attachments = projection
+            .operations
+            .values()
+            .filter_map(|op| match op.action {
+                MembershipAction::AttachDevice { device, .. } if device == peer => Some(op.id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        while let Some(attachment) = attachments.pop() {
+            if !checked.insert(attachment) {
+                continue;
+            }
+            let op = &projection.operations[&attachment];
+            let MembershipAction::AttachDevice { group, .. } = op.action else {
+                continue;
+            };
+            for removal in projection.operations.values() {
+                if matches!(removal.action, MembershipAction::RemoveDevice { group: target_group, device, .. }
+                    if target_group == group && device == op.author)
+                    && !causal_closure(projection, vec![removal.id]).contains(&attachment)
+                {
+                    pending.extend([removal.id, attachment]);
+                }
+            }
+            for id in causal_closure(projection, op.dependencies.clone()) {
+                if matches!(projection.operations[&id].action, MembershipAction::AttachDevice { group: source_group, device, .. }
+                    if source_group == group && device == op.author)
+                {
+                    attachments.push(id);
+                }
+            }
         }
-        if let Some(operation) = projection.operations.get(&id) {
+    }
+    causal_closure(projection, pending)
+}
+
+fn causal_closure(
+    projection: &WorkspaceProjection,
+    mut pending: Vec<MembershipOperationId>,
+) -> BTreeSet<MembershipOperationId> {
+    let mut closure = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if let Some(operation) = projection.operations.get(&id)
+            && closure.insert(id)
+        {
             pending.extend(operation.dependencies.iter().copied());
         }
     }

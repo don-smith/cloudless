@@ -60,15 +60,15 @@ impl CoreRuntime {
                 .get(&workspace_id)
                 .ok_or(crate::SynchronizationError::PrincipalNotBound)?;
             let registry = crate::principals::registry(projection);
-            let (_, agent_identity, kind, steward, _) = registry
+            let (_, agent_identity, kind, _, anchor) = registry
                 .iter()
                 .copied()
                 .find(|(candidate, _, _, _, _)| *candidate == id)
                 .ok_or(crate::SynchronizationError::PrincipalNotBound)?;
-            let stewarded_here = registry.iter().any(|(person, key, _, _, _)| {
-                Some(*person) == steward && *key == self.public_identity
-            });
-            if kind != crate::PrincipalKind::Agent || !stewarded_here {
+            if kind != crate::PrincipalKind::Agent
+                || projection.agent_custodian(anchor) != Some(self.public_identity)
+                || !projection.contains_installation_member(self.public_identity)
+            {
                 return Err(crate::SynchronizationError::PrincipalNotBound);
             }
             let bound =
@@ -140,7 +140,7 @@ impl CoreRuntime {
         if state.poisoned {
             return Err(crate::SynchronizationError::RuntimeUnavailable);
         }
-        let author = crate::synchronization::protection_control_author(grant)?;
+        let (author, _) = crate::synchronization::protection_grant_binding(grant)?;
         let projection = state
             .memberships
             .get(&workspace_id)

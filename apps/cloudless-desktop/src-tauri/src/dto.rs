@@ -46,6 +46,10 @@ pub struct MemberDto {
     pub principal_id: String,
     pub kind: PrincipalKindDto,
     pub steward_principal_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_agent_custody: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +75,8 @@ impl MemberDto {
             principal_id: principal.id().to_string(),
             kind: principal.kind().into(),
             steward_principal_id: principal.steward_principal_id().map(|id| id.to_string()),
+            device_label: None,
+            local_agent_custody: None,
             role: match value.role() {
                 MembershipRole::Member => MemberRoleDto::Member,
                 MembershipRole::Manager => MemberRoleDto::Manager,
@@ -154,6 +160,14 @@ pub struct WorkspaceStateDto {
     pub membership: MembershipDto,
 }
 
+/// Core has durably imported the Workspace; Package activation is a separate outcome.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedDeviceDto {
+    pub workspace: WorkspaceDto,
+    pub package_error: Option<crate::error::BridgeError>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationDto {
     pub value: String,
@@ -194,6 +208,8 @@ mod tests {
                     principal_id: "c".repeat(64),
                     kind: PrincipalKindDto::Person,
                     steward_principal_id: None,
+                    device_label: None,
+                    local_agent_custody: None,
                 },
                 MemberDto {
                     identity: "a".repeat(64),
@@ -201,6 +217,8 @@ mod tests {
                     principal_id: "d".repeat(64),
                     kind: PrincipalKindDto::Person,
                     steward_principal_id: None,
+                    device_label: None,
+                    local_agent_custody: None,
                 },
             ],
         };

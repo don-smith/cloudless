@@ -1,4 +1,4 @@
-//! Length-delimited, bounded frame I/O for `cloudless/package-sync/2`.
+//! Length-delimited, bounded frame I/O for `cloudless/package-sync/3`.
 //!
 //! Every frame is read in two steps: a four-byte length, then exactly that many
 //! bytes. The length is checked against the cap for the session's current
@@ -139,7 +139,7 @@ impl ProtectionBundleWire {
     }
 }
 
-/// Every frame `cloudless/package-sync/2` carries.
+/// Every frame `cloudless/package-sync/3` carries.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum LogSyncWire {
     Hello {

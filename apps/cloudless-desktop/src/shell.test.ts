@@ -4,7 +4,7 @@ import fixture from "../contracts/fixtures/bridge-contract.json";
 import { ADDRESS_ICONS } from "./address-bar";
 import { ApplicationUpdateController, BrowserApplicationUpdateView } from "./application-update";
 import type { ApplicationUpdateBridge, ApplicationUpdateSnapshot } from "./application-update-contracts";
-import type { CloudlessBridge } from "./bridge";
+import { bridge, type CloudlessBridge } from "./bridge";
 import type { Installation, Invitation, Membership, PrincipalsSnapshot, Workspace, WorkspaceState } from "./contracts";
 import type { PackageHostSnapshot, PackageInstanceKey, PackageManagementBridge } from "./package-contracts";
 import type { PackageLifecycleResult } from "./package-shell";
@@ -263,6 +263,7 @@ function harness(
     refresh?: () => Promise<PackageHostSnapshot>;
     hide?: () => Promise<void>;
     copy?: (text: string) => Promise<void>;
+    linkDevice?: (invitation: string, label: string) => Promise<boolean>;
     lifecycle?: (action: "suspend" | "recover" | "dispose", instance: PackageInstanceKey) => Promise<PackageLifecycleResult>;
   }> = {},
   toolbar: HTMLElement = document.createElement("header"),
@@ -337,7 +338,10 @@ function harness(
       addAgent: agentActions.addAgent ?? (async () => undefined),
       removeAgent: agentActions.removeAgent ?? (async () => undefined),
       renameAgent: agentActions.renameAgent ?? (async () => undefined),
-      removeMember: async (id: string, identity: string) => { calls.push(`remove-member:${id}:${identity}`); },
+      removePerson: async (id, personId) => { calls.push(`remove-person:${id}:${personId}`); },
+      removeDevice: async (id, device) => { calls.push(`remove-device:${id}:${device}`); },
+      copyDevicePairingInvitation: async (id) => { calls.push(`copy-pairing:${id}`); return true; },
+      linkDevice: packageBehavior.linkDevice ?? (async () => false),
       copyInvitation: async () => undefined,
       refreshMembership: async (id) => { calls.push(`refresh:${id}`); },
       retry: async () => { calls.push("retry"); },
@@ -403,7 +407,7 @@ describe("persistent Shell frame", () => {
 
     expect(test.shell.frame()).toBe(frame);
     expect(test.shell.frame().packageMount).toBe(mount);
-    expect(test.frame.shellScreen.innerHTML).toContain("Workspace Invitations");
+    expect(test.frame.shellScreen.innerHTML).toContain("Invite a Person");
   });
 
   it("selects Home at startup and whenever the active Workspace switches to one with no history", async () => {
@@ -508,6 +512,25 @@ describe("persistent Shell frame", () => {
       `recover:${privatePackageKey.packageIdentity}`,
       `dispose:${privatePackageKey.packageIdentity}`,
     ]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.TRANS-R06, TEAM.SYS.MEM-R10
+  it("shows background upgrade guidance only in the affected open Workspace and clears it with the status", async () => {
+    const test = harness();
+    const message = "Update all devices in this Workspace before retrying.";
+    await test.shell.updateWorkspace(model());
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
+    const pending = { ...model(), workspaceUpgradeRequired: { [workspace.id]: true } };
+    await test.shell.updateWorkspace(pending);
+    expect(test.frame.notifications?.innerHTML).toContain(message);
+    expect(test.frame.notifications?.hidden).toBe(false);
+    await test.shell.navigate({ kind: "home", workspaceId: otherWorkspace.id });
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
+    await test.shell.navigate({ kind: "home", workspaceId: workspace.id });
+    expect(test.frame.notifications?.innerHTML).toContain(message);
+    const cleared = { ...model(), workspaceUpgradeRequired: { [workspace.id]: false } };
+    await test.shell.updateWorkspace(cleared);
+    expect(test.frame.notifications?.innerHTML).not.toContain(message);
   });
 
   it("keeps a failed Package snapshot visible and retries it from the owning screens", async () => {
@@ -773,7 +796,7 @@ describe("persistent Shell frame", () => {
     expect(test.calls).not.toContain("retry");
   });
 
-  it("keeps protocol data out of normal text, attributes, and accessible labels on every Workspace screen", async () => {
+  it("keeps internal protocol state off Workspace screens and does not render Installation identities", async () => {
     const test = harness();
     await test.shell.updateWorkspace(model());
     test.shell.updatePackages(packages);
@@ -813,7 +836,6 @@ describe("persistent Shell frame", () => {
         "secret-diagnostic-recovery",
         "secret-diagnostic-id",
       ]) expect(html).not.toContain(forbidden);
-      // Member identities are never shown (they add nothing a Person can use).
       for (const { identity } of membership.members) expect(html).not.toContain(identity.slice(0, 12));
     }
   });
@@ -823,7 +845,7 @@ describe("persistent Shell frame", () => {
 describe("Workspace Agent Shell controls", () => {
   const agentId = "e".repeat(64);
   const agentIdentity = "f".repeat(64);
-  const agent = { identity: agentIdentity, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64) };
+  const agent = { identity: agentIdentity, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), localAgentCustody: true };
   const principal = { principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), keys: [agentIdentity], name: "Helper", fingerprint: agentIdentity.slice(0, 12) };
 
   it("routes name-only add, ID-only removal and steward rename through settings", async () => {
@@ -1068,7 +1090,10 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
     renameWorkspacePrincipal: async () => undefined,
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
-    removeWorkspaceMember: async () => undefined,
+    createDevicePairingInvitation: async () => fixture.invitation as Invitation,
+    linkDevice: async () => ({ workspace, packageError: null }),
+    removeWorkspaceDevice: async () => undefined,
+    removeWorkspacePerson: async () => undefined,
   };
   const screen = new SettingsRegion();
   const frame: ShellFrame = {
@@ -1106,7 +1131,10 @@ it.each(["create", "join"] as const)("reconciles a completed %s while rejected R
       deleteWorkspace: (id) => controller.deleteWorkspace(id),
       addAgent: (id, name) => controller.addAgent(id, name),
       removeAgent: (id, agent) => controller.removeAgent(id, agent),
-      removeMember: (id, identity) => controller.removeMember(id, identity),
+      removePerson: (id, person) => controller.removePerson(id, person),
+      removeDevice: (id, device) => controller.removeDevice(id, device),
+      copyDevicePairingInvitation: (id) => controller.copyDevicePairingInvitation(id),
+      linkDevice: (invitation, label) => controller.linkDevice(invitation, label),
       renameAgent: (id, agent, name) => controller.renameAgent(id, agent, name),
       copyInvitation: (id) => controller.copyInvitation(id),
       refreshMembership: (id) => controller.refreshMembership(id),
@@ -2272,7 +2300,7 @@ describe("Members tab Person removal", () => {
     const test = harness(screen);
     await test.shell.updateWorkspace(withRoster(roster));
     await test.shell.navigate(route);
-    return { ...test, screen, writes: () => test.calls.filter((call) => call.startsWith("remove-member:")) };
+    return { ...test, screen, writes: () => test.calls.filter((call) => call.startsWith("remove-person:")) };
   }
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
@@ -2283,9 +2311,8 @@ describe("Members tab Person removal", () => {
     remove().click();
     let prompt = screen.querySelector("[data-member-removal-confirmation]")!;
     expect(prompt.closest(".member-row")).toBe(screen.querySelectorAll(".member-row")[0]);
-    expect(prompt.textContent).toContain("Remove Remote?");
+    expect(prompt.textContent).toContain("Remove Remote and all their devices?");
     expect(prompt.textContent).toContain("Removing this member does not erase data they already received.");
-    expect(screen.innerHTML).not.toContain(target.identity.slice(0, 12));
     expect(writes()).toEqual([]);
     prompt.querySelector<HTMLButtonElement>("[data-cancel-member-removal]")!.click();
     expect(screen.querySelector("[data-member-removal-confirmation]")).toBeNull();
@@ -2298,7 +2325,128 @@ describe("Members tab Person removal", () => {
     const confirm = prompt.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!;
     confirm.click();
     confirm.click();
-    expect(writes()).toEqual([`remove-member:${workspace.id}:${target.identity}`]);
+    expect(writes()).toEqual([`remove-person:${workspace.id}:${target.principalId}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("removes the selected device, not its Person, after a refresh reorders the roster", async () => {
+    const { screen, shell, calls } = await membersPage();
+    const laptop = { ...target, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const pairedRoster = { ...roster, members: [...roster.members, laptop] };
+    await shell.updateWorkspace(withRoster(pairedRoster));
+    expect(screen.innerHTML).not.toContain(laptop.identity.slice(0, 12));
+    screen.querySelector<HTMLButtonElement>('[aria-label="Remove device Laptop"]')!.click();
+    expect(screen.querySelector("[data-member-removal-confirmation]")?.textContent).toContain("Remove Laptop");
+    expect(screen.innerHTML).not.toContain(laptop.identity.slice(0, 12));
+    await shell.updateWorkspace(withRoster({ ...pairedRoster, members: [...pairedRoster.members].reverse() }));
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.click();
+    expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${laptop.identity}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("distinguishes duplicate devices and updates the same removal confirmation as the roster changes", async () => {
+    const { screen, shell, calls } = await membersPage();
+    const first = { ...target, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const second = { ...target, identity: "8".repeat(64), deviceLabel: "Laptop" };
+    const earlier = { ...target, identity: "6".repeat(64), deviceLabel: "Laptop" };
+    const show = (devices: Membership["members"]) => shell.updateWorkspace(withRoster({ ...roster, members: devices }));
+    const question = () => screen.querySelector("#member-removal-question")?.textContent;
+    const members = [...roster.members, second, first];
+    await show(members);
+    for (const suffix of ["1", "2"]) {
+      const label = `Laptop (device ${suffix})`;
+      const remove = screen.querySelector<HTMLButtonElement>(`[aria-label="Remove device ${label}"]`)!;
+      expect(remove?.closest(".member-device")?.querySelector("span")?.textContent?.trim()).toBe(label);
+    }
+    for (const device of [first, second]) expect(screen.innerHTML).not.toContain(device.identity.slice(0, 12));
+    screen.querySelector<HTMLButtonElement>('[aria-label="Remove device Laptop (device 2)"]')!.click();
+    expect(question()).toBe("Remove Laptop (device 2) from Remote?");
+    await show([...members].reverse());
+    expect(question()).toBe("Remove Laptop (device 2) from Remote?");
+    await show([earlier, ...members]);
+    expect(question()).toBe("Remove Laptop (device 3) from Remote?");
+    await show([...roster.members, second]);
+    expect(question()).toBe("Remove Laptop from Remote?");
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.click();
+    expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${second.identity}`]);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04
+  it("links in one submission with a friendly label and no visible Installation identity", async () => {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const choice = { ...model(null), workspaces: [], memberships: {} };
+    const link = vi.fn(async () => {
+      await test.shell.updateWorkspace({ ...choice, loading: true, feedbackSection: "pair-device" });
+      return pending;
+    });
+    let complete!: (retain: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { complete = resolve; });
+    const test = harness(screen, { linkDevice: link });
+    await test.shell.updateWorkspace(choice);
+    const form = screen.querySelector<HTMLFormElement>("#pair-device")!;
+    expect(screen.textContent).not.toContain(installation.identity);
+    expect(form.querySelectorAll('button[type="submit"]').length).toBe(1);
+    const input = form.querySelector<HTMLTextAreaElement>("#pairing-invitation")!;
+    input.value = "synthetic pairing invitation";
+    form.querySelector<HTMLInputElement>("#pairing-device-label")!.value = "Travel laptop";
+    form.requestSubmit();
+    form.requestSubmit();
+    expect(link).toHaveBeenCalledExactlyOnceWith("synthetic pairing invitation", "Travel laptop");
+    await vi.waitFor(() => { expect(screen.textContent).toContain("Linking…"); });
+    expect(screen.querySelector("#pairing-invitation")).toBe(input);
+    complete(false);
+    await test.shell.updateWorkspace(model());
+    expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
+    expect(screen.querySelector("#pairing-invitation")).toBeNull();
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R09, TEAM.SYS.TRANS-R05
+  it("offers a deliberate retry with the same pairing form after the connection is interrupted", async () => {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const link = vi.fn<CloudlessBridge["linkDevice"]>()
+      .mockRejectedValueOnce({ code: "connection_interrupted", retryable: true })
+      .mockResolvedValueOnce({ workspace, packageError: null });
+    const test = harness(screen, { linkDevice: (invitation, label) => controller.linkDevice(invitation, label) });
+    let rendered = Promise.resolve();
+    const controller = new ShellController({
+      ...bridge,
+      installationDetails: async () => installation,
+      listWorkspaces: async () => [],
+      linkDevice: link,
+      currentMembership: async () => membership,
+      principalsSnapshot: async () => fixture.principals as PrincipalsSnapshot,
+      subscribePrincipals: async () => undefined,
+    }, (next) => {
+      rendered = test.shell.updateWorkspace(next);
+      void rendered.catch(() => undefined);
+    }, undefined, test.timers);
+    try {
+      await controller.load();
+      await rendered;
+      const form = () => screen.querySelector<HTMLFormElement>("#pair-device")!;
+      const invitationField = () => form().querySelector<HTMLTextAreaElement>("#pairing-invitation")!;
+      const labelField = () => form().querySelector<HTMLInputElement>("#pairing-device-label")!;
+      const invitation = "synthetic pairing retry input";
+      const label = "Travel laptop";
+      invitationField().value = invitation;
+      labelField().value = label;
+      form().requestSubmit();
+      await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ error: "connection_interrupted", loading: false }));
+      await rendered;
+      expect(screen.querySelector('[role="alert"]')?.textContent).toContain("retry here with the same invitation");
+      expect(screen.querySelector('[role="alert"]')?.textContent).not.toContain("Restart");
+      expect(invitationField().value).toBe(invitation);
+      expect(labelField().value).toBe(label);
+      expect(screen.innerHTML).not.toContain(invitation);
+      expect(JSON.stringify(controller.snapshot())).not.toContain(invitation);
+      expect(link).toHaveBeenCalledExactlyOnceWith(invitation, label);
+      form().requestSubmit();
+      await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
+      expect(link.mock.calls).toEqual([[invitation, label], [invitation, label]]);
+      expect(screen.querySelector("#pairing-invitation")).toBeNull();
+    } finally {
+      controller.dispose();
+    }
   });
 
   // Verifies: TEAM.SYS.SHELL-R04
@@ -2505,7 +2653,7 @@ describe("Shell pages (ADR 0055)", () => {
     expect(test.screen.textContent).not.toContain("Your Workspaces");
     expect(test.screen.querySelector("[data-choose-workspace], .workspace-list, .screen-section")).toBeNull();
     const groups = [...test.screen.querySelectorAll(".workspace-chooser-panel > .package-page-group")];
-    expect(groups.map((group) => group.querySelector("h2")?.textContent)).toEqual(["Join a Workspace", "Create a Workspace"]);
+    expect(groups.map((group) => group.querySelector("h2")?.textContent)).toEqual(["Join a Workspace", "Create a Workspace", "Link this device"]);
     expect(groups[0]!.querySelector("form")?.id).toBe("join-workspace");
     expect(groups[1]!.querySelector("form")?.id).toBe("create-workspace");
 

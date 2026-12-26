@@ -13,12 +13,12 @@ import type { ShellRoute } from "./shell";
 import { ADDRESS_ICONS, entryLabel, tierTag, WORKSPACE_CHOOSER_TITLE } from "./address-bar";
 import type { SettingsTab } from "./shell-address";
 import type { NavigationEntry } from "./shell-navigation";
-import { removablePersonIdentities } from "./member-presentation";
+import { offersRemoval, type RemovalSubject } from "./member-presentation";
 
-export type MemberRemovalTarget = Readonly<{ workspaceId: string; identity: string }>;
+export type MemberRemovalTarget = Readonly<{ workspaceId: string; subject: RemovalSubject }>;
 
 type MemberRemoval = Readonly<{
-  identity: string;
+  subject: RemovalSubject;
   outcome: "pending" | "committed" | "uncertain" | "stale";
 }>;
 
@@ -28,6 +28,7 @@ export type ShellModel = Readonly<{
   memberships: Readonly<Record<string, Membership>>;
   principals: Readonly<Record<string, PrincipalsSnapshot>>;
   activeWorkspaceId: string | null;
+  workspaceUpgradeRequired?: Readonly<Partial<Record<string, boolean>>>;
   loading: boolean;
   error: ShellErrorCode | null;
   notice: string | null;
@@ -35,12 +36,12 @@ export type ShellModel = Readonly<{
   memberRemovals: Readonly<Record<string, MemberRemoval>>;
   /** The settings group whose action produced `error` or `notice`; null shows it at the top of the screen. */
   feedbackSection: FeedbackSection | null;
-  /** The origin of Person removal feedback. Other action results are unscoped. */
+  /** The Workspace that originated a scoped result, even if the selection has changed. */
   feedbackWorkspaceId?: string;
 }>;
 
 /** A group of the Workspace settings or chooser screen that shows its own action results (`TEAM.SYS.SHELL-R08`). */
-export type FeedbackSection = "workspace-name" | "your-name" | "members" | "invitations" | "delete" | "create" | "join";
+export type FeedbackSection = "workspace-name" | "your-name" | "members" | "invitations" | "pairing" | "pair-device" | "delete" | "create" | "join";
 
 const initialModel: ShellModel = {
   installation: null,
@@ -144,10 +145,20 @@ export class ShellController {
   }
 
   /** Resolves `true` once the Invitation is on the clipboard, so the control can confirm it. */
-  public async copyInvitation(workspaceId: string): Promise<boolean> {
+  public copyInvitation(workspaceId: string): Promise<boolean> {
+    return this.copyAdmission(workspaceId, false);
+  }
+
+  public copyDevicePairingInvitation(workspaceId: string): Promise<boolean> {
+    return this.copyAdmission(workspaceId, true);
+  }
+
+  private async copyAdmission(workspaceId: string, pairing: boolean): Promise<boolean> {
+    if (this.model.loading) return false;
+    const section = pairing ? "pairing" : "invitations";
     let copiedInvitation = false;
     await this.perform(async () => {
-      const invitation = this.bridge.createWorkspaceInvitation(workspaceId);
+      const invitation = pairing ? this.bridge.createDevicePairingInvitation(workspaceId) : this.bridge.createWorkspaceInvitation(workspaceId);
       const [created, copied] = await Promise.allSettled([
         invitation,
         this.copy(invitation.then(({ value }) => value)),
@@ -155,12 +166,12 @@ export class ShellController {
       // A failed create also fails the copy; report the cause, not its echo.
       if (created.status === "rejected") throw created.reason;
       if (copied.status === "rejected") {
-        this.set({ error: "clipboard_write" });
+        this.set({ error: "clipboard_write", feedbackWorkspaceId: workspaceId });
         return;
       }
       copiedInvitation = true;
-      this.set({ notice: "Workspace Invitation copied. Keep it private." });
-    }, "invitations");
+      this.set({ notice: pairing ? "Device pairing invitation copied. Keep it private." : "Workspace Invitation copied. Keep it private.", feedbackWorkspaceId: workspaceId });
+    }, section, workspaceId);
     return copiedInvitation;
   }
 
@@ -187,6 +198,31 @@ export class ShellController {
     }, "join");
   }
 
+  /** True keeps the invitation in the open form for a deliberate retry. */
+  public async linkDevice(invitation: string, label: string): Promise<boolean> {
+    if (this.model.loading) return false;
+    let retainInvitation = false;
+    await this.perform(async () => {
+      const paired = await this.bridge.linkDevice(invitation, label).catch((error: unknown) => {
+        retainInvitation = isBridgeError(error) && (error.retryable || error.code === "invalid_input");
+        throw error;
+      });
+      const { workspace } = paired;
+      const existing = this.model.workspaces.filter(({ id }) => id !== workspace.id);
+      this.set({ workspaces: [...existing, workspace], activeWorkspaceId: workspace.id,
+        notice: `Device linked to ${workspace.name}`, feedbackSection: null });
+      try {
+        await this.refreshRoster(workspace.id, undefined);
+      } catch {
+        this.set({ error: "paired_roster_read_failed", feedbackWorkspaceId: workspace.id });
+        await this.loadOptionalPrincipals(workspace.id);
+        return;
+      }
+      if (paired.packageError) this.set({ error: paired.packageError.code, feedbackWorkspaceId: workspace.id });
+    }, "pair-device");
+    return retainInvitation;
+  }
+
   /** Deletes the Workspace and all of its data on this Installation (ADR 0050). */
   public async deleteWorkspace(workspaceId: string): Promise<void> {
     await this.perform(async () => {
@@ -203,6 +239,7 @@ export class ShellController {
         workspaces,
         memberships,
         principals,
+        workspaceUpgradeRequired: Object.fromEntries(Object.entries(this.model.workspaceUpgradeRequired ?? {}).filter(([id]) => id !== workspaceId)),
         memberRemovals: this.memberRemovalsAfter(workspaceId),
         activeWorkspaceId: this.model.activeWorkspaceId === workspaceId ? workspaces[0]?.id ?? null : this.model.activeWorkspaceId,
         notice: `Deleted ${name}`,
@@ -249,28 +286,39 @@ export class ShellController {
     }, "members");
   }
 
-  public async removeMember(workspaceId: string, identity: string): Promise<void> {
-    if (this.model.loading || !canRemoveMember(this.model, { workspaceId, identity })) return;
+  public removePerson(workspaceId: string, personId: string): Promise<void> {
+    return this.removeMember(workspaceId, { kind: "person", id: personId });
+  }
+
+  public removeDevice(workspaceId: string, deviceIdentity: string): Promise<void> {
+    return this.removeMember(workspaceId, { kind: "device", id: deviceIdentity });
+  }
+
+  private async removeMember(workspaceId: string, subject: RemovalSubject): Promise<void> {
+    if (this.model.loading || !canRemoveMember(this.model, { workspaceId, subject })) return;
+    const person = subject.kind === "person";
+    const notRemovable = person ? "member_not_removable" : "device_not_removable";
     await this.perform(async () => {
-      this.set({ memberRemovals: this.memberRemovalsAfter(workspaceId, { identity, outcome: "pending" }) });
+      this.set({ memberRemovals: this.memberRemovalsAfter(workspaceId, { subject, outcome: "pending" }) });
       let outcome: MemberRemoval["outcome"] = "committed";
       try {
-        await this.bridge.removeWorkspaceMember(workspaceId, identity);
+        if (person) await this.bridge.removeWorkspacePerson(workspaceId, subject.id);
+        else await this.bridge.removeWorkspaceDevice(workspaceId, subject.id);
       } catch (error) {
         if (isBridgeError(error) && error.code === "uncertain_storage_outcome") {
           outcome = "uncertain";
-        } else if (isBridgeError(error) && error.code === "member_not_removable") {
+        } else if (isBridgeError(error) && error.code === notRemovable) {
           outcome = "stale";
         } else {
           this.set({ memberRemovals: this.memberRemovalsAfter(workspaceId) });
           throw error;
         }
       }
-      const removal = { identity, outcome };
+      const removal = { subject, outcome };
       this.set({
         memberRemovals: this.memberRemovalsAfter(workspaceId, removal),
-        ...(outcome === "committed" ? { notice: "Member removed" } : {}),
-        ...(outcome === "stale" ? { error: "member_not_removable" as const } : {}),
+        ...(outcome === "committed" ? { notice: person ? "Person removed" : "Device removed" } : {}),
+        ...(outcome === "stale" ? { error: notRemovable } : {}),
         ...(outcome !== "uncertain" ? this.memberRemovalFeedback(workspaceId) : {}),
       });
       // The mutation is never replayed. If the read fails, keep Person removal blocked for this Workspace.
@@ -296,13 +344,16 @@ export class ShellController {
     let result: Partial<ShellModel> = notice ? { notice } : {};
     // A read started before this mutation cannot reconcile its outcome.
     if (removal && this.model.memberRemovals[workspaceId] === removal) {
-      const present = memberships[workspaceId]?.members.some(({ identity }) => identity === removal.identity);
+      const { subject } = removal;
+      const person = subject.kind === "person";
+      const present = memberships[workspaceId]?.members.some(({ identity, principalId, kind }) =>
+        kind === "person" && (person ? principalId : identity) === subject.id);
       if (removal.outcome === "committed" && present) return;
       result = { ...result, memberRemovals: this.memberRemovalsAfter(workspaceId) };
       if (removal.outcome === "uncertain") {
         result = { ...result, ...(present
-          ? { notice: null, error: "member_removal_unconfirmed" }
-          : { notice: "This Person is no longer a Workspace Member" }) };
+          ? { notice: null, error: person ? "member_removal_unconfirmed" : "device_removal_unconfirmed" }
+          : { notice: person ? "This Person is no longer a Workspace Member" : "This device is no longer on the current roster" }) };
       }
     }
     this.set({
@@ -393,7 +444,11 @@ export class ShellController {
         if (this.disposed || !this.model.workspaces.some(({ id }) => id === workspaceId)) return;
         this.set({ memberships: this.mergeMemberships({ [workspaceId]: membership }) });
       }).catch(() => undefined);
-    }, terminated).catch(terminated);
+    }, terminated, (upgradeRequired) => {
+      if (this.disposed || this.watched.get(workspaceId) !== attempt || !this.model.workspaces.some(({ id }) => id === workspaceId)) return;
+      if (upgradeRequired === (this.model.workspaceUpgradeRequired?.[workspaceId] === true)) return;
+      this.set({ workspaceUpgradeRequired: { ...this.model.workspaceUpgradeRequired, [workspaceId]: upgradeRequired } });
+    }).catch(terminated);
   }
 
   private async loadMemberships(workspaces: readonly Workspace[]): Promise<Record<string, Membership>> {
@@ -404,7 +459,7 @@ export class ShellController {
 
   /** Runs one action; its result shows in `section`, or at the top of the screen when none is given. */
   private async perform(
-    operation: () => Promise<void>, section: FeedbackSection | null = null, removalWorkspaceId?: string,
+    operation: () => Promise<void>, section: FeedbackSection | null = null, feedbackWorkspaceId?: string,
   ): Promise<void> {
     this.set({ loading: true, error: null, notice: null, feedbackSection: section, feedbackWorkspaceId: undefined });
     try {
@@ -412,7 +467,7 @@ export class ShellController {
     } catch (error: unknown) {
       this.set({
         error: isBridgeError(error) ? error.code : "invalid_input",
-        ...(removalWorkspaceId !== undefined ? this.memberRemovalFeedback(removalWorkspaceId) : {}),
+        ...(feedbackWorkspaceId !== undefined ? { feedbackWorkspaceId } : {}),
       });
     } finally {
       this.set({ loading: false });
@@ -448,9 +503,9 @@ export class ShellController {
   }
 }
 
-export function canRemoveMember(model: ShellModel, { workspaceId, identity }: MemberRemovalTarget): boolean {
+export function canRemoveMember(model: ShellModel, { workspaceId, subject }: MemberRemovalTarget): boolean {
   return !model.memberRemovals[workspaceId]
-    && removablePersonIdentities(model.installation, model.workspaces.find(({ id }) => id === workspaceId), model.memberships[workspaceId]).has(identity);
+    && offersRemoval(model.installation, model.workspaces.find(({ id }) => id === workspaceId), model.memberships[workspaceId], subject);
 }
 
 /**
@@ -475,7 +530,7 @@ export type ShellRendererInput = Readonly<{
   packagePage?: string;
   /** The Agent whose name is being edited in place, by Principal ID. */
   editingAgentId?: string | null;
-  pendingMemberRemovalIndex?: number;
+  pendingMemberRemoval?: RemovalSubject;
   hidePersonRemoval?: boolean;
   /** The Add Personal Package flow is open, so its + button is hidden until the flow closes. */
   packageInstallOpen?: boolean;
@@ -528,7 +583,7 @@ export function renderShell(
   const removal = presentation.memberRemoval?.workspaceId === workspaceId ? presentation.memberRemoval.outcome : null;
   const removalWarning = !presentation.loading && removal !== null && removal !== "pending"
     ? renderStatusMessage({ message: {
-      committed: "Member removed, but the roster could not be refreshed. Refresh members before another removal.",
+      committed: "Removal saved, but the roster could not confirm it. Refresh members before another removal.",
       uncertain: "Cloudless could not confirm the removal or refresh the roster. Refresh members or restart Cloudless before another removal.",
       stale: "The roster could not be refreshed. Refresh members before another removal.",
     }[removal], failed: false, persistent: true }, null, '<button id="retry-member-removal-refresh" type="button">Refresh members</button>')
@@ -553,12 +608,18 @@ export function renderShell(
   if (route.kind === "workspace-chooser") {
     // The settings page structure without tabs: Join first, because people join more often than they create.
     const join = settingsGroup("join-workspace", "Join a Workspace", "", `${feedbackFor("join")}<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>
-      <textarea id="invitation-value" required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Join</button></form>`);
+      <textarea id="invitation-value" data-sensitive required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Join</button></form>`);
+    const linking = presentation.loading && presentation.feedbackSection === "pair-device";
+    const pair = settingsGroup("pair-device", "Link this device", "Use a device pairing invitation from an existing device. Pairing does not create a new Person.", `${feedbackFor("pair-device")}
+      <form id="pair-device"><label for="pairing-invitation">Device pairing invitation</label><textarea id="pairing-invitation" data-sensitive required maxlength="8192" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"${linking ? " readonly" : ""}></textarea>
+      <label for="pairing-device-label">Device name</label><input id="pairing-device-label" required maxlength="256" autocomplete="off" placeholder="Travel laptop"${linking ? " readonly" : ""}>
+      <button type="submit"${presentation.loading ? " disabled" : ""}>${linking ? "Linking…" : "Link this device"}</button></form>`);
     const create = settingsGroup("create-workspace", "Create a Workspace", "", `${feedbackFor("create")}<form id="create-workspace"><label for="workspace-name">Workspace name</label>
       <input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button ${presentation.loading ? "disabled" : ""}>Create</button></form>`);
-    return `<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces</p><h1 id="chooser-heading" class="package-page-title">${WORKSPACE_CHOOSER_TITLE}</h1><p class="package-page-subtitle">Join a Workspace with a Workspace Invitation, or create a new one.</p></header><div class="workspace-settings-panel workspace-chooser-panel">${topFeedback(["create", "join"])}
+    return `<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces</p><h1 id="chooser-heading" class="package-page-title">${WORKSPACE_CHOOSER_TITLE}</h1><p class="package-page-subtitle">Join a Workspace with a Workspace Invitation, or create a new one.</p></header><div class="workspace-settings-panel workspace-chooser-panel">${topFeedback(["create", "join", "pair-device"])}
     ${join}
-    ${create}</div></section>`;
+    ${create}
+    ${pair}</div></section>`;
   }
 
   if (route.kind === "package-page") {
@@ -580,7 +641,7 @@ export function renderShell(
   const memberCount = workspace.memberCount === 1 ? "1 Member." : `${workspace.memberCount} Members.`;
   // Every group that shows its own result. A result whose group is on another tab waits there;
   // only a load failure, or a result whose group is gone, shows at the top of the tab.
-  const sections: readonly FeedbackSection[] = ["workspace-name", "your-name", "members", "invitations", ...(workspace.canDelete ? ["delete" as const] : [])];
+  const sections: readonly FeedbackSection[] = ["workspace-name", "your-name", "members", "invitations", "pairing", ...(workspace.canDelete ? ["delete" as const] : [])];
   let groups: string;
   if (tab === "general") {
     groups = `${settingsGroup("workspace-name", "Workspace name", "The name this Workspace has on this Installation. Other Members keep their own name for it.", `${feedbackFor("workspace-name")}<form id="rename-workspace"><label for="rename-workspace-name">Workspace name</label><div class="inline-field"><input id="rename-workspace-name" required maxlength="64" autocomplete="off" value="${escape(workspace.name)}"><button${disabled}>Rename</button></div></form>`)}
@@ -596,23 +657,33 @@ export function renderShell(
           : `<strong>${escape(member.name)}</strong>`;
       const details = [member.indicator, member.duplicateName ? "Duplicate name" : null].filter((value) => value !== null);
       const removable = removal === null && member.canRemovePerson && !input.hidePersonRemoval;
-      const confirming = removable && input.pendingMemberRemovalIndex === index;
+      const confirming = removable && input.pendingMemberRemoval?.kind === "person" && input.pendingMemberRemoval.id === member.principalId;
+      const pendingDevice = input.pendingMemberRemoval?.kind === "device"
+        ? member.devices.find((device) => device.identity === input.pendingMemberRemoval?.id && device.canRemove) : undefined;
+      const devices = member.devices.map((device, deviceIndex) => {
+        const canRemove = device.canRemove && removal === null && !input.hidePersonRemoval;
+        const details = [device.isCurrent ? "This device" : null, device.isManager ? "Workspace Manager" : null].filter(Boolean).join(" · ");
+        return `<li class="member-device"><span>${escape(device.label)} <small>${escape(details)}</small></span>${canRemove && pendingDevice !== device
+          ? `<button type="button" class="icon-button member-remove" data-remove-device="${index}:${deviceIndex}" aria-label="Remove device ${escape(device.label)}" title="Remove device"${disabled}>${REMOVE_ICON}</button>` : ""}</li>`;
+      }).join("");
       const remove = member.canRemoveAgent
         ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
         : removable && !confirming
-          ? `<button type="button" class="icon-button member-remove" data-remove-member="${index}" aria-label="Remove member ${escape(member.name)}" title="Remove member"${disabled}>${REMOVE_ICON}</button>`
+          ? `<button type="button" class="icon-button member-remove" data-remove-member="${index}" aria-label="Remove Person ${escape(member.name)}" title="Remove Person"${disabled}>${REMOVE_ICON}</button>`
           : "";
-      const confirmation = confirming
-        ? `<div class="member-removal-confirmation" data-member-removal-confirmation role="group" aria-labelledby="member-removal-question" aria-describedby="member-removal-warning"><p id="member-removal-question">Remove ${escape(member.name)}?</p><p id="member-removal-warning">Removing this member does not erase data they already received.</p><div class="member-actions"><button type="button" class="secondary" data-cancel-member-removal>Cancel</button><button type="button" class="danger" data-confirm-member-removal${disabled}>Remove member</button></div></div>`
+      const confirmingDevice = removal === null && !input.hidePersonRemoval ? pendingDevice : undefined;
+      const confirmation = confirming || confirmingDevice
+        ? `<div class="member-removal-confirmation" data-member-removal-confirmation role="group" aria-labelledby="member-removal-question" aria-describedby="member-removal-warning"><p id="member-removal-question">${confirmingDevice ? `Remove ${escape(confirmingDevice.label)} from ${escape(member.name)}?` : `Remove ${escape(member.name)} and all their devices?`}</p><p id="member-removal-warning">${confirmingDevice ? "Removing this device does not erase data it already received." : "Removing this member does not erase data they already received."}</p><div class="member-actions"><button type="button" class="secondary" data-cancel-member-removal>Cancel</button><button type="button" class="danger" data-confirm-member-removal${disabled}>${confirmingDevice ? "Remove device" : "Remove Person"}</button></div></div>`
         : "";
-      return `<li class="member-row${confirming ? " member-row--confirming" : ""}"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span>${confirmation}</li>`;
+      return `<li class="member-row${confirmation ? " member-row--confirming" : ""}"><span class="member-identity">${name}${details.map((detail) => `<small>${escape(detail)}</small>`).join("")}</span><span class="member-actions"><span class="member-role">${member.role}</span>${remove}</span>${devices ? `<ul class="member-devices" aria-label="Devices for ${escape(member.name)}">${devices}</ul>` : ""}${confirmation}</li>`;
     }).join("");
     const members = memberRows || (workspace.membershipLoaded
       ? '<li class="empty-state">No Members are listed.</li>'
       : '<li class="empty-state">Membership is loading.</li>');
     const refresh = removalWarning ? "" : `<div><button type="button" id="refresh-membership" class="secondary"${disabled}>Refresh members</button></div>`;
-    groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. You are the Steward of each Agent you add, and can rename it by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form>${refresh}`)}
-    ${settingsGroup("invitations", "Workspace Invitations", "Each Workspace Invitation admits one Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`)}`;
+    groups = `${settingsGroup("members", "Members", "People and Agents in this Workspace. A Person and the Workspace Manager can view that Person’s devices. Manager rights stay with the original creator device. You can rename an Agent you added by selecting its name.", `${feedbackFor("members")}<ol class="members">${members}</ol><form id="add-agent"><label for="agent-name">Add an Agent</label><div class="inline-field"><input id="agent-name" required maxlength="256" autocomplete="off" placeholder="Agent name"><button${disabled}>Add agent</button></div></form>${refresh}`)}
+    ${workspace.canInvitePerson ? settingsGroup("invitations", "Invite a Person", "Each Workspace Invitation admits one new Person, once.", `${feedbackFor("invitations")}<div><button type="button" id="copy-invitation" class="copy-action"${disabled}>${copyButtonMarkup("Copy Workspace Invitation")}</button></div><p class="sensitive">Workspace Invitations are sensitive bearer admission material. Share them privately.</p>`) : ""}
+    ${workspace.canPairDevice ? settingsGroup("pairing", "Add a device", "Pair a fresh installation to your Person. Update all Workspace devices before pairing.", `${feedbackFor("pairing")}<div><button type="button" id="copy-device-pairing" class="copy-action"${disabled}>${copyButtonMarkup("Copy device pairing invitation")}</button></div><p class="sensitive">Share the one-use invitation privately. It expires after five minutes.</p>`) : ""}`;
   } else {
     groups = settingsGroup("package-instances", "Package Instances", "Packages in this Workspace. Hide one from Home and the address bar list, or open it for details and controls.", input.packageSettings ?? '<p class="empty-state">Package information is loading.</p>', input.packageSettings === undefined || input.packageInstallOpen === true ? "" : '<button type="button" class="package-add" data-package-install-action="open" aria-label="Add Personal Package" title="Add Personal Package">+</button>');
   }

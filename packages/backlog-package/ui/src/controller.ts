@@ -793,7 +793,8 @@ export class BacklogController {
 
   /** Who signed a record (`creator`, `lastEditor`), by signing identity. */
   labelForIdentity(identity: string): string {
-    const principal = this._state.names.principals.find((candidate) => candidate.identity === identity);
+    const principal = this._state.names.principals.find((candidate) =>
+      (candidate.authorKeys ?? [candidate.identity]).includes(identity));
     return principal ? this.principalLabel(principal) : this.absentLabel(identity);
   }
 

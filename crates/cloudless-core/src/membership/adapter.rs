@@ -34,11 +34,14 @@ impl Operation<AuthId, Hash, ()> for OperationAdapter {
         match &self.0.action {
             MembershipAction::CreatePerson { .. } => AuthId::person(self.0.id),
             MembershipAction::AddAgentKey { group, .. }
-            | MembershipAction::RemoveAgentKey { group, .. } => AuthId::person(*group),
+            | MembershipAction::RemoveAgentKey { group, .. }
+            | MembershipAction::AttachDevice { group, .. }
+            | MembershipAction::RemoveDevice { group, .. } => AuthId::person(*group),
             MembershipAction::Create
             | MembershipAction::Admit { .. }
             | MembershipAction::AttachPerson { .. }
-            | MembershipAction::Revoke { .. } => AuthId::workspace(self.0.workspace_id),
+            | MembershipAction::Revoke { .. }
+            | MembershipAction::RevokePerson { .. } => AuthId::workspace(self.0.workspace_id),
         }
     }
 
@@ -69,15 +72,24 @@ impl Operation<AuthId, Hash, ()> for OperationAdapter {
                 member: GroupMember::Group(AuthId::person(*group)),
                 access: Access::write(),
             },
-            MembershipAction::Revoke { group, .. } => GroupAction::Remove {
-                member: GroupMember::Group(AuthId::person(*group)),
-            },
+            MembershipAction::Revoke { group, .. } | MembershipAction::RevokePerson { group } => {
+                GroupAction::Remove {
+                    member: GroupMember::Group(AuthId::person(*group)),
+                }
+            }
             MembershipAction::AddAgentKey { agent, .. } => GroupAction::Add {
                 member: GroupMember::Individual(AuthId::installation(*agent)),
                 access: Access::write(),
             },
             MembershipAction::RemoveAgentKey { agent, .. } => GroupAction::Remove {
                 member: GroupMember::Individual(AuthId::installation(*agent)),
+            },
+            MembershipAction::AttachDevice { device, .. } => GroupAction::Add {
+                member: GroupMember::Individual(AuthId::installation(*device)),
+                access: Access::manage(),
+            },
+            MembershipAction::RemoveDevice { device, .. } => GroupAction::Remove {
+                member: GroupMember::Individual(AuthId::installation(*device)),
             },
         }
     }

@@ -161,7 +161,7 @@ async function harness(custom?: { identity: string; tier: PackageTier; cold: boo
       remove: async () => { throw new Error('unused'); }, writeOverride: async () => { throw new Error('unused'); },
       restart: noop, restartPackage: noop, authoringCatalog: async () => [],
     } satisfies PackageManagementBridge,
-    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, removeMember: noop, copyInvitation: actions.copyInvitation ?? noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
+    workspaceActions: { selectWorkspace: () => {}, createWorkspace: noop, joinWorkspace: noop, rename: noop, renameWorkspace: noop, deleteWorkspace: noop, addAgent: noop, removeAgent: noop, renameAgent: noop, removePerson: noop, removeDevice: noop, copyDevicePairingInvitation: noop, linkDevice: async () => false, copyInvitation: actions.copyInvitation ?? noop, refreshMembership: noop, retry: noop, dismissError: () => {}, dismissMembershipRefreshWarning: () => {} },
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
   });
   cleanup.push(async () => { await mounts.unmount(); for (const port of ports) port.close(); shell.dispose(); frame.toolbar.remove(); });

@@ -1,4 +1,4 @@
-//! The initiator half of `cloudless/membership-sync/1`.
+//! The initiator half of `cloudless/membership-sync/2`.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -192,6 +192,9 @@ async fn peer_close_reason(
 /// A responder at its bound can close the connection during the dial, so its
 /// reason arrives as a connect failure rather than as a stream ending.
 fn connect_error(error: iroh::endpoint::ConnectError) -> MembershipSessionError {
+    if crate::network::no_common_protocol(&error) {
+        return MembershipSessionError::UpgradeRequired;
+    }
     if let iroh::endpoint::ConnectError::Connection {
         source: iroh::endpoint::ConnectionError::ApplicationClosed(close),
         ..

@@ -533,6 +533,19 @@ impl DocumentStore {
         Ok(accepted)
     }
 
+    pub(crate) fn record_authors(&self) -> Result<Vec<String>, StoreError> {
+        let state = lock(&self.inner)?;
+        let mut query = state
+            .conn
+            .prepare("SELECT DISTINCT author FROM records ORDER BY author LIMIT 1024")
+            .map_err(rerr)?;
+        query
+            .query_map([], |row| row.get(0))
+            .map_err(rerr)?
+            .collect::<Result<_, _>>()
+            .map_err(rerr)
+    }
+
     pub fn record_count(&self) -> Result<u64, StoreError> {
         let inner = lock(&self.inner)?;
         inner

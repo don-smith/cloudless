@@ -4,7 +4,7 @@ pub(crate) mod transfer;
 pub(crate) mod transport;
 pub(crate) mod wire;
 
-pub use transfer::WorkspaceInvitation;
+pub use transfer::{DevicePairingInvitation, WorkspaceInvitation};
 
 #[cfg(test)]
 mod tests {
@@ -13,8 +13,8 @@ mod tests {
     use super::wire::{
         CodecError, ErrorResponse, JoinRequest, MAX_DEPENDENCIES, MAX_ENVELOPE_BYTES,
         MAX_ERROR_BODY_BYTES, MAX_OPERATIONS, MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES,
-        MAX_WORKSPACE_NAME_BYTES, SuccessResponse, decode_error, decode_frame, decode_request,
-        decode_success, encode_error, encode_frame, encode_request, encode_success,
+        MAX_WORKSPACE_NAME_BYTES, Request, SuccessResponse, decode_error, decode_frame,
+        decode_request, decode_success, encode_error, encode_frame, encode_request, encode_success,
     };
     use crate::OnboardingError;
     use crate::invitation::{sign_claim, sign_token};
@@ -83,13 +83,59 @@ mod tests {
             frame[0..4],
             u32::try_from(frame.len() - 4).unwrap().to_be_bytes()
         );
-        assert_eq!(frame[4], 1);
+        assert_eq!(&frame[4..6], &[2, 0]);
         assert_eq!(
-            u16::from_be_bytes([frame[5], frame[6]]) as usize,
+            u16::from_be_bytes([frame[6], frame[7]]) as usize,
             request().claim.bytes.len()
         );
-        let decoded = decode_request(&frame).unwrap();
+        let Request::Join(decoded) = decode_request(&frame).unwrap() else {
+            panic!("ordinary invitation request expected");
+        };
         assert_eq!(decoded.claim.bytes, request().claim.bytes);
+    }
+
+    /// Verifies: TEAM.SYS.TRANS-R05
+    #[test]
+    fn device_redemption_has_a_distinct_bounded_request() {
+        use super::wire::{PairingRequest, encode_pairing_request};
+        use crate::invitation::{InvitationKind, sign_token_for_kind};
+
+        let token = sign_token_for_kind(
+            &secret(7),
+            WorkspaceId::from_bytes([3; 16]),
+            1_000,
+            301_000,
+            [9; 32],
+            InvitationKind::Device,
+        )
+        .unwrap();
+        let request = PairingRequest {
+            token,
+            genesis: genesis_id(),
+            label: "é".repeat(128),
+        };
+        let frame = encode_pairing_request(&request).unwrap();
+        assert_eq!(&frame[4..6], &[2, 3]);
+        let Request::PairDevice(decoded) = decode_request(&frame).unwrap() else {
+            panic!("device redemption request expected");
+        };
+        assert_eq!(decoded.label, request.label);
+        assert_eq!(decoded.genesis, request.genesis);
+        // The prior claim and completion frames carried only the token and genesis.
+        for retired_tag in [1, 2] {
+            let mut body = vec![2, retired_tag];
+            body.extend_from_slice(&request.token.bytes);
+            body.extend_from_slice(request.genesis.as_bytes());
+            assert!(decode_request(&encode_frame(&body, MAX_REQUEST_BODY_BYTES).unwrap()).is_err());
+        }
+        let person = self::request().claim.token;
+        assert!(
+            encode_pairing_request(&PairingRequest {
+                token: person,
+                ..request
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -98,7 +144,7 @@ mod tests {
         let frame = encode_success(&response).unwrap();
         assert_eq!(
             hex(&frame),
-            "00000145010003030303030303030303030303030303ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00000000000003e8000141fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca000000a20000003e01020303030303030303030303030303030301ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00000000000003e8000000fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca1684a24582d1a3cec0e8ec8b3473951b1a11fd66526d684733307e50ad30f2a68ec907b5bdd8fc3fdccf81311769db86f4d56f7805c3c37997d87953db36ea090000fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca0505050505050505050505050505050505050505050505050505050505050505"
+            "00000145020003030303030303030303030303030303ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00000000000003e8000141fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca000000a20000003e01020303030303030303030303030303030301ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00000000000003e8000000fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca1684a24582d1a3cec0e8ec8b3473951b1a11fd66526d684733307e50ad30f2a68ec907b5bdd8fc3fdccf81311769db86f4d56f7805c3c37997d87953db36ea090000fd33eaf60d90217f57d550c96689bd91741ac235c0fbd3ef4e14339f7701e5ca0505050505050505050505050505050505050505050505050505050505050505"
         );
         let decoded = decode_success(&frame).unwrap();
         assert_eq!(decoded.workspace_id, response.workspace_id);
@@ -124,15 +170,20 @@ mod tests {
             (OnboardingError::AdmissionNoLongerCurrent, 10, false),
             (OnboardingError::UncertainStorageOutcome, 11, false),
             (OnboardingError::Shutdown, 12, true),
+            (OnboardingError::UpgradeRequired, 13, false),
         ];
         for (error, code, retryable) in cases {
             let frame = encode_error(error).unwrap();
-            assert_eq!(frame, vec![0, 0, 0, 4, 1, 1, code, u8::from(retryable)]);
+            assert_eq!(frame, vec![0, 0, 0, 4, 2, 1, code, u8::from(retryable)]);
             assert_eq!(
                 decode_error(&frame).unwrap(),
                 ErrorResponse { error, retryable }
             );
         }
+        assert_eq!(
+            encode_error(OnboardingError::ConnectionInterrupted),
+            Err(CodecError::InvalidValue)
+        );
     }
 
     #[test]
@@ -156,12 +207,12 @@ mod tests {
     #[test]
     fn frames_reject_unsupported_versions_lengths_trailing_bytes_and_retry_mismatch() {
         let mut request = encode_request(&request()).unwrap();
-        request[4] = 2;
+        request[4] = 1;
         assert!(matches!(
             decode_request(&request),
             Err(CodecError::UnsupportedVersion)
         ));
-        request[4] = 1;
+        request[4] = 2;
         request.push(0);
         assert!(matches!(
             decode_request(&request),
@@ -169,12 +220,12 @@ mod tests {
         ));
 
         let mut success = encode_success(&success("A".to_owned())).unwrap();
-        success[4] = 2;
+        success[4] = 1;
         assert!(matches!(
             decode_success(&success),
             Err(CodecError::UnsupportedVersion)
         ));
-        success[4] = 1;
+        success[4] = 2;
         success.push(0);
         assert!(matches!(
             decode_success(&success),
@@ -186,9 +237,9 @@ mod tests {
         assert_eq!(decode_error(&error), Err(CodecError::InvalidValue));
         error[7] = 2;
         assert_eq!(decode_error(&error), Err(CodecError::Malformed));
-        error[4] = 2;
-        assert_eq!(decode_error(&error), Err(CodecError::UnsupportedVersion));
         error[4] = 1;
+        assert_eq!(decode_error(&error), Err(CodecError::UnsupportedVersion));
+        error[4] = 2;
         error[6] = 0xff;
         assert_eq!(decode_error(&error), Err(CodecError::InvalidValue));
 

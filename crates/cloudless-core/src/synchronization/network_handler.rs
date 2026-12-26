@@ -20,13 +20,13 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-pub(crate) const LOG_SYNC_ALPN: &[u8] = b"cloudless/package-sync/2";
+pub(crate) const LOG_SYNC_ALPN: &[u8] = b"cloudless/package-sync/3";
 
 const MAX_PACKAGE_IDENTITY: usize = 256;
 const APPLICATION_ACK_REQUEST: &[u8] = b"cloudless/log-sync/applied/2";
 const APPLICATION_ACK: &[u8] = b"cloudless/log-sync/applied/2/ok";
 
-/// QUIC close codes for `cloudless/package-sync/2` (design §5.6). A `Refused`
+/// QUIC close codes for `cloudless/package-sync/3` (design §5.6). A `Refused`
 /// frame reason is a different value space and is never used as a close code.
 const CLOSE_UNAVAILABLE: u8 = 1;
 const CLOSE_OVERLOADED: u8 = 2;
@@ -209,6 +209,7 @@ pub(crate) struct ProtectionBundle {
 /// How one package synchronization session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LogSessionError {
+    UpgradeRequired,
     Refused(Refusal),
     /// The local gate refused before anything was dialled, so the peer was
     /// never contacted.
@@ -236,6 +237,7 @@ impl std::fmt::Display for LogSessionError {
             Self::PeerBusy => formatter.write_str("package sync peer is busy"),
             Self::BudgetExceeded => formatter.write_str("package sync session budget exceeded"),
             Self::FrameTooLarge => formatter.write_str("package sync frame exceeds its bound"),
+            Self::UpgradeRequired => crate::OnboardingError::UpgradeRequired.fmt(formatter),
             Self::Transport(error) => write!(formatter, "package sync transport: {error}"),
             Self::Protocol(error) => write!(formatter, "package sync protocol: {error}"),
         }
@@ -565,7 +567,7 @@ async fn exchange_and_acknowledge(
     })
 }
 
-/// The initiator half of `cloudless/package-sync/2`.
+/// The initiator half of `cloudless/package-sync/3`.
 ///
 /// The local gate runs before dialling, so an Installation never opens a
 /// session for a Workspace it or the peer has left.
@@ -775,6 +777,9 @@ fn transport_error(connection: &Connection, error: &impl std::fmt::Display) -> L
 /// A responder that is at its concurrency bound closes the connection during
 /// the dial, so the reason arrives as a connect failure rather than as a frame.
 fn connect_error(error: iroh::endpoint::ConnectError) -> LogSessionError {
+    if crate::network::no_common_protocol(&error) {
+        return LogSessionError::UpgradeRequired;
+    }
     if let iroh::endpoint::ConnectError::Connection {
         source: iroh::endpoint::ConnectionError::ApplicationClosed(close),
         ..
@@ -943,7 +948,7 @@ impl LogSyncHandler {
     }
 }
 
-/// The responder half of `cloudless/package-sync/2`.
+/// The responder half of `cloudless/package-sync/3`.
 ///
 /// Nothing is served — not even the Workspace author list — until both this
 /// Installation and the authenticated remote peer are current Members.

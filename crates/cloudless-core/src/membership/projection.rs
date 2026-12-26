@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use iroh_base::SecretKey;
-use p2panda_auth::group::GroupCrdt;
 use p2panda_auth::group::resolver::StrongRemove;
+use p2panda_auth::group::{GroupCrdt, GroupCrdtState, GroupMember};
+use p2panda_auth::traits::Resolver as _;
 use p2panda_core::Hash;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -25,11 +26,14 @@ use super::{
     authenticate, authenticate_canonical_copy, validate_context,
 };
 
+pub(crate) mod pairing;
+
 const VERSION_DOMAIN: &[u8] = b"cloudless.membership-version/v1";
 const SNAPSHOT_DOMAIN: &[u8] = b"cloudless.membership-snapshot/v1";
 
 type Resolver = StrongRemove<AuthId, Hash, OperationAdapter, ()>;
 type MembershipCrdt = GroupCrdt<AuthId, Hash, OperationAdapter, (), Resolver>;
+type MembershipCrdtState = GroupCrdtState<AuthId, Hash, OperationAdapter, ()>;
 type OperationRow = (Vec<u8>, Vec<u8>, i64, i64, Vec<u8>);
 type WorkspaceRow = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
 type WorkspaceAnchor = (WorkspaceId, PublicIdentity, MembershipOperationId, Vec<u8>);
@@ -55,6 +59,8 @@ pub(crate) struct WorkspaceProjection {
     /// Keys with multiple independently accepted admission anchors. This is
     /// derived from signed facts, not the order in which peers saw them.
     conflicted_keys: BTreeSet<PublicIdentity>,
+    current_devices: BTreeMap<PublicIdentity, MembershipOperationId>,
+    retained_name_edits: BTreeSet<(MembershipOperationId, PublicIdentity, [u8; 32])>,
 }
 
 impl WorkspaceProjection {
@@ -74,48 +80,109 @@ impl WorkspaceProjection {
             .collect()
     }
 
-    /// The currently admitted Person key group managed by `identity`, if any.
     pub(crate) fn person_group(&self, identity: PublicIdentity) -> Option<MembershipOperationId> {
-        let revoked = self
+        self.current_devices.get(&identity).copied()
+    }
+
+    pub(crate) fn person_devices(
+        &self,
+        group: MembershipOperationId,
+    ) -> impl Iterator<Item = PublicIdentity> + '_ {
+        self.current_devices
+            .iter()
+            .filter_map(move |(&key, &owner)| (owner == group).then_some(key))
+    }
+
+    pub(crate) fn roster_devices(&self) -> Vec<crate::WorkspaceRosterDevice> {
+        let mut labels = self
             .operations
             .values()
             .filter_map(|operation| match &operation.action {
-                MembershipAction::Revoke { group, .. } => Some(*group),
+                MembershipAction::AttachDevice {
+                    group,
+                    device,
+                    label,
+                } if self.person_group(*device) == Some(*group) => Some((*device, label.clone())),
                 _ => None,
             })
-            .collect::<BTreeSet<_>>();
+            .collect::<BTreeMap<_, _>>();
+        self.current_devices
+            .iter()
+            .map(|(&identity, &group)| crate::WorkspaceRosterDevice {
+                identity,
+                person_id: crate::principals::derive(self.workspace_id, group),
+                label: labels.remove(&identity),
+            })
+            .collect()
+    }
+
+    pub(crate) fn retained_name_edit_count(&self) -> usize {
+        self.retained_name_edits.len()
+    }
+
+    pub(crate) fn retains_name_edit(
+        &self,
+        group: MembershipOperationId,
+        key: PublicIdentity,
+        edit_id: [u8; 32],
+    ) -> bool {
+        !self.conflicted_keys.contains(&key)
+            && self.retained_name_edits.contains(&(group, key, edit_id))
+    }
+
+    pub(crate) fn current_installation_admission(
+        &self,
+        identity: PublicIdentity,
+    ) -> Option<MembershipOperationId> {
+        let group = self.person_group(identity)?;
+        self.operations.values().find_map(|operation| {
+            (device_admission(operation) == Some((identity, group))).then_some(operation.id)
+        })
+    }
+
+    pub(crate) fn person_group_for_id(
+        &self,
+        person: crate::WorkspacePersonId,
+    ) -> Option<MembershipOperationId> {
         self.operations
             .values()
-            .filter_map(|operation| match &operation.action {
-                MembershipAction::Admit { target, proof } if *target == identity => {
-                    Some(proof.claim.create_person.id)
-                }
-                MembershipAction::AttachPerson { group } if operation.author == identity => {
-                    Some(*group)
-                }
-                _ => None,
-            })
-            .find(|group| !revoked.contains(group))
+            .filter_map(device_admission)
+            .map(|(_, group)| group)
+            .find(|&group| crate::principals::derive(self.workspace_id, group) == person)
+    }
+
+    pub(crate) fn person_original(&self, group: MembershipOperationId) -> Option<PublicIdentity> {
+        self.operations.get(&group).and_then(|op| {
+            matches!(op.action, MembershipAction::CreatePerson { .. }).then_some(op.author)
+        })
+    }
+
+    pub(crate) fn agent_custodian(&self, anchor: MembershipOperationId) -> Option<PublicIdentity> {
+        self.operations.get(&anchor).and_then(|op| {
+            matches!(op.action, MembershipAction::AddAgentKey { .. }).then_some(op.author)
+        })
     }
 
     pub(crate) fn principal_anchors(&self) -> Vec<PrincipalAnchor> {
-        let mut result = Vec::new();
-        for operation in self.operations.values() {
-            if matches!(operation.action, MembershipAction::CreatePerson { .. })
-                && self.person_group(operation.author) == Some(operation.id)
-                && self.contains_member(operation.author)
-                && !self.conflicted_keys.contains(&operation.author)
-            {
-                result.push((operation.id, operation.author, None));
+        // This one-key presentation is not membership authority. A surviving
+        // key can represent the Person without becoming the group/name anchor.
+        let mut representatives = BTreeMap::new();
+        for (&key, &group) in &self.current_devices {
+            let representative = representatives.entry(group).or_insert(key);
+            if self.person_original(group) == Some(key) {
+                *representative = key;
             }
         }
+        let mut result = representatives
+            .iter()
+            .map(|(&group, &key)| (group, key, None))
+            .collect::<Vec<_>>();
         for operation in self.operations.values() {
             if let MembershipAction::AddAgentKey { group, agent, .. } = operation.action
                 && self.contains_member(agent)
-                && !self.conflicted_keys.contains(&agent)
-                && let Some((_, steward, _)) = result.iter().find(|(id, _, _)| *id == group)
+                && representatives.contains_key(&group)
             {
-                result.push((operation.id, agent, Some((group, *steward))));
+                result.push((operation.id, agent, Some((group, operation.author))));
             }
         }
         result
@@ -147,13 +214,13 @@ impl WorkspaceProjection {
             })
             .collect::<Vec<_>>();
         for op in self.operations.values() {
+            if let MembershipAction::AttachDevice { group, device, .. } = op.action {
+                result.push((group, device, None));
+            }
             if let MembershipAction::AddAgentKey { group, agent, .. } = op.action
-                && let Some(steward) = result
-                    .iter()
-                    .find(|(id, _, kind)| *id == group && kind.is_none())
-                    .map(|(_, key, _)| *key)
+                && groups.contains(&group)
             {
-                result.push((op.id, agent, Some((group, steward))));
+                result.push((op.id, agent, Some((group, op.author))));
             }
         }
         result
@@ -208,27 +275,22 @@ impl WorkspaceProjection {
 
     pub(crate) fn has_person_history(&self, identity: PublicIdentity) -> bool {
         self.creator == identity
-            || self.operations.values().any(|operation| {
-                matches!(&operation.action, MembershipAction::Admit { target, .. } if *target == identity)
-                    || matches!(&operation.action, MembershipAction::AttachPerson { .. } if operation.author == identity)
-            })
+            || self
+                .operations
+                .values()
+                .any(|op| device_admission(op).is_some_and(|(device, _)| device == identity))
     }
 
     pub(crate) fn has_unrevoked_person_conflict(&self, identity: PublicIdentity) -> bool {
-        self.conflicted_keys.contains(&identity) && self.person_group(identity).is_some()
+        self.conflicted_keys.contains(&identity) && self.operations.values().any(|op| {
+            device_admission(op).is_some_and(|(device, group)| device == identity
+                && !self.operations.values().any(|revocation| matches!(revocation.action,
+                    MembershipAction::Revoke { group: target, .. } | MembershipAction::RevokePerson { group: target } if target == group)))
+        })
     }
 
     pub(crate) fn has_membership_history(&self, identity: PublicIdentity) -> bool {
-        self.creator == identity
-            || self.operations.values().any(|operation| {
-                matches!(
-                    &operation.action,
-                    MembershipAction::Admit { target, .. } if *target == identity
-                ) || matches!(
-                    &operation.action,
-                    MembershipAction::AddAgentKey { agent, .. } if *agent == identity
-                )
-            })
+        self.has_person_history(identity) || self.agent_keys.contains(&identity)
     }
 
     /// Builds a projection straight from envelopes, for the pure replication
@@ -241,6 +303,12 @@ impl WorkspaceProjection {
         operations: BTreeMap<MembershipOperationId, MembershipEnvelope>,
         members: Vec<PublicIdentity>,
     ) -> Self {
+        let current_devices = operations
+            .values()
+            .filter_map(device_admission)
+            .filter(|(key, _)| members.contains(key))
+            .collect();
+        let agent_keys = authority::agent_keys(&operations);
         Self {
             workspace_id,
             creator,
@@ -255,8 +323,10 @@ impl WorkspaceProjection {
                     .map(|identity| MemberSnapshot::new(identity, MembershipRole::Member))
                     .collect(),
             ),
-            agent_keys: BTreeSet::new(),
+            agent_keys,
             conflicted_keys: BTreeSet::new(),
+            current_devices,
+            retained_name_edits: BTreeSet::new(),
         }
     }
 
@@ -274,6 +344,54 @@ impl WorkspaceProjection {
     }
 }
 
+pub(super) fn device_admission(
+    op: &MembershipEnvelope,
+) -> Option<(PublicIdentity, MembershipOperationId)> {
+    match &op.action {
+        MembershipAction::Admit { target, proof } => Some((*target, proof.claim.create_person.id)),
+        MembershipAction::AttachPerson { group } => Some((op.author, *group)),
+        MembershipAction::AttachDevice { group, device, .. } => Some((*device, *group)),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct EffectiveMembershipDelta {
+    pub(crate) admitted_authors: Vec<PublicIdentity>,
+    pub(crate) revoked_keys: Vec<PublicIdentity>,
+    pub(crate) admitted_installations: Vec<PublicIdentity>,
+}
+
+impl EffectiveMembershipDelta {
+    fn between(before: &WorkspaceProjection, after: &WorkspaceProjection) -> Self {
+        let before_peers = before
+            .installation_members()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let after_peers = after
+            .installation_members()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        Self {
+            admitted_authors: after
+                .snapshot
+                .members()
+                .iter()
+                .map(MemberSnapshot::identity)
+                .filter(|&key| !before.contains_member(key))
+                .collect(),
+            admitted_installations: after_peers.difference(&before_peers).copied().collect(),
+            revoked_keys: before
+                .snapshot
+                .members()
+                .iter()
+                .map(MemberSnapshot::identity)
+                .filter(|&key| !after.contains_member(key))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct AppliedMembership {
     pub(crate) operation_id: MembershipOperationId,
@@ -285,6 +403,7 @@ pub(crate) struct AppliedMembership {
     /// a workspace `create`, which starts membership rather than changing it.
     pub(crate) change: Option<MembershipChange>,
     pub(crate) author: PublicIdentity,
+    pub(crate) delta: EffectiveMembershipDelta,
 }
 
 /// Derives the reported change from a membership action. A `create` action
@@ -295,7 +414,9 @@ pub(crate) fn effective_change_from_action(
 ) -> Option<MembershipChange> {
     if matches!(
         action,
-        MembershipAction::Admit { .. } | MembershipAction::AddAgentKey { .. }
+        MembershipAction::Admit { .. }
+            | MembershipAction::AddAgentKey { .. }
+            | MembershipAction::AttachDevice { .. }
     ) && let Some(subject) = action.subject()
         && !snapshot
             .members()
@@ -321,8 +442,15 @@ pub(crate) fn change_from_action(action: &MembershipAction) -> Option<Membership
         MembershipAction::AddAgentKey { agent, .. } => {
             Some(MembershipChange::Admitted { member: *agent })
         }
-        MembershipAction::RemoveAgentKey { agent, .. } => {
+        MembershipAction::RemoveAgentKey { agent, .. }
+        | MembershipAction::RemoveDevice { device: agent, .. } => {
             Some(MembershipChange::Revoked { member: *agent })
+        }
+        MembershipAction::AttachDevice { device, .. } => {
+            Some(MembershipChange::Admitted { member: *device })
+        }
+        MembershipAction::RevokePerson { group } => {
+            Some(MembershipChange::PersonRevoked { group: *group })
         }
     }
 }
@@ -556,6 +684,13 @@ pub(crate) struct ValidatedBootstrap {
     response: SuccessResponse,
     projection: WorkspaceProjection,
     prefixes: Vec<WorkspaceProjection>,
+    pairing: Option<PairingImport>,
+}
+
+struct PairingImport {
+    token_id: [u8; 32],
+    issuer: PublicIdentity,
+    local: PublicIdentity,
 }
 
 pub(crate) struct ImportedWorkspace {
@@ -569,6 +704,85 @@ pub(crate) fn validate_bootstrap(
     claim: &VerifiedInvitationClaim,
     local_identity: PublicIdentity,
 ) -> Result<ValidatedBootstrap, crate::OnboardingError> {
+    if response.workspace_id != token.workspace_id
+        || response.creator != token.inviter
+        || claim.create_person.dependencies != [response.genesis_id]
+        || claim.token.bytes != token.bytes
+        || claim.invitee != local_identity
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    let bootstrap = validate_bootstrap_history(response)?;
+    let projection = &bootstrap.projection;
+    let admission = projection
+        .operations
+        .get(&bootstrap.response.admission_id)
+        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
+    let MembershipAction::Admit { target, proof } = &admission.action else {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    };
+    let group_create = projection
+        .operations
+        .get(&claim.create_person.id)
+        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
+    if admission.author != token.inviter
+        || *target != local_identity
+        || proof.claim.bytes != claim.bytes
+        || proof.claim.token.bytes != token.bytes
+        || group_create.canonical_bytes() != claim.create_person.canonical_bytes()
+        || !projection.contains_member(local_identity)
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    Ok(bootstrap)
+}
+
+pub(crate) fn validate_pairing_bootstrap(
+    response: SuccessResponse,
+    token: &VerifiedInvitationToken,
+    genesis: MembershipOperationId,
+    local: PublicIdentity,
+) -> Result<ValidatedBootstrap, crate::OnboardingError> {
+    if token.kind != crate::invitation::InvitationKind::Device
+        || response.workspace_id != token.workspace_id
+        || response.genesis_id != genesis
+    {
+        return Err(crate::OnboardingError::InvalidBootstrap);
+    }
+    let mut bootstrap = validate_bootstrap_history(response)?;
+    let group = pairing::require_attachment(
+        &bootstrap.projection,
+        bootstrap.response.admission_id,
+        token.inviter,
+        local,
+        None,
+    )?;
+    if bootstrap.projection.person_group(token.inviter) != Some(group) {
+        return Err(crate::OnboardingError::AdmissionNoLongerCurrent);
+    }
+    bootstrap.pairing = Some(PairingImport {
+        token_id: *token.id.as_bytes(),
+        issuer: token.inviter,
+        local,
+    });
+    Ok(bootstrap)
+}
+
+impl ValidatedBootstrap {
+    pub(crate) fn is_pairing(&self) -> bool {
+        self.pairing.is_some()
+    }
+
+    pub(crate) fn pairing_person_id(&self) -> Option<crate::PrincipalId> {
+        let local = self.pairing.as_ref()?.local;
+        let group = self.projection.person_group(local)?;
+        Some(crate::principals::derive(self.response.workspace_id, group))
+    }
+}
+
+fn validate_bootstrap_history(
+    response: SuccessResponse,
+) -> Result<ValidatedBootstrap, crate::OnboardingError> {
     crate::workspace::validate_name(&response.name)
         .map_err(|_| crate::OnboardingError::InvalidBootstrap)?;
     authenticate_canonical_copy(&response.genesis)
@@ -577,16 +791,12 @@ pub(crate) fn validate_bootstrap(
         authenticate_canonical_copy(envelope)
             .map_err(|_| crate::OnboardingError::InvalidBootstrap)?;
     }
-    if response.workspace_id != token.workspace_id
-        || response.creator != token.inviter
-        || response.genesis_id != response.genesis.id
+    if response.genesis_id != response.genesis.id
         || response.genesis.workspace_id != response.workspace_id
         || response.genesis.author != response.creator
         || response.genesis.authored_at_unix_ms != response.created_at_unix_ms
         || !response.genesis.dependencies.is_empty()
         || !matches!(response.genesis.action, MembershipAction::Create)
-        || claim.token.bytes != token.bytes
-        || claim.invitee != local_identity
     {
         return Err(crate::OnboardingError::InvalidBootstrap);
     }
@@ -627,31 +837,14 @@ pub(crate) fn validate_bootstrap(
         )
         .map_err(|_| crate::OnboardingError::InvalidBootstrap)?
     };
-    let admission = projection
-        .operations
-        .get(&response.admission_id)
-        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
-    let MembershipAction::Admit { target, proof } = &admission.action else {
-        return Err(crate::OnboardingError::InvalidBootstrap);
-    };
-    let group_create = projection
-        .operations
-        .get(&claim.create_person.id)
-        .ok_or(crate::OnboardingError::InvalidBootstrap)?;
-    if admission.author != token.inviter
-        || *target != local_identity
-        || proof.claim.bytes != claim.bytes
-        || proof.claim.token.bytes != token.bytes
-        || group_create.canonical_bytes() != claim.create_person.canonical_bytes()
-        || projection.snapshot.version() != response.membership_version
-        || !projection.contains_member(local_identity)
-    {
+    if projection.snapshot.version() != response.membership_version {
         return Err(crate::OnboardingError::InvalidBootstrap);
     }
     Ok(ValidatedBootstrap {
         response,
         projection,
         prefixes,
+        pairing: None,
     })
 }
 
@@ -719,6 +912,35 @@ pub(crate) fn import_bootstrap_with_fault(
                 return Err(crate::OnboardingError::LocalConflict);
             }
             verify_creation_request(&transaction, response)?;
+            if let Some(pairing) = &bootstrap.pairing {
+                let receipt: Option<(Vec<u8>, Vec<u8>)> = transaction.query_row(
+                    "SELECT token_id, attachment FROM device_pairing_imports WHERE workspace_id=?1",
+                    [response.workspace_id.as_bytes().as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional().map_err(crate::diag::fault!(crate::OnboardingError::LocalConflict))?;
+                if !receipt.is_some_and(|(token, attachment)| {
+                    token == pairing.token_id && attachment == response.admission_id.as_bytes()
+                }) {
+                    return Err(crate::OnboardingError::LocalConflict);
+                }
+                pairing::require_attachment(
+                    existing,
+                    response.admission_id,
+                    pairing.issuer,
+                    pairing.local,
+                    None,
+                )?;
+                // Recovery never replaces a prior valid import or overwrites a newer local
+                // roster. Ordinary replication reconciles any different delivery order.
+                return Ok(ImportedWorkspace {
+                    summary: crate::workspace::list(&transaction)
+                        .map_err(|_| crate::OnboardingError::LocalConflict)?
+                        .into_iter()
+                        .find(|entry| entry.id() == response.workspace_id)
+                        .ok_or(crate::OnboardingError::LocalConflict)?,
+                    projection: existing.clone(),
+                });
+            }
             let local_order = transition_order(
                 &transaction,
                 response.workspace_id,
@@ -861,6 +1083,12 @@ pub(crate) fn import_bootstrap_with_fault(
             crate::principals::edit::advance_generation(&transaction, response.workspace_id)
                 .map_err(|_| crate::OnboardingError::LocalConflict)?;
         }
+    }
+    if let Some(pairing) = &bootstrap.pairing {
+        transaction.execute(
+            "INSERT INTO device_pairing_imports (workspace_id, token_id, attachment) VALUES (?1,?2,?3)",
+            params![response.workspace_id.as_bytes().as_slice(), pairing.token_id.as_slice(), response.admission_id.as_bytes().as_slice()],
+        ).map_err(crate::diag::fault!(crate::OnboardingError::LocalConflict))?;
     }
     // A new joiner advertises itself to every Member it learned about, so the
     // imported set is due for replication immediately.
@@ -1236,7 +1464,7 @@ pub(crate) fn redeem_invitation_with_fault_and_limits(
             limits,
         )
         .map_err(InvitationError::Membership)?;
-        let applied = applied_result(stored_projection, admission, false, false);
+        let applied = applied_result(stored_projection, admission, None, false);
         transaction
             .commit()
             .map_err(|_| InvitationError::Storage(StorageError::UncertainOutcome))?;
@@ -1360,7 +1588,7 @@ pub(crate) fn redeem_invitation_with_fault_and_limits(
     let response =
         encode_current_bootstrap_with_limits(connection, &candidate, envelope.id, limits)
             .map_err(InvitationError::Membership)?;
-    let result = applied_result(&candidate, &envelope, true, false);
+    let result = applied_result(&candidate, &envelope, Some(projection), false);
     durable.insert(envelope.workspace_id, candidate);
     *projections = durable;
     Ok(AdmissionExport {
@@ -1500,7 +1728,7 @@ fn apply_authenticated_inner(
         if let Some(id) = future_id {
             remove_future(connection, id)?;
         }
-        return Ok(applied_result(projection, &envelope, false, false));
+        return Ok(applied_result(projection, &envelope, None, false));
     }
 
     let context = dependency_context(connection, projection, &envelope)?;
@@ -1513,7 +1741,7 @@ fn apply_authenticated_inner(
     ) {
         Err(MembershipError::FutureTimestamp) if future_id.is_none() => {
             store_future(connection, &envelope)?;
-            return Ok(applied_result(projection, &envelope, false, true));
+            return Ok(applied_result(projection, &envelope, None, true));
         }
         Err(error) => return Err(error),
         Ok(()) => {}
@@ -1523,7 +1751,7 @@ fn apply_authenticated_inner(
     // it. Alone it is parked, like an operation whose time has not come.
     if is_waiting_person_create(&envelope, projection.creator) && future_id.is_none() {
         store_future(connection, &envelope)?;
-        return Ok(applied_result(projection, &envelope, false, true));
+        return Ok(applied_result(projection, &envelope, None, true));
     }
 
     // Parked group creates this operation depends on come along with it.
@@ -1561,7 +1789,7 @@ fn apply_authenticated_inner(
     persist_candidate(
         connection, &stages, &envelope, &candidate, &released, limits, local, &mut fault,
     )?;
-    let result = applied_result(&candidate, &envelope, true, false);
+    let result = applied_result(&candidate, &envelope, Some(projection), false);
     projections.insert(envelope.workspace_id, candidate);
     Ok(result)
 }
@@ -1604,17 +1832,20 @@ fn parked_person_creates(
 fn applied_result(
     projection: &WorkspaceProjection,
     envelope: &MembershipEnvelope,
-    accepted: bool,
+    previous: Option<&WorkspaceProjection>,
     quarantined: bool,
 ) -> AppliedMembership {
     AppliedMembership {
         operation_id: envelope.id,
         snapshot: projection.snapshot(),
         snapshot_digest: snapshot_digest(&projection.snapshot),
-        accepted,
+        accepted: previous.is_some(),
         quarantined,
         change: effective_change_from_action(&envelope.action, &projection.snapshot),
         author: envelope.author,
+        delta: previous.map_or_else(EffectiveMembershipDelta::default, |before| {
+            EffectiveMembershipDelta::between(before, projection)
+        }),
     }
 }
 
@@ -1824,6 +2055,7 @@ fn replay_until(
         MembershipCrdt::process(MembershipCrdt::init(), &OperationAdapter(genesis.clone()))
             .map_err(|_| MembershipError::AuthorizationRejected)?;
     let mut processed = BTreeSet::from([genesis_id]);
+    let mut retained_name_edits = BTreeSet::new();
 
     while processed.len() < operations.len() {
         ensure_membership_deadline(deadline)?;
@@ -1861,10 +2093,31 @@ fn replay_until(
                 })
                 .collect::<Vec<_>>();
             validate_context(operation, workspace_id, genesis_id, &dependencies, i64::MAX)?;
-            let ancestry = Ledger::ancestry_of(operation, &operations, || {
+            let (ancestry, ancestors) = Ledger::ancestry_of(operation, &operations, || {
                 ensure_membership_deadline(deadline)
             })?;
             authority::authorize(operation, creator, &ancestry)?;
+            if let MembershipAction::RemoveDevice {
+                group,
+                device,
+                retained_name_edit,
+            } = operation.action
+            {
+                let check_last_device =
+                    operation.author == creator && !ancestry.device_of(creator, group);
+                if check_last_device || retained_name_edit.is_some() {
+                    let members =
+                        causal_person_devices(&state, &ancestry, &ancestors, operation, group)?;
+                    if check_last_device && !members.iter().any(|key| *key != device) {
+                        return Err(MembershipError::AuthorizationRejected);
+                    }
+                    if let Some(id) = retained_name_edit
+                        && members.contains(&device)
+                    {
+                        retained_name_edits.insert((group, device, id));
+                    }
+                }
+            }
             state = MembershipCrdt::process(state, &OperationAdapter(operation.clone()))
                 .map_err(|_| MembershipError::AuthorizationRejected)?;
             processed.insert(id);
@@ -1878,10 +2131,8 @@ fn replay_until(
     let mut conflicted_keys = BTreeSet::new();
     for operation in operations.values() {
         let key = match &operation.action {
-            MembershipAction::Admit { target, .. } => Some(*target),
-            MembershipAction::AttachPerson { .. } => Some(operation.author),
             MembershipAction::AddAgentKey { agent, .. } => Some(*agent),
-            _ => None,
+            _ => device_admission(operation).map(|(key, _)| key),
         };
         if let Some(key) = key
             && key != creator
@@ -1899,13 +2150,37 @@ fn replay_until(
             _ => None,
         })
         .collect::<BTreeSet<_>>();
+    let individually_removed = operations
+        .values()
+        .filter_map(|operation| match operation.action {
+            MembershipAction::RemoveDevice { device, .. } => Some(device),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let projected = state.members(AuthId::workspace(workspace_id));
+    let projected_keys = projected
+        .iter()
+        .map(|(key, _)| *key)
+        .collect::<BTreeSet<_>>();
+    let current_devices = operations
+        .values()
+        .filter_map(device_admission)
+        .filter(|(device, _)| {
+            !conflicted_keys.contains(device)
+                && !individually_removed.contains(device)
+                && projected_keys.contains(&AuthId::installation(*device))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let current_persons = current_devices.values().copied().collect::<BTreeSet<_>>();
     let ineffective_agents = operations
         .values()
-        .filter_map(|operation| match &operation.action {
+        .filter_map(|operation| match operation.action {
             MembershipAction::AddAgentKey { group, agent, .. }
-                if conflicted_stewards.contains(group) =>
+                if conflicted_stewards.contains(&group)
+                    || conflicted_keys.contains(&operation.author)
+                    || !current_persons.contains(&group) =>
             {
-                Some(*agent)
+                Some(agent)
             }
             _ => None,
         })
@@ -1913,14 +2188,17 @@ fn replay_until(
     // The snapshot flattens every nested Person group: each effective key is
     // a Member, and only the creator holds manage access.
     let mut members = Vec::new();
-    for (id, access) in state.members(AuthId::workspace(workspace_id)) {
+    for (id, access) in projected {
         ensure_membership_deadline(deadline)?;
         let AuthId::Installation(bytes) = id else {
             return Err(MembershipError::InvalidRole);
         };
         let identity =
             PublicIdentity::from_bytes(bytes).map_err(|_| MembershipError::InvalidRole)?;
-        if conflicted_keys.contains(&identity) || ineffective_agents.contains(&identity) {
+        if conflicted_keys.contains(&identity)
+            || ineffective_agents.contains(&identity)
+            || individually_removed.contains(&identity)
+        {
             continue;
         }
         let role = if access.is_manage() {
@@ -1957,7 +2235,55 @@ fn replay_until(
         snapshot,
         agent_keys,
         conflicted_keys,
+        current_devices,
+        retained_name_edits,
     })
+}
+
+fn causal_person_devices(
+    state: &MembershipCrdtState,
+    ledger: &Ledger,
+    ancestors: &BTreeSet<MembershipOperationId>,
+    operation: &MembershipEnvelope,
+    group: MembershipOperationId,
+) -> Result<Vec<PublicIdentity>, MembershipError> {
+    let heads = state.heads();
+    let causal_members = if heads.len() == operation.dependencies.len()
+        && heads.iter().all(|id| {
+            operation
+                .dependencies
+                .contains(&MembershipOperationId::from_hash(*id))
+        }) {
+        state.root_members(AuthId::person(group))
+    } else {
+        // The global state can already include a competing branch. The
+        // last-device rule is evaluated only at this removal's dependencies.
+        let mut causal = MembershipCrdt::init();
+        causal.inner.graph = state.inner.graph.clone();
+        for id in state.inner.graph.nodes() {
+            if ancestors.contains(&MembershipOperationId::from_hash(id)) {
+                causal
+                    .inner
+                    .operations
+                    .insert(id, state.inner.operations[&id].clone());
+            } else {
+                causal.inner.graph.remove_node(id);
+            }
+        }
+        causal.inner =
+            Resolver::process(causal.inner).map_err(|_| MembershipError::AuthorizationRejected)?;
+        causal.root_members(AuthId::person(group))
+    };
+    Ok(causal_members
+        .into_iter()
+        .filter_map(|(member, access)| {
+            let GroupMember::Individual(AuthId::Installation(bytes)) = member else {
+                return None;
+            };
+            let key = PublicIdentity::from_bytes(bytes).ok()?;
+            (access.is_manage() && ledger.device_of(key, group)).then_some(key)
+        })
+        .collect())
 }
 
 fn dependency_context(
@@ -2493,6 +2819,9 @@ pub(crate) fn action_tag(action: &MembershipAction) -> i64 {
         MembershipAction::AttachPerson { .. } => 4,
         MembershipAction::AddAgentKey { .. } => 5,
         MembershipAction::RemoveAgentKey { .. } => 6,
+        MembershipAction::AttachDevice { .. } => 7,
+        MembershipAction::RemoveDevice { .. } => 8,
+        MembershipAction::RevokePerson { .. } => 9,
     }
 }
 

@@ -760,7 +760,8 @@ describe("Documents mount", () => {
     expect(items[0]?.querySelector(".comment-body strong")?.textContent).toBe("dates");
     expect(items[1]?.querySelector(".comment-author")?.textContent).toBe("You");
     expect(items[0]?.querySelector(".comment-author")?.textContent).toBe("cccccccc…cccccc");
-    const person = { identity: "c".repeat(64), personId: "c".repeat(64), name: "Carol", fingerprint: "cccccccccccc" };
+    const person = { identity: "e".repeat(64), personId: "c".repeat(64), name: "Carol", fingerprint: "eeeeeeeeeeee",
+      authorKeys: ["e".repeat(64), "c".repeat(64)] };
     await fake.emit("documents.names", { available: true, cursor: "1", persons: [person], part: 0, parts: 1 });
     expect(rootNode.querySelector(".comment-author")?.textContent).toBe("Carol");
     await fake.emit("documents.names", { available: true, cursor: "2", persons: [{ ...person, name: "Carol R" }], part: 0, parts: 1 });
