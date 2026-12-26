@@ -664,12 +664,12 @@ export function renderShell(
         const canRemove = device.canRemove && removal === null && !input.hidePersonRemoval;
         const details = [device.isCurrent ? "This device" : null, device.isManager ? "Workspace Manager" : null].filter(Boolean).join(" · ");
         return `<li class="member-device"><span>${escape(device.label)} <small>${escape(details)}</small></span>${canRemove && pendingDevice !== device
-          ? `<button type="button" class="secondary" data-remove-device="${index}:${deviceIndex}" aria-label="Remove device ${escape(device.label)}"${disabled}>Remove a device</button>` : ""}</li>`;
+          ? `<button type="button" class="icon-button member-remove" data-remove-device="${index}:${deviceIndex}" aria-label="Remove device ${escape(device.label)}" title="Remove device"${disabled}>${REMOVE_ICON}</button>` : ""}</li>`;
       }).join("");
       const remove = member.canRemoveAgent
         ? `<button type="button" class="icon-button member-remove" data-remove-agent="${index}" aria-label="Remove agent ${escape(member.name)}" title="Remove agent"${disabled}>${REMOVE_ICON}</button>`
         : removable && !confirming
-          ? `<button type="button" class="secondary" data-remove-member="${index}" aria-label="Remove a Person: ${escape(member.name)}"${disabled}>Remove a Person</button>`
+          ? `<button type="button" class="icon-button member-remove" data-remove-member="${index}" aria-label="Remove Person ${escape(member.name)}" title="Remove Person"${disabled}>${REMOVE_ICON}</button>`
           : "";
       const confirmingDevice = removal === null && !input.hidePersonRemoval ? pendingDevice : undefined;
       const confirmation = confirming || confirmingDevice
