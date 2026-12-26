@@ -100,3 +100,48 @@ pub(crate) fn is_lower_hex(value: &str, length: usize) -> bool {
 pub(crate) fn base64_field(value: &JsonValue, name: &str) -> Result<Vec<u8>, BackendError> {
     decode_base64(&string_field(value, name)?)
 }
+
+/// A credited stream of initial and coalesced invalidations. Requery after receiving
+/// an invalidation or reconnecting. Invalidations do not attest to synchronization.
+pub struct InvalidationSubscription {
+    inner: crate::capability::CapabilitySubscription,
+}
+
+impl InvalidationSubscription {
+    pub async fn next(&mut self) -> Option<Result<(), BackendError>> {
+        self.inner.recv().await.map(|result| {
+            result.and_then(|value| {
+                if value.as_object().is_some_and(|v| v.len() == 1)
+                    && value.get("kind").and_then(JsonValue::as_str) == Some("changed")
+                {
+                    Ok(())
+                } else {
+                    Err(invalid_response())
+                }
+            })
+        })
+    }
+
+    pub async fn close(&mut self) {
+        self.inner.close().await;
+    }
+}
+
+fn require_person_scope_minor(minor: u16) -> Result<(), BackendError> {
+    if minor >= 2 {
+        Ok(())
+    } else {
+        Err(BackendError::new(
+            "package.capability_version_unsupported",
+            false,
+            empty(),
+        ))
+    }
+}
+
+fn scoped_request(mut request: JsonValue, scope: Option<&record_log::PersonScopeId>) -> JsonValue {
+    if let Some(scope) = scope {
+        request["scopeId"] = scope.as_str().into();
+    }
+    request
+}

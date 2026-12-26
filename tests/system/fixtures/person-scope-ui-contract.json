@@ -1,0 +1,398 @@
+{
+  "schemaVersion": 1,
+  "$defs": {
+    "scopeId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "blob": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "blobId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        }
+      },
+      "required": [
+        "blobId",
+        "sha256",
+        "size"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "error"
+      ]
+    }
+  },
+  "requests": {
+    "proof.create": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "creationToken": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        "required": [
+          "creationToken"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scopeId": {
+                "$ref": "#/$defs/scopeId"
+              }
+            },
+            "required": [
+              "scopeId"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.list": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scopes": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "scopeId": {
+                      "$ref": "#/$defs/scopeId"
+                    }
+                  },
+                  "required": [
+                    "scopeId"
+                  ]
+                }
+              },
+              "next": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "scopes"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.discover": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "changed": {
+                "const": true
+              }
+            },
+            "required": [
+              "changed"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.append": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scopeId": {
+            "$ref": "#/$defs/scopeId"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "blob": {
+            "$ref": "#/$defs/blob"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "recordId"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.replay": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scopeId": {
+            "$ref": "#/$defs/scopeId"
+          }
+        }
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "records": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "recordId": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "text": {
+                      "$ref": "#/$defs/text"
+                    },
+                    "blob": {
+                      "$ref": "#/$defs/blob"
+                    }
+                  },
+                  "required": [
+                    "recordId",
+                    "text"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "records"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.put": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scopeId": {
+            "$ref": "#/$defs/scopeId"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "required": [
+          "scopeId",
+          "text"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "blob": {
+                "$ref": "#/$defs/blob"
+              }
+            },
+            "required": [
+              "blob"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.retain": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scopeId": {
+            "$ref": "#/$defs/scopeId"
+          },
+          "blob": {
+            "$ref": "#/$defs/blob"
+          }
+        },
+        "required": [
+          "scopeId",
+          "blob"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.read": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scopeId": {
+            "$ref": "#/$defs/scopeId"
+          },
+          "blob": {
+            "$ref": "#/$defs/blob"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 512
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 512
+          }
+        },
+        "required": [
+          "blob"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string",
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    },
+    "proof.view": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "blob": {
+            "$ref": "#/$defs/blob"
+          }
+        },
+        "required": [
+          "blob"
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "opened": {
+                "const": true
+              }
+            },
+            "required": [
+              "opened"
+            ]
+          },
+          {
+            "$ref": "#/$defs/error"
+          }
+        ]
+      }
+    }
+  },
+  "subscriptions": {}
+}

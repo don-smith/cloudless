@@ -209,7 +209,7 @@ impl Desktop {
                 workspace, package,
             ))))
             .await
-            .unwrap();
+            .map_err(|error| format!("{:?}", error.code))?;
         let PackageHostOutcome::UiMountOpened { mount, .. } = opened else {
             panic!("mount: {opened:?}")
         };

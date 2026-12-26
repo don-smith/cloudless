@@ -418,12 +418,14 @@ impl std::fmt::Debug for RecordSubscription {
 #[derive(Debug)]
 pub struct RecordSubscriptionChanges {
     head: watch::Receiver<HeadState>,
+    revoked: Option<watch::Receiver<u64>>,
 }
 
 impl RecordSubscriptionChanges {
-    pub(crate) fn new(head: &ScopeHead) -> Self {
+    pub(crate) fn person_catalog(head: &ScopeHead, revoked: watch::Receiver<u64>) -> Self {
         Self {
             head: head.subscribe(),
+            revoked: Some(revoked),
         }
     }
 
@@ -432,10 +434,13 @@ impl RecordSubscriptionChanges {
     /// # Errors
     /// Returns `RuntimeUnavailable` when the scope notifier closes.
     pub async fn changed(&mut self) -> Result<(), SynchronizationError> {
-        self.head
-            .changed()
-            .await
-            .map_err(|_| SynchronizationError::RuntimeUnavailable)
+        tokio::select! {
+            biased;
+            () = super::peer_sessions::person_workspace_cancelled(self.revoked.clone()) => {
+                Err(SynchronizationError::RevokedMember)
+            }
+            result = self.head.changed() => result.map_err(|_| SynchronizationError::RuntimeUnavailable),
+        }
     }
 }
 
@@ -446,6 +451,7 @@ impl RecordSubscription {
     pub fn changes(&self) -> RecordSubscriptionChanges {
         RecordSubscriptionChanges {
             head: self.scope_head.subscribe(),
+            revoked: None,
         }
     }
 

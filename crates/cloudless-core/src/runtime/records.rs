@@ -319,8 +319,10 @@ impl CoreRuntime {
     ) -> Result<crate::RecordSubscriptionChanges, SynchronizationError> {
         let state = self.lock_record_state(package)?;
         let key = self.person_catalog_key(&state, workspace, package)?;
-        let changes =
-            records::RecordSubscriptionChanges::new(&records::scope_head(&state, key.digest()));
+        let changes = records::RecordSubscriptionChanges::person_catalog(
+            &records::scope_head(&state, key.digest()),
+            state.peer_sessions.subscribe_person_workspace(workspace),
+        );
         if person_catalog::subscribe(&state.connection, &key)? {
             self.sync_worker.wake();
         }

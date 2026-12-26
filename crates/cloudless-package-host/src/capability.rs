@@ -625,17 +625,39 @@ impl GenerationCapabilities {
         let core_workspace =
             cloudless_core::WorkspaceId::from_str(self.scope.workspace_id.as_str())
                 .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
-        if grant.descriptor.kind == CapabilityKind::Blobs {
-            exact_fields(object, &["grant", "method"])?;
-            if method != "subscribe" {
-                return Err(PackageErrorCode::CapabilityRequestInvalid.into());
-            }
+        let catalog = grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
+            && grant.minor >= 2
+            && method == "subscribe_person_scopes";
+        if grant.descriptor.kind == CapabilityKind::Blobs || catalog {
+            let scope = if catalog {
+                exact_fields(object, &["grant", "method"])?;
+                None
+            } else {
+                if method != "subscribe" {
+                    return Err(PackageErrorCode::CapabilityRequestInvalid.into());
+                }
+                let scope = scope_selector(object, grant.minor)?;
+                exact_scoped_fields(object, &["grant", "method"], scope)?;
+                scope
+            };
             let core = self.core.clone();
             let package = self.scope.package_identity.as_str().to_owned();
             let changes = self
-                .blob_work(Arc::new(AtomicBool::new(false)), move || {
-                    core.subscribe_blob_status(core_workspace, &package)
+                .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
+                    if catalog {
+                        core.subscribe_person_scopes(core_workspace, &package)
+                            .map(Invalidations::Catalog)
+                            .map_err(person_scope_error)
+                    } else {
+                        match scope {
+                            Some(scope) => {
+                                core.subscribe_person_blob_status(core_workspace, &package, scope)
+                            }
+                            None => core.subscribe_blob_status(core_workspace, &package),
+                        }
+                        .map(Invalidations::Blob)
                         .map_err(blobs::blob_error)
+                    }
                 })
                 .await?;
             let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
@@ -649,7 +671,7 @@ impl GenerationCapabilities {
                 self.streams.lock().await.remove(&stream_id);
                 return Err(code.into());
             }
-            tokio::spawn(blobs::run_stream(
+            tokio::spawn(run_invalidation_stream(
                 changes,
                 stream_id,
                 receiver,
@@ -673,11 +695,24 @@ impl GenerationCapabilities {
             } else {
                 None
             };
+        let mut opened_person = None;
         let after_cursor = if grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
             && method == "subscribe"
         {
-            exact_fields(object, &["grant", "method", "afterCursor"])?;
-            Some(optional_cursor(object.get("afterCursor"))?)
+            let scope = scope_selector(object, grant.minor)?;
+            exact_scoped_fields(object, &["grant", "method", "afterCursor"], scope)?;
+            let after = optional_cursor(object.get("afterCursor"))?;
+            if let Some(scope) = scope {
+                let core = self.core.clone();
+                let package = self.scope.package_identity.as_str().to_owned();
+                opened_person = Some(
+                    self.fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
+                        Ok(core.subscribe_person_records(core_workspace, &package, scope, after))
+                    })
+                    .await?,
+                );
+            }
+            Some(after)
         } else {
             None
         };
@@ -735,6 +770,7 @@ impl GenerationCapabilities {
                     all_streams,
                     self.cancelled.subscribe(),
                     grant.minor,
+                    opened_person,
                     #[cfg(test)]
                     None,
                     #[cfg(feature = "test-hooks")]
@@ -1082,7 +1118,7 @@ impl GenerationCapabilities {
                 let request = crate::content_views::parse_open_blobs(object)?;
                 let views = self.scope.content_views.clone();
                 let core = self.core.clone();
-                self.blob_work(started, move || {
+                self.fenced_core_work(started, move || {
                     let handle = tokio::runtime::Handle::current();
                     handle.block_on(views.open_blobs(owner, core, request))
                 })
@@ -1093,7 +1129,7 @@ impl GenerationCapabilities {
                 let views = Arc::clone(&self.scope.content_views);
                 let root = self.scope.data_directory.clone();
                 // Resolving every source is blocking file work.
-                self.blob_work(started, move || views.open(owner, &root, request))
+                self.fenced_core_work(started, move || views.open(owner, &root, request))
                     .await
             }
             "close" => {
@@ -1309,6 +1345,20 @@ impl GenerationCapabilities {
             .await?
     }
 
+    async fn fenced_core_work<T: Send + 'static>(
+        &self,
+        started: Arc<AtomicBool>,
+        work: impl FnOnce() -> Result<T, PackageErrorCode> + Send + 'static,
+    ) -> Result<T, PackageErrorCode> {
+        let fence = self.append_fence.clone();
+        self.authority
+            .run(&self.limiter, started, move || {
+                let _running = fence.enter().ok_or(PackageErrorCode::Cancelled)?;
+                work()
+            })
+            .await?
+    }
+
     async fn immutable_record(
         &self,
         method: &str,
@@ -1321,13 +1371,40 @@ impl GenerationCapabilities {
         let package = self.scope.package_identity.as_str().to_owned();
         let core = Arc::clone(&self.core);
         match method {
+            "create_person_scope" if minor >= 2 => {
+                exact_fields(object, &["method", "creationToken"])?;
+                let token = string_field(object, "creationToken")?.to_owned();
+                self.fenced_core_work(started, move || {
+                    let scope = core
+                        .create_person_scope(workspace, &package, &token)
+                        .map_err(person_scope_error)?;
+                    Ok(json!({"scopeId":scope.to_string()}))
+                })
+                .await
+            }
+            "list_person_scopes" if minor >= 2 => {
+                let after = if object.contains_key("after") {
+                    exact_fields(object, &["method", "after"])?;
+                    Some(parse_person_scope(string_field(object, "after")?)?)
+                } else {
+                    exact_fields(object, &["method"])?;
+                    None
+                };
+                self.fenced_core_work(started, move || {
+                    let (scopes, next) = core.list_person_scopes(workspace, &package, after).map_err(person_scope_error)?;
+                    let mut result = json!({"scopes":scopes.iter().map(|scope| json!({"scopeId":scope.to_string()})).collect::<Vec<_>>()});
+                    if let Some(next) = next {
+                        result["next"] = json!(next.to_string());
+                    }
+                    Ok(result)
+                }).await
+            }
             "append" => {
-                if minor == 0 {
-                    exact_fields(object, &["method", "purpose", "canonical"])?;
-                } else if object.contains_key("principal") {
+                let scope = scope_selector(object, minor)?;
+                if minor >= 1 && object.contains_key("principal") && scope.is_none() {
                     exact_fields(object, &["method", "purpose", "canonical", "principal"])?;
                 } else {
-                    exact_fields(object, &["method", "purpose", "canonical"])?;
+                    exact_scoped_fields(object, &["method", "purpose", "canonical"], scope)?;
                 }
                 let principal = object
                     .get("principal")
@@ -1341,26 +1418,37 @@ impl GenerationCapabilities {
                     string_field(object, "canonical")?,
                     MAX_CANONICAL_DECODED_BYTES,
                 )?;
-                self.limiter
-                    .run_append(self.append_fence.clone(), started, move || {
-                        let record = core
+                let append = move || {
+                    let record = match scope {
+                        Some(scope) => core
+                            .append_person_record(workspace, &package, scope, &purpose, &canonical)
+                            .map_err(person_scope_error),
+                        None => core
                             .append_record_as_principal(
                                 workspace, &package, &purpose, &canonical, principal,
                             )
-                            .map_err(sync_error)?;
-                        Ok(json!({
-                            "recordId": record.record_id().to_string(),
-                            "orderKey": record.order_key().to_string(),
-                            "author": record.author().to_string(),
-                            "signature": encode_signature(&record.signature())?,
-                            "sealedRecord": encode_base64(record.sealed_record()),
-                            "durability": record.durability(),
-                        }))
-                    })
-                    .await?
+                            .map_err(sync_error),
+                    }?;
+                    Ok(json!({
+                        "recordId": record.record_id().to_string(),
+                        "orderKey": record.order_key().to_string(),
+                        "author": record.author().to_string(),
+                        "signature": encode_signature(&record.signature())?,
+                        "sealedRecord": encode_base64(record.sealed_record()),
+                        "durability": record.durability(),
+                    }))
+                };
+                if scope.is_some() {
+                    self.fenced_core_work(started, append).await
+                } else {
+                    self.limiter
+                        .run_append(self.append_fence.clone(), started, append)
+                        .await?
+                }
             }
             "open" => {
-                exact_fields(object, &["method", "sealedRecords"])?;
+                let scope = scope_selector(object, minor)?;
+                exact_scoped_fields(object, &["method", "sealedRecords"], scope)?;
                 let values = object
                     .get("sealedRecords")
                     .and_then(Value::as_array)
@@ -1386,47 +1474,56 @@ impl GenerationCapabilities {
                 // Every envelope of one request is opened in one blocking
                 // closure, but still one `open_records` call each, so each
                 // result is classified independently.
-                self.limiter
-                    .run(started, move || {
-                        let mut results = Vec::with_capacity(sealed.len());
-                        for envelope in &sealed {
-                            match core.open_records(
-                                workspace,
-                                &package,
-                                std::slice::from_ref(envelope),
-                            ) {
-                                Ok(records) => {
-                                    let record = records
-                                        .into_iter()
-                                        .next()
-                                        .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
-                                    results.push(json!({
-                                        "status":"ready",
-                                        "recordId":record.record_id().to_string(),
-                                        "orderKey":record.order_key().to_string(),
-                                        "author":record.author().to_string(),
-                                        "purpose":record.purpose(),
-                                        "signature":encode_signature(&record.signature())?,
-                                        "canonical":encode_base64(record.canonical()),
-                                    }));
-                                }
-                                Err(error) => {
-                                    let status = match error {
+                let open = move || {
+                    let mut results = Vec::with_capacity(sealed.len());
+                    for envelope in &sealed {
+                        let input = std::slice::from_ref(envelope);
+                        let opened = match scope {
+                            Some(scope) => {
+                                core.open_person_records(workspace, &package, scope, input)
+                            }
+                            None => core.open_records(workspace, &package, input),
+                        };
+                        match opened {
+                            Ok(records) => {
+                                let record = records
+                                    .into_iter()
+                                    .next()
+                                    .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
+                                results.push(json!({
+                                    "status":"ready",
+                                    "recordId":record.record_id().to_string(),
+                                    "orderKey":record.order_key().to_string(),
+                                    "author":record.author().to_string(),
+                                    "purpose":record.purpose(),
+                                    "signature":encode_signature(&record.signature())?,
+                                    "canonical":encode_base64(record.canonical()),
+                                }));
+                            }
+                            Err(error) => {
+                                let status = match error {
                                         cloudless_core::SynchronizationError::WrongScope => {
                                             "wrong_scope"
                                         }
                                         cloudless_core::SynchronizationError::CorruptRecord => {
                                             "corrupt"
                                         }
+                                        error if scope.is_some() && !matches!(error, cloudless_core::SynchronizationError::ContentKeyUnavailable) => {
+                                            return Err(person_scope_error(error));
+                                        }
                                         _ => "waiting_for_history_access",
                                     };
-                                    results.push(json!({"status":status}));
-                                }
+                                results.push(json!({"status":status}));
                             }
                         }
-                        Ok(json!({"results":results}))
-                    })
-                    .await?
+                    }
+                    Ok(json!({"results":results}))
+                };
+                if scope.is_some() {
+                    self.fenced_core_work(started, open).await
+                } else {
+                    self.limiter.run(started, open).await?
+                }
             }
             _ => Err(PackageErrorCode::CapabilityRequestInvalid),
         }
@@ -1712,14 +1809,14 @@ impl Registry {
             family: CapabilityFamily::new("cloudless.synchronization.immutable-record-log"),
             major: 1,
             min_minor: 0,
-            max_minor: 1,
+            max_minor: 2,
             kind: CapabilityKind::ImmutableRecordLog,
         });
         registry.register(Descriptor {
             family: CapabilityFamily::new("cloudless.synchronization.blobs"),
             major: 1,
             min_minor: 0,
-            max_minor: 1,
+            max_minor: 2,
             kind: CapabilityKind::Blobs,
         });
         registry
@@ -1770,6 +1867,65 @@ pub(crate) enum StreamCommand {
 
 /// Applies every queued stream command. Returns `false` when the stream must
 /// end.
+enum Invalidations {
+    Blob(cloudless_core::BlobStatusSubscription),
+    Catalog(cloudless_core::RecordSubscriptionChanges),
+}
+
+impl Invalidations {
+    async fn changed(&mut self) -> bool {
+        match self {
+            Self::Blob(changes) => changes.changed().await.is_ok(),
+            Self::Catalog(changes) => changes.changed().await.is_ok(),
+        }
+    }
+}
+
+async fn run_invalidation_stream(
+    mut changes: Invalidations,
+    id: String,
+    mut commands: mpsc::Receiver<StreamCommand>,
+    output: HostStreamSender,
+    streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
+    mut cancelled: watch::Receiver<bool>,
+) {
+    let mut credit = MAX_STREAM_CREDIT;
+    let mut sequence = 0;
+    loop {
+        if *cancelled.borrow()
+            || !drain_commands(&mut commands, &mut credit).await
+            || !await_credit(&mut commands, &mut credit, &mut cancelled).await
+        {
+            break;
+        }
+        sequence += 1;
+        if output
+            .event(&id, sequence, json!({"kind":"changed"}))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        credit -= 1;
+        let changed = loop {
+            tokio::select! {
+                result = changes.changed() => break result,
+                command = commands.recv() => match command {
+                    Some(StreamCommand::Credit(amount))=>credit=credit.saturating_add(amount),
+                    Some(StreamCommand::Close)|None=>break false,
+                },
+                _ = cancelled.changed() => break false,
+            }
+        };
+        if !changed {
+            break;
+        }
+    }
+    output.retire(&id).await;
+    streams.lock().await.remove(&id);
+    let _ = output.close(&id, "cancelled").await;
+}
+
 async fn drain_commands(commands: &mut mpsc::Receiver<StreamCommand>, credit: &mut u64) -> bool {
     while let Ok(command) = commands.try_recv() {
         match command {
@@ -2242,6 +2398,49 @@ async fn run_membership_stream(
     let _ = output.close(&stream_id, "capability_unavailable").await;
 }
 
+fn person_scope_error(error: cloudless_core::SynchronizationError) -> PackageErrorCode {
+    match error {
+        cloudless_core::SynchronizationError::PersonScopeUnavailable
+        | cloudless_core::SynchronizationError::WorkspaceNotFound => {
+            PackageErrorCode::CapabilityUnavailable
+        }
+        other => sync_error(other),
+    }
+}
+
+fn parse_person_scope(value: &str) -> Result<cloudless_core::PersonScopeId, PackageErrorCode> {
+    value
+        .parse()
+        .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)
+}
+
+fn scope_selector(
+    object: &Map<String, Value>,
+    minor: u16,
+) -> Result<Option<cloudless_core::PersonScopeId>, PackageErrorCode> {
+    if !object.contains_key("scopeId") {
+        return Ok(None);
+    }
+    if minor < 2 {
+        return Err(PackageErrorCode::CapabilityRequestInvalid);
+    }
+    parse_person_scope(string_field(object, "scopeId")?).map(Some)
+}
+
+fn exact_scoped_fields(
+    object: &Map<String, Value>,
+    expected: &[&str],
+    scope: Option<cloudless_core::PersonScopeId>,
+) -> Result<(), PackageErrorCode> {
+    if object.len() == expected.len() + usize::from(scope.is_some())
+        && expected.iter().all(|name| object.contains_key(*name))
+    {
+        Ok(())
+    } else {
+        Err(PackageErrorCode::CapabilityRequestInvalid)
+    }
+}
+
 fn sync_error(error: cloudless_core::SynchronizationError) -> PackageErrorCode {
     match error {
         cloudless_core::SynchronizationError::NotCurrentMember
@@ -2383,17 +2582,19 @@ async fn run_record_stream(
     streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
     mut cancelled: watch::Receiver<bool>,
     negotiated_minor: u16,
+    opened_person: Option<
+        Result<cloudless_core::RecordSubscription, cloudless_core::SynchronizationError>,
+    >,
     #[cfg(test)] steps: Option<mpsc::Sender<RecordStreamStep>>,
     #[cfg(feature = "test-hooks")] mut availability_pause: Option<Arc<crate::AuthorityPause>>,
 ) {
-    let subscribe_core = core.clone();
-    let subscribe_package = package.clone();
-    let opened = tokio::task::spawn_blocking(move || {
-        let subscription =
-            subscribe_core.subscribe_records(workspace, &subscribe_package, after)?;
-        Ok::<_, cloudless_core::SynchronizationError>(subscription)
-    })
-    .await;
+    let opened = match opened_person {
+        Some(result) => Ok(result),
+        None => {
+            tokio::task::spawn_blocking(move || core.subscribe_records(workspace, &package, after))
+                .await
+        }
+    };
     let mut subscription = match opened {
         Ok(Ok(subscription)) => subscription,
         // A cursor from another journal, or beyond this one, is the Package's
@@ -2801,6 +3002,7 @@ mod tests {
                 streams.clone(),
                 cancellation,
                 0,
+                None,
                 Some(probe),
                 #[cfg(feature = "test-hooks")]
                 None,
@@ -3401,6 +3603,247 @@ mod tests {
                 .unwrap()
                 .1,
             1
+        );
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_calls_use_the_grants_negotiated_minor() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(cloudless_core::CoreRuntimeConfig::new(
+                dir.path(),
+            ))
+            .await
+            .unwrap(),
+        );
+        let (legacy, old_grant) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let create = json!({"method":"create_person_scope", "creationToken":"ab".repeat(16)});
+        let started = || Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            legacy
+                .call_inner(Some(&old_grant), &create, started())
+                .await,
+            Err(PackageErrorCode::CapabilityRequestInvalid)
+        );
+        for minor in [1, 2] {
+            let grants = GenerationCapabilities::bind(
+                core.clone(),
+                legacy.scope.clone(),
+                &[
+                    requirement(
+                        "cloudless.synchronization.immutable-record-log",
+                        1,
+                        minor,
+                        minor,
+                    ),
+                    requirement("cloudless.synchronization.blobs", 1, minor, minor),
+                ],
+                1,
+                CoreCallLimiter::new(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority: crate::authority::AuthorityGeneration::default()
+                        .advance()
+                        .await
+                        .unwrap(),
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap();
+            let grant = |name| {
+                grants
+                    .advertised()
+                    .iter()
+                    .find(|g| g.identity == name)
+                    .unwrap()
+                    .grant
+                    .as_str()
+            };
+            let record = grant("cloudless.synchronization.immutable-record-log");
+            let blobs = grant("cloudless.synchronization.blobs");
+            macro_rules! call {
+                ($grant:expr, $payload:expr) => {
+                    grants.call_inner(Some($grant), $payload, started()).await
+                };
+            }
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"open", "sealedRecords":["eA"], "scopeId":null})
+                ),
+                Err(PackageErrorCode::CapabilityRequestInvalid)
+            );
+            let unknown = "00".repeat(32);
+            let expected = if minor == 1 {
+                PackageErrorCode::CapabilityRequestInvalid
+            } else {
+                PackageErrorCode::CapabilityUnavailable
+            };
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"open", "sealedRecords":["eA"], "scopeId":unknown})
+                ),
+                Err(expected)
+            );
+            assert_eq!(
+                call!(
+                    blobs,
+                    &json!({"method":"status", "blobs":[], "scopeId":unknown})
+                ),
+                Err(expected)
+            );
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"append", "scopeId":unknown, "principal":unknown, "purpose":"probe", "canonical":"eA"})
+                ),
+                Err(PackageErrorCode::CapabilityRequestInvalid)
+            );
+            let made = call!(record, &create);
+            if minor == 1 {
+                assert_eq!(made, Err(PackageErrorCode::CapabilityRequestInvalid));
+                continue;
+            }
+            let scope = made.unwrap()["scopeId"].clone();
+            assert_eq!(
+                call!(record, &json!({"method":"list_person_scopes"})).unwrap(),
+                json!({"scopes":[{"scopeId":scope}]})
+            );
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"list_person_scopes", "after": unknown})
+                ),
+                Err(PackageErrorCode::CapabilityUnavailable)
+            );
+        }
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08
+    #[tokio::test]
+    async fn person_catalog_pages_invalidate_and_stop_at_generation_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
+                .await
+                .unwrap(),
+        );
+        let (legacy, _) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let authority = crate::authority::AuthorityGeneration::default();
+        let bind = |scope, generation, authority| {
+            GenerationCapabilities::bind(
+                core.clone(),
+                scope,
+                &[requirement(
+                    "cloudless.synchronization.immutable-record-log",
+                    1,
+                    0,
+                    2,
+                )],
+                generation,
+                CoreCallLimiter::new(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority,
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap()
+        };
+        let original = bind(legacy.scope.clone(), 1, authority.advance().await.unwrap());
+        assert_eq!(original.advertised()[0].minor, 2);
+        let grant = &original.advertised()[0].grant;
+        let (output, mut events) = HostStreamSender::for_test();
+        original
+            .open_stream(
+                "p:catalog".into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &json!({"grant":grant,"method":"subscribe_person_scopes"}),
+                output,
+            )
+            .await
+            .unwrap();
+        let next = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            next(&mut events).await["payload"],
+            json!({"kind":"changed"})
+        );
+        let started = || Arc::new(AtomicBool::new(false));
+        let create =
+            |n: u8| json!({"method":"create_person_scope","creationToken":format!("{n:032x}")});
+        for n in 0..33 {
+            original
+                .call_inner(Some(grant), &create(n), started())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            next(&mut events).await["payload"],
+            json!({"kind":"changed"})
+        );
+        let first = original
+            .call_inner(
+                Some(grant),
+                &json!({"method":"list_person_scopes"}),
+                started(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["scopes"].as_array().unwrap().len(), 32);
+        let after = json!({"method":"list_person_scopes","after":first["next"]});
+        let last = original
+            .call_inner(Some(grant), &after, started())
+            .await
+            .unwrap();
+        assert_eq!(last["scopes"].as_array().unwrap().len(), 1);
+        assert!(last.get("next").is_none());
+        assert!(
+            !first["scopes"]
+                .as_array()
+                .unwrap()
+                .contains(&last["scopes"][0])
+        );
+
+        let mut different = legacy.scope.clone();
+        different.package_identity = "org.independent.other".parse().unwrap();
+        let other = bind(
+            different,
+            1,
+            crate::authority::AuthorityGeneration::default()
+                .advance()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            other
+                .call_inner(Some(&other.advertised()[0].grant), &after, started())
+                .await,
+            Err(PackageErrorCode::CapabilityUnavailable)
+        );
+
+        original.close_stream("p:catalog").await;
+        let replaced = bind(legacy.scope.clone(), 2, authority.advance().await.unwrap());
+        assert_eq!(
+            original
+                .call_inner(Some(grant), &create(34), started())
+                .await,
+            Err(PackageErrorCode::Cancelled)
+        );
+        let new_grant = &replaced.advertised()[0].grant;
+        assert_eq!(
+            replaced
+                .call_inner(Some(new_grant), &after, started())
+                .await
+                .unwrap(),
+            last
         );
     }
 

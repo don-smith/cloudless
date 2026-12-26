@@ -80,14 +80,14 @@ pub const SUPPORTED_VERSIONS: &[CapabilityVersion] = &[
         family: "cloudless.synchronization.blobs",
         major: 1,
         min_minor: 0,
-        max_minor: 1,
+        max_minor: 2,
         superseded: false,
     },
     CapabilityVersion {
         family: "cloudless.synchronization.immutable-record-log",
         major: 1,
         min_minor: 0,
-        max_minor: 1,
+        max_minor: 2,
         superseded: false,
     },
 ];

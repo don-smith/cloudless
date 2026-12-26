@@ -1158,10 +1158,33 @@ async fn person_scope_catalog_later_pass_revisits_ids_before_its_continuation() 
     cluster.finish().await;
 }
 
-/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R08 (ADR 0063).
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R08, TEAM.SYS.TRANS-R09 (ADR 0063).
 #[tokio::test]
 async fn person_scope_missing_private_alpn_does_not_fall_back_or_consume_demand() {
-    use crate::synchronization::{LogSessionError, client};
+    use crate::synchronization::{
+        LogSessionError,
+        blobs::{BlobScope, protocol},
+        client,
+    };
+    use iroh::{
+        endpoint::Connection,
+        protocol::{AcceptError, DynProtocolHandler, ProtocolHandler},
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct ObservedBlobs(Box<dyn DynProtocolHandler>, Arc<AtomicUsize>);
+    impl ProtocolHandler for ObservedBlobs {
+        async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.accept(connection).await
+        }
+    }
+
     let cluster = SyncCluster::start_paused("optional-person-route", &["holder", "reader"]).await;
     let holder = cluster.node("holder");
     let reader = cluster.node("reader");
@@ -1170,6 +1193,9 @@ async fn person_scope_missing_private_alpn_does_not_fall_back_or_consume_demand(
     let scope = holder
         .create_person_scope(workspace, PACKAGE, TOKEN)
         .unwrap();
+    let private_scope = holder
+        .create_person_scope(workspace, PACKAGE, OTHER_TOKEN)
+        .unwrap();
     drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
     assert!(
         !catalog_page(&cluster, "reader", "holder", workspace)
@@ -1177,18 +1203,50 @@ async fn person_scope_missing_private_alpn_does_not_fall_back_or_consume_demand(
             .unwrap()
     );
     cluster.pause(&["reader", "holder"]).await;
+    replicate_person(&cluster, "reader", "holder", workspace, private_scope)
+        .await
+        .unwrap();
     let record = holder
         .append_record(workspace, PACKAGE, "test", b"legacy route control")
+        .unwrap();
+    let private = put_person_fixture(holder, workspace, private_scope, b"private blob").await;
+    let bytes = b"legacy blob";
+    let mut input = tempfile::tempfile().unwrap();
+    std::io::Write::write_all(&mut input, bytes).unwrap();
+    std::io::Seek::rewind(&mut input).unwrap();
+    let legacy = holder
+        .put_blob(
+            workspace,
+            PACKAGE,
+            "fixture",
+            input,
+            Sha256::digest(bytes).into(),
+            bytes.len() as u64,
+        )
+        .await
         .unwrap();
     let secret = holder.state.lock().unwrap().secret_key.clone();
     holder.network.shutdown().await.unwrap();
     let ([workspace_records, _unused_person_records], observed) =
         client::package_sync_registration(holder.sync_services.clone());
+    let [(blob_alpn, workspace_blobs), _unused_person_blobs] =
+        protocol::registrations(holder.blob_services.clone());
+    let blob_sessions = Arc::new(AtomicUsize::new(0));
+    let (membership, _) = crate::membership_sync::membership_sync_registration_observed(
+        holder.membership_replica.clone(),
+    );
     let old = crate::network::Network::bind(
         secret,
         iroh::RelayMode::Disabled,
         true,
-        vec![workspace_records],
+        vec![
+            membership,
+            workspace_records,
+            (
+                blob_alpn,
+                Box::new(ObservedBlobs(workspace_blobs, blob_sessions.clone())),
+            ),
+        ],
     )
     .await
     .unwrap();
@@ -1245,6 +1303,61 @@ async fn person_scope_missing_private_alpn_does_not_fall_back_or_consume_demand(
         cluster.record_ids("reader", workspace, PACKAGE),
         [record.record_id()].into()
     );
+    reader
+        .retain_person_blobs(
+            workspace,
+            PACKAGE,
+            private_scope,
+            "fixture",
+            vec![private],
+            true,
+        )
+        .await
+        .unwrap();
+    reader
+        .retain_blobs(workspace, PACKAGE, "fixture", vec![legacy], true)
+        .await
+        .unwrap();
+    for (person, blob) in [(Some(private_scope), private), (None, legacy)] {
+        let generation = {
+            let state = reader.state.lock().unwrap();
+            match person {
+                Some(id) => state.connection.query_row("SELECT generation FROM blob_wakes JOIN blob_scopes USING(scope) WHERE person_scope_id=?1", [id.0], |row| row.get(0)),
+                None => state.connection.query_row("SELECT generation FROM blob_wakes WHERE scope=?1", [crate::synchronization::scope_digest(PACKAGE, workspace)], |row| row.get(0)),
+            }.unwrap()
+        };
+        let result = protocol::fetch(
+            &reader.network,
+            &reader.blob_services,
+            BlobScope::new(workspace, PACKAGE, person),
+            old.endpoint().addr(),
+            generation,
+            vec![holder.public_identity()],
+        )
+        .await;
+        if person.is_some() {
+            assert_eq!(result, Err(crate::BlobError::Closed));
+            assert_eq!(blob_sessions.load(Ordering::Relaxed), 0);
+            assert!(
+                reader
+                    .person_blob_status(workspace, PACKAGE, private_scope, vec![blob])
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|status| status.state != crate::BlobState::Present)
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(blob_sessions.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                reader
+                    .read_blob(workspace, PACKAGE, blob, 0, 64)
+                    .await
+                    .unwrap(),
+                bytes
+            );
+        }
+    }
     old.shutdown().await.unwrap();
     cluster.finish().await;
 }

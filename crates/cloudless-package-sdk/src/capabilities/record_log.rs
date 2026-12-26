@@ -11,8 +11,9 @@ use std::time::Duration;
 use cloudless_package_protocol::JsonValue;
 
 use super::{
-    base64_field, decimal_field, empty, encode_base64, field, grant_for, invalid_request,
-    invalid_response, is_lower_hex, string_field,
+    InvalidationSubscription, base64_field, decimal_field, empty, encode_base64, field, grant_for,
+    invalid_request, invalid_response, is_lower_hex, require_person_scope_minor, scoped_request,
+    string_field,
 };
 use crate::cancellation::CancellationToken;
 use crate::capability::{CapabilitySubscription, StreamCredit};
@@ -76,6 +77,16 @@ macro_rules! hex_identity {
 hex_identity!(RecordId, 64, "record identity");
 hex_identity!(OrderKey, 82, "total order key");
 hex_identity!(Cursor, 50, "log cursor");
+
+hex_identity!(PersonScopeId, 64, "Person scope identity");
+hex_identity!(CatalogCursor, 64, "Person scope catalog continuation");
+
+/// A bounded page of locally known scopes, not a history or key-availability assertion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonScopesPage {
+    pub scopes: Vec<PersonScopeId>,
+    pub next: Option<CatalogCursor>,
+}
 
 /// What one committed `append` produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +230,7 @@ pub struct RecordLog {
     client: CapabilityClient,
     grant: String,
     minor: u16,
+    scope: Option<PersonScopeId>,
 }
 
 impl RecordLog {
@@ -238,7 +250,93 @@ impl RecordLog {
                 .ok_or_else(super::not_granted)?
                 .minor,
             client,
+            scope: None,
         })
+    }
+
+    /// Selects a Person scope under this generation's 1.2 grant. A scope ID grants no access.
+    pub fn person_scope(&self, id: PersonScopeId) -> Result<PersonRecordLog, BackendError> {
+        require_person_scope_minor(self.minor)?;
+        Ok(PersonRecordLog(Self {
+            scope: Some(id),
+            ..self.clone()
+        }))
+    }
+
+    /// Creates a Person scope offline or recovers an exact committed local retry.
+    /// Persist the 32-character lowercase hex token before the first attempt.
+    pub async fn create_person_scope(
+        &self,
+        creation_token: &str,
+    ) -> Result<PersonScopeId, BackendError> {
+        require_person_scope_minor(self.minor)?;
+        if !is_lower_hex(creation_token, 32) {
+            return Err(invalid_request());
+        }
+        let answer = self
+            .client
+            .call(
+                &self.grant,
+                "create_person_scope",
+                object([("creationToken", creation_token.into())]),
+            )
+            .await?;
+        if answer.as_object().is_none_or(|fields| fields.len() != 1) {
+            return Err(invalid_response());
+        }
+        PersonScopeId::decode(&answer, "scopeId")
+    }
+
+    /// Lists locally known scopes. Pass only an opaque `next` from a prior page.
+    /// This call is passive; it does not request discovery or keys.
+    pub async fn list_person_scopes(
+        &self,
+        after: Option<&CatalogCursor>,
+    ) -> Result<PersonScopesPage, BackendError> {
+        require_person_scope_minor(self.minor)?;
+        let request = after.map_or_else(empty, |after| object([("after", after.as_str().into())]));
+        let answer = self
+            .client
+            .call(&self.grant, "list_person_scopes", request)
+            .await?;
+        let fields = answer.as_object().ok_or_else(invalid_response)?;
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "scopes" | "next"))
+        {
+            return Err(invalid_response());
+        }
+        let scopes = field(&answer, "scopes")?
+            .as_array()
+            .filter(|scopes| scopes.len() <= 32)
+            .ok_or_else(invalid_response)?;
+        let scopes = scopes
+            .iter()
+            .map(|row| {
+                if row.as_object().is_none_or(|fields| fields.len() != 1) {
+                    return Err(invalid_response());
+                }
+                PersonScopeId::decode(row, "scopeId")
+            })
+            .collect::<Result<_, _>>()?;
+        let next = fields
+            .contains_key("next")
+            .then(|| CatalogCursor::decode(&answer, "next"))
+            .transpose()?;
+        Ok(PersonScopesPage { scopes, next })
+    }
+
+    /// Registers durable catalog interest and observes invalidations, not history or catch-up.
+    pub async fn subscribe_person_scopes(&self) -> Result<InvalidationSubscription, BackendError> {
+        require_person_scope_minor(self.minor)?;
+        let inner = self
+            .client
+            .subscribe(
+                &self.grant,
+                object([("method", "subscribe_person_scopes".into())]),
+            )
+            .await?;
+        Ok(InvalidationSubscription { inner })
     }
 
     /// Appends one record under a Package-chosen purpose.
@@ -255,7 +353,7 @@ impl RecordLog {
         self.append_with_principal(purpose, canonical, None).await
     }
 
-    /// Appends as a locally bound Agent (record-log 1.1 only).
+    /// Appends as a locally bound Agent (record-log 1.1 and later).
     pub async fn append_with_principal(
         &self,
         purpose: &str,
@@ -283,7 +381,7 @@ impl RecordLog {
                 if let Some(id) = principal {
                     fields.insert("principal".into(), JsonValue::String(id.to_owned()));
                 }
-                JsonValue::Object(fields)
+                scoped_request(JsonValue::Object(fields), self.scope.as_ref())
             })
             .await?;
         if string_field(&answer, "durability")? != "committed" {
@@ -328,7 +426,10 @@ impl RecordLog {
             .call(
                 &self.grant,
                 "open",
-                object([("sealedRecords", JsonValue::Array(inputs))]),
+                scoped_request(
+                    object([("sealedRecords", JsonValue::Array(inputs))]),
+                    self.scope.as_ref(),
+                ),
             )
             .await?;
         field(&answer, "results")?
@@ -355,13 +456,41 @@ impl RecordLog {
             .client
             .subscribe(
                 &self.grant,
-                object([
-                    ("method", JsonValue::String("subscribe".into())),
-                    ("afterCursor", after),
-                ]),
+                scoped_request(
+                    object([
+                        ("method", JsonValue::String("subscribe".into())),
+                        ("afterCursor", after),
+                    ]),
+                    self.scope.as_ref(),
+                ),
             )
             .await?;
         Ok(RecordLogSubscription { inner })
+    }
+}
+
+/// Record operations bound to an explicit Person scope. Never retries as Workspace or an Agent.
+#[derive(Clone)]
+pub struct PersonRecordLog(RecordLog);
+
+impl PersonRecordLog {
+    pub async fn append(
+        &self,
+        purpose: &str,
+        canonical: &[u8],
+    ) -> Result<AppendResult, BackendError> {
+        self.0.append(purpose, canonical).await
+    }
+
+    pub async fn open(&self, sealed_records: &[Vec<u8>]) -> Result<Vec<OpenResult>, BackendError> {
+        self.0.open(sealed_records).await
+    }
+
+    pub async fn subscribe(
+        &self,
+        after: Option<&Cursor>,
+    ) -> Result<RecordLogSubscription, BackendError> {
+        self.0.subscribe(after).await
     }
 }
 
