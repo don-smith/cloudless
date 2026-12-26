@@ -313,11 +313,14 @@ impl CoreRuntime {
         #[cfg(not(test))]
         let membership_registration =
             crate::membership_sync::membership_sync_registration(Arc::clone(&membership_replica));
+        let [workspace_blobs, person_blobs] =
+            crate::synchronization::blobs::protocol::registrations(blob_services.clone());
         let protocols = vec![
             membership_registration,
             package_sync,
             person_records,
-            crate::synchronization::blobs::protocol::registration(blob_services.clone()),
+            workspace_blobs,
+            person_blobs,
         ];
         #[cfg(any(test, feature = "test-hooks"))]
         let transport = if let Some(ready_immediately) = test_readiness {

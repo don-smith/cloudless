@@ -37,22 +37,33 @@ impl BlobStore {
         Ok(())
     }
     /// Raises preference only for this already retained owner's desired work.
-    pub(crate) fn foreground(&self, scope: [u8; 32], owner: &str) -> Result<bool, BlobError> {
+    pub(crate) fn foreground(
+        &self,
+        scope: [u8; 32],
+        owner: &str,
+        admit: &mut BlobAdmission<'_>,
+    ) -> Result<bool, BlobError> {
         validate_owner(owner)?;
         let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-        let tx = conn.transaction()?;
-        if tx.execute(
-            "UPDATE blob_owners SET foreground=1,fetch=1 WHERE scope=?1 AND owner=?2 AND (foreground=0 OR fetch=0)",
-            params![scope.as_slice(), owner],
-        )? == 0
-        {
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND owner=?2)",params![scope.as_slice(),owner],|r|r.get(0))?;
-            return if exists {Ok(false)} else {Err(BlobError::NotPresent)};
+        let mut changed = false;
+        admit(&mut || {
+            let tx = conn.transaction()?;
+            if tx.execute(
+                "UPDATE blob_owners SET foreground=1,fetch=1 WHERE scope=?1 AND owner=?2 AND (foreground=0 OR fetch=0)",
+                params![scope.as_slice(), owner],
+            )? == 0 {
+                let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND owner=?2)",params![scope.as_slice(),owner],|r|r.get(0))?;
+                return if exists { Ok(()) } else { Err(BlobError::NotPresent) };
+            }
+            Self::reconcile_demand(&tx, scope)?;
+            tx.commit()?;
+            changed = true;
+            Ok(())
+        })?;
+        if changed {
+            self.status_changed(scope);
         }
-        Self::reconcile_demand(&tx, scope)?;
-        tx.commit()?;
-        self.status_changed(scope);
-        Ok(true)
+        Ok(changed)
     }
     pub(crate) fn next_download(
         self: &Arc<Self>,
@@ -129,6 +140,7 @@ impl BlobStore {
         d: Download,
         offset: u64,
         data: &[u8],
+        admit: &mut BlobAdmission<'_>,
     ) -> Result<(), BlobError> {
         let conn = self.files.lock().map_err(|_| BlobError::Storage)?;
         if !Self::current(&conn, d)? {
@@ -195,15 +207,17 @@ impl BlobStore {
         file.write_all(data)?;
         file.sync_all()?;
         self.checkpoint(Boundary::StageSync)?;
-        conn.execute(
-            "UPDATE blob_downloads SET offset=?3 WHERE scope=?1 AND id=?2",
-            params![
-                d.scope.as_slice(),
-                d.blob.id.0.as_slice(),
-                offset + data.len() as u64
-            ],
-        )?;
-        Ok(())
+        admit(&mut || {
+            conn.execute(
+                "UPDATE blob_downloads SET offset=?3 WHERE scope=?1 AND id=?2",
+                params![
+                    d.scope.as_slice(),
+                    d.blob.id.0.as_slice(),
+                    offset + data.len() as u64
+                ],
+            )?;
+            Ok(())
+        })
     }
     /// The file lease excludes owner replacement/collection through final
     /// admission. Hashing and all filesystem I/O precede the short runtime gate.
@@ -331,18 +345,20 @@ impl BlobStore {
     pub(crate) fn reconcile_peer_pass(
         &self,
         workspace: crate::WorkspaceId,
+        scope: Option<[u8; 32]>,
         peers: &[PublicIdentity],
     ) -> Result<(), BlobError> {
         let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
         let mut after: Option<(Vec<u8>, Vec<u8>)> = None;
         loop {
             let rows = {
-                let mut stmt=conn.prepare("SELECT d.scope,d.id,w.generation FROM blob_downloads d JOIN blob_scopes s ON s.scope=d.scope JOIN blob_wakes w ON w.scope=d.scope WHERE s.workspace_id=?1 AND d.state!='failed' AND (?2 IS NULL OR (d.scope,d.id)>(?2,?3)) ORDER BY d.scope,d.id LIMIT 64")?;
+                let mut stmt=conn.prepare("SELECT d.scope,d.id,w.generation FROM blob_downloads d JOIN blob_scopes s ON s.scope=d.scope JOIN blob_wakes w ON w.scope=d.scope WHERE s.workspace_id=?1 AND d.state!='failed' AND ((?4 IS NULL AND s.person_scope_id IS NULL) OR d.scope=?4) AND (?2 IS NULL OR (d.scope,d.id)>(?2,?3)) ORDER BY d.scope,d.id LIMIT 64")?;
                 stmt.query_map(
                     params![
                         workspace.as_bytes().as_slice(),
                         after.as_ref().map(|a| a.0.as_slice()),
-                        after.as_ref().map(|a| a.1.as_slice())
+                        after.as_ref().map(|a| a.1.as_slice()),
+                        scope.as_ref().map(|s| s.as_slice())
                     ],
                     |r| {
                         Ok((
@@ -402,8 +418,10 @@ impl BlobStore {
         if !Self::indexed(&conn, scope, blob)? {
             return Err(BlobError::NotPresent);
         }
-        let _plain = self.load(key, scope, blob)?;
-        let mut file = File::open(self.file_path(scope, blob.id))?;
+        // Authenticate and range-read the same opened file, not a second
+        // lookup of the path after verifying its envelope.
+        let mut file = self.open_file(scope, blob.id)?;
+        self.authenticate_file(&mut file, key, scope, blob)?;
         file.seek(SeekFrom::Start(offset))?;
         Ok(file)
     }

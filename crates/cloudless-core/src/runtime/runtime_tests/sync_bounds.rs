@@ -948,14 +948,17 @@ async fn person_scope_routes_share_workspace_inbound_slots_but_not_membership_in
     let private = member
         .transport
         .endpoint()
-        .connect(address.clone(), PERSON_RECORDS_ALPN)
+        .connect(
+            address.clone(),
+            crate::synchronization::blobs::protocol::PERSON_BLOBS_ALPN,
+        )
         .await
         .unwrap();
     let (mut send, _receive) = private.open_bi().await.unwrap();
     send.write_all(&64_u32.to_be_bytes()).await.unwrap();
     cluster
         .observe_until(
-            "the Person route occupies the other inbound slot",
+            "the Person blob route occupies the other shared inbound slot",
             DEFAULT_DEADLINE,
             |_| holder.inbound_package_sessions_for_test() == 2,
         )
@@ -979,7 +982,7 @@ async fn person_scope_routes_share_workspace_inbound_slots_but_not_membership_in
     assert_eq!(
         holder.inbound_package_sessions_for_test(),
         2,
-        "membership converged while both record permits were occupied"
+        "membership converged while record and blob traffic occupied both permits"
     );
     drop((held, private, send));
     cluster.finish().await;

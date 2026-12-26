@@ -1370,8 +1370,40 @@ impl CoreRuntime {
         crate::synchronization::blobs::protocol::fetch(
             self.transport.network(),
             &self.blob_services,
-            workspace,
-            package.to_owned(),
+            crate::synchronization::blobs::BlobScope::new(workspace, package, None),
+            iroh_base::EndpointAddr::new(peer.as_public_key()),
+            generation,
+            peers,
+        )
+        .await
+    }
+    #[cfg(test)]
+    pub(crate) async fn fetch_person_blob_session_for_test(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        id: crate::PersonScopeId,
+        peer: PublicIdentity,
+    ) -> Result<bool, crate::BlobError> {
+        use crate::synchronization::blobs::{BlobScope, protocol};
+        let selection = BlobScope::new(workspace, package, Some(id));
+        let (generation, peers) = {
+            let state = self.state.lock().unwrap();
+            let generation = state.connection.query_row("SELECT w.generation FROM blob_wakes w JOIN blob_scopes s USING(scope) WHERE s.person_scope_id=?1", [id.0], |r| r.get(0)).map_err(crate::diag::fault!(crate::BlobError::Storage))?;
+            let projection = &state.memberships[&workspace];
+            let group = projection
+                .person_group(self.public_identity)
+                .ok_or(crate::BlobError::NotAuthorized)?;
+            let peers = projection
+                .person_devices(group)
+                .filter(|p| *p != self.public_identity)
+                .collect();
+            (generation, peers)
+        };
+        protocol::fetch(
+            self.transport.network(),
+            &self.blob_services,
+            selection,
             iroh_base::EndpointAddr::new(peer.as_public_key()),
             generation,
             peers,
@@ -1390,6 +1422,7 @@ impl CoreRuntime {
             self.transport.network().endpoint(),
             holder.transport.endpoint_address(),
             hello,
+            crate::synchronization::blobs::protocol::ALPN,
         )
         .await
     }

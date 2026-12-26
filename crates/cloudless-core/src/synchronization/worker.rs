@@ -32,6 +32,7 @@ use crate::synchronization::scheduler::{
 };
 use crate::synchronization::{
     LogSessionError, Refusal, SyncServices,
+    blobs::BlobScope,
     person_catalog::{self, CatalogKey},
 };
 use crate::{PersonScopeId, PublicIdentity, WorkspaceId, WorkspacePersonId};
@@ -111,10 +112,11 @@ impl NetworkSessionRunner {
     async fn eligible_blob_peers(
         &self,
         workspace: WorkspaceId,
+        owner: Option<WorkspacePersonId>,
     ) -> Result<Vec<PublicIdentity>, StateUnavailable> {
         let local = self.local;
         let peers = crate::blocking::run_with_state(&self.state, move |state| {
-            peers_of(state, local, workspace)
+            blob_peers(state, local, workspace, owner)
         })
         .await?;
         let mut unreachable = self
@@ -122,7 +124,9 @@ impl NetworkSessionRunner {
             .unreachable
             .lock()
             .expect("blob peer observations");
-        unreachable.retain(|(w, p)| *w != workspace || peers.contains(p));
+        if owner.is_none() {
+            unreachable.retain(|(w, p)| *w != workspace || peers.contains(p));
+        }
         Ok(peers
             .into_iter()
             .filter(|peer| !unreachable.contains(&(workspace, *peer)))
@@ -130,7 +134,15 @@ impl NetworkSessionRunner {
     }
     async fn reconcile_blob_pass(&self, key: &JobKey, outcome: SessionOutcome) {
         let workspace = key.workspace();
-        if !matches!(key, JobKey::Blobs { .. }) {
+        let private = match key {
+            JobKey::Blobs {
+                scope,
+                person: Some((_, owner)),
+                ..
+            } => Some((*scope, *owner)),
+            _ => None,
+        };
+        if !key.is_private() && !matches!(key, JobKey::Blobs { .. }) {
             let mut unreachable = self
                 .blobs
                 .unreachable
@@ -146,7 +158,10 @@ impl NetworkSessionRunner {
                 _ => {}
             }
         }
-        let peers = match self.eligible_blob_peers(workspace).await {
+        let peers = match self
+            .eligible_blob_peers(workspace, private.map(|(_, owner)| owner))
+            .await
+        {
             Ok(peers) => peers,
             Err(error) => {
                 crate::diag::record("blobs::peer_snapshot", &format!("{error:?}"));
@@ -163,7 +178,7 @@ impl NetworkSessionRunner {
         };
         match tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            store.reconcile_peer_pass(workspace, &peers)
+            store.reconcile_peer_pass(workspace, private.map(|(scope, _)| scope), &peers)
         })
         .await
         {
@@ -235,18 +250,23 @@ impl SessionRunner for NetworkSessionRunner {
                     }
                 }
                 JobKey::Blobs {
-                    workspace, package, ..
+                    workspace,
+                    package,
+                    person,
+                    ..
                 } => {
                     let workspace = *workspace;
-                    let peers = match runner.eligible_blob_peers(workspace).await {
+                    let peers = match runner
+                        .eligible_blob_peers(workspace, person.map(|(_, owner)| owner))
+                        .await
+                    {
                         Ok(peers) => peers,
                         Err(_) => return SessionOutcome::LocalNotAuthorized,
                     };
                     let session = crate::synchronization::blobs::protocol::fetch(
                         &runner.network,
                         &runner.blobs,
-                        workspace,
-                        package.clone(),
+                        BlobScope::new(workspace, package, person.map(|(id, _)| id)),
                         address,
                         job.generation,
                         peers,
@@ -1118,13 +1138,13 @@ struct DueScopeFilter<'a> {
 impl DueScopeFilter<'_> {
     fn blob_jobs<'a>(
         &'a self,
-        wakes: &'a [RecordWake],
+        wakes: &'a [RecordJobWake],
         after: &'a Option<(Vec<u8>, PublicIdentity)>,
     ) -> impl Iterator<Item = DueJob> + Clone + 'a {
-        wakes.iter().flat_map(move|(scope,workspace,package,generation)| {
-            peers_of(self.state,self.local,*workspace).into_iter().filter_map(move|peer| {
+        wakes.iter().flat_map(move|RecordJobWake { scope, workspace, package, generation, person }| {
+            blob_peers(self.state,self.local,*workspace,person.map(|(_, owner)| owner)).into_iter().filter_map(move|peer| {
                 if after.as_ref().is_some_and(|(s,p)|(scope.as_slice(),peer)<=(s.as_slice(),*p)){return None}
-                let key=JobKey::Blobs{scope:*scope,workspace:*workspace,package:package.clone(),peer};
+                let key=JobKey::Blobs{scope:*scope,workspace:*workspace,package:package.clone(),peer,person:*person};
                 let consumed=self.state.connection.query_row("SELECT consumed_generation FROM blob_peer_progress WHERE scope=?1 AND peer_public_identity=?2",rusqlite::params![scope.as_slice(),peer.as_bytes().as_slice()],|r|r.get::<_,i64>(0));
                 let consumed=match consumed {Ok(value)=>value,Err(rusqlite::Error::QueryReturnedNoRows)=>0,Err(error)=>{crate::diag::record("blobs::progress",&error);return None}};
                 let idle_due=self.kind!=ReloadKind::Wake && (self.sweeping||self.attempts.get(&key).is_none_or(|attempt|self.now.duration_since(*attempt)>=self.limits.record_idle));
@@ -1272,8 +1292,6 @@ fn membership_wakes(state: &RuntimeState) -> Vec<(WorkspaceId, i64)> {
         .collect()
 }
 
-type RecordWake = ([u8; 32], WorkspaceId, String, i64);
-
 struct RecordJobWake {
     scope: [u8; 32],
     workspace: WorkspaceId,
@@ -1363,7 +1381,7 @@ fn blob_wakes_page(
     local: PublicIdentity,
     kind: ReloadKind,
     after: Option<&[u8]>,
-) -> Vec<RecordWake> {
+) -> Vec<RecordJobWake> {
     let tx = match state.connection.unchecked_transaction() {
         Ok(tx) => tx,
         Err(error) => {
@@ -1371,11 +1389,25 @@ fn blob_wakes_page(
             return Vec::new();
         }
     };
-    type StoredBlobWake = (Vec<u8>, Vec<u8>, String, i64);
+    type StoredBlobWake = (
+        Vec<u8>,
+        Vec<u8>,
+        String,
+        i64,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+    );
     let load = || -> rusqlite::Result<Vec<StoredBlobWake>> {
-        let mut stmt=tx.prepare("SELECT w.scope,s.workspace_id,s.package,w.generation FROM blob_wakes w JOIN blob_scopes s ON s.scope=w.scope JOIN sync_scopes k ON k.scope_id=w.scope LEFT JOIN quarantined_scopes q ON q.scope_id=w.scope WHERE q.scope_id IS NULL AND (?1 IS NULL OR w.scope>=?1) AND EXISTS(SELECT 1 FROM blob_downloads d WHERE d.scope=w.scope) ORDER BY w.scope LIMIT 256")?;
+        let mut stmt=tx.prepare("SELECT w.scope,s.workspace_id,s.package,w.generation,s.person_scope_id,g.owner_person_id FROM blob_wakes w JOIN blob_scopes s ON s.scope=w.scope JOIN sync_scopes k ON k.scope_id=w.scope LEFT JOIN person_scope_geneses g ON g.person_scope_id=s.person_scope_id LEFT JOIN quarantined_scopes q ON q.scope_id=w.scope WHERE q.scope_id IS NULL AND (?1 IS NULL OR w.scope>=?1) AND EXISTS(SELECT 1 FROM blob_downloads d WHERE d.scope=w.scope) ORDER BY w.scope LIMIT 256")?;
         stmt.query_map([after], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect()
     };
@@ -1387,7 +1419,7 @@ fn blob_wakes_page(
         }
     };
     let mut jobs = Vec::new();
-    for (scope, workspace, package, mut generation) in rows {
+    for (scope, workspace, package, mut generation, id, owner) in rows {
         if matches!(kind, ReloadKind::Wake | ReloadKind::RecordIdle) {
             if let Err(error) = tx.execute(
                 "UPDATE blob_wakes SET generation=generation+1 WHERE scope=?1",
@@ -1404,8 +1436,24 @@ fn blob_wakes_page(
             continue;
         };
         let workspace = WorkspaceId::from_bytes(workspace);
-        if peers_of(state,local,workspace).is_empty() && let Err(error)=tx.execute("UPDATE blob_downloads SET state='unavailable',reason='no_peer' WHERE scope=?1 AND state!='failed'",[scope.as_slice()]) {crate::diag::record("blobs::no_peer",&error);return Vec::new()}
-        jobs.push((scope, workspace, package, generation));
+        let person = match (id, owner) {
+            (Some(id), Some(owner)) => {
+                let (Ok(id), Ok(owner)) = (id.try_into(), owner.try_into()) else {
+                    continue;
+                };
+                Some((PersonScopeId(id), WorkspacePersonId::from_bytes(owner)))
+            }
+            (None, None) => None,
+            _ => continue,
+        };
+        if blob_peers(state,local,workspace,person.map(|(_,owner)| owner)).is_empty() && let Err(error)=tx.execute("UPDATE blob_downloads SET state='unavailable',reason='no_peer' WHERE scope=?1 AND state!='failed'",[scope.as_slice()]) {crate::diag::record("blobs::no_peer",&error);return Vec::new()}
+        jobs.push(RecordJobWake {
+            scope,
+            workspace,
+            package,
+            generation,
+            person,
+        });
     }
     if let Err(error) = tx.commit() {
         crate::diag::record("blobs::wake_commit", &error);
@@ -1440,6 +1488,18 @@ fn person_peers(
         .person_devices(group)
         .filter(|peer| *peer != local)
         .collect()
+}
+
+fn blob_peers(
+    state: &RuntimeState,
+    local: PublicIdentity,
+    workspace: WorkspaceId,
+    owner: Option<WorkspacePersonId>,
+) -> Vec<PublicIdentity> {
+    match owner {
+        Some(owner) => person_peers(state, local, workspace, owner),
+        None => peers_of(state, local, workspace),
+    }
 }
 
 /// The current Members of a Workspace this Installation is still a Member of.

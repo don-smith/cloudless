@@ -75,7 +75,7 @@ impl RecordScope {
         self.digest
     }
 
-    pub(super) fn person_id_bytes(&self) -> Option<&[u8]> {
+    pub(crate) fn person_id_bytes(&self) -> Option<&[u8]> {
         self.person.as_ref().map(|person| person.id.0.as_slice())
     }
 

@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::{PersonScopeId, limits::SchedulerLimits, person_catalog::CatalogKey};
-use crate::{PublicIdentity, WorkspaceId};
+use crate::{PublicIdentity, WorkspaceId, WorkspacePersonId};
 
 /// One unit of synchronization work with one peer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +36,7 @@ pub(crate) enum JobKey {
         workspace: WorkspaceId,
         package: String,
         peer: PublicIdentity,
+        person: Option<(PersonScopeId, WorkspacePersonId)>,
     },
     ScopeKeyDemand {
         scope: [u8; 32],
@@ -83,7 +84,12 @@ impl JobKey {
     pub(crate) const fn is_private(&self) -> bool {
         matches!(
             self,
-            Self::PersonRecords { .. } | Self::PersonCatalog { .. }
+            Self::PersonRecords { .. }
+                | Self::PersonCatalog { .. }
+                | Self::Blobs {
+                    person: Some(_),
+                    ..
+                }
         )
     }
 
@@ -1084,7 +1090,18 @@ mod tests {
             scope: [8; 32],
             workspace: workspace(),
             package: "dev.test.blobs".into(),
+            person: None,
             peer: identity(8),
+        };
+        let private_blob = JobKey::Blobs {
+            scope: [9; 32],
+            workspace: workspace(),
+            package: "dev.test.blobs".into(),
+            peer: identity(7),
+            person: Some((
+                PersonScopeId([6; 32]),
+                WorkspacePersonId::from_bytes([5; 32]),
+            )),
         };
         let due_keys = [
             person_catalog(1, "catalog.a"),
@@ -1094,7 +1111,7 @@ mod tests {
             records(4, "dev.test.records"),
             demand(5),
             blobs.clone(),
-            records(9, "dev.not.scheduled"),
+            private_blob.clone(),
             person_catalog(10, "catalog.over-cap"),
         ];
         core.replace_due(due_keys.into_iter().map(|key| due(key, 1)).collect(), now);
@@ -1134,6 +1151,7 @@ mod tests {
             );
         }
         assert!(seen.contains(&blobs));
+        assert!(seen.contains(&private_blob));
         assert!(seen.contains(&records(4, "dev.test.records")));
         assert!(seen.contains(&demand(5)));
         assert!(seen.contains(&person_catalog(1, "catalog.a")));
@@ -1202,6 +1220,7 @@ mod tests {
             scope: [seed; 32],
             workspace: workspace(),
             package: "dev.test.blobs".into(),
+            person: None,
             peer: identity(seed),
         };
         let mut jobs = (1..=4).map(|seed| due(blob(seed), 1)).collect::<Vec<_>>();

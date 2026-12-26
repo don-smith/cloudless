@@ -243,6 +243,9 @@ impl BlobStore {
         scope: [u8; 32],
         blob: BlobDescriptor,
     ) -> Result<Zeroizing<Vec<u8>>, BlobError> {
+        self.authenticate_file(&mut self.open_file(scope, blob.id)?, key, scope, blob)
+    }
+    fn open_file(&self, scope: [u8; 32], id: BlobId) -> Result<File, BlobError> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -250,7 +253,7 @@ impl BlobStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
         }
-        let file = options.open(self.file_path(scope, blob.id)).map_err(|e| {
+        let file = options.open(self.file_path(scope, id)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 BlobError::NotPresent
             } else {
@@ -260,22 +263,30 @@ impl BlobStore {
         if !file.metadata()?.is_file() {
             return Err(BlobError::Integrity);
         }
+        Ok(file)
+    }
+    fn authenticate_file(
+        &self,
+        file: &mut File,
+        key: &ContentKey,
+        scope: [u8; 32],
+        blob: BlobDescriptor,
+    ) -> Result<Zeroizing<Vec<u8>>, BlobError> {
         self.checkpoint(Boundary::Read)?;
         let expected = format::encoded_size(blob.size)?;
         let mut encoded = Vec::with_capacity(expected as usize);
         file.take(expected + 1).read_to_end(&mut encoded)?;
         format::open(key, scope, blob, &encoded)
     }
-    fn version(conn: &Connection, scope: [u8; 32], owner: &str) -> Result<i64, BlobError> {
-        conn.execute(
-            "INSERT OR IGNORE INTO blob_owner_versions(scope,owner,version) VALUES(?1,?2,0)",
-            params![scope.as_slice(), owner],
-        )?;
-        Ok(conn.query_row(
-            "SELECT version FROM blob_owner_versions WHERE scope=?1 AND owner=?2",
-            params![scope.as_slice(), owner],
-            |r| r.get(0),
-        )?)
+    fn owner_version(conn: &Connection, scope: [u8; 32], owner: &str) -> Result<i64, BlobError> {
+        Ok(conn
+            .query_row(
+                "SELECT version FROM blob_owner_versions WHERE scope=?1 AND owner=?2",
+                params![scope.as_slice(), owner],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
     }
     fn compatible(conn: &Connection, scope: [u8; 32], b: BlobDescriptor) -> Result<(), BlobError> {
         let incompatible: bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND id=?2 AND (sha256!=?3 OR size!=?4) UNION ALL SELECT 1 FROM blob_files WHERE scope=?1 AND id=?2 AND (sha256!=?3 OR size!=?4))",params![scope.as_slice(),b.id.0.as_slice(),b.sha256.as_slice(),b.size],|r|r.get(0))?;
@@ -296,6 +307,10 @@ impl BlobStore {
         conn.execute("INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(scope,owner,id) DO UPDATE SET fetch=excluded.fetch",params![scope.as_slice(),owner,blob.id.0.as_slice(),blob.sha256.as_slice(),blob.size,fetch])?;
         Ok(())
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "file import pairs content expectations with the final scope admission"
+    )]
     pub(crate) fn put(
         self: &Arc<Self>,
         key: ContentKey,
@@ -304,6 +319,7 @@ impl BlobStore {
         mut source: File,
         sha256: [u8; 32],
         size: u64,
+        admit: &mut BlobAdmission<'_>,
     ) -> Result<BlobDescriptor, BlobError> {
         validate_owner(&owner)?;
         let encoded_size = format::encoded_size(size)?;
@@ -312,7 +328,7 @@ impl BlobStore {
         let _reservation = self.reserve(encoded_size)?;
         let version = {
             let conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-            Self::version(&conn, scope, &owner)?
+            Self::owner_version(&conn, scope, &owner)?
         };
         if !source.metadata()?.is_file() || source.metadata()?.len() != size {
             return Err(BlobError::InvalidInput);
@@ -329,7 +345,7 @@ impl BlobStore {
         // index. Failed candidates stay failed and cannot be returned as hits.
         {
             let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-            if Self::version(&conn, scope, &owner)? != version {
+            if Self::owner_version(&conn, scope, &owner)? != version {
                 return Err(BlobError::Closed);
             }
             let mut after: Option<Vec<u8>> = None;
@@ -343,9 +359,12 @@ impl BlobStore {
                     size,
                 };
                 if self.load(&key, scope, b).is_ok() {
-                    let tx = conn.transaction()?;
-                    Self::attach(&tx, scope, &owner, b, false)?;
-                    tx.commit()?;
+                    admit(&mut || {
+                        let tx = conn.transaction()?;
+                        Self::attach(&tx, scope, &owner, b, false)?;
+                        tx.commit()?;
+                        Ok(())
+                    })?;
                     return Ok(b);
                 }
             }
@@ -383,7 +402,7 @@ impl BlobStore {
         file.sync_all()?;
         self.checkpoint(Boundary::StageSync)?;
         let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-        if Self::version(&conn, scope, &owner)? != version {
+        if Self::owner_version(&conn, scope, &owner)? != version {
             return Err(BlobError::Closed);
         }
         let final_path = self.file_path(scope, blob.id);
@@ -392,24 +411,27 @@ impl BlobStore {
         self.checkpoint(Boundary::Rename)?;
         File::open(&self.root)?.sync_all()?;
         self.checkpoint(Boundary::DirectorySync)?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO blob_files(scope,id,sha256,size,reuse) VALUES(?1,?2,?3,?4,?5)",
-            params![
-                scope.as_slice(),
-                blob.id.0.as_slice(),
-                sha256.as_slice(),
-                size,
-                reuse.as_slice()
-            ],
-        )?;
-        Self::attach(&tx, scope, &owner, blob, false)?;
-        // After commit admission an I/O error may have an uncertain outcome.
-        // Preserve the envelope until restart reconciliation, never unlink a
-        // file a committed owner might already reference.
-        staging.commit_admitted = true;
-        tx.commit()?;
-        staging.committed = true;
+        admit(&mut || {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO blob_files(scope,id,sha256,size,reuse) VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    scope.as_slice(),
+                    blob.id.0.as_slice(),
+                    sha256.as_slice(),
+                    size,
+                    reuse.as_slice()
+                ],
+            )?;
+            Self::attach(&tx, scope, &owner, blob, false)?;
+            // After commit admission an I/O error may have an uncertain outcome.
+            // Preserve the envelope until restart reconciliation, never unlink a
+            // file a committed owner might already reference.
+            staging.commit_admitted = true;
+            tx.commit()?;
+            staging.committed = true;
+            Ok(())
+        })?;
         self.status_changed(scope);
         self.checkpoint(Boundary::Commit)?;
         Ok(blob)
@@ -420,25 +442,29 @@ impl BlobStore {
         owner: &str,
         blobs: &[BlobDescriptor],
         fetch: bool,
+        admit: &mut BlobAdmission<'_>,
     ) -> Result<(), BlobError> {
         validate_owner(owner)?;
         validate_descriptors(blobs, 1000)?;
         let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-        let tx = conn.transaction()?;
-        Self::version(&tx, scope, owner)?;
-        tx.execute(
-            "UPDATE blob_owner_versions SET version=version+1 WHERE scope=?1 AND owner=?2",
-            params![scope.as_slice(), owner],
-        )?;
-        tx.execute(
-            "DELETE FROM blob_owners WHERE scope=?1 AND owner=?2",
-            params![scope.as_slice(), owner],
-        )?;
-        for blob in blobs {
-            Self::attach(&tx, scope, owner, *blob, fetch)?;
-        }
-        Self::reconcile_demand(&tx, scope)?;
-        tx.commit()?;
+        admit(&mut || {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO blob_owner_versions(scope,owner,version) VALUES(?1,?2,1)
+                 ON CONFLICT(scope,owner) DO UPDATE SET version=version+1",
+                params![scope.as_slice(), owner],
+            )?;
+            tx.execute(
+                "DELETE FROM blob_owners WHERE scope=?1 AND owner=?2",
+                params![scope.as_slice(), owner],
+            )?;
+            for blob in blobs {
+                Self::attach(&tx, scope, owner, *blob, fetch)?;
+            }
+            Self::reconcile_demand(&tx, scope)?;
+            tx.commit()?;
+            Ok(())
+        })?;
         self.changed.notify_waiters();
         self.status_changed(scope);
         self.cleanup_partials(&conn)?;

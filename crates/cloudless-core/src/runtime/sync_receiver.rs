@@ -242,6 +242,11 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
                 PublicIdentity(state.secret_key.public()),
             )
             .map_err(|_| Refusal::NotAuthorized)?;
+        if let Some((_, scope)) = &self.person {
+            super::blob_transfer::accepted_person_blob_key(&state, scope)
+                .map_err(fault!(Refusal::NotAuthorized))?
+                .ok_or(Refusal::NotAuthorized)?;
+        }
         write();
         Ok(())
     }

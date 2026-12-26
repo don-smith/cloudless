@@ -443,6 +443,9 @@ pub(crate) mod person_fence_for_test {
         ApplyCatalog,
         ApplyGrant,
         KeyId,
+        BlobPossession,
+        BlobContinuation,
+        PublishBlob,
     }
 
     impl Boundary {

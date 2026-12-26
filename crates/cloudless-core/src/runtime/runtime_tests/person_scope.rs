@@ -1248,3 +1248,598 @@ async fn person_scope_missing_private_alpn_does_not_fall_back_or_consume_demand(
     old.shutdown().await.unwrap();
     cluster.finish().await;
 }
+
+async fn put_person_fixture(
+    core: &crate::CoreRuntime,
+    workspace: crate::WorkspaceId,
+    scope: PersonScopeId,
+    bytes: &[u8],
+) -> crate::BlobDescriptor {
+    use sha2::{Digest, Sha256};
+    let dir = super::cluster::cluster_root("person-blob-input");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("input");
+    std::fs::write(&path, bytes).unwrap();
+    core.put_person_blob(
+        workspace,
+        PACKAGE,
+        scope,
+        "shared owner name",
+        std::fs::File::open(path).unwrap(),
+        Sha256::digest(bytes).into(),
+        bytes.len() as u64,
+    )
+    .await
+    .unwrap()
+}
+
+async fn probe_person_blob(
+    dialler: &crate::CoreRuntime,
+    holder: &crate::CoreRuntime,
+    workspace: crate::WorkspaceId,
+    scope: PersonScopeId,
+    blob: crate::BlobDescriptor,
+    grant: crate::synchronization::SessionGrant,
+    alpn: &[u8],
+) -> Result<Vec<u8>, crate::BlobError> {
+    // Drive the wire directly with the actual authenticated peer Endpoint:
+    // a local dial gate must not hide a responder-side disclosure.
+    let mut hello = vec![2];
+    hello.extend_from_slice(workspace.as_bytes());
+    hello.extend_from_slice(&scope.0);
+    hello.extend_from_slice(&(PACKAGE.len() as u16).to_be_bytes());
+    hello.extend_from_slice(PACKAGE.as_bytes());
+    hello.extend_from_slice(&blob.id.0);
+    hello.extend_from_slice(&blob.sha256);
+    hello.extend_from_slice(&blob.size.to_be_bytes());
+    hello.extend_from_slice(&0u64.to_be_bytes());
+    hello.extend_from_slice(&grant.membership_version);
+    hello.extend_from_slice(&grant.content_key_id.unwrap());
+    crate::synchronization::blobs::protocol::probe(
+        dialler.network.endpoint(),
+        holder.endpoint_address_for_test(),
+        hello,
+        alpn,
+    )
+    .await
+}
+
+/// Verifies: TEAM.SYS.PKG-R25, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_blobs_fetch_and_resume_only_from_the_owner() {
+    let mut cluster = SyncCluster::start_paused(
+        "person-blob-resume",
+        &["holder", "reader", "manager", "other", "stranger"],
+    )
+    .await;
+    let workspace = cluster
+        .node("manager")
+        .create_workspace("Blob Scope")
+        .unwrap()
+        .id();
+    cluster.admit("manager", "holder", workspace).await;
+    cluster.admit("manager", "other", workspace).await;
+    link(&cluster, "holder", "reader", workspace).await;
+    let holder = cluster.node("holder");
+    let scope = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    let bytes = vec![37; 9 * 1024 * 1024];
+    let blob = put_person_fixture(holder, workspace, scope, &bytes).await;
+    use crate::synchronization::blobs::{
+        BlobScope,
+        protocol::{ALPN, PERSON_BLOBS_ALPN},
+    };
+    let grant = holder
+        .blob_services
+        .receiver
+        .authority(
+            cluster.identity("reader"),
+            &BlobScope::new(workspace, PACKAGE, Some(scope)),
+        )
+        .unwrap()
+        .grant;
+    let unknown = PersonScopeId([11; 32]);
+    for name in ["manager", "other", "stranger"] {
+        let peer = cluster.node(name);
+        assert_eq!(
+            probe_person_blob(
+                peer,
+                holder,
+                workspace,
+                scope,
+                blob,
+                grant,
+                PERSON_BLOBS_ALPN
+            )
+            .await,
+            Ok(vec![0])
+        );
+        assert_eq!(
+            probe_person_blob(
+                peer,
+                holder,
+                workspace,
+                unknown,
+                blob,
+                grant,
+                PERSON_BLOBS_ALPN
+            )
+            .await,
+            Ok(vec![0])
+        );
+        assert!(
+            probe_person_blob(peer, holder, workspace, scope, blob, grant, ALPN)
+                .await
+                .is_err()
+        );
+    }
+    let reader = cluster.node("reader");
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    catalog_page(&cluster, "reader", "holder", workspace)
+        .await
+        .unwrap();
+    reader
+        .retain_person_blobs(workspace, PACKAGE, scope, "fetch", vec![blob], true)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .person_blob_status(workspace, PACKAGE, scope, vec![blob])
+            .await
+            .unwrap()[0]
+            .state,
+        crate::BlobState::WaitingForKey
+    );
+    replicate_person(&cluster, "reader", "holder", workspace, scope)
+        .await
+        .unwrap();
+    assert!(
+        fetch_person_fixture(&cluster, "reader", "holder", workspace, scope)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        person_download_offset(cluster.node("reader")),
+        8 * 1024 * 1024
+    );
+    assert_eq!(
+        reader
+            .read_person_blob(workspace, PACKAGE, scope, blob, 0, 1)
+            .await,
+        Err(crate::BlobError::NotPresent)
+    );
+    cluster.stop("reader").await;
+    cluster.restart_paused("reader").await;
+    let reader = cluster.node("reader");
+    assert_eq!(person_download_offset(reader), 8 * 1024 * 1024);
+    assert!(
+        fetch_person_fixture(&cluster, "reader", "holder", workspace, scope)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fetch_person_fixture(&cluster, "reader", "holder", workspace, scope)
+            .await
+            .unwrap()
+    );
+    let resumed = 8 * 1024 * 1024 - 128;
+    // read_person_blob authenticates the complete envelope before returning
+    // even one byte; sample both sides of the prior session boundary.
+    assert_eq!(
+        reader
+            .read_person_blob(workspace, PACKAGE, scope, blob, resumed, 512)
+            .await
+            .unwrap(),
+        bytes[resumed as usize..resumed as usize + 512]
+    );
+    cluster.finish().await;
+}
+
+fn person_download_offset(runtime: &crate::CoreRuntime) -> u64 {
+    runtime
+        .state
+        .lock()
+        .unwrap()
+        .connection
+        .query_row("SELECT offset FROM blob_downloads", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// Verifies: TEAM.SYS.PKG-R25, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_blob_scope_mismatch_cannot_publish() {
+    let cluster =
+        SyncCluster::start_paused("person-blob-scope-binding", &["holder", "reader"]).await;
+    let holder = cluster.node("holder");
+    let workspace = holder.create_workspace("Blob Scopes").unwrap().id();
+    link(&cluster, "holder", "reader", workspace).await;
+    let a = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    let b = holder
+        .create_person_scope(workspace, PACKAGE, OTHER_TOKEN)
+        .unwrap();
+    let first = put_person_fixture(holder, workspace, a, b"identical bytes").await;
+    let second = put_person_fixture(holder, workspace, b, b"identical bytes").await;
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        holder.read_blob(workspace, PACKAGE, first, 0, 1).await,
+        Err(crate::BlobError::WaitingForKey)
+    );
+    assert_eq!(
+        holder
+            .read_person_blob(workspace, PACKAGE, b, first, 0, 1)
+            .await,
+        Err(crate::BlobError::NotPresent)
+    );
+    let reader = cluster.node("reader");
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    catalog_page(&cluster, "reader", "holder", workspace)
+        .await
+        .unwrap();
+    replicate_person(&cluster, "reader", "holder", workspace, b)
+        .await
+        .unwrap();
+    reader
+        .retain_person_blobs(workspace, PACKAGE, b, "fetch", vec![first], true)
+        .await
+        .unwrap();
+    assert!(
+        fetch_person_fixture(&cluster, "reader", "holder", workspace, b)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        reader
+            .read_person_blob(workspace, PACKAGE, b, first, 0, 1)
+            .await,
+        Err(crate::BlobError::NotPresent)
+    );
+    holder
+        .release_person_blobs(workspace, PACKAGE, a, "shared owner name")
+        .await
+        .unwrap();
+    assert_eq!(
+        holder
+            .read_person_blob(workspace, PACKAGE, b, second, 0, 1)
+            .await
+            .unwrap(),
+        b"i"
+    );
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_revocation_fences_blob_disclosure_and_promotion() {
+    use crate::synchronization::peer_sessions::person_fence_for_test::Boundary;
+    for (boundary, missing) in [
+        (Boundary::BlobPossession, false),
+        (Boundary::BlobPossession, true),
+        (Boundary::BlobContinuation, false),
+        (Boundary::PublishBlob, false),
+    ] {
+        let cluster =
+            SyncCluster::start_paused("person-blob-fence", &["survivor", "removed"]).await;
+        let survivor = cluster.node("survivor");
+        let workspace = survivor.create_workspace("Blob Fence").unwrap().id();
+        link(&cluster, "survivor", "removed", workspace).await;
+        let (holder, reader) = if boundary == Boundary::PublishBlob {
+            ("removed", "survivor")
+        } else {
+            ("survivor", "removed")
+        };
+        let scope = cluster
+            .node(holder)
+            .create_person_scope(workspace, PACKAGE, TOKEN)
+            .unwrap();
+        let mut blob = put_person_fixture(
+            cluster.node(holder),
+            workspace,
+            scope,
+            &vec![9; 1536 * 1024],
+        )
+        .await;
+        if missing {
+            blob.id = crate::BlobId([7; 32]);
+        }
+        let recipient = cluster.node(reader);
+        drop(
+            recipient
+                .subscribe_person_scopes(workspace, PACKAGE)
+                .unwrap(),
+        );
+        catalog_page(&cluster, reader, holder, workspace)
+            .await
+            .unwrap();
+        replicate_person(&cluster, reader, holder, workspace, scope)
+            .await
+            .unwrap();
+        recipient
+            .retain_person_blobs(workspace, PACKAGE, scope, "fetch", vec![blob], true)
+            .await
+            .unwrap();
+        let gate = survivor
+            .sync_services
+            .sessions
+            .hold_person_boundary_for_test(boundary);
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                fetch_person_fixture(&cluster, reader, holder, workspace, scope),
+                async {
+                    let held = gate.entered().await;
+                    survivor
+                        .remove_device(workspace, cluster.identity("removed"))
+                        .unwrap();
+                    assert!(
+                        !cluster
+                            .members("survivor", workspace)
+                            .contains(&cluster.identity("removed"))
+                    );
+                    assert!(
+                        held.release().await.is_none(),
+                        "no prepared blob bytes or metadata admitted"
+                    );
+                }
+            )
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out at {boundary:?}"));
+        assert!(outcome.is_err());
+        assert_eq!(
+            recipient
+                .read_person_blob(workspace, PACKAGE, scope, blob, 0, 1)
+                .await,
+            Err(crate::BlobError::NotPresent)
+        );
+        cluster.finish().await;
+    }
+}
+
+async fn fetch_person_fixture(
+    cluster: &SyncCluster,
+    reader: &str,
+    holder: &str,
+    workspace: crate::WorkspaceId,
+    scope: PersonScopeId,
+) -> Result<bool, crate::BlobError> {
+    let runtime = cluster.node(reader);
+    runtime.assert_explicit_session_allowed_for_test(cluster.identity(holder));
+    runtime
+        .fetch_person_blob_session_for_test(workspace, PACKAGE, scope, cluster.identity(holder))
+        .await
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_blob_route_never_falls_back_to_workspace_blobs() {
+    use crate::synchronization::blobs::{BlobScope, protocol};
+    let cluster =
+        SyncCluster::start_paused("optional-person-blob-route", &["holder", "reader"]).await;
+    let holder = cluster.node("holder");
+    let reader = cluster.node("reader");
+    let workspace = holder.create_workspace("Old Blob Route").unwrap().id();
+    link(&cluster, "holder", "reader", workspace).await;
+    let scope = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    let blob = put_person_fixture(holder, workspace, scope, b"private").await;
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    catalog_page(&cluster, "reader", "holder", workspace)
+        .await
+        .unwrap();
+    replicate_person(&cluster, "reader", "holder", workspace, scope)
+        .await
+        .unwrap();
+    reader
+        .retain_person_blobs(workspace, PACKAGE, scope, "fetch", vec![blob], true)
+        .await
+        .unwrap();
+    cluster.pause(&["reader", "holder"]).await;
+    let before = holder
+        .blob_services
+        .admission
+        .accepted_from_for_test(reader.public_identity());
+    let secret = holder.state.lock().unwrap().secret_key.clone();
+    holder.network.shutdown().await.unwrap();
+    let [workspace_blobs, _] = protocol::registrations(holder.blob_services.clone());
+    let old = crate::network::Network::bind(
+        secret,
+        iroh::RelayMode::Disabled,
+        true,
+        vec![workspace_blobs],
+    )
+    .await
+    .unwrap();
+    let generation = reader
+        .state
+        .lock()
+        .unwrap()
+        .connection
+        .query_row("SELECT generation FROM blob_wakes", [], |row| row.get(0))
+        .unwrap();
+    reader.assert_explicit_session_allowed_for_test(holder.public_identity());
+    assert_eq!(
+        protocol::fetch(
+            &reader.network,
+            &reader.blob_services,
+            BlobScope::new(workspace, PACKAGE, Some(scope)),
+            old.endpoint().addr(),
+            generation,
+            vec![holder.public_identity()]
+        )
+        .await,
+        Err(crate::BlobError::Closed)
+    );
+    assert_eq!(
+        holder
+            .blob_services
+            .admission
+            .accepted_from_for_test(reader.public_identity()),
+        before
+    );
+    assert_eq!(person_download_offset(reader), 0);
+    old.shutdown().await.unwrap();
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_scheduled_foreground_and_background_blobs_share_catalog_records_and_keys() {
+    use crate::BlobState;
+    let cluster =
+        SyncCluster::start_paused("person-blob-schedule", &["holder", "reader", "member"]).await;
+    let holder = cluster.node("holder");
+    let reader = cluster.node("reader");
+    let workspace = holder.create_workspace("Shared Schedule").unwrap().id();
+    cluster.admit("holder", "member", workspace).await;
+    link(&cluster, "holder", "reader", workspace).await;
+    let scope = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    catalog_page(&cluster, "reader", "holder", workspace)
+        .await
+        .unwrap();
+    replicate_person(&cluster, "reader", "holder", workspace, scope)
+        .await
+        .unwrap();
+    let foreground = put_person_fixture(holder, workspace, scope, b"preferred").await;
+    let background = put_person_fixture(holder, workspace, scope, b"ordinary").await;
+    reader
+        .retain_person_blobs(
+            workspace,
+            PACKAGE,
+            scope,
+            "background",
+            vec![background],
+            true,
+        )
+        .await
+        .unwrap();
+    reader
+        .retain_person_blobs(
+            workspace,
+            PACKAGE,
+            scope,
+            "foreground",
+            vec![foreground],
+            false,
+        )
+        .await
+        .unwrap();
+    reader
+        .prefer_person_blob_fetch(workspace, PACKAGE, scope, "foreground")
+        .await
+        .unwrap();
+    let other_scope = holder
+        .create_person_scope(workspace, PACKAGE, OTHER_TOKEN)
+        .unwrap();
+    let private_record = holder
+        .append_person_record(workspace, PACKAGE, other_scope, "test", b"catalog work")
+        .unwrap();
+    let workspace_record = holder
+        .append_record(workspace, PACKAGE, "test", b"workspace work")
+        .unwrap();
+    let _record_demand = reader.subscribe_records(workspace, PACKAGE, None).unwrap();
+
+    let mut changes = reader
+        .subscribe_person_blob_status(workspace, PACKAGE, scope)
+        .unwrap();
+    let gate = holder.sync_services.sessions.hold_person_boundary_for_test(
+        crate::synchronization::peer_sessions::person_fence_for_test::Boundary::BlobPossession,
+    );
+    // Only one dialler; the holder still responds without a running scheduler.
+    cluster.resume(&["reader"]);
+    reader.sync_now_for_test();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let held = gate.entered().await;
+        let status = reader
+            .person_blob_status(workspace, PACKAGE, scope, vec![foreground, background])
+            .await
+            .unwrap();
+        assert_eq!(
+            [status[0].state, status[1].state],
+            [BlobState::Fetching, BlobState::Queued]
+        );
+        assert!(held.release().await.is_some());
+        loop {
+            let status = reader
+                .person_blob_status(workspace, PACKAGE, scope, vec![foreground, background])
+                .await
+                .unwrap();
+            if status
+                .iter()
+                .all(|status| status.state == BlobState::Present)
+            {
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("both blob classes finish in the shared schedule");
+    cluster
+        .wait_until(
+            "the next catalog pass discovers the second scope",
+            Duration::from_secs(15),
+            |_| {
+                reader
+                    .list_person_scopes(workspace, PACKAGE, None)
+                    .unwrap()
+                    .0
+                    .contains(&other_scope)
+            },
+        )
+        .await;
+    cluster
+        .observe_until(
+            "Workspace demand delivers the record",
+            Duration::from_secs(15),
+            |_| cluster.record_count("reader", workspace, PACKAGE) == 1,
+        )
+        .await;
+    let workspace_page = reader
+        .subscribe_records(workspace, PACKAGE, None)
+        .unwrap()
+        .next_page(8)
+        .unwrap();
+    assert_eq!(
+        workspace_page.events[0].record().record_id(),
+        workspace_record.record_id()
+    );
+    let mut private = reader
+        .subscribe_person_records(workspace, PACKAGE, other_scope, None)
+        .unwrap();
+    cluster
+        .observe_until(
+            "the new exact scope gets its key and record",
+            Duration::from_secs(15),
+            |_| {
+                private
+                    .next_page(8)
+                    .unwrap()
+                    .events
+                    .iter()
+                    .any(|entry| entry.record().record_id() == private_record.record_id())
+            },
+        )
+        .await;
+    let peers: i64 = reader
+        .state
+        .lock()
+        .unwrap()
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM blob_peer_progress WHERE peer_public_identity != ?1",
+            [holder.public_identity().as_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        peers, 0,
+        "the unrelated Workspace Member was never selected for private blob work"
+    );
+    cluster.finish().await;
+}

@@ -8,6 +8,7 @@ pub fn rewind_record_scopes_to_v26(db: &Connection) {
     if version == 26 {
         return;
     }
+    rewind_blob_scopes_to_v28(db);
     db.execute_batch(
         "PRAGMA foreign_keys=OFF; BEGIN;
         DROP TABLE IF EXISTS person_scope_catalog_progress;
@@ -37,4 +38,23 @@ pub fn rewind_record_scopes_to_v26(db: &Connection) {
         PRAGMA user_version=26; COMMIT; PRAGMA foreign_keys=ON;",
     )
     .unwrap();
+}
+
+/// Restore the original Workspace-only blob namespace and leave every dependent row intact.
+pub fn rewind_blob_scopes_to_v28(db: &Connection) {
+    let migrated: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('blob_scopes') WHERE name='person_scope_id')", [], |r| r.get(0)).unwrap();
+    if migrated {
+        let previous = include_str!("../migrations/0021_blobs.sql")
+            .split_once(';')
+            .unwrap()
+            .0;
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF; BEGIN;
+            CREATE TEMP TABLE old_blob_scopes AS SELECT scope,workspace_id,package FROM blob_scopes;
+            DROP TABLE blob_scopes; {previous};
+            INSERT INTO blob_scopes SELECT * FROM old_blob_scopes; DROP TABLE old_blob_scopes;
+            PRAGMA user_version=28; COMMIT; PRAGMA foreign_keys=ON;"
+        ))
+        .unwrap();
+    }
 }
