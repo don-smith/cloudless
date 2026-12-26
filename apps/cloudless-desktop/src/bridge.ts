@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  LinkedDevice,
   Installation,
   Invitation,
   Membership,
@@ -14,6 +15,8 @@ export interface CloudlessBridge {
   createWorkspace(name: string, personName: string): Promise<WorkspaceState>;
   createWorkspaceInvitation(workspaceId: string): Promise<Invitation>;
   joinWorkspace(invitation: string, personName: string): Promise<WorkspaceState>;
+  createDevicePairingInvitation(workspaceId: string): Promise<Invitation>;
+  linkDevice(invitation: string, label: string): Promise<LinkedDevice>;
   /** Renames a Workspace on this Installation only (ADR 0049). */
   renameWorkspace(workspaceId: string, name: string): Promise<Workspace>;
   /** Deletes a Workspace and its data on this Installation; only its sole creator may (ADR 0050). */
@@ -21,9 +24,10 @@ export interface CloudlessBridge {
   renameWorkspacePrincipal(workspaceId: string, principalId: string, name: string): Promise<void>;
   addWorkspaceAgent(workspaceId: string, name: string): Promise<void>;
   removeWorkspaceAgent(workspaceId: string, agentId: string): Promise<void>;
-  removeWorkspaceMember(workspaceId: string, memberIdentity: string): Promise<void>;
+  removeWorkspacePerson(workspaceId: string, personId: string): Promise<void>;
+  removeWorkspaceDevice(workspaceId: string, deviceIdentity: string): Promise<void>;
   principalsSnapshot(workspaceId: string): Promise<PrincipalsSnapshot>;
-  subscribePrincipals(workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void): Promise<void>;
+  subscribePrincipals(workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void, syncStatus: (upgradeRequired: boolean) => void): Promise<void>;
   currentMembership(workspaceId: string): Promise<Membership>;
 }
 
@@ -34,16 +38,20 @@ export const bridge: CloudlessBridge = Object.freeze({
   createWorkspaceInvitation: (workspaceId: string) =>
     invoke<Invitation>("create_workspace_invitation", { workspaceId }),
   joinWorkspace: (invitation: string, personName: string) => invoke<WorkspaceState>("join_workspace", { invitation, personName }),
+  createDevicePairingInvitation: (workspaceId: string) => invoke<Invitation>("create_device_pairing_invitation", { workspaceId }),
+  linkDevice: (invitation: string, label: string) => invoke<LinkedDevice>("link_device", { invitation, label }),
   renameWorkspace: (workspaceId: string, name: string) => invoke<Workspace>("rename_workspace", { workspaceId, name }),
   deleteWorkspace: (workspaceId: string) => invoke<void>("delete_workspace", { workspaceId }),
   renameWorkspacePrincipal: (workspaceId: string, principalId: string, name: string) => invoke<void>("rename_workspace_principal", { workspaceId, principalId, name }),
   addWorkspaceAgent: (workspaceId: string, name: string) => invoke<void>("add_workspace_agent", { workspaceId, name }),
   removeWorkspaceAgent: (workspaceId: string, agentId: string) => invoke<void>("remove_workspace_agent", { workspaceId, agentId }),
-  removeWorkspaceMember: (workspaceId: string, memberIdentity: string) => invoke<void>("remove_workspace_member", { workspaceId, memberIdentity }),
+  removeWorkspacePerson: (workspaceId: string, personId: string) => invoke<void>("remove_workspace_person", { workspaceId, personId }),
+  removeWorkspaceDevice: (workspaceId: string, deviceIdentity: string) => invoke<void>("remove_workspace_device", { workspaceId, deviceIdentity }),
   principalsSnapshot: (workspaceId: string) => invoke<PrincipalsSnapshot>("principals_snapshot", { workspaceId }),
-  subscribePrincipals: async (workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void) => {
-    const onEvent = new Channel<{ kind: "snapshot"; snapshot: PrincipalsSnapshot } | { kind: "terminated" }>((event) => {
+  subscribePrincipals: async (workspaceId: string, afterCursor: string, listener: (snapshot: PrincipalsSnapshot) => void, terminated: () => void, syncStatus: (upgradeRequired: boolean) => void) => {
+    const onEvent = new Channel<{ kind: "snapshot"; snapshot: PrincipalsSnapshot } | { kind: "sync_status"; upgradeRequired: boolean } | { kind: "terminated" }>((event) => {
       if (event.kind === "terminated") terminated();
+      else if (event.kind === "sync_status") syncStatus(event.upgradeRequired);
       else listener(event.snapshot);
     });
     await invoke("subscribe_principals", { workspaceId, afterCursor, onEvent });

@@ -1740,61 +1740,53 @@ pub(crate) fn router_configured(
         |context: Context<DocumentsActive>, _: Empty| async move {
             let (sender, subscription) = event_channel(4);
             let names = context.state().names.clone();
+            let mut changes = context.state().changes.subscribe();
             tokio::spawn(async move {
                 loop {
-                    let mut cursor = match names.current().await {
-                        Ok(snapshot) => {
-                            let cursor = snapshot.cursor;
-                            for event in name_snapshots(snapshot) {
-                                if sender.send(event).await.is_err() {
-                                    return;
-                                }
-                            }
-                            cursor
-                        }
+                    let mut snapshot = match names.current().await {
+                        Ok(snapshot) => snapshot,
                         Err(_) => {
-                            if sender
-                                .send(json!({ "available": false, "cursor": "0", "persons": [] }))
-                                .await
-                                .is_err()
-                            {
+                            if sender.send(json!({ "available": false, "cursor": "0", "persons": [] })).await.is_err() {
                                 return;
                             }
                             tokio::time::sleep(Duration::from_secs(1)).await;
                             continue;
                         }
                     };
-                    if let Ok(mut stream) = names.subscribe(cursor).await {
+                    let mut parts = resolved_name_parts(&context, &names, &snapshot).await;
+                    for event in &parts {
+                        if sender.send(event.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                    if let Ok(mut stream) = names.subscribe(snapshot.cursor).await {
                         loop {
-                            let result = tokio::select! {
-                                result = stream.next() => result,
+                            tokio::select! {
+                                result = stream.next() => match result {
+                                    Some(Ok(next)) if next.cursor >= snapshot.cursor => snapshot = next,
+                                    Some(Ok(_)) => continue,
+                                    Some(Err(_)) | None => break,
+                                },
+                                result = changes.changed() => if result.is_err() { break; },
                                 () = sender.closed() => {
                                     stream.close().await;
                                     return;
                                 }
-                            };
-                            match result {
-                                Some(Ok(snapshot)) => {
-                                    if snapshot.cursor >= cursor {
-                                        cursor = snapshot.cursor;
-                                        for event in name_snapshots(snapshot) {
-                                            if sender.send(event).await.is_err() {
-                                                stream.close().await;
-                                                return;
-                                            }
-                                        }
+                            }
+                            let next = resolved_name_parts(&context, &names, &snapshot).await;
+                            if parts != next {
+                                for event in &next {
+                                    if sender.send(event.clone()).await.is_err() {
+                                        stream.close().await;
+                                        return;
                                     }
                                 }
-                                Some(Err(_)) | None => break,
+                                parts = next;
                             }
                         }
                         stream.close().await;
                     }
-                    if sender
-                        .send(json!({ "available": false, "cursor": "0", "persons": [] }))
-                        .await
-                        .is_err()
-                    {
+                    if sender.send(json!({ "available": false, "cursor": "0", "persons": [] })).await.is_err() {
                         return;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2002,15 +1994,32 @@ async fn require_document(
     }
 }
 
+async fn resolved_name_parts(
+    context: &Context<DocumentsActive>,
+    principals: &Principals,
+    snapshot: &PrincipalSnapshot,
+) -> Vec<JsonValue> {
+    let state = context.state().clone();
+    let authors = context
+        .blocking(move |_| state.store.record_authors().map_err(|_| storage_failed()))
+        .await
+        .unwrap_or_default();
+    let aliases = principals.display_author_keys(snapshot, &authors).await;
+    name_snapshots(snapshot, &aliases)
+}
+
 /// Projects each current Principal's signing key into the existing bounded author-name feed.
-fn name_snapshots(snapshot: PrincipalSnapshot) -> Vec<JsonValue> {
+fn name_snapshots(
+    snapshot: &PrincipalSnapshot,
+    aliases: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<JsonValue> {
     const PERSONS_PER_EVENT: usize = 64;
     let persons: Vec<_> = snapshot
         .principals
-        .into_iter()
+        .iter()
         .map(|principal| {
             json!({
-                "identity": principal.keys[0], "personId": principal.principal_id,
+                "identity": principal.keys[0], "authorKeys": aliases.get(&principal.principal_id).unwrap_or(&principal.keys), "personId": principal.principal_id,
                 "name": principal.name, "fingerprint": principal.fingerprint,
             })
         })
@@ -8144,9 +8153,9 @@ mod tests {
             first["persons"],
             json!([
                 {"identity":"c".repeat(64),"personId":"b".repeat(64),
-                    "name":"Alice","fingerprint":"cccccccccccc"},
+                    "authorKeys":["c".repeat(64)], "name":"Alice","fingerprint":"cccccccccccc"},
                 {"identity":"e".repeat(64),"personId":"d".repeat(64),
-                    "name":"Helper","fingerprint":"eeeeeeeeeeee"}
+                    "authorKeys":["e".repeat(64)], "name":"Helper","fingerprint":"eeeeeeeeeeee"}
             ])
         );
         assert_eq!(first["parts"], 1);

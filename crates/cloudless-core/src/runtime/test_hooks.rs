@@ -441,6 +441,7 @@ impl RuntimeState {
             record_heads: Arc::default(),
             membership_epochs: BTreeMap::new(),
             profile_generations: BTreeMap::new(),
+            workspace_sync: BTreeMap::new(),
             name_replay_scans: BTreeMap::new(),
             #[cfg(test)]
             person_name_open_error_once: false,
@@ -824,8 +825,9 @@ impl CoreRuntime {
         Self::open_with_clock(config, Box::new(SystemClock)).await
     }
 
-    #[cfg(test)]
-    pub(crate) fn drop_next_onboarding_response_for_test(&self) {
+    /// Closes the loopback onboarding connection instead of sending its next response.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn drop_next_onboarding_response_for_test(&self) {
         self.transport.handler().drop_next_response();
     }
 

@@ -320,3 +320,61 @@ async fn creation_commits_the_creator_group_beside_genesis_and_counts_it_in_the_
     drop(reopened);
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// Verifies: TEAM.SYS.MEM-R09, TEAM.SYS.MEM-R10, TEAM.SYS.TRANS-R06
+#[tokio::test]
+async fn a_pre_cutover_workspace_reopens_with_the_same_membership_identity_and_data() {
+    let directory = private_data_directory("pre-pairing-workspace");
+    let config = CoreRuntimeConfig::new(&directory);
+    let runtime = CoreRuntime::open_loopback_for_tests(config.clone())
+        .await
+        .unwrap();
+    let workspace = runtime
+        .create_workspace_with_person_name("Existing Workspace", "Ari")
+        .unwrap();
+    let identity = runtime.public_identity();
+    let person = runtime
+        .workspace_person(workspace.id(), identity)
+        .unwrap()
+        .unwrap();
+    let snapshot = runtime.membership_snapshot(workspace.id()).unwrap();
+    let record = runtime
+        .append_record(workspace.id(), "cloudless.test", "test", b"retained")
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    // These are the only schema additions since version 23. Ordinary creation's
+    // accepted envelopes, scopes and local data existed before the cutover.
+    let connection = database(&directory);
+    connection
+        .execute_batch(
+            "DROP TABLE principal_name_membership;
+        DROP TABLE device_pairing_imports;
+        DROP TABLE device_pairing_offers;
+        PRAGMA user_version=23;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let reopened = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+    assert_eq!(reopened.public_identity(), identity);
+    assert_eq!(reopened.list_workspaces().unwrap(), vec![workspace.clone()]);
+    assert_eq!(
+        reopened.membership_snapshot(workspace.id()).unwrap(),
+        snapshot
+    );
+    assert_eq!(
+        reopened.workspace_person(workspace.id(), identity).unwrap(),
+        Some(person)
+    );
+    let opened = reopened
+        .open_records(
+            workspace.id(),
+            "cloudless.test",
+            &[record.sealed_record().to_vec()],
+        )
+        .unwrap();
+    assert_eq!(opened[0].canonical(), b"retained");
+    reopened.shutdown().await.unwrap();
+}

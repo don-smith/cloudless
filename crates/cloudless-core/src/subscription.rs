@@ -113,14 +113,14 @@ fn load_after_with_limit(
     }
 
     let after = i64::try_from(after_epoch.value()).map_err(|_| SubscriptionError::CursorAhead)?;
-    let affected_keys = conflict_affected_keys(connection, workspace_id)?;
+    let affected_keys = admissions_needing_prefix_replay(connection, workspace_id)?;
     let mut statement = connection
         .prepare(
             "SELECT t.epoch, t.membership_version, t.cause_operation_id, t.snapshot_digest,
                     o.canonical_envelope
              FROM membership_transitions t
              JOIN membership_operations o ON o.operation_id = t.cause_operation_id
-             WHERE t.workspace_id = ?1 AND t.epoch > ?2 AND o.action IN (1, 2, 5, 6)
+             WHERE t.workspace_id = ?1 AND t.epoch > ?2 AND o.action IN (1, 2, 5, 6, 7, 8, 9)
              ORDER BY t.epoch LIMIT ?3",
         )
         .map_err(|_| SubscriptionError::Storage(StorageError::Database))?;
@@ -180,7 +180,7 @@ fn load_after_with_limit(
     Ok(transitions)
 }
 
-fn conflict_affected_keys(
+fn admissions_needing_prefix_replay(
     connection: &Connection,
     workspace_id: WorkspaceId,
 ) -> Result<std::collections::BTreeSet<PublicIdentity>, SubscriptionError> {
@@ -188,7 +188,7 @@ fn conflict_affected_keys(
     let mut statement = connection
         .prepare(
             "SELECT canonical_envelope FROM membership_operations
-         WHERE workspace_id = ?1 AND action IN (1, 4, 5)",
+         WHERE workspace_id = ?1 AND action IN (1, 4, 5, 7)",
         )
         .map_err(|_| SubscriptionError::Storage(StorageError::Database))?;
     let rows = statement
@@ -201,6 +201,8 @@ fn conflict_affected_keys(
     let mut person_groups: BTreeMap<PublicIdentity, BTreeSet<MembershipOperationId>> =
         BTreeMap::new();
     let mut agent_groups = Vec::new();
+    let mut attached_devices = BTreeSet::new();
+    let mut multi_device_groups = BTreeSet::new();
     for row in rows {
         let bytes = row.map_err(|_| SubscriptionError::Storage(StorageError::Database))?;
         let operation = crate::membership::authenticate(&bytes)
@@ -214,6 +216,11 @@ fn conflict_affected_keys(
                 Some(target)
             }
             crate::membership::MembershipAction::AttachPerson { .. } => Some(operation.author),
+            crate::membership::MembershipAction::AttachDevice { device, group, .. } => {
+                attached_devices.insert(device);
+                multi_device_groups.insert(group);
+                Some(device)
+            }
             crate::membership::MembershipAction::AddAgentKey { agent, group, .. } => {
                 agent_groups.push((agent, group));
                 Some(agent)
@@ -232,10 +239,13 @@ fn conflict_affected_keys(
         .flat_map(|(_, groups)| groups.iter().copied())
         .collect::<BTreeSet<_>>();
     for (agent, group) in agent_groups {
-        if conflicted_groups.contains(&group) {
+        if conflicted_groups.contains(&group) || multi_device_groups.contains(&group) {
             conflicted.insert(agent);
         }
     }
+    // Even with no duplicate key, a device attachment can be an inert signed
+    // fact after losing its approver or its whole Person.
+    conflicted.extend(attached_devices);
     Ok(conflicted)
 }
 

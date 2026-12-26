@@ -1,4 +1,4 @@
-//! `cloudless/blobs/1`: one authorized encoded-byte range per bounded session.
+//! `cloudless/blobs/2`: one authorized encoded-byte range per bounded session.
 //! Possession is never answered before current Installation and key-origin checks.
 use super::*;
 use crate::{
@@ -20,7 +20,7 @@ use tokio::time::timeout;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod test_peer;
 
-pub(crate) const ALPN: &[u8] = b"cloudless/blobs/1";
+pub(crate) const ALPN: &[u8] = b"cloudless/blobs/2";
 #[derive(Clone)]
 pub(crate) struct Authority {
     pub(crate) grant: SessionGrant,
@@ -371,7 +371,13 @@ async fn fetch_body(
         )
         .await
         .map_err(crate::diag::fault!(BlobError::Closed))?
-        .map_err(crate::diag::fault!(BlobError::Closed))?;
+        .map_err(|error| {
+            if crate::network::no_common_protocol(&error) {
+                crate::diag::fault!(BlobError::Closed)(crate::OnboardingError::UpgradeRequired)
+            } else {
+                crate::diag::fault!(BlobError::Closed)(error)
+            }
+        })?;
         let (mut send, mut recv) = connection
             .open_bi()
             .await

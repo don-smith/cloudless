@@ -29,10 +29,12 @@ pub(crate) struct Ledger {
     /// Independently accepted admission anchors, including multiple adds to
     /// the same group. Once a key has two, its causal descendants cannot use it.
     admission_counts: BTreeMap<PublicIdentity, usize>,
-    /// Agent keys ever removed from their group.
+    /// Keys ever removed from their group.
     removed_keys: BTreeSet<PublicIdentity>,
-    /// Keys ever added as Agent keys; they may never author.
+    /// Keys ever added as Agent keys; they may never author. The admitting
+    /// Installation is the custodian, not the Person's display key.
     agents: BTreeSet<PublicIdentity>,
+    agent_custodians: BTreeSet<(MembershipOperationId, PublicIdentity, PublicIdentity)>,
 }
 
 impl Ledger {
@@ -41,7 +43,7 @@ impl Ledger {
         operation: &MembershipEnvelope,
         operations: &BTreeMap<MembershipOperationId, MembershipEnvelope>,
         mut check: impl FnMut() -> Result<(), MembershipError>,
-    ) -> Result<Self, MembershipError> {
+    ) -> Result<(Self, BTreeSet<MembershipOperationId>), MembershipError> {
         let mut ledger = Self::default();
         let mut pending = operation.dependencies.clone();
         let mut visited = BTreeSet::new();
@@ -56,7 +58,7 @@ impl Ledger {
             ledger.record(ancestor);
             pending.extend(ancestor.dependencies.iter().copied());
         }
-        Ok(ledger)
+        Ok((ledger, visited))
     }
 
     /// Records one accepted operation's effect.
@@ -69,29 +71,45 @@ impl Ledger {
             MembershipAction::Admit { target, proof } => {
                 let group = proof.claim.create_person.id;
                 self.attached.insert(group);
-                self.added_keys.entry(*target).or_default().insert(group);
-                *self.admission_counts.entry(*target).or_default() += 1;
+                self.record_key(*target, group);
             }
             MembershipAction::AttachPerson { group } => {
                 self.attached.insert(*group);
-                self.added_keys
-                    .entry(operation.author)
-                    .or_default()
-                    .insert(*group);
-                *self.admission_counts.entry(operation.author).or_default() += 1;
+                self.record_key(operation.author, *group);
             }
-            MembershipAction::Revoke { group, .. } => {
+            MembershipAction::Revoke { group, .. } | MembershipAction::RevokePerson { group } => {
                 self.revoked.insert(*group);
             }
-            MembershipAction::AddAgentKey { group, agent, .. } => {
-                self.added_keys.entry(*agent).or_default().insert(*group);
-                *self.admission_counts.entry(*agent).or_default() += 1;
-                self.agents.insert(*agent);
+            MembershipAction::AttachDevice { group, device, .. } => {
+                self.record_key(*device, *group)
             }
-            MembershipAction::RemoveAgentKey { agent, .. } => {
+            MembershipAction::AddAgentKey { group, agent, .. } => {
+                self.record_key(*agent, *group);
+                self.agents.insert(*agent);
+                self.agent_custodians
+                    .insert((*group, *agent, operation.author));
+            }
+            MembershipAction::RemoveAgentKey { agent, .. }
+            | MembershipAction::RemoveDevice { device: agent, .. } => {
                 self.removed_keys.insert(*agent);
             }
         }
+    }
+
+    fn record_key(&mut self, key: PublicIdentity, group: MembershipOperationId) {
+        self.added_keys.entry(key).or_default().insert(group);
+        *self.admission_counts.entry(key).or_default() += 1;
+    }
+
+    pub(super) fn device_of(&self, key: PublicIdentity, group: MembershipOperationId) -> bool {
+        self.group_admitted(group)
+            && !self.agents.contains(&key)
+            && !self.removed_keys.contains(&key)
+            && self.admission_counts.get(&key) == Some(&1)
+            && self
+                .added_keys
+                .get(&key)
+                .is_some_and(|groups| groups.contains(&group))
     }
 
     fn group_admitted(&self, group: MembershipOperationId) -> bool {
@@ -128,15 +146,15 @@ impl Ledger {
         }
     }
 
-    /// The group must exist in the ancestry and be managed by `manager`.
-    fn managed_group(
+    fn require_device_of(
         &self,
+        key: PublicIdentity,
         group: MembershipOperationId,
-        manager: PublicIdentity,
     ) -> Result<(), MembershipError> {
         match self.groups.get(&group) {
             None => Err(MembershipError::UnknownPersonGroup),
-            Some(author) if *author == manager => Ok(()),
+            Some(_) if !self.group_admitted(group) => Err(MembershipError::PersonNotAdmitted),
+            Some(_) if self.device_of(key, group) => Ok(()),
             Some(_) => Err(MembershipError::NotManager),
         }
     }
@@ -208,18 +226,41 @@ pub(crate) fn authorize(
             }
             Ok(())
         }
-        MembershipAction::Revoke { target, group } => {
+        MembershipAction::Revoke { group, .. } | MembershipAction::RevokePerson { group } => {
             if operation.author != creator {
                 return Err(MembershipError::NotManager);
             }
-            if *target == creator {
+            let original = ancestry
+                .groups
+                .get(group)
+                .ok_or(MembershipError::UnknownPersonGroup)?;
+            if matches!(&operation.action, MembershipAction::Revoke { target, .. } if target != original)
+            {
+                return Err(MembershipError::UnknownPersonGroup);
+            }
+            if *original == creator {
                 return Err(MembershipError::CannotRevokeManager);
             }
-            match ancestry.groups.get(group) {
-                Some(author) if *author == *target => {}
-                _ => return Err(MembershipError::UnknownPersonGroup),
-            }
             if !ancestry.group_admitted(*group) {
+                return Err(MembershipError::MemberNotFound);
+            }
+            Ok(())
+        }
+        MembershipAction::AttachDevice { group, device, .. } => {
+            ancestry.require_device_of(operation.author, *group)?;
+            ancestry.admit_key(*device, creator)
+        }
+        MembershipAction::RemoveDevice { group, device, .. } => {
+            if *device == creator {
+                return Err(MembershipError::CannotRevokeManager);
+            }
+            if *device == operation.author {
+                return Err(MembershipError::AuthorizationRejected);
+            }
+            if operation.author != creator {
+                ancestry.require_device_of(operation.author, *group)?;
+            }
+            if !ancestry.device_of(*device, *group) {
                 return Err(MembershipError::MemberNotFound);
             }
             Ok(())
@@ -229,16 +270,13 @@ pub(crate) fn authorize(
             agent,
             proof,
         } => {
-            ancestry.managed_group(*group, operation.author)?;
-            if !ancestry.group_admitted(*group) {
-                return Err(MembershipError::PersonNotAdmitted);
-            }
+            ancestry.require_device_of(operation.author, *group)?;
             proof.verify(*agent, operation.workspace_id, *group, operation.author)?;
             ancestry.admit_key(*agent, creator)
         }
         MembershipAction::RemoveAgentKey { group, agent } => {
             if operation.author != creator {
-                ancestry.managed_group(*group, operation.author)?;
+                ancestry.require_device_of(operation.author, *group)?;
             } else if !ancestry.groups.contains_key(group) {
                 return Err(MembershipError::UnknownPersonGroup);
             }
@@ -253,6 +291,13 @@ pub(crate) fn authorize(
                 && !ancestry.removed_keys.contains(agent);
             if !in_this_group {
                 return Err(MembershipError::MemberNotFound);
+            }
+            if operation.author != creator
+                && !ancestry
+                    .agent_custodians
+                    .contains(&(*group, *agent, operation.author))
+            {
+                return Err(MembershipError::NotManager);
             }
             Ok(())
         }

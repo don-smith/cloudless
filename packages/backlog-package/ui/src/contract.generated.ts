@@ -5,11 +5,8 @@ export type Availability = "waiting_for_history_access" | "offline" | "catching_
 export type Body = string;
 
 export type Draft = {
-  readonly "assignee"?: PrincipalId | null;
-  readonly "baseVersion": Version | "";
+  readonly "baseVersion": Version;
   readonly "body"?: Body;
-  readonly "priority"?: Priority;
-  readonly "status"?: Status;
   readonly "title"?: string;
 };
 
@@ -48,6 +45,7 @@ export type PanelLayoutEntry = {
 };
 
 export type Principal = {
+  readonly "authorKeys"?: readonly string[];
   readonly "fingerprint": string;
   readonly "identity": string;
   readonly "kind": "person" | "agent";
@@ -67,17 +65,18 @@ export type RememberedState = {
   readonly "drafts": {
     readonly [key: string]: Draft;
   };
-  readonly "editing"?: boolean;
-  readonly "expandedEpicIds"?: readonly RecordId[];
   readonly "filters": {
+    readonly "assignee": PrincipalId | "unassigned" | null;
+    readonly "epicId": RecordId | null;
     readonly "priority": Priority | null;
     readonly "status": Status | "not_done" | null;
+    readonly "text": string;
   };
+  readonly "lanes": "none" | "epic" | "assignee" | "priority";
   readonly "layout"?: PanelLayout;
-  readonly "navWidth"?: number;
-  readonly "selectedEpicId"?: RecordId;
   readonly "selectedTicketId"?: RecordId;
   readonly "showArchived": boolean;
+  readonly "view": "board" | "ticket" | "list";
 };
 
 export type Revision = string;
@@ -120,6 +119,10 @@ export type TicketRequest = {
 export type TicketSummary = {
   readonly "archived": boolean;
   readonly "assignee": PrincipalId | null;
+  readonly "checklist"?: {
+    readonly "done": number;
+    readonly "total": number;
+  };
   readonly "createdOrder": Version;
   readonly "epicId": RecordId;
   readonly "priority": Priority;

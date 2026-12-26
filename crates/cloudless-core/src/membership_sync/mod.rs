@@ -1,4 +1,4 @@
-//! Canonical membership replication over `cloudless/membership-sync/1`.
+//! Canonical membership replication over `cloudless/membership-sync/2`.
 //!
 //! Membership moves between Installations on its own Core protocol, with no
 //! dependence on whether any Package has records to synchronize. One finite
@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::membership::replication::Disclosure;
 use crate::{MembershipOperationId, PublicIdentity, WorkspaceId};
 
-pub(crate) const MEMBERSHIP_SYNC_ALPN: &[u8] = b"cloudless/membership-sync/1";
+pub(crate) const MEMBERSHIP_SYNC_ALPN: &[u8] = b"cloudless/membership-sync/2";
 pub(crate) const MEMBERSHIP_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounds the dial alone, so an unreachable peer is discovered well before the
 /// whole session budget is spent.
@@ -162,6 +162,7 @@ pub(crate) struct MembershipSessionReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MembershipSessionError {
+    UpgradeRequired,
     Transport(String),
     Protocol(String),
     Invalid,
@@ -176,6 +177,7 @@ pub(crate) enum MembershipSessionError {
 impl std::fmt::Display for MembershipSessionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UpgradeRequired => crate::OnboardingError::UpgradeRequired.fmt(formatter),
             Self::Transport(error) => write!(formatter, "membership sync transport: {error}"),
             Self::Protocol(error) => write!(formatter, "membership sync protocol: {error}"),
             Self::Invalid => formatter.write_str("membership sync received an invalid operation"),

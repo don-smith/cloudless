@@ -25,7 +25,10 @@ function fakeBridge(overrides: Partial<CloudlessBridge> = {}): CloudlessBridge {
     renameWorkspacePrincipal: async () => undefined,
     addWorkspaceAgent: async () => undefined,
     removeWorkspaceAgent: async () => undefined,
-    removeWorkspaceMember: async () => undefined,
+    createDevicePairingInvitation: async () => fixture.invitation as Invitation,
+    linkDevice: async () => ({ workspace, packageError: null }),
+    removeWorkspaceDevice: async () => undefined,
+    removeWorkspacePerson: async () => undefined,
     principalsSnapshot: async (workspaceId): Promise<PrincipalsSnapshot> => ({ ...fixture.principals, workspaceId, cursor: "0" } as PrincipalsSnapshot),
     subscribePrincipals: async () => undefined,
     ...overrides,
@@ -54,6 +57,131 @@ async function rendered(source: ShellModel, route: ShellRoute): Promise<string> 
 }
 
 describe("Shell Workspace screens", () => {
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08, TEAM.SYS.ID-R09
+  it("shows Agent rename and removal only to the custodian, with removal also available to the original creator", async () => {
+    const custodian = membership.members[0]!;
+    const sibling = { ...custodian, identity: "7".repeat(64) };
+    const agent = {
+      kind: "agent", role: "member", principalId: "8".repeat(64), identity: "9".repeat(64),
+      stewardPrincipalId: custodian.principalId,
+    } as const;
+    const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
+    for (const [identity, localAgentCustody, rename, remove] of [
+      [sibling.identity, false, false, false],
+      [custodian.identity, true, true, true],
+      [workspace.createdBy, false, false, true],
+    ] as const) {
+      const roster = { ...membership, members: [...membership.members, sibling, { ...agent, localAgentCustody }] };
+      const html = await rendered(model({ installation: { ...installation, identity }, memberships: { [workspace.id]: roster } }), route);
+      expect(html).toContain("Unnamed Agent");
+      expect(html.includes("data-edit-agent"), "rename").toBe(rename);
+      expect(html.includes("data-remove-agent"), "remove").toBe(remove);
+    }
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R05
+  it("accepts background status updates for an open Workspace without onboarding or a Principal snapshot change", async () => {
+    const statuses = new Map<string, (upgradeRequired: boolean) => void>();
+    const otherWorkspace = { ...workspace, id: "f".repeat(32) };
+    const join = vi.fn();
+    const complete = vi.fn();
+    const controller = new ShellController(fakeBridge({
+      listWorkspaces: async () => [workspace, otherWorkspace],
+      currentMembership: async (workspaceId) => ({ ...membership, workspaceId }),
+      subscribePrincipals: async (id, _cursor, _next, _terminated, syncStatus) => { statuses.set(id, syncStatus); },
+      joinWorkspace: join,
+      linkDevice: complete,
+    }), () => undefined);
+    await controller.load();
+    const principals = controller.snapshot().principals;
+    statuses.get(workspace.id)!(true);
+    statuses.get(otherWorkspace.id)!(false);
+    expect(controller.snapshot().workspaceUpgradeRequired).toEqual({ [workspace.id]: true });
+    expect(controller.snapshot().principals).toBe(principals);
+    expect(controller.snapshot().error).toBeNull();
+    statuses.get(workspace.id)!(false);
+    expect(controller.snapshot().workspaceUpgradeRequired).toEqual({ [workspace.id]: false });
+    expect(join).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    controller.dispose();
+    statuses.get(workspace.id)!(true);
+    expect(controller.snapshot().workspaceUpgradeRequired?.[workspace.id]).toBe(false);
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.ID-R06
+  it("keeps a replicated device label across a roster refresh without naming the Person after it", async () => {
+    let roster = membership;
+    const original = membership.members[0]!;
+    const laptop = { ...original, identity: "7".repeat(64), deviceLabel: "Travel <laptop>" };
+    const controller = new ShellController(fakeBridge({ currentMembership: async () => roster }), () => undefined);
+    const route = { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" } as const;
+    await controller.load();
+    expect(await rendered(controller.snapshot(), route)).not.toContain("Travel");
+    roster = { ...membership, epoch: "3", members: [...membership.members, laptop] };
+    await controller.refreshMembership(workspace.id);
+    const first = await rendered(controller.snapshot(), route);
+    expect(first).toContain("Travel &lt;laptop&gt;");
+    expect(first.match(/<strong>Remote<\/strong>/g)).toHaveLength(1);
+    expect(first).toContain("2 Members.");
+    roster = { ...roster, epoch: "4", members: [...roster.members].reverse() };
+    await controller.refreshMembership(workspace.id);
+    const next = await rendered(controller.snapshot(), route);
+    expect(next).toContain("Travel &lt;laptop&gt;");
+    expect(next.match(/<strong>Remote<\/strong>/g)).toHaveLength(1);
+    expect(controller.snapshot().principals[workspace.id]?.principals[0]?.name).toBe("Remote");
+    controller.dispose();
+  });
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R03, TEAM.SYS.MEM-R09
+  it("imports on a deliberate exact retry without storing the invitation in Shell state", async () => {
+    const link = vi.fn<CloudlessBridge["linkDevice"]>()
+      .mockRejectedValueOnce({ code: "timeout", retryable: true })
+      .mockResolvedValueOnce({ workspace, packageError: null });
+    const controller = new ShellController(fakeBridge({ listWorkspaces: async () => [], linkDevice: link }), () => undefined);
+    await controller.load();
+    const invitation = "synthetic pairing invitation";
+    const label = "Laptop";
+    expect(await controller.linkDevice(invitation, label)).toBe(true);
+    expect(link).toHaveBeenCalledExactlyOnceWith(invitation, label);
+    expect(controller.snapshot().workspaces).toEqual([]);
+    expect(JSON.stringify(controller.snapshot())).not.toContain(invitation);
+    expect(await rendered(controller.snapshot(), { kind: "workspace-chooser" })).toContain("retry here with the same invitation");
+    expect(await controller.linkDevice(invitation, label)).toBe(false);
+    expect(link.mock.calls).toEqual([[invitation, label], [invitation, label]]);
+    expect(controller.snapshot().workspaces).toEqual([workspace]);
+    expect(controller.snapshot().memberships[workspace.id]).toEqual(membership);
+    controller.dispose();
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R03
+  it("copies one private device invitation without storing or displaying it", async () => {
+    const value = "synthetic device invitation";
+    const issue = vi.fn(async (): Promise<Invitation> => ({ value, sensitivity: "bearer_admission" }));
+    const copy = vi.fn(async (text: Promise<string>) => { expect(await text).toBe(value); });
+    const controller = new ShellController(fakeBridge({ createDevicePairingInvitation: issue }), () => undefined, copy);
+    await controller.load();
+    expect(await controller.copyDevicePairingInvitation(workspace.id)).toBe(true);
+    expect(issue).toHaveBeenCalledExactlyOnceWith(workspace.id);
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(controller.snapshot())).not.toContain(value);
+    const html = await rendered(controller.snapshot(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
+    expect(html).toContain("expires after five minutes");
+    expect(html).not.toContain(value);
+    controller.dispose();
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R09
+  it("keeps a successfully imported Workspace when the first roster read fails", async () => {
+    const complete = vi.fn(async () => ({ workspace, packageError: null }));
+    const read = vi.fn(async () => { throw { code: "roster_read_failed", retryable: true }; });
+    const controller = new ShellController(fakeBridge({ listWorkspaces: async () => [], linkDevice: complete, currentMembership: read }), () => undefined);
+    await controller.load();
+    await controller.linkDevice("synthetic pairing invitation", "Laptop");
+    expect(controller.snapshot()).toMatchObject({ workspaces: [workspace], activeWorkspaceId: workspace.id, error: "paired_roster_read_failed" });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
   it("restarts a terminated name stream from the last cursor and cancels retries on disposal", async () => {
     vi.useFakeTimers();
     try {
@@ -299,7 +427,7 @@ describe("Shell Workspace screens", () => {
     expect(normal).toContain('id="create-workspace"');
     expect(normal).toContain('id="join-workspace"');
     expect(normal).toContain('<label for="invitation-value">Workspace Invitation</label>');
-    expect(normal.replaceAll("Workspace Invitation", "")).not.toMatch(/\bInvitations?\b/);
+    expect(normal).toContain('<label for="pairing-invitation">Device pairing invitation</label>');
 
     const loading = await rendered(model({ workspaces: [], memberships: {}, activeWorkspaceId: null, loading: true }), chooser);
     expect(loading).not.toContain("Loading Workspaces…");
@@ -320,7 +448,8 @@ describe("Shell Workspace screens", () => {
     const invitations = await rendered(model(), { kind: "workspace-settings", workspaceId: workspace.id, tab: "members" });
     expect(invitations).toContain('id="copy-invitation"');
     expect(invitations).toContain("Workspace Invitations are sensitive bearer admission material");
-    expect(invitations.replaceAll("Workspace Invitation", "")).not.toMatch(/\bInvitations?\b/);
+    expect(invitations).toContain("Invite a Person");
+    expect(invitations).toContain("Add a device");
 
     const settings = await rendered(model(), { kind: "workspace-settings", workspaceId: workspace.id });
     expect(settings).toMatch(/<h1 id="workspace-page-heading" class="package-page-title">[^<]+<\/h1><p class="package-page-subtitle">\d+ Members?\.<\/p>/);
@@ -425,7 +554,7 @@ describe("Shell Workspace screens", () => {
     expect(controller.snapshot().notice).toBe(`Joined ${workspace.name}`);
   });
 
-  it("refreshes membership and renders success without identities or versions", async () => {
+  it("refreshes membership and renders success without membership versions", async () => {
     const creatorOnly: Membership = { ...membership, epoch: "1", members: [membership.members[1]!] };
     let currentMembership = creatorOnly;
     const controller = new ShellController(fakeBridge({ currentMembership: async () => currentMembership }), () => undefined);
@@ -484,13 +613,9 @@ describe("Shell Workspace screens", () => {
     expect(top).toContain('id="retry"');
   });
 
-  it("uses Workspace Invitation in every visible onboarding error", async () => {
-    const onboardingErrors = ["authentication", "expired", "already_used", "readiness", "local_conflict"] as const;
-    for (const code of onboardingErrors) {
-      const presentation = await buildShellPresentation(model({ error: code }), workspace.id);
-      expect(presentation.error?.message).toContain("Workspace Invitation");
-      expect(presentation.error?.message.replaceAll("Workspace Invitation", "")).not.toMatch(/\bInvitation\b/);
-    }
+  it("makes known peer version mismatches actionable without suggesting legacy pairing", async () => {
+    const presentation = await buildShellPresentation(model({ error: "upgrade_required" }), workspace.id);
+    expect(presentation.error?.message).toContain("Update all devices in this Workspace");
   });
 
   it("accepts Package settings content as an explicit renderer input", async () => {
@@ -635,7 +760,7 @@ describe("Workspace Person removal", () => {
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R08, TEAM.SYS.MEM-R06, TEAM.SYS.MEM-R08
   it.each([
-    { result: "success", message: "Member removed" },
+    { result: "success", message: "Person removed" },
     { result: "denial", message: "Only the Workspace creator can remove a Person." },
   ])("shows deferred removal $result only in the originating Workspace", async ({ result, message }) => {
     const write = Promise.withResolvers<void>();
@@ -644,11 +769,11 @@ describe("Workspace Person removal", () => {
     const controller = new ShellController(fakeBridge({
       listWorkspaces: async () => [workspace, destination],
       currentMembership: async (id) => id === workspace.id ? originRoster : destinationRoster,
-      removeWorkspaceMember: remove,
+      removeWorkspacePerson: remove,
     }), () => undefined);
     await controller.load();
-    const removal = controller.removeMember(workspace.id, target.identity);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    const removal = controller.removePerson(workspace.id, target.principalId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
     controller.selectWorkspace(destination.id);
     if (result === "success") {
       originRoster = rosterAfter;
@@ -688,10 +813,10 @@ describe("Workspace Person removal", () => {
         reading.resolve();
         return read.promise;
       },
-      removeWorkspaceMember: remove,
+      removeWorkspacePerson: remove,
     }), () => undefined);
     await controller.load();
-    const removal = controller.removeMember(workspace.id, target.identity);
+    const removal = controller.removePerson(workspace.id, target.principalId);
     await reading.promise;
     controller.selectWorkspace(destination.id);
     read.resolve(roster);
@@ -700,7 +825,7 @@ describe("Workspace Person removal", () => {
     expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain(message);
     controller.selectWorkspace(workspace.id);
     expect(await rendered(controller.snapshot(), route)).toContain(message);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.SHELL-R08, TEAM.SYS.MEM-R06
@@ -719,10 +844,10 @@ describe("Workspace Person removal", () => {
         if (reads === 2) throw { code: "timeout", retryable: true } satisfies BridgeError;
         return recovery.promise;
       },
-      removeWorkspaceMember: remove,
+      removeWorkspacePerson: remove,
     }), () => undefined);
     await controller.load();
-    await controller.removeMember(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
     const originPresentation = await buildShellPresentation(controller.snapshot(), workspace.id);
     expect(renderShell(originPresentation, route)).toContain('id="retry-member-removal-refresh"');
     expect(renderShell(originPresentation, destinationRoute)).not.toContain('id="retry-member-removal-refresh"');
@@ -735,7 +860,7 @@ describe("Workspace Person removal", () => {
     expect(await rendered(controller.snapshot(), destinationRoute)).not.toContain('id="retry-member-removal-refresh"');
     controller.selectWorkspace(workspace.id);
     expect(await rendered(controller.snapshot(), route)).toContain("role=\"alert\"");
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
 
     await controller.addAgent(destination.id, "Helper");
     expect(await rendered(controller.snapshot(), destinationRoute)).toContain("Agent added");
@@ -754,7 +879,7 @@ describe("Workspace Person removal", () => {
     expect(creator.match(/data-remove-member=/g)).toHaveLength(1);
     expect(creator).toContain('data-remove-member="0"');
     expect(creator).toContain('data-remove-agent="2"');
-    expect(creator).not.toContain(target.identity.slice(0, 12));
+    expect(creator).toContain("Original device");
     expect(await html({ installation: { ...installation, identity: target.identity } })).not.toContain("data-remove-member=");
     expect(await html({ workspaces: [{ ...workspace, createdBy: target.identity }] })).not.toContain("data-remove-member=");
     expect(await html({}, { ...roster, members: [target, agent] })).not.toContain("data-remove-member=");
@@ -771,15 +896,15 @@ describe("Workspace Person removal", () => {
     const remove = vi.fn(async () => { roster = rosterAfter; });
     const controller = new ShellController(fakeBridge({
       currentMembership: async () => roster,
-      removeWorkspaceMember: remove,
+      removeWorkspacePerson: remove,
     }), () => undefined);
     await controller.load();
-    await controller.removeMember(workspace.id, target.identity);
-    expect(controller.snapshot()).toMatchObject({ error: null, notice: "Member removed", feedbackSection: "members" });
+    await controller.removePerson(workspace.id, target.principalId);
+    expect(controller.snapshot()).toMatchObject({ error: null, notice: "Person removed", feedbackSection: "members" });
     expect(controller.snapshot().memberships[workspace.id]).toEqual(rosterAfter);
     expect(await rendered(controller.snapshot(), route)).not.toContain("data-remove-member=");
-    await controller.removeMember(workspace.id, target.identity);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
@@ -796,20 +921,20 @@ describe("Workspace Person removal", () => {
         if (cannotRead) throw { code: "timeout", retryable: true } satisfies BridgeError;
         return roster;
       },
-      removeWorkspaceMember: remove,
+      removeWorkspacePerson: remove,
     }), () => undefined);
     roster = { ...membership, members: [...membership.members, other] };
     await controller.load();
     cannotRead = true;
-    await controller.removeMember(workspace.id, target.identity);
-    if (outcome === "committed") expect(controller.snapshot()).toMatchObject({ error: null, notice: "Member removed" });
+    await controller.removePerson(workspace.id, target.principalId);
+    if (outcome === "committed") expect(controller.snapshot()).toMatchObject({ error: null, notice: "Person removed" });
     const beforeRefresh = await rendered(controller.snapshot(), route);
-    expect(beforeRefresh).toContain(outcome === "committed" ? "Member removed, but" : "Cloudless could not confirm the removal");
+    expect(beforeRefresh).toContain(outcome === "committed" ? "Removal saved, but" : "Cloudless could not confirm the removal");
     expect(beforeRefresh).toContain('id="retry-member-removal-refresh"');
     expect(beforeRefresh).not.toContain("data-remove-member=");
     controller.dismissError();
-    await controller.removeMember(workspace.id, other.identity);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, other.principalId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
 
     cannotRead = false;
     await controller.refreshMembership(workspace.id);
@@ -823,36 +948,36 @@ describe("Workspace Person removal", () => {
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
   it("does not offer to repeat a committed removal if a roster read still lists the Person", async () => {
     const remove = vi.fn(async () => undefined);
-    const controller = new ShellController(fakeBridge({ removeWorkspaceMember: remove }), () => undefined);
+    const controller = new ShellController(fakeBridge({ removeWorkspacePerson: remove }), () => undefined);
     await controller.load();
-    await controller.removeMember(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
     const html = await rendered(controller.snapshot(), route);
-    expect(html).toContain("Member removed, but the roster could not be refreshed");
+    expect(html).toContain("Removal saved, but the roster could not confirm it");
     expect(html).not.toContain("data-remove-member=");
     await controller.refreshMembership(workspace.id);
-    await controller.removeMember(workspace.id, target.identity);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R06
   it("reports uncertainty without automatic retry when the fresh roster still lists the Person", async () => {
     const remove = vi.fn(async () => { throw { code: "uncertain_storage_outcome", retryable: false } satisfies BridgeError; });
-    const controller = new ShellController(fakeBridge({ removeWorkspaceMember: remove }), () => undefined);
+    const controller = new ShellController(fakeBridge({ removeWorkspacePerson: remove }), () => undefined);
     await controller.load();
-    await controller.removeMember(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
     const html = await rendered(controller.snapshot(), route);
     expect(html).toContain("This Person is still on the current roster.");
     expect(html).toContain("data-remove-member=");
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.identity);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, target.principalId);
   });
 
   // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
   it.each(["member_removal_forbidden", "member_not_removable"] as const)("shows the typed %s refusal without recording a success", async (code) => {
     const controller = new ShellController(fakeBridge({
-      removeWorkspaceMember: async () => { throw { code, retryable: false }; },
+      removeWorkspacePerson: async () => { throw { code, retryable: false }; },
     }), () => undefined);
     await controller.load();
-    await controller.removeMember(workspace.id, target.identity);
+    await controller.removePerson(workspace.id, target.principalId);
     expect(controller.snapshot()).toMatchObject({ error: code, notice: null, feedbackSection: "members" });
     const html = await rendered(controller.snapshot(), route);
     expect(html).toContain(code === "member_removal_forbidden" ? "Only the Workspace creator" : "This Person can no longer be removed");
@@ -864,15 +989,16 @@ describe("shared bridge fixture", () => {
   it("contains every stable public error and typed success shape", () => {
     expect(fixture.errors.map(({ code }) => code)).toEqual([
       "invalid_input", "authentication", "expired", "already_used", "readiness", "timeout",
-      "overload", "invalid_bootstrap", "local_conflict", "admission_no_longer_current",
+      "connection_interrupted", "overload", "invalid_bootstrap", "local_conflict", "admission_no_longer_current",
       "uncertain_storage_outcome", "shutdown", "not_steward", "principal_not_bound",
       "not_workspace_creator", "workspace_has_members", "workspace_deletion_failed",
       "member_removal_forbidden", "member_not_removable", "member_removal_failed",
+      "upgrade_required", "device_removal_forbidden", "device_not_removable", "device_removal_failed", "roster_read_failed",
     ]);
     expect(fixture.workspace.id).toMatch(/^[0-9a-f]{32}$/);
     expect(fixture.membership.version).toMatch(/^[0-9a-f]{64}$/);
     expect(fixture.agentMutationResponses).toEqual({ addWorkspaceAgent: null, removeWorkspaceAgent: null });
-    expect(fixture.memberMutationResponses).toEqual({ removeWorkspaceMember: null });
+    expect(fixture.memberMutationResponses).toEqual({ removeWorkspacePerson: null, removeWorkspaceDevice: null });
   });
 });
 
@@ -977,7 +1103,7 @@ describe("Agent rename authorization feedback", () => {
   it("shows rename and removal to the Agent's steward, but reports a refused rename without leaking identifiers", async () => {
     const agentId = "e".repeat(64);
     const agentKey = "f".repeat(64);
-    const agent = { identity: agentKey, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64) };
+    const agent = { identity: agentKey, role: "member" as const, principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), localAgentCustody: true };
     const agentProfile = { principalId: agentId, kind: "agent" as const, stewardPrincipalId: "d".repeat(64), keys: [agentKey], name: "Helper", fingerprint: agentKey.slice(0, 12) };
     const source = model({
       memberships: { [workspace.id]: { ...membership, members: [...membership.members, agent] } },
@@ -1068,7 +1194,7 @@ describe("Shell pages (ADR 0055)", () => {
     const members = renderShell(presentation, settings("members"), { packageSettings: "<p>packages</p>" });
     const packageTab = renderShell(presentation, settings("packages"), { packageSettings: "<p>packages</p>" });
     expect(groupIds(general)).toEqual(["workspace-name", "your-name", "delete-workspace"]);
-    expect(groupIds(members)).toEqual(["members", "invitations"]);
+    expect(groupIds(members)).toEqual(["members", "invitations", "pairing"]);
     expect(groupIds(packageTab)).toEqual(["package-instances"]);
     expect(members).toContain('id="add-agent"');
     expect(general).not.toContain("<p>packages</p>");
@@ -1131,7 +1257,7 @@ describe("Workspace chooser layout (Phase 14)", () => {
     expect(html).toMatch(/^<section class="shell-screen workspace-page workspace-chooser" aria-labelledby="chooser-heading"><header class="package-page-header workspace-page-header"><p class="package-page-kind">Workspaces<\/p><h1 id="chooser-heading" class="package-page-title">Join or create a Workspace<\/h1><p class="package-page-subtitle">Join a Workspace with a Workspace Invitation, or create a new one\.<\/p><\/header>/);
     expect(html).toContain('<div class="workspace-settings-panel workspace-chooser-panel">');
     for (const old of ["screen-section", "screen-heading", "eyebrow", "workspace-list"]) expect(html).not.toContain(old);
-    expect(groupIds(html)).toEqual(["join-workspace", "create-workspace"]);
+    expect(groupIds(html)).toEqual(["join-workspace", "create-workspace", "pair-device"]);
     expect(html).toContain('<div class="package-page-group-intro"><h2 id="join-workspace-heading">Join a Workspace</h2></div><div class="package-page-group-body">');
     expect(html).toContain('<div class="package-page-group-intro"><h2 id="create-workspace-heading">Create a Workspace</h2></div><div class="package-page-group-body">');
   });
@@ -1141,7 +1267,7 @@ describe("Workspace chooser layout (Phase 14)", () => {
     expect(html.indexOf('id="join-workspace"')).toBeLessThan(html.indexOf('id="create-workspace"'));
     const join = group(html, "join-workspace");
     expect(join).toContain('<form id="join-workspace"><label for="invitation-value">Workspace Invitation</label>');
-    expect(join).toContain('<textarea id="invitation-value" required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button >Join</button></form>');
+    expect(join).toContain('<textarea id="invitation-value" data-sensitive required maxlength="8192" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"></textarea><label for="join-person-name">Your name in this Workspace</label><input id="join-person-name" required maxlength="256" autocomplete="name"><button >Join</button></form>');
     const create = group(html, "create-workspace");
     expect(create).toContain('<form id="create-workspace"><label for="workspace-name">Workspace name</label>');
     expect(create).toContain('<input id="workspace-name" required maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"><label for="create-person-name">Your name in this Workspace</label><input id="create-person-name" required maxlength="256" autocomplete="name"><button >Create</button></form>');

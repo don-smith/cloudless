@@ -4,52 +4,118 @@
 button, input, textarea { font: inherit; }
 .backlog-page.cloudless-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; container-type: inline-size; }
 .backlog-page.cloudless-page > * + * { margin-top: 0; }
-.backlog-page .cloudless-page-header { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; border-bottom: 1px solid var(--cloudless-color-border); padding: .85rem 1.4rem; }
+/* The header: the title, the notice centred, and the availability on the right. */
+.backlog-page .cloudless-page-header { display: grid; flex: none; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; justify-content: space-between; gap: .35rem 1rem; border-bottom: 1px solid var(--cloudless-color-border); padding: .85rem 1.4rem; }
 .backlog-page .cloudless-page-title { margin: 0; font-size: 1.4rem; }
-.availability { margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
+.availability { justify-self: end; margin: 0; color: var(--cloudless-color-text-muted); font-size: .8rem; }
 .backlog-warnings:empty, .backlog-page [hidden] { display: none; }
-.backlog-warnings .cloudless-notice, .backlog-page .cloudless-notice--danger { margin: .6rem 1.4rem 0; }
-/* The SDK panel layout (Epics, Tickets, then the Ticket) fills the rest of the page. */
+.backlog-warnings .cloudless-notice { margin: .6rem 1.4rem 0; }
+/*
+ * The header notice: text only, no background; a link-style Undo; an error closes with an X. It
+ * keeps to one line, cut short with an ellipsis and the full text in its title, so showing or
+ * hiding it never changes the header's height.
+ */
+.backlog-notice { display: flex; align-items: center; justify-content: center; gap: .5rem; min-width: 0; max-width: 44rem; font-size: .85rem; line-height: 1.3; text-align: center; }
+.backlog-error, .backlog-undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backlog-error, .backlog-undo { margin: 0; min-width: 0; }
+.backlog-error { color: var(--cloudless-color-danger); }
+.backlog-undo { display: flex; align-items: center; color: var(--cloudless-color-text); }
+.backlog-undo-action { flex: none; }
+.backlog-undo-text + .backlog-undo-action { margin-left: .5rem; }
+.backlog-notice-close.backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
+/* A link-style control: a real button that reads as a link. */
+.backlog-link { display: inline; border: 0; padding: 0; background: transparent; color: var(--cloudless-color-accent); cursor: pointer; text-decoration: underline; text-underline-offset: .15em; }
+.backlog-link:hover { text-decoration-thickness: 2px; }
+.backlog-link:disabled { color: var(--cloudless-color-text-muted); cursor: default; text-decoration: none; }
+/* The current view's SDK panel layout fills the rest of the page. */
 .backlog-shell { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
 .backlog-shell .cloudless-panel-side__body { display: flex; flex-direction: column; overflow: hidden; }
 .backlog-icon { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border: 1px solid transparent; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .3rem; }
 .backlog-icon:hover, .backlog-icon[aria-expanded="true"], .backlog-icon[aria-pressed="true"] { color: var(--cloudless-color-text); background: var(--cloudless-color-background); border-color: var(--cloudless-color-border); }
 .backlog-icon svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.backlog-tooltip-control { position: relative; }
-.control-tooltip { position: absolute; z-index: 8; top: 100%; right: 0; width: max-content; max-width: min(22rem, 80vw); padding: .3rem .5rem; border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-text); color: var(--cloudless-color-background); font-size: .75rem; font-weight: 400; white-space: normal; overflow-wrap: anywhere; visibility: hidden; pointer-events: none; }
-.backlog-tooltip-control:hover .control-tooltip, .backlog-tooltip-control:focus-visible .control-tooltip { visibility: visible; }
-.backlog-page button:focus-visible, .backlog-page input:focus-visible, .backlog-page textarea:focus-visible { outline: 2px solid var(--cloudless-color-accent); outline-offset: -2px; }
+/* The one focus ring for every Backlog control: buttons, link-style controls, fields and cards. */
+.backlog-page :is(button, input, textarea, .backlog-card):focus-visible { outline: 2px solid var(--cloudless-color-focus); outline-offset: -2px; }
+/* A link-style control's ring sits outside its text. */
+.backlog-page .backlog-link:focus-visible { outline-offset: 2px; border-radius: 2px; }
 
 .backlog-icon:disabled { cursor: default; opacity: .5; }
 
-/* Filters */
-.backlog-filters { display: flex; flex: none; flex-wrap: wrap; gap: .4rem; padding: .5rem .55rem; border-bottom: 1px solid var(--cloudless-color-border); }
-.backlog-filter { display: flex; flex: 1 1 8rem; align-items: center; gap: .15rem; min-width: 0; }
-.backlog-filter .backlog-listbox { flex: 1; min-width: 0; }
+/* The filter row: view switch, find, Epic, Priority, Status, Lanes, Assignee, Clear, then Show archived at the far right. */
+.backlog-filter-row { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 1.4rem; border-bottom: 1px solid var(--cloudless-color-border); }
+.backlog-filter { display: flex; flex: 0 1 11rem; align-items: center; min-width: 7rem; }
+.backlog-filter > * { flex: 1; min-width: 0; }
+.backlog-find { flex: 1 1 12rem; min-width: 8rem; }
+.backlog-clear { flex: none; margin-inline: .4rem; }
+/*
+ * Show archived, and the Ticket pane's Edit Ticket and Archive or Restore Ticket: no border or
+ * background on hover; primary-coloured instead, with the focus ring for keyboards. Show archived
+ * also takes a heavier stroke.
+ */
+.backlog-page .archived-toggle { margin-left: auto; }
+.backlog-page :is(.archived-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: transparent; background: transparent; }
+.backlog-page :is(.archived-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible) { color: var(--cloudless-color-accent); }
+.backlog-page .archived-toggle:hover svg, .backlog-page .archived-toggle:focus-visible svg { stroke-width: 2.6; }
+.backlog-view-switch { display: inline-flex; flex: none; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); overflow: hidden; }
+/* As tall as Find and the dropdowns: the same padding and line height inside a 1px border. */
+.backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .55rem .8rem; }
+.backlog-view-button + .backlog-view-button { border-left: 1px solid var(--cloudless-color-border); }
+.backlog-view-button[aria-pressed="true"] { background: var(--cloudless-color-background); color: var(--cloudless-color-accent); font-weight: 700; }
 
-/* Lists: Epics, and the current Epic's Tickets */
-.epic-list, .ticket-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: .5rem; }
-.tickets-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.tickets-epic { flex: none; margin: 0; padding: .55rem .8rem 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.epic-group { position: relative; }
-.tree-row, .ticket-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
-.tree-row:hover, .ticket-row:hover { background: var(--cloudless-color-background); }
-.epic-button, .ticket-title { display: flex; flex: 1; align-items: center; gap: .3rem; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .55rem .25rem; }
-.epic-button { padding-left: .5rem; }
-.epic-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; }
+/* The Epic dropdown: a popup of choices with each Epic's actions, and New Epic. */
+.backlog-epic-menu { position: relative; }
+/*
+ * Every popup: the Epic dropdown, the custom listbox and a Board column's New Ticket. The shadow is
+ * built from a theme token and shows in a light theme only: in a dark theme the text colour is
+ * light, so it would glow. The Shell's own dropdowns behave the same way.
+ */
+.backlog-epic-popup, .backlog-listbox-popup, .board-column-create { border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 .5rem 1.25rem light-dark(color-mix(in srgb, var(--cloudless-color-text) 22%, transparent), transparent); }
+.backlog-epic-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; display: flex; flex-direction: column; gap: .3rem; width: max-content; min-width: 100%; max-width: min(24rem, 90vw); padding: .3rem; }
+.epic-choices { max-height: 18rem; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.epic-choice-row { display: flex; align-items: center; gap: .1rem; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
+.epic-choice-row:hover { background: var(--cloudless-color-background); }
+.epic-choice { display: flex; flex: 1; align-items: center; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .4rem .6rem; }
+.epic-choice[aria-pressed="true"] { color: var(--cloudless-color-accent); font-weight: 700; }
+.epic-choice-row .epic-create, .epic-choice-row .epic-rename { flex: 1; }
+.epic-new { display: inline-flex; align-items: center; gap: .3rem; align-self: flex-start; }
+.epic-new svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+/* The List view: the filtered Tickets grouped by Epic. */
+.list-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.ticket-create-slot:empty { display: none; }
+.ticket-create-slot { flex: none; padding: .5rem .5rem 0; }
+.ticket-create { flex-wrap: wrap; }
+.ticket-create .ticket-create-epic { flex: 1 1 100%; }
+.ticket-create .backlog-listbox-button[aria-invalid="true"] { border-color: var(--cloudless-color-danger, var(--cloudless-color-accent)); }
+.ticket-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: .5rem; }
+.ticket-group + .ticket-group { margin-top: .5rem; }
+.ticket-group-title { display: flex; align-items: center; gap: .3rem; margin: 0; padding: .35rem .3rem; font-size: .8rem; font-weight: 700; color: var(--cloudless-color-text-muted); }
+.ticket-group-list { list-style: none; margin: 0; padding: 0; }
+.ticket-row { display: flex; align-items: center; min-width: 0; border-radius: var(--cloudless-radius-control, 6px); }
+.ticket-row:hover { background: var(--cloudless-color-background); }
+.ticket-title { display: flex; flex: 1; align-items: center; gap: .3rem; min-width: 0; text-align: left; border: 0; border-radius: var(--cloudless-radius-control, 6px); background: transparent; color: var(--cloudless-color-text); cursor: pointer; padding: .55rem .25rem; }
+.epic-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 400; }
 .epic-title, .ticket-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ticket-title { font-size: .92rem; }
 .ticket-ref { flex: none; color: var(--cloudless-color-text-muted); font-family: var(--cloudless-font-mono, ui-monospace, monospace); font-size: .75rem; }
 .ticket-meta { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; }
 .ticket-meta.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
-/* The current Epic and the selected Ticket. */
-.epic-button:hover, .epic-button[aria-current="true"], .ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
+/* The selected Ticket. */
+.ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
 .is-archived .epic-title, .is-archived .ticket-title-text { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
 .backlog-empty { padding: .5rem; color: var(--cloudless-color-text-muted); font-size: .85rem; }
+/* Status icons: in rows, and in the Status filter and field. */
+.status-icon { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--cloudless-color-text-muted); }
+.status-icon.status-not-ready circle { stroke-dasharray: 3 2.3; }
+.status-icon.status-ready { color: var(--cloudless-color-text); }
+.status-icon.status-in-progress { color: var(--cloudless-color-accent); }
+.status-icon.status-in-progress path { fill: currentColor; stroke: none; }
+.status-icon.status-done { color: var(--cloudless-color-accent); }
+.backlog-listbox-value, .backlog-listbox-option { display: flex; align-items: center; gap: .4rem; }
+.backlog-listbox-value { display: block; }
+.backlog-listbox-value:has(.status-icon) { display: flex; }
+
 .epic-create, .ticket-create, .epic-rename { display: flex; gap: .25rem; align-items: center; margin: .3rem 0; }
 .epic-create .cloudless-input, .ticket-create .cloudless-input, .epic-rename .cloudless-input { flex: 1; min-width: 0; }
-.action-menu { position: absolute; z-index: 5; right: .4rem; top: 100%; display: flex; flex-direction: column; align-items: stretch; gap: .2rem; width: min(14rem, 90%); padding: .3rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
-.action-menu button { text-align: left; }
 
 /* Custom dropdown (select-only combobox) */
 .backlog-listbox { position: relative; }
@@ -59,10 +125,104 @@ button, input, textarea { font: inherit; }
 .backlog-listbox-value.is-placeholder { color: var(--cloudless-color-text-muted); }
 .backlog-listbox-chevron { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--cloudless-color-text-muted); }
 .backlog-listbox-button[aria-expanded="true"] .backlog-listbox-chevron { transform: rotate(180deg); }
-.backlog-listbox-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; min-width: 100%; max-height: 16rem; overflow-y: auto; list-style: none; margin: 0; padding: .25rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); box-shadow: 0 8px 20px #0005; }
+.backlog-listbox-popup { position: absolute; z-index: 9; top: calc(100% + 2px); left: 0; min-width: 100%; max-height: 16rem; overflow-y: auto; list-style: none; margin: 0; padding: .25rem; }
 .backlog-listbox-option { padding: .4rem .6rem; border-radius: var(--cloudless-radius-control, 6px); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .backlog-listbox-option[aria-selected="true"] { font-weight: 700; }
 .backlog-listbox-option.is-active { background: color-mix(in srgb, var(--cloudless-color-accent) 18%, var(--cloudless-color-panel)); outline: 1px solid var(--cloudless-color-accent); outline-offset: -1px; }
+
+/*
+ * The Board: five status columns, split into lanes, with keyed cards. Theme tokens only.
+ * Each column is one grid item the Board's full height: its header, then its cell in every lane.
+ * Its rows are the Board's rows (subgrid), so each lane's cells line up across the columns, and a
+ * column's header never changes another column's header. The tracks are set by board.ts:
+ * `--board-columns` (open and collapsed) and `--board-rows` (the header row, then a header row and
+ * a cell row for each lane, then a flexible row a collapsed strip may grow into); each lane's rows
+ * are set on its elements. `--board-header-top` is the space above a column's header and above its
+ * collapsed strip alike. `--board-header-height` is a sticky column header's whole height: that
+ * space, the icon row, the bottom padding and border, and a little room below. A focused card keeps
+ * it as its `scroll-margin-top`, so it scrolls in below the headers, not under them. It is on the
+ * cards, not the Board: as the Board's `scroll-padding-top`, focusing a control in a header (which
+ * sits at the top already) would scroll the Board back to near its top.
+ */
+.board { --board-header-top: .6rem; --board-header-height: calc(var(--board-header-top) + 2.5rem); --board-bottom: .75rem; container-type: size; flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 .75rem; }
+.board .backlog-card { scroll-margin-top: var(--board-header-height); }
+.board-grid { display: grid; grid-template-columns: var(--board-columns); grid-template-rows: var(--board-rows); column-gap: .5rem; min-width: min-content; }
+.board-column { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+/* Everything in a column shares its one track, so a collapsed column's cells lie over its strip. */
+.board-column > * { grid-column: 1; }
+/* The header stays in view while the Board scrolls. */
+.board-column-header { position: sticky; z-index: 4; top: 0; grid-row: 1; display: flex; align-items: center; gap: .35rem; min-width: 0; padding: var(--board-header-top) .3rem .4rem; border-bottom: 1px solid var(--cloudless-color-border); background: var(--cloudless-color-panel, var(--cloudless-color-background)); font-size: .85rem; font-weight: 700; }
+.board-column-header > .backlog-icon { width: 1.6rem; height: 1.6rem; padding: .2rem; }
+.board-column-add { margin-left: auto; }
+/*
+ * The New Ticket form drops down from the column's header, under its `+`, over the cards. It takes no
+ * grid row, and it is in the sticky header, so it stays in view. The header holding it goes above
+ * the others, so the form's Epic popup is never covered.
+ */
+.board-column-create:empty { display: none; }
+.board-column-create { position: absolute; z-index: 1; top: 100%; left: 0; right: 0; margin-top: 2px; padding: .4rem; font-size: .88rem; font-weight: 400; }
+.board-column-header:has(.board-column-create:not(:empty)) { z-index: 5; }
+.board-column-create .ticket-create, .ticket-column-create .ticket-create { flex-wrap: wrap; margin: 0; }
+.board-column-create .ticket-create-epic, .ticket-column-create .ticket-create-epic { flex: 1 1 100%; }
+/*
+ * A collapsed column: one strip the Board's visible height, with its icon, name and count; a click
+ * opens it. It stays in view while the Board scrolls, so neither the cards in the open columns nor
+ * the scroll change its height or move it, and it reaches the Board's bottom edge. The Board is a
+ * size container, so `100cqh` is its visible height. Its space below the cards is the grid's last
+ * row (`--board-bottom`), not padding, so a strip's column reaches the Board's bottom and the sticky
+ * strip is never pushed up at the end of the scroll; the pixel spare keeps a rounded scroll position
+ * from nudging it.
+ */
+.board-column-strip { position: sticky; z-index: 2; top: var(--board-header-top); grid-row: 1 / -1; align-self: start; display: flex; flex-direction: column; align-items: center; box-sizing: border-box; width: 100%; height: calc(100cqh - var(--board-header-top) - 1px); margin-top: var(--board-header-top); padding: .4rem 0; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); color: var(--cloudless-color-text); cursor: pointer; font-size: .85rem; font-weight: 700; }
+.board-column-strip-label { display: flex; flex-direction: column; align-items: center; gap: .4rem; }
+.board-column.is-collapsed:hover .board-column-strip { border-color: var(--cloudless-color-accent); }
+.board-column-strip-title { writing-mode: vertical-rl; white-space: nowrap; }
+/* Its cells lie over the strip, empty, and let the pointer through to it: a click or drop anywhere on
+   the strip is the strip's. They stay above it so the keyboard's move into a lane shows its target. */
+.board-cell.is-collapsed { z-index: 3; min-height: 0; padding: 0; background: transparent; pointer-events: none; }
+.ticket-column-create:empty { display: none; }
+.ticket-column-create { margin-bottom: .4rem; }
+.board-column-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-count { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 400; }
+.board-empty { margin: .5rem 0 0; }
+/* A lane's header row spans the open columns, from the first; a collapsed column's strip covers it. */
+.board-lane { z-index: 1; grid-column: var(--board-lane-start, 1) / -1; min-width: 0; margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--cloudless-color-border); }
+.board-lane.is-first { margin-top: 0; border-top: 0; }
+.board-lane-header { display: flex; align-items: center; gap: .4rem; margin: 0 0 .4rem; padding: 0 .3rem; font-size: .8rem; color: var(--cloudless-color-text-muted); }
+.board-lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-cell { min-width: 0; min-height: 3rem; margin-top: .5rem; border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-background); padding: .3rem; }
+.board[data-lanes]:not([data-lanes="none"]) .board-cell { margin-top: 0; }
+.card-list { display: flex; flex-direction: column; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+/* A card selects no text, so pressing it to drag never starts a selection. */
+.backlog-card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: pointer; font-size: .88rem; -webkit-user-select: none; user-select: none; }
+.backlog-card:hover { border-color: var(--cloudless-color-accent); }
+.backlog-card[aria-current="true"] { border-color: var(--cloudless-color-accent); box-shadow: inset 3px 0 0 var(--cloudless-color-accent); }
+.backlog-card.is-pending { opacity: .7; cursor: progress; }
+.card-top, .card-meta { display: flex; align-items: center; gap: .35rem; min-width: 0; }
+.card-title { overflow-wrap: anywhere; line-height: 1.35; }
+.backlog-card.is-archived .card-title { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
+.card-checklist { margin-left: auto; color: var(--cloudless-color-text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.card-checklist.is-complete { color: var(--cloudless-color-accent); }
+.card-meta { color: var(--cloudless-color-text-muted); font-size: .75rem; }
+.card-priority.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
+.card-assignee { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Moving cards by drag and by keyboard (drag.ts). Theme tokens only. */
+.backlog-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.is-moving-card, .is-moving-card * { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.backlog-card.is-dragging { opacity: .4; }
+/* After the focus ring and more specific than it, so a picked-up card never looks merely focused. */
+.backlog-page .backlog-card.is-picked-up, .backlog-page .backlog-card.is-picked-up:focus-visible { border-color: var(--cloudless-color-accent); outline: 2px solid var(--cloudless-color-accent); outline-offset: 2px; }
+.backlog-drag-preview { position: fixed; left: 0; top: 0; z-index: 1000; margin: 0; pointer-events: none; opacity: .92; border-color: var(--cloudless-color-accent); box-shadow: 0 0 0 1px var(--cloudless-color-accent); animation: backlog-lift .12s ease-out; }
+@keyframes backlog-lift { from { opacity: .6; } to { opacity: .92; } }
+@media (prefers-reduced-motion: reduce) { .backlog-drag-preview { animation: none; } }
+.board-cell.is-drop-target, .board-column-strip.is-drop-target, .cloudless-panel-side.is-drop-target, .cloudless-panel-strip.is-drop-target { outline: 2px dashed var(--cloudless-color-accent); outline-offset: -2px; }
+.board-cell.is-drop-target { background: var(--cloudless-color-panel); }
+
+/* The Ticket view: each status column is a left Panel; one is open. Theme tokens only. */
+/* The Panel body clips, so the column fills it and scrolls its own cards. */
+.ticket-column { flex: 1; min-height: 0; overflow-y: auto; padding: .4rem; background: var(--cloudless-color-background); }
+.ticket-column-badge { display: inline-flex; align-items: center; gap: .3rem; padding-inline: .2rem; }
 
 /* Detail pane */
 .ticket-detail { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 1rem 1.4rem; }
@@ -77,6 +237,8 @@ button, input, textarea { font: inherit; }
 .ticket-archived-note { margin: 0; color: var(--cloudless-color-text-muted); font-size: .85rem; }
 .ticket-fields { display: flex; flex-wrap: wrap; gap: .6rem; }
 .ticket-field { display: flex; flex: 1 1 10rem; flex-direction: column; gap: .2rem; min-width: 0; margin: 0; }
+/* A field whose immediate save is still in flight shows its current value, dimmed. */
+.ticket-field.is-pending .backlog-listbox-button { opacity: .7; cursor: progress; }
 .ticket-field-label { color: var(--cloudless-color-text-muted); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .ticket-attribution { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; color: var(--cloudless-color-text-muted); font-size: .82rem; }
 .ticket-attribution p { margin: 0; }

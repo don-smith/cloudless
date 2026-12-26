@@ -77,6 +77,9 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
     ) -> Result<Option<crate::synchronization::ProtectionBundle>, SyncRejection> {
         let state = self.state.upgrade().ok_or(SyncRejection::RuntimeGone)?;
         let mut state = state.lock().map_err(|_| SyncRejection::RuntimeGone)?;
+        if state.poisoned {
+            return Err(SyncRejection::RuntimeGone);
+        }
         let projection = state
             .memberships
             .get(&workspace)
@@ -87,7 +90,9 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         {
             return Err(SyncRejection::NotMember);
         }
-        let admission = *projection.snapshot().version().as_bytes();
+        let admission = projection
+            .current_installation_admission(recipient)
+            .ok_or(SyncRejection::NotMember)?;
         let scope = crate::synchronization::scope_digest(package, workspace);
         let origin: Option<Vec<u8>> = state
             .connection
@@ -111,7 +116,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
             workspace,
             package,
             recipient,
-            admission,
+            *admission.as_bytes(),
         ) {
             Ok(grant) => Ok(Some(crate::synchronization::ProtectionBundle {
                 origin,
@@ -131,18 +136,25 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
     ) -> Result<usize, SyncRejection> {
         let state = self.state.upgrade().ok_or(SyncRejection::RuntimeGone)?;
         let mut state = state.lock().map_err(|_| SyncRejection::RuntimeGone)?;
-        if crate::synchronization::protection_control_author(&bundle.grant)
-            .map_err(|_| SyncRejection::InvalidProof)?
-            != peer
-        {
-            return Err(SyncRejection::InvalidProof);
+        if state.poisoned {
+            return Err(SyncRejection::RuntimeGone);
         }
         let projection = state
             .memberships
             .get(&workspace)
             .ok_or(SyncRejection::UnknownWorkspace)?;
+        let local = PublicIdentity(state.secret_key.public());
         if !projection.contains_installation_member(peer) {
             return Err(SyncRejection::NotMember);
+        }
+        let admission = projection
+            .current_installation_admission(local)
+            .ok_or(SyncRejection::NotMember)?;
+        let (author, recipient_admission) =
+            crate::synchronization::protection_grant_binding(&bundle.grant)
+                .map_err(|_| SyncRejection::InvalidProof)?;
+        if author != peer || recipient_admission != *admission.as_bytes() {
+            return Err(SyncRejection::InvalidProof);
         }
         let creator = projection.creator();
         let secret = state.secret_key.clone();

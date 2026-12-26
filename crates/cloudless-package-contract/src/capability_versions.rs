@@ -35,6 +35,13 @@ pub const SUPPORTED_VERSIONS: &[CapabilityVersion] = &[
         superseded: false,
     },
     CapabilityVersion {
+        family: "cloudless.principals",
+        major: 2,
+        min_minor: 0,
+        max_minor: 0,
+        superseded: false,
+    },
+    CapabilityVersion {
         family: "cloudless.agent-binding",
         major: 1,
         min_minor: 0,

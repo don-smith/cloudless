@@ -179,3 +179,91 @@ fn agent_key_proof_forgery_is_rejected_before_authorization() {
         Err(MembershipError::InvalidSignature)
     );
 }
+
+// Verifies: TEAM.SYS.MEM-R02
+#[test]
+fn device_label_is_bounded_and_removal_witness_is_signed() {
+    use cloudless_core::test_authoring::{
+        TestAction, identity_of, operation_id, replay_for_tests, sign_operation, try_sign_operation,
+    };
+    use cloudless_core::{MembershipError, WorkspaceId};
+    let workspace = WorkspaceId::from_str("10101010101010101010101010101010").unwrap();
+    let creator = [1; 32];
+    let device = identity_of(&[2; 32]);
+    let genesis = sign_operation(&creator, workspace, 10, TestAction::Create, &[]);
+    let group = sign_operation(
+        &creator,
+        workspace,
+        10,
+        TestAction::CreatePerson {
+            creator: identity_of(&creator),
+        },
+        &[operation_id(&genesis)],
+    );
+    let group_id = operation_id(&group);
+    let attached_group = sign_operation(
+        &creator,
+        workspace,
+        10,
+        TestAction::AttachPerson { group: group_id },
+        &[group_id],
+    );
+    let attach = |label| {
+        try_sign_operation(
+            &creator,
+            workspace,
+            11,
+            TestAction::AttachDevice {
+                group: group_id,
+                device,
+                label,
+            },
+            &[operation_id(&attached_group)],
+        )
+    };
+    assert_eq!(
+        attach("x".repeat(257)).unwrap_err(),
+        MembershipError::DecodeLimit
+    );
+    assert_eq!(
+        attach("   ".into()).unwrap_err(),
+        MembershipError::MalformedAction
+    );
+    let attachment = attach("x".repeat(256)).unwrap();
+    let removal = |retained_name_edit| {
+        sign_operation(
+            &creator,
+            workspace,
+            12,
+            TestAction::RemoveDevice {
+                group: group_id,
+                device,
+                retained_name_edit,
+            },
+            &[operation_id(&attachment)],
+        )
+    };
+    let without = removal(None);
+    let with = removal(Some([0x41; 32]));
+    assert_eq!(with.len(), without.len() + 32);
+    assert_ne!(operation_id(&with), operation_id(&without));
+    let mut tampered = with.clone();
+    let witness = tampered
+        .windows(32)
+        .position(|bytes| bytes == [0x41; 32])
+        .unwrap();
+    tampered[witness] = 0x42;
+    let mut operations = vec![genesis, group, attached_group, attachment, tampered];
+    assert_eq!(
+        replay_for_tests(workspace, identity_of(&creator), &operations).unwrap_err(),
+        MembershipError::ContentHashMismatch
+    );
+    *operations.last_mut().unwrap() = with;
+    assert_eq!(
+        replay_for_tests(workspace, identity_of(&creator), &operations)
+            .unwrap()
+            .members()
+            .len(),
+        1
+    );
+}

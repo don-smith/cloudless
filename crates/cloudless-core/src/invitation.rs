@@ -11,11 +11,10 @@ use crate::membership::{
 use crate::{MembershipOperationId, PublicIdentity, WorkspaceId};
 
 const VERSION: u8 = 1;
-const MEMBER_ACCESS: u8 = 1;
 const TOKEN_DOMAIN: &str = "cloudless.invitation/v1";
 const CLAIM_DOMAIN: &str = "cloudless.invitation-claim/v1";
 const TOKEN_UNSIGNED_LEN: usize = 100;
-const TOKEN_LEN: usize = TOKEN_UNSIGNED_LEN + 32 + 64;
+pub(crate) const TOKEN_LEN: usize = TOKEN_UNSIGNED_LEN + 32 + 64;
 /// version | token length | token | PERSON_GROUP_TAG | invitee | envelope
 /// length | the invitee-signed `create person` envelope | signature.
 pub(crate) const CLAIM_LEN: usize =
@@ -29,8 +28,16 @@ pub(crate) struct InvitationToken(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InvitationClaim(String);
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InvitationKind {
+    Person = 1,
+    Device = 2,
+}
+
 #[derive(Clone)]
 pub(crate) struct VerifiedInvitationToken {
+    pub(crate) kind: InvitationKind,
     pub(crate) workspace_id: WorkspaceId,
     pub(crate) inviter: PublicIdentity,
     pub(crate) issued_at_unix_ms: i64,
@@ -59,7 +66,10 @@ impl InvitationToken {
     }
 
     pub(crate) fn verified(&self) -> Result<VerifiedInvitationToken, InvitationError> {
-        decode_token(&hex_decode(&self.0).ok_or(InvitationError::Malformed)?)
+        decode_token(
+            &hex_decode(&self.0).ok_or(InvitationError::Malformed)?,
+            InvitationKind::Person,
+        )
     }
 
     pub(crate) fn from_verified(token: &VerifiedInvitationToken) -> Self {
@@ -72,7 +82,8 @@ impl FromStr for InvitationToken {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let bytes = hex_decode(value).ok_or_else(|| ValueParseError::new("invitation token"))?;
-        decode_token(&bytes).map_err(|_| ValueParseError::new("invitation token"))?;
+        decode_token(&bytes, InvitationKind::Person)
+            .map_err(|_| ValueParseError::new("invitation token"))?;
         Ok(Self(value.to_owned()))
     }
 }
@@ -111,6 +122,24 @@ pub(crate) fn sign_token(
     expires_at_unix_ms: i64,
     nonce: [u8; 32],
 ) -> Result<VerifiedInvitationToken, InvitationError> {
+    sign_token_for_kind(
+        secret_key,
+        workspace_id,
+        issued_at_unix_ms,
+        expires_at_unix_ms,
+        nonce,
+        InvitationKind::Person,
+    )
+}
+
+pub(crate) fn sign_token_for_kind(
+    secret_key: &SecretKey,
+    workspace_id: WorkspaceId,
+    issued_at_unix_ms: i64,
+    expires_at_unix_ms: i64,
+    nonce: [u8; 32],
+    kind: InvitationKind,
+) -> Result<VerifiedInvitationToken, InvitationError> {
     let inviter = PublicIdentity::from_bytes(*secret_key.public().as_bytes())
         .map_err(|_| InvitationError::InvalidRole)?;
     let unsigned = token_unsigned_bytes(
@@ -119,6 +148,7 @@ pub(crate) fn sign_token(
         issued_at_unix_ms,
         expires_at_unix_ms,
         nonce,
+        kind,
     );
     let id = Hash::digest(&unsigned);
     let signature = crate::identity::sign(secret_key, TOKEN_DOMAIN, &unsigned)
@@ -126,7 +156,7 @@ pub(crate) fn sign_token(
     let mut bytes = unsigned;
     bytes.extend_from_slice(id.as_bytes());
     bytes.extend_from_slice(&signature.to_bytes());
-    decode_token(&bytes)
+    decode_token(&bytes, kind)
 }
 
 /// Signs a claim for `token`, embedding the invitee's `create person` operation.
@@ -139,6 +169,9 @@ pub(crate) fn sign_claim(
     token: &VerifiedInvitationToken,
     genesis_id: MembershipOperationId,
 ) -> Result<VerifiedInvitationClaim, InvitationError> {
+    if token.kind != InvitationKind::Person {
+        return Err(InvitationError::InvalidRole);
+    }
     let create_person = MembershipEnvelope::sign(
         secret_key,
         token.workspace_id,
@@ -184,6 +217,7 @@ fn token_unsigned_bytes(
     issued_at_unix_ms: i64,
     expires_at_unix_ms: i64,
     nonce: [u8; 32],
+    kind: InvitationKind,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(TOKEN_UNSIGNED_LEN);
     bytes.push(VERSION);
@@ -194,11 +228,14 @@ fn token_unsigned_bytes(
     bytes.extend_from_slice(&issued_at_unix_ms.to_be_bytes());
     bytes.extend_from_slice(&expires_at_unix_ms.to_be_bytes());
     bytes.extend_from_slice(&nonce);
-    bytes.push(MEMBER_ACCESS);
+    bytes.push(kind as u8);
     bytes
 }
 
-fn decode_token(bytes: &[u8]) -> Result<VerifiedInvitationToken, InvitationError> {
+pub(crate) fn decode_token(
+    bytes: &[u8],
+    kind: InvitationKind,
+) -> Result<VerifiedInvitationToken, InvitationError> {
     if bytes.len() > TOKEN_LEN {
         return Err(InvitationError::DecodeLimit);
     }
@@ -211,7 +248,7 @@ fn decode_token(bytes: &[u8]) -> Result<VerifiedInvitationToken, InvitationError
     if bytes[1] != WORKSPACE_TAG || bytes[18] != INSTALLATION_TAG {
         return Err(InvitationError::InvalidRole);
     }
-    if bytes[99] != MEMBER_ACCESS {
+    if bytes[99] != kind as u8 {
         return Err(InvitationError::Malformed);
     }
 
@@ -236,6 +273,7 @@ fn decode_token(bytes: &[u8]) -> Result<VerifiedInvitationToken, InvitationError
         .map_err(|_| InvitationError::InvalidTokenSignature)?;
 
     Ok(VerifiedInvitationToken {
+        kind,
         workspace_id,
         inviter,
         issued_at_unix_ms,
@@ -261,7 +299,7 @@ pub(crate) fn decode_claim(bytes: &[u8]) -> Result<VerifiedInvitationClaim, Invi
         return Err(InvitationError::DecodeLimit);
     }
     let token_end = 3 + token_length;
-    let token = decode_token(&bytes[3..token_end])?;
+    let token = decode_token(&bytes[3..token_end], InvitationKind::Person)?;
     if bytes[token_end] != PERSON_GROUP_TAG {
         return Err(InvitationError::InvalidRole);
     }
@@ -364,13 +402,13 @@ mod tests {
         let mut tampered = token.bytes.clone();
         tampered[70] ^= 1;
         assert!(matches!(
-            decode_token(&tampered),
+            decode_token(&tampered, InvitationKind::Person),
             Err(InvitationError::ContentHashMismatch)
         ));
         let mut tampered = token.bytes.clone();
         *tampered.last_mut().unwrap() ^= 1;
         assert!(matches!(
-            decode_token(&tampered),
+            decode_token(&tampered, InvitationKind::Person),
             Err(InvitationError::InvalidTokenSignature)
         ));
         let mut tampered = claim.bytes.clone();
@@ -451,23 +489,23 @@ mod tests {
         let mut bytes = token.bytes.clone();
         bytes[0] = 2;
         assert!(matches!(
-            decode_token(&bytes),
+            decode_token(&bytes, InvitationKind::Person),
             Err(InvitationError::UnsupportedVersion)
         ));
         let mut bytes = token.bytes.clone();
         bytes[1] = INSTALLATION_TAG;
         assert!(matches!(
-            decode_token(&bytes),
+            decode_token(&bytes, InvitationKind::Person),
             Err(InvitationError::InvalidRole)
         ));
         let mut bytes = token.bytes.clone();
         bytes[99] = 2;
         assert!(matches!(
-            decode_token(&bytes),
+            decode_token(&bytes, InvitationKind::Person),
             Err(InvitationError::Malformed)
         ));
         assert!(matches!(
-            decode_token(&[0; TOKEN_LEN + 1]),
+            decode_token(&[0; TOKEN_LEN + 1], InvitationKind::Person),
             Err(InvitationError::DecodeLimit)
         ));
 
@@ -532,14 +570,14 @@ mod tests {
             for offset in (0..canonical.len()).step_by((canonical.len() / 13).max(1)) {
                 let mut malformed = canonical.to_vec();
                 malformed[offset] ^= 0x80;
-                assert!(decode_token(&malformed).is_err());
+                assert!(decode_token(&malformed, InvitationKind::Person).is_err());
             }
             for length in [0, 1, canonical.len() / 2, canonical.len() - 1] {
-                assert!(decode_token(&canonical[..length]).is_err());
+                assert!(decode_token(&canonical[..length], InvitationKind::Person).is_err());
             }
             let mut oversized = canonical.to_vec();
             oversized.push(seed);
-            assert!(decode_token(&oversized).is_err());
+            assert!(decode_token(&oversized, InvitationKind::Person).is_err());
 
             for offset in (0..claim.bytes.len()).step_by((claim.bytes.len() / 13).max(1)) {
                 let mut malformed = claim.bytes.clone();

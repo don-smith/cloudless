@@ -250,7 +250,7 @@ async fn open_runtime_modules(
     Ok((runtime, packages))
 }
 
-const REVIEWED_SHELL_COMMAND_COUNT: usize = 40;
+include!(concat!(env!("OUT_DIR"), "/shell_command_count.rs"));
 
 const _: () = assert!(
     commands::COMMAND_NAMES.len()
@@ -303,13 +303,16 @@ pub fn run() {
             commands::create_workspace,
             commands::create_workspace_invitation,
             commands::join_workspace,
+            commands::create_device_pairing_invitation,
+            commands::link_device,
             commands::current_membership,
             commands::principals_snapshot,
             commands::subscribe_principals,
             commands::rename_workspace_principal,
             commands::add_workspace_agent,
             commands::remove_workspace_agent,
-            commands::remove_workspace_member,
+            commands::remove_workspace_person,
+            commands::remove_workspace_device,
             commands::rename_workspace,
             commands::delete_workspace,
             package_commands::package_catalog_snapshot,
@@ -468,7 +471,10 @@ mod tests {
     #[test]
     fn management_permissions_are_granted_only_to_the_main_shell() {
         let shell_only = [
-            "allow-remove-workspace-member",
+            "allow-create-device-pairing-invitation",
+            "allow-link-device",
+            "allow-remove-workspace-person",
+            "allow-remove-workspace-device",
             "allow-package-choose-directory",
             "allow-package-inspect-directory",
             "allow-package-install",

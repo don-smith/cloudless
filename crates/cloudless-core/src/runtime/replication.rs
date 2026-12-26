@@ -4,7 +4,7 @@
 //! must end its live sessions. Both reactions live here, with the promotion of
 //! parked operations, so `runtime.rs` keeps only the capability surface.
 
-use super::{CoreRuntime, MembershipChange, MembershipTransition, PublicIdentity, RuntimeState};
+use super::{CoreRuntime, MembershipTransition, PublicIdentity, RuntimeState};
 use crate::WorkspaceId;
 use crate::error::StorageError;
 use crate::membership::replication::Disclosure;
@@ -90,36 +90,39 @@ fn promote(
 /// Every path that accepts an operation — local authoring, invitation
 /// redemption, quarantine maintenance, and remote application — goes through
 /// here, so an admission always promotes and a revocation always cancels.
-pub(super) fn after_membership_accepted(
+pub(super) fn after_membership_applied(
     state: &mut RuntimeState,
-    transition: &MembershipTransition,
-) {
-    CoreRuntime::publish_transition(state, transition.clone());
+    applied: &crate::membership::projection::AppliedMembership,
+) -> Option<MembershipTransition> {
+    let transition = CoreRuntime::transition_from_applied(applied)?;
     let workspace = transition.workspace_id();
-    match transition.change() {
-        MembershipChange::Revoked { member } => {
-            state.peer_sessions.cancel(member);
-            if member.as_bytes() == state.secret_key.public().as_bytes()
-                && let Err(error) = state.connection.execute(
-                    "DELETE FROM sync_scope_key_demands WHERE workspace_id = ?1",
-                    [workspace.as_bytes().as_slice()],
-                )
-            {
-                eprintln!("pending scope demand cleanup after local revocation failed: {error}");
-            }
-        }
-        MembershipChange::Admitted { member } => {
-            if let Err(error) = promote_author(state, workspace, member) {
-                eprintln!("parked records for a newly admitted author were not applied: {error}");
-            }
-            // Dial the new Member promptly instead of waiting for the idle tick.
-            let _ = state.connection.execute(
-                "UPDATE durable_wakes SET wake_generation = wake_generation + 1
-                 WHERE scope_id IN (SELECT scope_id FROM sync_scopes WHERE workspace_id = ?1)",
+    for &key in &applied.delta.revoked_keys {
+        state.peer_sessions.cancel(key);
+        let local_revoked = key.as_bytes() == state.secret_key.public().as_bytes();
+        state.forget_workspace_sync_peer(workspace, key, local_revoked);
+        if local_revoked
+            && let Err(error) = state.connection.execute(
+                "DELETE FROM sync_scope_key_demands WHERE workspace_id = ?1",
                 [workspace.as_bytes().as_slice()],
-            );
+            )
+        {
+            eprintln!("pending scope demand cleanup after local revocation failed: {error}");
         }
     }
+    for &author in &applied.delta.admitted_authors {
+        if let Err(error) = promote_author(state, workspace, author) {
+            eprintln!("parked records for a newly admitted author were not applied: {error}");
+        }
+    }
+    if !applied.delta.admitted_installations.is_empty() {
+        // Dial new Installations promptly instead of waiting for the idle tick.
+        let _ = state.connection.execute(
+            "UPDATE durable_wakes SET wake_generation = wake_generation + 1
+             WHERE scope_id IN (SELECT scope_id FROM sync_scopes WHERE workspace_id = ?1)",
+            [workspace.as_bytes().as_slice()],
+        );
+    }
+    CoreRuntime::publish_transition(state, transition.clone());
     if let Err(error) = super::principal_sync::initialize(state, workspace) {
         eprintln!("Person name scope activation after membership transition failed: {error}");
     }
@@ -135,6 +138,7 @@ pub(super) fn after_membership_accepted(
     // The peer set changed, so what is due changed; the scheduler reloads
     // rather than waiting for its idle tick.
     state.sync_wake.notify_one();
+    Some(transition)
 }
 
 /// Applies quarantined operations that have become applicable and publishes
@@ -160,14 +164,12 @@ pub(super) fn maintain_and_publish(
         }
     };
     for applied in applied {
-        if let Some(transition) = CoreRuntime::transition_from_applied(applied) {
-            after_membership_accepted(state, &transition);
-        }
+        after_membership_applied(state, &applied);
     }
     Ok(())
 }
 
-/// The Core side of `cloudless/membership-sync/1`.
+/// The Core side of `cloudless/membership-sync/2`.
 ///
 /// Every call takes the runtime lock briefly and runs on a blocking thread, so
 /// a replication session never holds the runtime mutex on a Tokio worker.
@@ -284,9 +286,7 @@ impl MembershipReplica for RuntimeMembershipReplica {
             };
             match result {
                 Ok(applied) if applied.accepted => {
-                    if let Some(transition) = CoreRuntime::transition_from_applied(applied) {
-                        after_membership_accepted(state, &transition);
-                    }
+                    after_membership_applied(state, &applied);
                     Ok(ApplyOutcome::Accepted)
                 }
                 Ok(applied) if applied.quarantined => Ok(ApplyOutcome::Quarantined),

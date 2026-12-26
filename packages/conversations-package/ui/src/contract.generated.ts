@@ -73,6 +73,7 @@ export type PendingRow = {
 export type Position = string;
 
 export type Principal = {
+  readonly "authorKeys"?: readonly string[];
   readonly "fingerprint": string;
   readonly "identity": string;
   readonly "kind": "person" | "agent";

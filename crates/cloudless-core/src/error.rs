@@ -366,12 +366,16 @@ pub enum OnboardingError {
     Readiness,
     /// A bounded onboarding operation exceeded its time budget.
     Timeout,
+    /// The authenticated pairing exchange was interrupted before the local import.
+    ConnectionInterrupted,
     /// The runtime has reached an onboarding concurrency or size limit.
     Overload,
     /// A received Workspace bootstrap is invalid or incomplete.
     InvalidBootstrap,
     /// Durable local Workspace state conflicts with the received Workspace.
     LocalConflict,
+    /// The authenticated route has no compatible protocol; upgrade both Installations.
+    UpgradeRequired,
     /// The recovered admission no longer grants current membership.
     AdmissionNoLongerCurrent,
     /// Storage may have committed and the runtime must be reopened.
@@ -386,7 +390,11 @@ impl OnboardingError {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Readiness | Self::Timeout | Self::Overload | Self::Shutdown
+            Self::Readiness
+                | Self::Timeout
+                | Self::ConnectionInterrupted
+                | Self::Overload
+                | Self::Shutdown
         )
     }
 }
@@ -400,9 +408,13 @@ impl fmt::Display for OnboardingError {
             Self::AlreadyUsed => "workspace invitation was used by another installation",
             Self::Readiness => "workspace invitation addressing is not ready",
             Self::Timeout => "workspace onboarding timed out",
+            Self::ConnectionInterrupted => "workspace onboarding connection was interrupted",
             Self::Overload => "workspace onboarding is overloaded",
             Self::InvalidBootstrap => "workspace bootstrap is invalid",
             Self::LocalConflict => "local workspace state conflicts with the invitation",
+            Self::UpgradeRequired => {
+                "incompatible Cloudless peer protocol; upgrade both Installations"
+            }
             Self::AdmissionNoLongerCurrent => "the recovered admission is no longer current",
             Self::UncertainStorageOutcome => "workspace onboarding storage outcome is uncertain",
             Self::Shutdown => "workspace onboarding is unavailable during shutdown",

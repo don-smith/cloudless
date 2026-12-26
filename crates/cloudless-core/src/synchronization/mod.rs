@@ -1029,11 +1029,11 @@ pub(crate) fn export_protection_grant(
     Ok(bytes)
 }
 
-pub(crate) fn protection_control_author(
+pub(crate) fn protection_grant_binding(
     bytes: &[u8],
-) -> Result<PublicIdentity, SynchronizationError> {
+) -> Result<(PublicIdentity, [u8; 32]), SynchronizationError> {
     protection_control::decode(bytes)
-        .map(|control| control.author)
+        .map(|control| (control.author, control.admission))
         .map_err(|_| SynchronizationError::CorruptRecord)
 }
 

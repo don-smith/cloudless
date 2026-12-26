@@ -190,7 +190,7 @@ impl BacklogActive {
             .map_err(storage_failed)?
             .into_iter()
             .map(|ticket| {
-                json!({
+                let mut summary = json!({
                     "ticketId": ticket.id,
                     "ref": ticket.reference,
                     "epicId": ticket.epic_id,
@@ -201,7 +201,12 @@ impl BacklogActive {
                     "archived": ticket.archived,
                     "version": ticket.version,
                     "createdOrder": ticket.create_order,
-                })
+                });
+                if let Some(checklist) = ticket.checklist {
+                    summary["checklist"] =
+                        json!({ "done": checklist.done, "total": checklist.total });
+                }
+                summary
             })
             .collect();
         let mut warnings = report.warnings;
@@ -652,49 +657,48 @@ pub fn router() -> Router<BacklogActive> {
         |context: Context<BacklogActive>, _: Empty| async move {
             let (sender, subscription) = event_channel(4);
             let principals = context.state().principals.clone();
+            let mut changes = context.state().changes.subscribe();
             tokio::spawn(async move {
                 loop {
-                    let mut cursor = match principals.current().await {
-                        Ok(snapshot) => {
-                            let cursor = snapshot.cursor;
-                            for event in name_parts(snapshot) {
-                                if sender.send(event).await.is_err() {
-                                    return;
-                                }
-                            }
-                            cursor
-                        }
+                    let mut snapshot = match principals.current().await {
+                        Ok(snapshot) => snapshot,
                         Err(_) => {
                             if sender.send(names_unavailable()).await.is_err() {
                                 return;
                             }
-                            // negative-wait: backoff before asking an unavailable capability again.
                             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             continue;
                         }
                     };
-                    if let Ok(mut stream) = principals.subscribe(cursor).await {
+                    let mut parts = resolved_name_parts(&context, &principals, &snapshot).await;
+                    for event in &parts {
+                        if sender.send(event.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                    if let Ok(mut stream) = principals.subscribe(snapshot.cursor).await {
                         loop {
-                            let result = tokio::select! {
-                                result = stream.next() => result,
+                            tokio::select! {
+                                result = stream.next() => match result {
+                                    Some(Ok(next)) if next.cursor >= snapshot.cursor => snapshot = next,
+                                    Some(Ok(_)) => continue,
+                                    Some(Err(_)) | None => break,
+                                },
+                                result = changes.changed() => if result.is_err() { break; },
                                 () = sender.closed() => {
                                     stream.close().await;
                                     return;
                                 }
-                            };
-                            match result {
-                                Some(Ok(snapshot)) => {
-                                    if snapshot.cursor >= cursor {
-                                        cursor = snapshot.cursor;
-                                        for event in name_parts(snapshot) {
-                                            if sender.send(event).await.is_err() {
-                                                stream.close().await;
-                                                return;
-                                            }
-                                        }
+                            }
+                            let next = resolved_name_parts(&context, &principals, &snapshot).await;
+                            if parts != next {
+                                for event in &next {
+                                    if sender.send(event.clone()).await.is_err() {
+                                        stream.close().await;
+                                        return;
                                     }
                                 }
-                                Some(Err(_)) | None => break,
+                                parts = next;
                             }
                         }
                         stream.close().await;
@@ -702,7 +706,6 @@ pub fn router() -> Router<BacklogActive> {
                     if sender.send(names_unavailable()).await.is_err() {
                         return;
                     }
-                    // negative-wait: backoff before resubscribing to the roster.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
             });
@@ -755,18 +758,36 @@ fn names_unavailable() -> JsonValue {
     json!({ "available": false, "cursor": "0", "principals": [] })
 }
 
+async fn resolved_name_parts(
+    context: &Context<BacklogActive>,
+    principals: &Principals,
+    snapshot: &PrincipalSnapshot,
+) -> Vec<JsonValue> {
+    let state = context.state().clone();
+    let authors = context
+        .blocking(move |_| state.store.record_authors().map_err(storage_failed))
+        .await
+        .unwrap_or_default();
+    let aliases = principals.display_author_keys(snapshot, &authors).await;
+    name_parts(snapshot, &aliases)
+}
+
 /// The roster as `backlog.names` events of at most 64 Principals each.
 ///
 /// The capability bounds the roster to 1,024 Principals, so there are at most 16 parts.
-pub(crate) fn name_parts(snapshot: PrincipalSnapshot) -> Vec<JsonValue> {
+pub(crate) fn name_parts(
+    snapshot: &PrincipalSnapshot,
+    aliases: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<JsonValue> {
     const PRINCIPALS_PER_EVENT: usize = 64;
     let principals: Vec<JsonValue> = snapshot
         .principals
-        .into_iter()
+        .iter()
         .map(|principal| {
             json!({
                 "principalId": principal.principal_id,
                 "identity": principal.keys.first(),
+                "authorKeys": aliases.get(&principal.principal_id).unwrap_or(&principal.keys),
                 "kind": match principal.kind {
                     PrincipalKind::Person => "person",
                     PrincipalKind::Agent => "agent",
@@ -1591,6 +1612,49 @@ mod tests {
         session.harness.shutdown().await.unwrap();
     }
 
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the snapshot counts a body's task items and omits the
+    // counts for a body without them, and a body change recounts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_snapshot_carries_checklist_counts_only_for_bodies_with_task_items() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), &Ledger::default()).await;
+        let epic_id = epic(&mut session, "Launch").await;
+        let created = request(
+            &mut session,
+            "backlog.ticket.create",
+            json!({ "epicId": epic_id, "title": "Tasks",
+                    "body": "- [x] plan\n- [ ] build\n- [X] test\n- note" }),
+        )
+        .await;
+        let tasks = created["ticketId"].as_str().unwrap().to_owned();
+        let (plain, _) = ticket(&mut session, &epic_id, "Plain").await;
+        let summary = |snapshot: &JsonValue, id: &str| {
+            snapshot["tickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|ticket| ticket["ticketId"] == id)
+                .unwrap()
+                .clone()
+        };
+        let listed = snapshot(&mut session).await;
+        assert_eq!(
+            summary(&listed, &tasks)["checklist"],
+            json!({ "done": 2, "total": 3 })
+        );
+        assert!(summary(&listed, &plain).get("checklist").is_none());
+
+        request(
+            &mut session,
+            "backlog.ticket.update",
+            json!({ "ticketId": tasks, "baseVersion": created["version"], "body": "No tasks" }),
+        )
+        .await;
+        let listed = snapshot(&mut session).await;
+        assert!(summary(&listed, &tasks).get("checklist").is_none());
+        session.harness.shutdown().await.unwrap();
+    }
+
     // Verifies: TEAM.SYS.BACKLOG-R02, TEAM.SYS.BACKLOG-R04
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ticket_changes_check_the_base_version_and_their_targets() {
@@ -1793,9 +1857,10 @@ mod tests {
 
     fn remembered(drafts: JsonValue) -> JsonValue {
         json!({
-            "selectedTicketId": hex(64, 1), "editing": true,
-            "filters": { "priority": "high", "status": null }, "showArchived": false,
-            "expandedEpicIds": [hex(64, 2)], "drafts": drafts,
+            "view": "list", "lanes": "none", "selectedTicketId": hex(64, 1),
+            "filters": { "epicId": hex(64, 3), "priority": "high", "assignee": null,
+                         "status": null, "text": "" },
+            "showArchived": false, "drafts": drafts,
         })
     }
 
@@ -1810,10 +1875,10 @@ mod tests {
             json!({ "state": null })
         );
         let ticket_key = hex(64, 1);
-        let new_key = format!("new:{}", hex(64, 2));
+        let other_key = hex(64, 2);
         let state = remembered(json!({
             ticket_key.clone(): { "body": SENTINEL, "baseVersion": hex(82, 5) },
-            new_key.clone(): { "title": "New", "baseVersion": "" },
+            other_key.clone(): { "title": "Other", "baseVersion": hex(82, 6) },
         }));
         request(&mut session, "backlog.draft.put", json!({ "state": state })).await;
         assert_eq!(
@@ -1831,15 +1896,15 @@ mod tests {
         let cleared = request(&mut session, "backlog.draft.get", json!({})).await["state"].clone();
         assert_eq!(
             cleared["drafts"],
-            json!({ new_key: { "title": "New", "baseVersion": "" } })
+            json!({ other_key: { "title": "Other", "baseVersion": hex(82, 6) } })
         );
         assert_eq!(cleared["filters"], state["filters"]);
 
         let oversized = remembered(json!({
-            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": "" },
+            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": hex(82, 1) },
+            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": hex(82, 2) },
+            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": hex(82, 3) },
+            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": hex(82, 4) },
         }));
         let failure = refusal(
             &mut session,
@@ -2012,9 +2077,9 @@ mod tests {
             first,
             json!({ "available": true, "cursor": "3", "part": 0, "parts": 1, "principals": [
                 { "principalId": person(), "identity": "d".repeat(64), "kind": "person",
-                  "name": "Alice", "fingerprint": "dddddddddddd" },
+                  "authorKeys": ["d".repeat(64)], "name": "Alice", "fingerprint": "dddddddddddd" },
                 { "principalId": agent(), "identity": "b".repeat(64), "kind": "agent",
-                  "name": "Helper", "fingerprint": "bbbbbbbbbbbb" }
+                  "authorKeys": ["b".repeat(64)], "name": "Helper", "fingerprint": "bbbbbbbbbbbb" }
             ] })
         );
         names.close().await;
@@ -2037,7 +2102,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let parts = name_parts(snapshot);
+        let parts = name_parts(&snapshot, &Default::default());
         assert_eq!(parts.len(), 16);
         for (index, part) in parts.iter().enumerate() {
             assert_eq!(part["part"], index);
@@ -2045,11 +2110,14 @@ mod tests {
             assert_eq!(part["principals"].as_array().unwrap().len(), 64);
             assert!(serde_json::to_vec(part).unwrap().len() < 256 * 1024);
         }
-        let empty = name_parts(PrincipalSnapshot {
-            workspace_id: "a".repeat(32),
-            cursor: 0,
-            principals: Vec::new(),
-        });
+        let empty = name_parts(
+            &PrincipalSnapshot {
+                workspace_id: "a".repeat(32),
+                cursor: 0,
+                principals: Vec::new(),
+            },
+            &Default::default(),
+        );
         assert_eq!(
             empty,
             vec![
@@ -2066,6 +2134,7 @@ mod tests {
             epic_id: hex(64, 2),
             title: Some("Plan".into()),
             body: Some("short".into()),
+            checklist: None,
             status: Status::Ready,
             priority: Priority::High,
             assignee: None,

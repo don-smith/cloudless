@@ -98,6 +98,8 @@ pub(crate) enum SessionOutcome {
     Unreachable,
     /// The peer answered, and the session failed anyway.
     Failed,
+    /// The peer was reached but uses an incompatible protocol version.
+    UpgradeRequired,
     /// The responding peer deferred the session under its capacity bound.
     Busy,
     /// The peer does not consider this Installation a Member.
@@ -113,6 +115,7 @@ pub(crate) enum PeerOutcome {
     Reachable,
     Unreachable,
     Failed,
+    UpgradeRequired,
 }
 
 /// What the driver must do after a session completes.
@@ -368,11 +371,15 @@ impl SchedulerCore {
                 // or consuming work that has not been exchanged.
                 self.fail(peer, now);
             }
-            SessionOutcome::Failed => {
+            SessionOutcome::Failed | SessionOutcome::UpgradeRequired => {
                 self.fail(peer, now);
                 actions.push(SchedulerAction::Health {
                     key: key.clone(),
-                    outcome: PeerOutcome::Failed,
+                    outcome: if outcome == SessionOutcome::UpgradeRequired {
+                        PeerOutcome::UpgradeRequired
+                    } else {
+                        PeerOutcome::Failed
+                    },
                 });
             }
             SessionOutcome::RefusedNotAuthorized => {

@@ -692,6 +692,7 @@ dependencies = [
  "base64 0.23.1",
  "cloudless-package-contract",
  "cloudless-package-sdk",
+ "comrak",
  "rusqlite",
  "serde",
  "serde_json",
@@ -750,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "cloudless-desktop"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "cloudless-core",

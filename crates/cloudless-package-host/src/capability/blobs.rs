@@ -27,12 +27,6 @@ pub(super) fn validate(
                     "../../../../contracts/package-capabilities/v1/content-views-1.1.schema.json"
                 ),
             ),
-            (
-                ("principals", 1),
-                include_str!(
-                    "../../../../contracts/package-capabilities/v1/principals-1.1.schema.json"
-                ),
-            ),
         ]
         .into_iter()
         .map(|(key, text)| {
