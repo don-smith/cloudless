@@ -7,8 +7,10 @@ use p2panda_core::Hash;
 use crate::{WorkspaceId, WorkspacePersonId, error::ValueParseError};
 
 /// The opaque identity of an immutable Person scope genesis. It grants no access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PersonScopeId(pub(super) [u8; 32]);
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct PersonScopeId(pub(crate) [u8; 32]);
 
 impl fmt::Display for PersonScopeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -33,14 +35,14 @@ pub(super) fn lower_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
     crate::encoding::hex_decode_fixed(value)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct PersonRecordScope {
-    pub(super) id: PersonScopeId,
+    pub(crate) id: PersonScopeId,
     pub(crate) owner: WorkspacePersonId,
-    pub(super) first_key_id: [u8; 32],
+    pub(crate) first_key_id: [u8; 32],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RecordScope {
     pub(crate) package: String,
     pub(crate) workspace: WorkspaceId,

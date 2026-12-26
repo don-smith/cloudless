@@ -270,6 +270,7 @@ impl CoreRuntime {
         #[cfg(not(test))]
         let session_limits = crate::synchronization::limits::SessionLimits::CURRENT;
         let receiver = Arc::new(RuntimeSyncReceiver {
+            person: None,
             state: Arc::downgrade(&state),
             clock: Arc::clone(&clock),
             demand: Arc::clone(&demand),
@@ -292,7 +293,7 @@ impl CoreRuntime {
                 #[cfg(test)]
                 Arc::clone(&membership_paused),
             ));
-        let (package_sync, log_sync) =
+        let ([package_sync, person_records], log_sync) =
             crate::synchronization::client::package_sync_registration(services.clone());
         let blob_services = crate::synchronization::blobs::protocol::BlobServices {
             receiver,
@@ -315,6 +316,7 @@ impl CoreRuntime {
         let protocols = vec![
             membership_registration,
             package_sync,
+            person_records,
             crate::synchronization::blobs::protocol::registration(blob_services.clone()),
         ];
         #[cfg(any(test, feature = "test-hooks"))]

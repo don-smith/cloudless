@@ -3020,6 +3020,7 @@ async fn protection_grants_and_sessions_address_installation_keys_only() {
     assert!(operations.is_empty());
     assert!(refused);
     let receiver = super::super::RuntimeSyncReceiver {
+        person: None,
         state: std::sync::Arc::downgrade(&creator.state),
         clock: std::sync::Arc::clone(&creator.clock),
         demand: std::sync::Arc::clone(&creator.membership_demand),

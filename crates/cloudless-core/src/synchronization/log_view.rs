@@ -13,14 +13,14 @@ use p2panda_store::logs::LogStore;
 
 use super::limits::{SendBudget, SessionLimits};
 use super::network_handler::{RangeLoadError, SessionSeed, SyncReceiver};
-use crate::{PublicIdentity, WorkspaceId};
+use super::record_scope::RecordScope;
+use crate::PublicIdentity;
 
 /// Who this session serves, and which log it serves.
 #[derive(Debug, Clone)]
 pub(crate) struct ViewContext {
     pub(crate) peer: PublicIdentity,
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) package: String,
+    pub(crate) scope: RecordScope,
     pub(crate) log_id: [u8; 32],
     pub(crate) work: Arc<super::peer_sessions::SessionWork>,
 }
@@ -172,8 +172,8 @@ impl SqliteLogView {
             .receiver_call(&self.receiver, move |receiver| {
                 receiver.range_sizes(
                     context.peer,
-                    context.workspace,
-                    &context.package,
+                    context.scope.workspace,
+                    &context.scope.package,
                     author,
                     after,
                     until,
@@ -210,8 +210,8 @@ impl SqliteLogView {
                 .receiver_call(&self.receiver, move |receiver| {
                     receiver.load_range_page(
                         context.peer,
-                        context.workspace,
-                        &context.package,
+                        context.scope.workspace,
+                        &context.scope.package,
                         author,
                         next,
                         until,
@@ -365,8 +365,10 @@ mod tests {
     fn context() -> ViewContext {
         ViewContext {
             peer: crate::synchronization::network_handler::tests::test_peer(9),
-            workspace: WorkspaceId::from_bytes([4; 16]),
-            package: "cloudless.test".to_owned(),
+            scope: RecordScope::workspace(
+                "cloudless.test",
+                crate::WorkspaceId::from_bytes([4; 16]),
+            ),
             log_id: LOG,
             work: super::super::PeerSessions::new().begin_work(()).unwrap(),
         }

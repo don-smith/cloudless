@@ -801,6 +801,7 @@ impl CoreRuntime {
         }
         let receiver: Arc<dyn crate::synchronization::SyncReceiver> =
             Arc::new(RuntimeSyncReceiver {
+                person: None,
                 state: Arc::downgrade(&self.state),
                 clock: Arc::clone(&self.clock),
                 demand: Arc::clone(&self.membership_demand),
@@ -1005,8 +1006,11 @@ impl CoreRuntime {
     #[cfg(test)]
     pub(crate) fn parked_count_for_test(&self, workspace_id: WorkspaceId, package: &str) -> usize {
         let state = self.state.lock().expect("test runtime state");
-        crate::synchronization::parking::parked_count(&state.connection, workspace_id, package)
-            .expect("a parked count")
+        crate::synchronization::parking::parked_count(
+            &state.connection,
+            &crate::synchronization::record_scope::RecordScope::workspace(package, workspace_id),
+        )
+        .expect("a parked count")
     }
 
     /// Runs one synchronization pass now instead of waiting for the idle tick.
@@ -1076,6 +1080,7 @@ impl CoreRuntime {
         let sessions = Arc::clone(&self.state.lock().expect("test runtime state").peer_sessions);
         let receiver: Arc<dyn crate::synchronization::SyncReceiver> = Arc::new(InjectingReceiver {
             inner: RuntimeSyncReceiver {
+                person: None,
                 state: Arc::downgrade(&self.state),
                 clock: Arc::clone(&self.clock),
                 demand: Arc::clone(&self.membership_demand),

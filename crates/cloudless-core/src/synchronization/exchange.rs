@@ -16,7 +16,8 @@ use super::frames::{FrameError, FrameReader, LogSyncWire};
 use super::health::HealthReporter;
 use super::limits::SessionLimits;
 use super::network_handler::{FatalSyncError, LogSessionError, OperationOutcome, SyncReceiver};
-use crate::{PublicIdentity, WorkspaceId};
+use super::record_scope::RecordScope;
+use crate::PublicIdentity;
 
 /// How the operations one session received were classified.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +60,7 @@ pub(crate) enum Role {
 #[derive(Debug, Clone)]
 pub(crate) struct ExchangeContext {
     pub(crate) peer: PublicIdentity,
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) package: String,
+    pub(crate) scope: RecordScope,
     pub(crate) role: Role,
     pub(crate) work: Arc<super::peer_sessions::SessionWork>,
 }
@@ -235,14 +235,33 @@ async fn apply_batch(
         .collect::<Vec<_>>();
     let applied_count = batch.len() as u64;
     let peer = context.peer;
-    let workspace = context.workspace;
-    let package = context.package.clone();
+    let workspace = context.scope.workspace;
+    let package = context.scope.package.clone();
     // Applying operations is SQLite and signature work: it crosses to a
     // blocking thread, so the session never holds the asynchronous executor.
+    #[cfg(test)]
+    let (person, work_for_test) = (context.scope.person.is_some(), Arc::clone(&context.work));
     let applied = context
         .work
         .receiver_call(receiver, move |receiver| {
-            receiver.receive_operations(peer, workspace, &package, batch)
+            #[cfg(test)]
+            let (_, held) = work_for_test.prepare_person_boundary(
+                person
+                    .then_some(super::peer_sessions::person_fence_for_test::Boundary::ApplyRecord),
+                0,
+                0,
+            );
+            let applied = receiver.receive_operations(peer, workspace, &package, batch);
+            #[cfg(test)]
+            if let Some(held) = held {
+                held.admitted(applied.as_ref().ok().map(|outcomes| {
+                    outcomes
+                        .iter()
+                        .filter(|result| matches!(result, OperationOutcome::Applied))
+                        .count()
+                }));
+            }
+            applied
         })
         .await
         .map_err(|_| LogSessionError::Transport("runtime state is unavailable".to_owned()))?;
@@ -318,8 +337,10 @@ mod tests {
     fn context(role: Role) -> ExchangeContext {
         ExchangeContext {
             peer: test_peer(9),
-            workspace: WorkspaceId::from_bytes([4; 16]),
-            package: "cloudless.test".to_owned(),
+            scope: RecordScope::workspace(
+                "cloudless.test",
+                crate::WorkspaceId::from_bytes([4; 16]),
+            ),
             role,
             work: super::super::PeerSessions::new().begin_work(()).unwrap(),
         }

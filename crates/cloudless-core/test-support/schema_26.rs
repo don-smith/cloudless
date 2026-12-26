@@ -10,6 +10,8 @@ pub fn rewind_record_scopes_to_v26(db: &Connection) {
     }
     db.execute_batch(
         "PRAGMA foreign_keys=OFF; BEGIN;
+        DROP TABLE IF EXISTS person_scope_catalog_progress;
+        DROP TABLE IF EXISTS person_scope_catalog_interests;
         DROP TABLE person_scope_create_operations;
         DROP TABLE person_scope_geneses;",
     )

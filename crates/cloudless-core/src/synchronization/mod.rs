@@ -18,6 +18,7 @@ mod operation_store;
 pub(crate) mod p2panda_adapter;
 pub(crate) mod parking;
 pub(crate) mod peer_sessions;
+pub(crate) mod person_catalog;
 pub(crate) mod person_scope;
 pub(crate) mod protection_control;
 pub(crate) mod quarantine;
@@ -1044,14 +1045,20 @@ pub(crate) fn declare_member_key_demand(
     workspace: WorkspaceId,
     package: &str,
 ) -> Result<bool, SynchronizationError> {
-    let scope = scope_digest(package, workspace);
+    declare_key_demand(conn, &RecordScope::workspace(package, workspace))
+}
+
+pub(crate) fn declare_key_demand(
+    conn: &rusqlite::Connection,
+    scope: &RecordScope,
+) -> Result<bool, SynchronizationError> {
     let inserted = conn
         .execute(
-            "INSERT INTO sync_scope_key_demands(scope_id, package_identity, workspace_id, demand_generation)
-             SELECT ?1, ?2, ?3, 1
+            "INSERT INTO sync_scope_key_demands(scope_id, package_identity, workspace_id, person_scope_id, demand_generation)
+             SELECT ?1, ?2, ?3, ?4, 1
              WHERE NOT EXISTS (SELECT 1 FROM sync_scopes WHERE scope_id = ?1)
              ON CONFLICT DO NOTHING",
-            rusqlite::params![scope.as_slice(), package, workspace.as_bytes().as_slice()],
+            rusqlite::params![scope.digest().as_slice(), &scope.package, scope.workspace.as_bytes().as_slice(), scope.person_id_bytes()],
         )
         .map_err(fault!(storage_error()))?;
     Ok(inserted != 0)
@@ -1065,17 +1072,25 @@ pub(crate) fn export_protection_grant(
     recipient: PublicIdentity,
     admission: [u8; 32],
 ) -> Result<Vec<u8>, SynchronizationError> {
-    let scope = scope_digest(package, workspace);
-    let key = conn
-        .query_row(
-            "SELECT content_key FROM sync_scopes WHERE scope_id=?1",
-            [scope.as_slice()],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .map_err(fault!(storage_error()))?
-        .ok_or(SynchronizationError::WorkspaceNotFound)
-        .and_then(ContentKey::from_column)?;
+    export_protection_grant_in_scope(
+        conn,
+        secret,
+        &RecordScope::workspace(package, workspace),
+        recipient,
+        admission,
+    )
+}
+
+pub(crate) fn export_protection_grant_in_scope(
+    conn: &mut rusqlite::Connection,
+    secret: &SecretKey,
+    resolved: &RecordScope,
+    recipient: PublicIdentity,
+    admission: [u8; 32],
+) -> Result<Vec<u8>, SynchronizationError> {
+    let scope = resolved.digest();
+    let (_, key) =
+        read_keyed_scope(conn, resolved)?.ok_or(SynchronizationError::WorkspaceNotFound)?;
     let author = secret.public();
     let existing = conn
         .query_row(
@@ -1099,8 +1114,15 @@ pub(crate) fn export_protection_grant(
     {
         return Ok(existing);
     }
-    let bytes = protection_control::grant(secret, scope, workspace, recipient, admission, &key)
-        .map_err(storage_or_corrupt)?;
+    let bytes = protection_control::grant(
+        secret,
+        scope,
+        resolved.workspace,
+        recipient,
+        admission,
+        &key,
+    )
+    .map_err(storage_or_corrupt)?;
     let control =
         protection_control::decode(&bytes).map_err(|_| SynchronizationError::CorruptRecord)?;
     let tx = conn
@@ -1736,6 +1758,15 @@ fn note_unopenable_record(
 
 /// A row insert that violates a constraint is one peer's conflicting history,
 /// not a local fault; anything else from SQLite is a storage failure.
+pub(crate) fn sealed_record_matches_scope(scope: &RecordScope, payload: &[u8]) -> bool {
+    SealedRecordV1::decode(payload).is_ok_and(|record| {
+        record.scope_digest == scope.digest()
+            && scope
+                .person
+                .is_none_or(|person| record.content_key_id == person.first_key_id)
+    })
+}
+
 fn insert_error(error: rusqlite::Error) -> RemoteInsertError {
     match error {
         rusqlite::Error::SqliteFailure(failure, _)
@@ -1775,10 +1806,25 @@ pub(crate) enum RemoteInsertError {
 /// A caller decides what each refusal means for the session: only
 /// [`RemoteInsertError::Storage`] is fatal, and `MissingScope` means the
 /// operation should be parked until the scope's content key arrives.
+#[cfg(test)]
 pub(crate) fn insert_remote_operation(
     conn: &mut rusqlite::Connection,
     workspace: WorkspaceId,
     package: &str,
+    operation: &Operation<()>,
+    now_unix_ms: i64,
+) -> Result<RemoteInsert, RemoteInsertError> {
+    insert_remote_operation_in_scope(
+        conn,
+        &RecordScope::workspace(package, workspace),
+        operation,
+        now_unix_ms,
+    )
+}
+
+pub(crate) fn insert_remote_operation_in_scope(
+    conn: &mut rusqlite::Connection,
+    resolved: &RecordScope,
     operation: &Operation<()>,
     now_unix_ms: i64,
 ) -> Result<RemoteInsert, RemoteInsertError> {
@@ -1792,11 +1838,16 @@ pub(crate) fn insert_remote_operation(
         .as_ref()
         .ok_or(RemoteInsertError::Invalid)?
         .to_bytes();
-    let resolved = RecordScope::workspace(package, workspace);
     let scope = resolved.digest();
     let sealed = SealedRecordV1::decode(&payload).map_err(|_| RemoteInsertError::Invalid)?;
     if sealed.scope_digest != scope {
         return Err(RemoteInsertError::WrongScope);
+    }
+    if resolved
+        .person
+        .is_some_and(|person| sealed.content_key_id != person.first_key_id)
+    {
+        return Err(RemoteInsertError::KeyMismatch);
     }
     let (journal, key, content_key_id): ([u8; 16], ContentKey, [u8; 32]) = conn
         .query_row(
@@ -1932,7 +1983,7 @@ pub(crate) fn insert_remote_operation(
     let signature_bytes = signed.signature.to_bytes();
     let row = journal_sql::AcceptedOperation {
         operation_id: operation_id_bytes.as_slice(),
-        scope: &resolved,
+        scope: resolved,
         record_id: record_id_bytes.as_slice(),
         order_key: order_bytes.as_slice(),
         author: author_bytes.as_slice(),
@@ -1950,7 +2001,7 @@ pub(crate) fn insert_remote_operation(
     journal_sql::insert_operation(&transaction, &row).map_err(insert_error)?;
     operation_store::insert_remote(
         &transaction,
-        &resolved,
+        resolved,
         cloudless_operation_id,
         record_id,
         sealed.order_key,

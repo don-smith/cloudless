@@ -2,27 +2,33 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::{
+    PersonScopeId, person_catalog::CatalogPage, person_scope::PersonSession,
+    record_scope::RecordScope,
+};
+use crate::synchronization::SyncServices;
 use crate::synchronization::exchange::{ExchangeContext, ExchangeReport, Role, run_exchange};
 use crate::synchronization::frames::{
     FrameError, FrameFailure, FramePhase, FrameReader, FrameSource, LogSyncWire,
-    ProtectionBundleWire, frame_sink,
+    ProtectionBundleWire, encode_frame, write_error,
 };
-use crate::synchronization::limits::SessionLimits;
+use crate::synchronization::limits::{MAX_PACKAGE_IDENTITY, SessionLimits};
 use crate::synchronization::parking::ParkReason;
-use crate::synchronization::peer_sessions::{self, PeerSessions};
-use crate::synchronization::{SyncServices, scope_digest};
+use crate::synchronization::peer_sessions::{self, PeerSessions, PersonSendFence, SessionWork};
 use crate::{PublicIdentity, WorkspaceId};
-use futures_util::SinkExt;
+use futures_util::{Sink, SinkExt};
 use p2panda_core::Operation;
 
-use iroh::endpoint::Connection;
+#[cfg(test)]
+use super::frames::frame_sink;
+use iroh::endpoint::{Connection, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 pub(crate) const LOG_SYNC_ALPN: &[u8] = b"cloudless/package-sync/3";
 
-const MAX_PACKAGE_IDENTITY: usize = 256;
+pub(crate) const PERSON_RECORDS_ALPN: &[u8] = b"cloudless/person-records/1";
 const APPLICATION_ACK_REQUEST: &[u8] = b"cloudless/log-sync/applied/2";
 const APPLICATION_ACK: &[u8] = b"cloudless/log-sync/applied/2/ok";
 
@@ -276,6 +282,52 @@ pub(crate) trait SyncReceiver: Send + Sync {
         package: &str,
     ) -> Result<SessionGrant, Refusal>;
 
+    fn authorize_person(
+        &self,
+        _peer: PublicIdentity,
+        _workspace: WorkspaceId,
+    ) -> Result<PersonSession, Refusal> {
+        Err(Refusal::NotAuthorized)
+    }
+
+    fn open_person_records(
+        &self,
+        _session: PersonSession,
+        _package: &str,
+        _id: PersonScopeId,
+    ) -> Result<(RecordScope, Arc<dyn SyncReceiver>), Refusal> {
+        Err(Refusal::NotAuthorized)
+    }
+
+    fn catalog_page(
+        &self,
+        _session: PersonSession,
+        _package: &str,
+        _after: Option<PersonScopeId>,
+    ) -> Result<CatalogPage, Refusal> {
+        Err(Refusal::NotAuthorized)
+    }
+
+    fn import_catalog_page(
+        &self,
+        _session: PersonSession,
+        _package: &str,
+        _generation: i64,
+        _after: Option<PersonScopeId>,
+        _page: CatalogPage,
+    ) -> Result<bool, LogSessionError> {
+        Err(LogSessionError::Refused(Refusal::NotAuthorized))
+    }
+
+    /// Runs only a nonblocking transport write, ordered by current membership.
+    fn admit_person_send(
+        &self,
+        _session: PersonSession,
+        _write: &mut dyn FnMut(),
+    ) -> Result<(), Refusal> {
+        Err(Refusal::NotAuthorized)
+    }
+
     fn protection_bundle_for(
         &self,
         workspace: WorkspaceId,
@@ -361,21 +413,77 @@ pub(crate) trait SyncReceiver: Send + Sync {
     }
 }
 
+async fn write_transport(
+    mut send: SendStream,
+    frame: Vec<u8>,
+    fence: Option<&PersonSendFence>,
+    #[cfg(test)] boundary: Option<super::peer_sessions::person_fence_for_test::Boundary>,
+) -> Result<SendStream, FrameError> {
+    if let Some(fence) = fence {
+        fence
+            .write_all(
+                send,
+                frame,
+                #[cfg(test)]
+                boundary,
+            )
+            .await
+    } else {
+        tokio::io::AsyncWriteExt::write_all(&mut send, &frame)
+            .await
+            .map_err(write_error)?;
+        Ok(send)
+    }
+}
+
+fn transport_sink(
+    send: SendStream,
+    limits: SessionLimits,
+    fence: Option<PersonSendFence>,
+) -> impl Sink<LogSyncWire, Error = FrameError> + Unpin + Send + 'static {
+    Box::pin(futures_util::sink::unfold(
+        (send, fence),
+        move |(send, fence), wire| async move {
+            #[cfg(test)]
+            let boundary = super::peer_sessions::person_fence_for_test::Boundary::of(&wire);
+            let frame = encode_frame(&wire, limits)?;
+            Ok((
+                write_transport(
+                    send,
+                    frame,
+                    fence.as_ref(),
+                    #[cfg(test)]
+                    boundary,
+                )
+                .await?,
+                fence,
+            ))
+        },
+    ))
+}
+
 /// Requests the application acknowledgement and learns whether the peer had
 /// more to send than its own budget allowed.
 async fn request_application_ack(
     connection: &Connection,
     truncated: bool,
+    fence: Option<&PersonSendFence>,
 ) -> Result<bool, LogSessionError> {
-    let (mut send, mut receive) = connection
+    let (send, mut receive) = connection
         .open_bi()
         .await
         .map_err(|error| transport_error(connection, &error))?;
     let mut request = APPLICATION_ACK_REQUEST.to_vec();
     request.push(u8::from(truncated));
-    send.write_all(&request)
-        .await
-        .map_err(|error| transport_error(connection, &error))?;
+    let mut send = write_transport(
+        send,
+        request,
+        fence,
+        #[cfg(test)]
+        None,
+    )
+    .await
+    .map_err(|error| transport_error(connection, &error))?;
     send.finish()
         .map_err(|error| transport_error(connection, &error))?;
     let ack = receive
@@ -389,8 +497,9 @@ async fn request_application_ack(
 async fn acknowledge_application(
     connection: &Connection,
     truncated: bool,
+    fence: Option<&PersonSendFence>,
 ) -> Result<bool, LogSessionError> {
-    let (mut send, mut receive) = connection
+    let (send, mut receive) = connection
         .accept_bi()
         .await
         .map_err(|error| transport_error(connection, &error))?;
@@ -401,9 +510,15 @@ async fn acknowledge_application(
     let peer_truncated = parse_truncated_suffix(&request, APPLICATION_ACK_REQUEST)?;
     let mut reply = APPLICATION_ACK.to_vec();
     reply.push(u8::from(truncated));
-    send.write_all(&reply)
-        .await
-        .map_err(|error| transport_error(connection, &error))?;
+    let mut send = write_transport(
+        send,
+        reply,
+        fence,
+        #[cfg(test)]
+        None,
+    )
+    .await
+    .map_err(|error| transport_error(connection, &error))?;
     send.finish()
         .map_err(|error| transport_error(connection, &error))?;
     send.stopped()
@@ -426,6 +541,11 @@ fn parse_truncated_suffix(bytes: &[u8], prefix: &[u8]) -> Result<bool, LogSessio
             "invalid log sync truncation flag".to_owned(),
         )),
     }
+}
+
+fn keys_conflict(scope: &RecordScope, local: Option<[u8; 32]>, remote: Option<[u8; 32]>) -> bool {
+    let expected = scope.person.map(|person| person.first_key_id).or(local);
+    matches!((expected, remote), (Some(expected), Some(remote)) if expected != remote)
 }
 
 /// The protection bundle this side offers, when it holds the scope's content
@@ -463,15 +583,29 @@ async fn import_offered_bundle(
     package: &str,
     peer: PublicIdentity,
     work: &Arc<super::peer_sessions::SessionWork>,
+    #[cfg(test)] person: bool,
 ) -> Result<(), LogSessionError> {
     let Some(offered) = offered else {
         return Ok(());
     };
     let bundle = offered.validated().map_err(LogSessionError::Protocol)?;
     let scope = package.to_owned();
+    #[cfg(test)]
+    let work_for_test = Arc::clone(work);
     note_rejection(
         work.receiver_call(receiver, move |receiver| {
-            receiver.import_protection_bundle(peer, workspace, &scope, bundle)
+            #[cfg(test)]
+            let (_, held) = work_for_test.prepare_person_boundary(
+                person.then_some(super::peer_sessions::person_fence_for_test::Boundary::ApplyGrant),
+                0,
+                0,
+            );
+            let result = receiver.import_protection_bundle(peer, workspace, &scope, bundle);
+            #[cfg(test)]
+            if let Some(held) = held {
+                held.admitted(result.as_ref().ok().copied());
+            }
+            result
         })
         .await,
     );
@@ -508,22 +642,22 @@ async fn exchange_and_acknowledge(
     health: &Arc<crate::synchronization::SyncHealthRegistry>,
     context: ExchangeContext,
     limits: SessionLimits,
+    fence: Option<&PersonSendFence>,
 ) -> Result<ExchangeReport, LogSessionError> {
     let peer = context.peer;
-    let workspace = context.workspace;
-    let scope = context.package.clone();
+    let workspace = context.scope.workspace;
+    let package = context.scope.package.clone();
     // The author list and heights are read once; the operations themselves are
     // read lazily, in pages, only for what fits this session's send budget.
     let seed = context
         .work
         .receiver_call(receiver, move |receiver| {
-            receiver.session_seed(peer, workspace, &scope)
+            receiver.session_seed(peer, workspace, &package)
         })
         .await
         .map_err(|_| LogSessionError::Transport("runtime state is unavailable".to_owned()))?
         .map_err(LogSessionError::Refused)?;
-    let log_id =
-        crate::synchronization::operation_store::log_id(scope_digest(&context.package, workspace));
+    let log_id = crate::synchronization::operation_store::log_id(context.scope.digest());
     let mut logs = std::collections::BTreeMap::new();
     for author in &seed.authors {
         let author = crate::synchronization::key_bridge::p2panda_verifying_key(*author)
@@ -534,8 +668,7 @@ async fn exchange_and_acknowledge(
         Arc::clone(receiver),
         crate::synchronization::log_view::ViewContext {
             peer,
-            workspace,
-            package: context.package.clone(),
+            scope: context.scope.clone(),
             log_id,
             work: Arc::clone(&context.work),
         },
@@ -543,7 +676,7 @@ async fn exchange_and_acknowledge(
         limits,
     );
     let role = context.role;
-    let scope = scope_digest(&context.package, workspace);
+    let scope = context.scope.digest();
     let (outcomes, _sink, _reader) = run_exchange(
         reader,
         sink,
@@ -557,8 +690,8 @@ async fn exchange_and_acknowledge(
     .await?;
     let sent_truncated = view.truncated();
     let peer_truncated = match role {
-        Role::Initiator => request_application_ack(connection, sent_truncated).await?,
-        Role::Responder => acknowledge_application(connection, sent_truncated).await?,
+        Role::Initiator => request_application_ack(connection, sent_truncated, fence).await?,
+        Role::Responder => acknowledge_application(connection, sent_truncated, fence).await?,
     };
     Ok(ExchangeReport {
         outcomes,
@@ -584,7 +717,78 @@ pub(crate) async fn outbound_log_session(
     limits: SessionLimits,
     work: Arc<super::peer_sessions::SessionWork>,
 ) -> Result<ExchangeReport, LogSessionError> {
+    outbound_records(
+        endpoint,
+        address,
+        receiver,
+        sessions,
+        health,
+        RecordScope::workspace(&package, workspace),
+        peer,
+        limits,
+        work,
+        None,
+    )
+    .await
+}
+
+/// Starts an exact-scope session. On this route the client never falls back or
+/// turns a missing ALPN into a Workspace upgrade warning.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn outbound_person_records(
+    endpoint: &iroh::Endpoint,
+    address: iroh_base::EndpointAddr,
+    services: &SyncServices,
+    workspace: WorkspaceId,
+    package: String,
+    id: PersonScopeId,
+    peer: PublicIdentity,
+    work: Arc<SessionWork>,
+) -> Result<ExchangeReport, LogSessionError> {
+    let receiver = &services.receiver;
+    let session = authorize_person(receiver, &work, workspace, peer).await?;
+    let (scope, scoped) = open_person_records(receiver, &work, session, package, id)
+        .await
+        .map_err(|_| LogSessionError::LocalNotAuthorized)?;
+    let fence = PersonSendFence {
+        session,
+        receiver: Arc::clone(receiver),
+        work: Arc::clone(&work),
+    };
+    outbound_records(
+        endpoint,
+        address,
+        scoped,
+        Arc::clone(&services.sessions),
+        Arc::clone(&services.health),
+        scope,
+        peer,
+        services.limits,
+        work,
+        Some(fence),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn outbound_records(
+    endpoint: &iroh::Endpoint,
+    address: iroh_base::EndpointAddr,
+    receiver: Arc<dyn SyncReceiver>,
+    sessions: Arc<PeerSessions>,
+    health: Arc<crate::synchronization::SyncHealthRegistry>,
+    resolved: RecordScope,
+    peer: PublicIdentity,
+    limits: SessionLimits,
+    work: Arc<SessionWork>,
+    fence: Option<PersonSendFence>,
+) -> Result<ExchangeReport, LogSessionError> {
+    let workspace = resolved.workspace;
+    let package = resolved.package.clone();
     let mut cancellation = sessions.subscribe(peer);
+    let local_cancellation = fence
+        .as_ref()
+        .map(|_| sessions.subscribe_person_workspace(workspace));
     let scope = package.clone();
     let grant = work
         .receiver_call(&receiver, move |receiver| {
@@ -595,9 +799,10 @@ pub(crate) async fn outbound_log_session(
         .map_err(|_| LogSessionError::LocalNotAuthorized)?;
     tokio::select! {
         result = outbound_session_body(
-            endpoint, address, &receiver, &health, grant, workspace, &package, peer, limits, work,
+            endpoint, address, &receiver, &health, grant, &resolved, peer, limits, work, fence,
         ) => result,
         () = peer_sessions::cancelled(&mut cancellation) => Err(LogSessionError::Cancelled),
+        () = peer_sessions::person_workspace_cancelled(local_cancellation) => Err(LogSessionError::Cancelled),
     }
 }
 
@@ -608,22 +813,40 @@ async fn outbound_session_body(
     receiver: &Arc<dyn SyncReceiver>,
     health: &Arc<crate::synchronization::SyncHealthRegistry>,
     grant: SessionGrant,
-    workspace: WorkspaceId,
-    package: &str,
+    resolved: &RecordScope,
     peer: PublicIdentity,
     limits: SessionLimits,
     work: Arc<super::peer_sessions::SessionWork>,
+    fence: Option<PersonSendFence>,
 ) -> Result<ExchangeReport, LogSessionError> {
+    let workspace = resolved.workspace;
+    let package = &resolved.package;
     let deadline = tokio::time::Instant::now() + limits.session_timeout;
     // A peer that has gone away must be discovered well inside the session
     // budget, so the dial has its own, shorter deadline.
     let connection = timeout(
         limits.connect_timeout,
-        endpoint.connect(address, LOG_SYNC_ALPN),
+        endpoint.connect(
+            address,
+            if resolved.person.is_some() {
+                PERSON_RECORDS_ALPN
+            } else {
+                LOG_SYNC_ALPN
+            },
+        ),
     )
     .await
     .map_err(|_| LogSessionError::Transport("package sync dial timed out".to_owned()))?
-    .map_err(connect_error)?;
+    .map_err(|error| {
+        if resolved.person.is_some() {
+            private_connect_error(error)
+        } else {
+            connect_error(error)
+        }
+    })?;
+    if fence.is_some() && connection.remote_id() != peer.as_public_key() {
+        return Err(LogSessionError::LocalNotAuthorized);
+    }
     let (send, receive) = connection
         .open_bi()
         .await
@@ -633,18 +856,29 @@ async fn outbound_session_body(
     // The initiator's next inbound frame is the `Welcome`.
     reader.set_phase(FramePhase::Handshake);
     let write_failure = FrameFailure::new();
-    let mut sink = frame_sink(send, limits).sink_map_err({
+    let mut sink = transport_sink(send, limits, fence.clone()).sink_map_err({
         let write_failure = write_failure.clone();
         move |error| write_failure.record(error)
     });
-    sink.send(LogSyncWire::Hello {
-        workspace: *workspace.as_bytes(),
-        package: package.to_owned(),
-        membership_version: grant.membership_version,
-        content_key_id: grant.content_key_id,
-    })
-    .await
-    .map_err(|error| transport_error(&connection, &error))?;
+    let hello = if let Some(person) = resolved.person {
+        LogSyncWire::PersonHello {
+            workspace: *workspace.as_bytes(),
+            package: package.to_owned(),
+            scope: person.id,
+            membership_version: grant.membership_version,
+            content_key_id: grant.content_key_id,
+        }
+    } else {
+        LogSyncWire::Hello {
+            workspace: *workspace.as_bytes(),
+            package: package.to_owned(),
+            membership_version: grant.membership_version,
+            content_key_id: grant.content_key_id,
+        }
+    };
+    sink.send(hello)
+        .await
+        .map_err(|error| transport_error(&connection, &error))?;
     let welcome = match reader.next_wire().await {
         Ok(wire) => wire,
         Err(error) => return Err(refusal_from_close(&connection, error).await),
@@ -662,9 +896,7 @@ async fn outbound_session_body(
         }
         _ => return Err(LogSessionError::Protocol("expected a welcome".to_owned())),
     };
-    if let (Some(local_key), Some(remote_key)) = (grant.content_key_id, remote_key)
-        && local_key != remote_key
-    {
+    if keys_conflict(resolved, grant.content_key_id, remote_key) {
         let _ = sink
             .send(LogSyncWire::Refused {
                 reason: Refusal::KeyMismatch.reason(),
@@ -673,7 +905,17 @@ async fn outbound_session_body(
         connection.close(CLOSE_KEY_MISMATCH.into(), b"key mismatch");
         return Err(LogSessionError::Refused(Refusal::KeyMismatch));
     }
-    import_offered_bundle(receiver, welcome_bundle, workspace, package, peer, &work).await?;
+    import_offered_bundle(
+        receiver,
+        welcome_bundle,
+        workspace,
+        package,
+        peer,
+        &work,
+        #[cfg(test)]
+        fence.is_some(),
+    )
+    .await?;
     note_membership_mismatch(receiver, remote_version, &grant, workspace, peer, &work).await;
     let offer = protection_offer(
         receiver, &grant, remote_key, workspace, package, peer, &work,
@@ -684,7 +926,11 @@ async fn outbound_session_body(
     })
     .await
     .map_err(|error| transport_error(&connection, &error))?;
-    reader.set_phase(FramePhase::Session);
+    reader.set_phase(if fence.is_some() {
+        FramePhase::PersonSession
+    } else {
+        FramePhase::Session
+    });
     let result = exchange_and_acknowledge(
         &connection,
         reader,
@@ -693,12 +939,12 @@ async fn outbound_session_body(
         health,
         ExchangeContext {
             peer,
-            workspace,
-            package: package.to_owned(),
+            scope: resolved.clone(),
             role: Role::Initiator,
             work,
         },
         limits,
+        fence.as_ref(),
     )
     .await;
     match result {
@@ -789,6 +1035,41 @@ fn connect_error(error: iroh::endpoint::ConnectError) -> LogSessionError {
         return reason;
     }
     LogSessionError::Transport(error.to_string())
+}
+
+fn private_connect_error(error: iroh::endpoint::ConnectError) -> LogSessionError {
+    if crate::network::no_common_protocol(&error) {
+        return LogSessionError::Transport("peer does not support Person records".to_owned());
+    }
+    connect_error(error)
+}
+
+async fn authorize_person(
+    receiver: &Arc<dyn SyncReceiver>,
+    work: &Arc<SessionWork>,
+    workspace: WorkspaceId,
+    peer: PublicIdentity,
+) -> Result<PersonSession, LogSessionError> {
+    work.receiver_call(receiver, move |receiver| {
+        receiver.authorize_person(peer, workspace)
+    })
+    .await
+    .map_err(|_| LogSessionError::LocalNotAuthorized)?
+    .map_err(|_| LogSessionError::LocalNotAuthorized)
+}
+
+async fn open_person_records(
+    receiver: &Arc<dyn SyncReceiver>,
+    work: &Arc<SessionWork>,
+    session: PersonSession,
+    package: String,
+    id: PersonScopeId,
+) -> Result<(RecordScope, Arc<dyn SyncReceiver>), Refusal> {
+    work.receiver_call(receiver, move |receiver| {
+        receiver.open_person_records(session, &package, id)
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))
 }
 
 /// Names the failure a peer's close code stands for, when this side knows it.
@@ -973,60 +1254,167 @@ async fn run_log_session_body(
     limits: SessionLimits,
     work: Arc<super::peer_sessions::SessionWork>,
 ) -> Result<(), LogSessionError> {
-    let receiver = &services.receiver;
     let (send, receive) = connection
         .accept_bi()
         .await
         .map_err(|error| transport_error(connection, &error))?;
     let mut reader = FrameReader::spawn(receive, limits);
-    let mut sink = frame_sink(send, limits);
-    // A peer that says nothing must not hold an inbound slot for the whole
-    // session, so the opening frame has its own short deadline.
+    // Bound the opening before interpreting it or consulting private storage.
     let hello = timeout(limits.hello_timeout, reader.next_wire())
         .await
         .map_err(|_| LogSessionError::Protocol("package sync hello timed out".to_owned()))?
         .map_err(|error| transport_error(connection, &error))?;
-    let (workspace, package, remote_version, remote_key) = match hello {
-        LogSyncWire::Hello {
-            workspace,
-            package,
-            membership_version,
-            content_key_id,
-        } => {
+    let person = match (connection.alpn(), &hello) {
+        (
+            PERSON_RECORDS_ALPN,
+            LogSyncWire::PersonHello { workspace, .. }
+            | LogSyncWire::CatalogHello { workspace, .. },
+        ) => {
+            let workspace = WorkspaceId::from_bytes(*workspace);
+            let Ok(session) = authorize_person(&services.receiver, &work, workspace, peer).await
+            else {
+                return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
+            };
+            Some(session)
+        }
+        _ => None,
+    };
+    let local_cancellation = person.map(|session| {
+        services
+            .sessions
+            .subscribe_person_workspace(session.workspace)
+    });
+    tokio::select! {
+        result = respond_to_opening(connection, services, peer, limits, work, send, reader, hello, person) => result,
+        () = peer_sessions::person_workspace_cancelled(local_cancellation) => Err(LogSessionError::Cancelled),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn respond_to_opening(
+    connection: &Connection,
+    services: &SyncServices,
+    peer: PublicIdentity,
+    limits: SessionLimits,
+    work: Arc<SessionWork>,
+    send: SendStream,
+    mut reader: FrameReader,
+    hello: LogSyncWire,
+    person: Option<PersonSession>,
+) -> Result<(), LogSessionError> {
+    let receiver = &services.receiver;
+    let (resolved, receiver, remote_version, remote_key, fence) = match (connection.alpn(), hello) {
+        (
+            LOG_SYNC_ALPN,
+            LogSyncWire::Hello {
+                workspace,
+                package,
+                membership_version,
+                content_key_id,
+            },
+        ) => {
             if package.is_empty() || package.len() > MAX_PACKAGE_IDENTITY || !package.is_ascii() {
                 return Err(LogSessionError::Protocol(
                     "invalid package identity".to_owned(),
                 ));
             }
             (
-                WorkspaceId::from_bytes(workspace),
-                package,
+                RecordScope::workspace(&package, WorkspaceId::from_bytes(workspace)),
+                Arc::clone(receiver),
                 membership_version,
                 content_key_id,
+                None,
             )
+        }
+        (
+            PERSON_RECORDS_ALPN,
+            LogSyncWire::PersonHello {
+                package,
+                scope,
+                membership_version,
+                content_key_id,
+                ..
+            },
+        ) => {
+            let Some(session) = person else {
+                return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
+            };
+            let Ok((resolved, scoped)) =
+                open_person_records(receiver, &work, session, package, scope).await
+            else {
+                return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
+            };
+            let fence = PersonSendFence {
+                session,
+                receiver: Arc::clone(receiver),
+                work: Arc::clone(&work),
+            };
+            (
+                resolved,
+                scoped,
+                membership_version,
+                content_key_id,
+                Some(fence),
+            )
+        }
+        (PERSON_RECORDS_ALPN, LogSyncWire::CatalogHello { package, after, .. }) => {
+            let Some(session) = person else {
+                return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
+            };
+            let Ok(Ok(page)) = work
+                .receiver_call(receiver, move |receiver| {
+                    receiver.catalog_page(session, &package, after)
+                })
+                .await
+            else {
+                return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
+            };
+            let fence = PersonSendFence {
+                session,
+                receiver: Arc::clone(receiver),
+                work,
+            };
+            let frame = encode_frame(&LogSyncWire::CatalogPage(page), limits)
+                .map_err(|error| transport_error(connection, &error))?;
+            let mut send = write_transport(
+                send,
+                frame,
+                Some(&fence),
+                #[cfg(test)]
+                Some(super::peer_sessions::person_fence_for_test::Boundary::Catalog),
+            )
+            .await
+            .map_err(|error| transport_error(connection, &error))?;
+            send.finish()
+                .map_err(|error| transport_error(connection, &error))?;
+            send.stopped()
+                .await
+                .map_err(|error| transport_error(connection, &error))?;
+            return Ok(());
         }
         _ => return Err(LogSessionError::Protocol("missing hello".to_owned())),
     };
-    let scope = package.clone();
+    let workspace = resolved.workspace;
+    let package = &resolved.package;
     let authorized = work
-        .receiver_call(receiver, move |receiver| {
-            receiver.authorize_session(peer, workspace, &scope)
+        .receiver_call(&receiver, {
+            let package = package.clone();
+            move |receiver| receiver.authorize_session(peer, workspace, &package)
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable));
     let grant = match authorized {
         Ok(grant) => grant,
-        Err(refusal) => return Err(refuse(&mut sink, connection, refusal).await),
+        Err(refusal) => return Err(refuse_opening(send, limits, connection, refusal).await),
     };
+    let mut sink = transport_sink(send, limits, fence.clone());
     // Past the gate the peer may send the larger handshake frames.
     reader.set_phase(FramePhase::Handshake);
-    if let (Some(remote_key), Some(local_key)) = (remote_key, grant.content_key_id)
-        && remote_key != local_key
-    {
+    if keys_conflict(&resolved, grant.content_key_id, remote_key) {
         return Err(refuse(&mut sink, connection, Refusal::KeyMismatch).await);
     }
     let bundle = protection_offer(
-        receiver, &grant, remote_key, workspace, &package, peer, &work,
+        &receiver, &grant, remote_key, workspace, package, peer, &work,
     )
     .await;
     sink.send(LogSyncWire::Welcome {
@@ -1036,14 +1424,24 @@ async fn run_log_session_body(
     })
     .await
     .map_err(|error| transport_error(connection, &error))?;
-    note_membership_mismatch(receiver, remote_version, &grant, workspace, peer, &work).await;
+    note_membership_mismatch(&receiver, remote_version, &grant, workspace, peer, &work).await;
     match reader
         .next_wire()
         .await
         .map_err(|error| transport_error(connection, &error))?
     {
         LogSyncWire::Ready { protection } => {
-            import_offered_bundle(receiver, protection, workspace, &package, peer, &work).await?;
+            import_offered_bundle(
+                &receiver,
+                protection,
+                workspace,
+                package,
+                peer,
+                &work,
+                #[cfg(test)]
+                fence.is_some(),
+            )
+            .await?;
         }
         LogSyncWire::Refused { reason } => {
             return Err(LogSessionError::Refused(
@@ -1052,33 +1450,155 @@ async fn run_log_session_body(
         }
         _ => return Err(LogSessionError::Protocol("expected ready".to_owned())),
     }
-    reader.set_phase(FramePhase::Session);
-    let scope = scope_digest(&package, workspace);
+    reader.set_phase(if fence.is_some() {
+        FramePhase::PersonSession
+    } else {
+        FramePhase::Session
+    });
+    let scope = resolved.digest();
     let report = exchange_and_acknowledge(
         connection,
         reader,
         sink,
-        receiver,
+        &receiver,
         &services.health,
         ExchangeContext {
             peer,
-            workspace,
-            package,
+            scope: resolved.clone(),
             role: Role::Responder,
             work,
         },
         limits,
+        fence.as_ref(),
     )
     .await?;
     // An authenticated inbound session completed its exchange and application
     // acknowledgement. A grant import alone does not establish reachability.
-    services.health.record_outcome(
-        scope,
-        peer,
-        Some(crate::synchronization::PeerOutcome::Reachable),
-        Some(report.sent_truncated || report.peer_truncated),
-    );
+    let observation = Some(crate::synchronization::PeerOutcome::Reachable);
+    let truncated = Some(report.sent_truncated || report.peer_truncated);
+    if resolved.person.is_some() {
+        services
+            .health
+            .record_person_outcome(scope, peer, observation, truncated);
+    } else {
+        services
+            .health
+            .record_outcome(scope, peer, observation, truncated);
+    }
     Ok(())
+}
+
+async fn refuse_opening(
+    send: SendStream,
+    limits: SessionLimits,
+    connection: &Connection,
+    refusal: Refusal,
+) -> LogSessionError {
+    refuse(&mut transport_sink(send, limits, None), connection, refusal).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn outbound_catalog(
+    endpoint: &iroh::Endpoint,
+    address: iroh_base::EndpointAddr,
+    services: &SyncServices,
+    key: super::person_catalog::CatalogKey,
+    after: Option<PersonScopeId>,
+    generation: i64,
+    peer: PublicIdentity,
+    work: Arc<SessionWork>,
+) -> Result<bool, LogSessionError> {
+    let receiver = &services.receiver;
+    let mut cancellation = services.sessions.subscribe(peer);
+    let local_cancellation = Some(services.sessions.subscribe_person_workspace(key.workspace));
+    let session = authorize_person(receiver, &work, key.workspace, peer).await?;
+    if session.owner != key.owner {
+        return Err(LogSessionError::LocalNotAuthorized);
+    }
+    let fence = PersonSendFence {
+        session,
+        receiver: Arc::clone(receiver),
+        work: Arc::clone(&work),
+    };
+    let limits = services.limits;
+    let exchange = async {
+        let connection = timeout(
+            limits.connect_timeout,
+            endpoint.connect(address, PERSON_RECORDS_ALPN),
+        )
+        .await
+        .map_err(|_| LogSessionError::Transport("Person catalog dial timed out".to_owned()))?
+        .map_err(private_connect_error)?;
+        if connection.remote_id() != peer.as_public_key() {
+            return Err(LogSessionError::LocalNotAuthorized);
+        }
+        let (send, receive) = connection
+            .open_bi()
+            .await
+            .map_err(|error| transport_error(&connection, &error))?;
+        let mut reader = FrameReader::spawn(
+            receive,
+            SessionLimits {
+                control_frames: 1,
+                ..limits
+            },
+        );
+        reader.set_phase(FramePhase::Catalog);
+        let wire = LogSyncWire::CatalogHello {
+            workspace: *key.workspace.as_bytes(),
+            package: key.package.clone(),
+            after,
+        };
+        let frame =
+            encode_frame(&wire, limits).map_err(|error| transport_error(&connection, &error))?;
+        let mut send = write_transport(
+            send,
+            frame,
+            Some(&fence),
+            #[cfg(test)]
+            None,
+        )
+        .await
+        .map_err(|error| transport_error(&connection, &error))?;
+        send.finish()
+            .map_err(|error| transport_error(&connection, &error))?;
+        let page = match reader.next_wire().await {
+            Ok(LogSyncWire::CatalogPage(page)) => page,
+            Ok(LogSyncWire::Refused { .. }) => {
+                return Err(LogSessionError::Refused(Refusal::NotAuthorized));
+            }
+            Ok(_) => {
+                return Err(LogSessionError::Protocol(
+                    "expected a Person catalog page".to_owned(),
+                ));
+            }
+            Err(error) => return Err(refusal_from_close(&connection, error).await),
+        };
+        #[cfg(test)]
+        let work_for_test = Arc::clone(&work);
+        work.receiver_call(receiver, move |receiver| {
+            #[cfg(test)]
+            let (_, held) = work_for_test.prepare_person_boundary(
+                Some(super::peer_sessions::person_fence_for_test::Boundary::ApplyCatalog),
+                0,
+                0,
+            );
+            let result =
+                receiver.import_catalog_page(session, &key.package, generation, after, page);
+            #[cfg(test)]
+            if let Some(held) = held {
+                held.admitted(result.as_ref().ok().map(|_| 1));
+            }
+            result
+        })
+        .await
+        .map_err(|_| LogSessionError::Cancelled)?
+    };
+    tokio::select! {
+        result = exchange => result,
+        () = peer_sessions::cancelled(&mut cancellation) => Err(LogSessionError::Cancelled),
+        () = peer_sessions::person_workspace_cancelled(local_cancellation) => Err(LogSessionError::Cancelled),
+    }
 }
 
 /// Sends the refusal frame and closes with the matching code.

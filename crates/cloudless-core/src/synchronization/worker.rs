@@ -30,8 +30,11 @@ use crate::synchronization::scheduler::{
     DueJob, JobKey, PeerOutcome as ScheduledPeerOutcome, SchedulerAction, SchedulerCore,
     SessionOutcome,
 };
-use crate::synchronization::{LogSessionError, Refusal, SyncServices};
-use crate::{PublicIdentity, WorkspaceId};
+use crate::synchronization::{
+    LogSessionError, Refusal, SyncServices,
+    person_catalog::{self, CatalogKey},
+};
+use crate::{PersonScopeId, PublicIdentity, WorkspaceId, WorkspacePersonId};
 
 /// Why the driver reloaded the durable job set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +262,57 @@ impl SessionRunner for NetworkSessionRunner {
                         _ = stop.changed()=>SessionOutcome::Cancelled,
                     }
                 }
+                JobKey::PersonCatalog { catalog, peer } => {
+                    let progress = crate::blocking::run_with_state(&runner.state, {
+                        let catalog = catalog.clone();
+                        let peer = *peer;
+                        move |state| person_catalog::progress(&state.connection, &catalog, peer)
+                    })
+                    .await;
+                    let Ok(Ok((after, _))) = progress else {
+                        return SessionOutcome::LocalNotAuthorized;
+                    };
+                    let session = super::client::send_person_catalog(
+                        &runner.network,
+                        &runner.services,
+                        address,
+                        catalog.clone(),
+                        after,
+                        job.generation,
+                        *peer,
+                    );
+                    tokio::select! {
+                        result = session => match result {
+                            Ok(truncated) => SessionOutcome::Completed { truncated },
+                            Err(error) => private_session_error(error),
+                        },
+                        _ = stop.changed() => SessionOutcome::Cancelled,
+                    }
+                }
+                JobKey::PersonRecords {
+                    workspace,
+                    package,
+                    id,
+                    peer,
+                    ..
+                } => {
+                    let session = super::client::send_person_records(
+                        &runner.network,
+                        &runner.services,
+                        address,
+                        *workspace,
+                        package.clone(),
+                        *id,
+                        *peer,
+                    );
+                    tokio::select! {
+                        result = session => match result {
+                            Ok(report) => SessionOutcome::Completed { truncated: report.sent_truncated || report.peer_truncated },
+                            Err(error) => private_session_error(error),
+                        },
+                        _ = stop.changed() => SessionOutcome::Cancelled,
+                    }
+                }
                 JobKey::Records {
                     workspace,
                     package,
@@ -298,18 +352,16 @@ impl SessionRunner for NetworkSessionRunner {
             }
             // Only record sessions say anything about a scope's availability;
             // membership sessions belong to the Workspace, not to one scope.
-            if let JobKey::Records {
-                workspace, package, ..
-            }
-            | JobKey::ScopeKeyDemand {
-                workspace, package, ..
-            } = &job.key
+            if let JobKey::Records { scope, .. }
+            | JobKey::ScopeKeyDemand { scope, .. }
+            | JobKey::PersonRecords { scope, .. } = &job.key
             {
                 report_health(
                     &runner.services.health,
-                    crate::synchronization::scope_digest(package, *workspace),
+                    *scope,
                     peer,
                     outcome,
+                    job.key.is_private(),
                 );
             }
             outcome
@@ -342,6 +394,7 @@ fn report_health(
     scope: [u8; 32],
     peer: PublicIdentity,
     outcome: SessionOutcome,
+    private: bool,
 ) {
     let (reported, truncated) = match outcome {
         SessionOutcome::Completed { truncated } => (
@@ -361,7 +414,11 @@ fn report_health(
         SessionOutcome::Busy => return,
         SessionOutcome::LocalNotAuthorized | SessionOutcome::Cancelled => (None, None),
     };
-    health.record_outcome(scope, peer, reported, truncated);
+    if private {
+        health.record_person_outcome(scope, peer, reported, truncated);
+    } else {
+        health.record_outcome(scope, peer, reported, truncated);
+    }
 }
 
 /// Classifies a record session, naming the failure kind once in the log.
@@ -395,6 +452,17 @@ fn record_outcome(
         report_failure(key, &error.to_string());
     }
     outcome
+}
+
+fn private_session_error(error: LogSessionError) -> SessionOutcome {
+    match error {
+        LogSessionError::LocalNotAuthorized => SessionOutcome::LocalNotAuthorized,
+        LogSessionError::Cancelled => SessionOutcome::Cancelled,
+        LogSessionError::PeerBusy => SessionOutcome::Busy,
+        LogSessionError::Transport(_) => SessionOutcome::Unreachable,
+        // No optional-route failure implies a legacy protocol mismatch.
+        _ => SessionOutcome::Failed,
+    }
 }
 
 fn membership_outcome(
@@ -633,6 +701,8 @@ struct SelectionCursor {
     record_served: usize,
     demand_served: usize,
     blob_served: usize,
+    catalog_served: usize,
+    catalog_offset: usize,
     blob_after: Option<(Vec<u8>, PublicIdentity)>,
 }
 
@@ -782,7 +852,7 @@ impl Driver {
                     outcome:
                         outcome @ (ScheduledPeerOutcome::UpgradeRequired
                         | ScheduledPeerOutcome::Reachable),
-                } if !matches!(key, JobKey::Blobs { .. }) => {
+                } if !key.is_private() && !matches!(key, JobKey::Blobs { .. }) => {
                     let local = self.local;
                     crate::blocking::run_with_state(&self.state, move |state| {
                         state.observe_workspace_sync_compatibility(
@@ -947,12 +1017,15 @@ fn load_due_jobs(
         blob_wakes = blob_wakes_page(state, local, kind, None);
     }
     let blobs = filter.blob_jobs(&blob_wakes, &blob_after);
+    let catalog_wakes = catalog_wakes(state);
+    let catalogs = filter.catalog_jobs(&catalog_wakes);
     let counts = [
         records.clone().count(),
         demands.clone().count(),
         blobs.clone().count(),
+        catalogs.clone().count(),
     ];
-    let mut iterators: [Box<dyn Iterator<Item = DueJob> + '_>; 3] = [
+    let mut iterators: [Box<dyn Iterator<Item = DueJob> + '_>; 4] = [
         Box::new(
             records
                 .cycle()
@@ -964,23 +1037,34 @@ fn load_due_jobs(
                 .skip(selection.demand_offset % counts[1].max(1)),
         ),
         Box::new(blobs),
+        Box::new(
+            catalogs
+                .cycle()
+                .skip(selection.catalog_offset % counts[3].max(1)),
+        ),
     ];
-    let mut taken = [0; 3];
+    let mut taken = [0; 4];
     let mut served = [
         selection.record_served,
         selection.demand_served,
         selection.blob_served,
+        selection.catalog_served,
     ];
-    let mut offsets = [selection.record_offset, selection.demand_offset, 0];
+    let mut offsets = [
+        selection.record_offset,
+        selection.demand_offset,
+        0,
+        selection.catalog_offset,
+    ];
     let mut selected = BTreeSet::new();
     while jobs.len() < limits.max_scheduled_jobs {
-        let Some(class) = (0..3)
+        let Some(class) = (0..4)
             .filter(|&i| taken[i] < counts[i])
             .min_by_key(|&i| served[i])
         else {
             break;
         };
-        let competing = (0..3).filter(|&i| taken[i] < counts[i]).count() > 1;
+        let competing = (0..4).filter(|&i| taken[i] < counts[i]).count() > 1;
         taken[class] += 1;
         offsets[class] = (offsets[class] % counts[class] + 1) % counts[class];
         if competing {
@@ -1002,7 +1086,7 @@ fn load_due_jobs(
         .map(|(_, s)| s)
         .min()
         .unwrap_or(&0);
-    for i in 0..3 {
+    for i in 0..4 {
         served[i] = if counts[i] > 0 {
             served[i].saturating_sub(baseline)
         } else {
@@ -1013,9 +1097,11 @@ fn load_due_jobs(
         selection.record_served,
         selection.demand_served,
         selection.blob_served,
+        selection.catalog_served,
     ] = served;
     selection.record_offset = offsets[0];
     selection.demand_offset = offsets[1];
+    selection.catalog_offset = offsets[3];
     jobs
 }
 
@@ -1046,49 +1132,97 @@ impl DueScopeFilter<'_> {
             })
         })
     }
+    fn catalog_jobs<'a>(
+        &'a self,
+        wakes: &'a [(CatalogKey, i64)],
+    ) -> impl Iterator<Item = DueJob> + Clone + 'a {
+        wakes.iter().flat_map(move |(catalog, generation)| {
+            person_peers(self.state, self.local, catalog.workspace, catalog.owner)
+                .into_iter()
+                .filter_map(move |peer| {
+                    let (after, consumed) =
+                        person_catalog::progress(&self.state.connection, catalog, peer).ok()?;
+                    let key = JobKey::PersonCatalog {
+                        catalog: catalog.clone(),
+                        peer,
+                    };
+                    self.is_due(&key, *generation, consumed)
+                        .then_some(DueJob {
+                            key,
+                            generation: *generation,
+                        })
+                        .or_else(|| {
+                            after.is_some().then(|| DueJob {
+                                key: JobKey::PersonCatalog {
+                                    catalog: catalog.clone(),
+                                    peer,
+                                },
+                                generation: *generation,
+                            })
+                        })
+                })
+        })
+    }
+
+    fn is_due(&self, key: &JobKey, generation: i64, consumed: i64) -> bool {
+        generation > consumed
+            || self.kind != ReloadKind::Wake
+                && (self.sweeping
+                    || self.attempts.get(key).is_none_or(|attempt| {
+                        self.now.duration_since(*attempt) >= self.limits.record_idle
+                    }))
+    }
+
     fn jobs<'a>(
         &'a self,
-        wakes: &'a [RecordWake],
+        wakes: &'a [RecordJobWake],
         progress: &'a BTreeMap<ProgressKey, i64>,
         demand: bool,
     ) -> impl Iterator<Item = DueJob> + Clone + 'a {
-        wakes
-            .iter()
-            .flat_map(move |(scope, workspace, package, generation)| {
-                peers_of(self.state, self.local, *workspace)
-                    .into_iter()
-                    .filter_map(move |peer| {
-                        let key = if demand {
-                            JobKey::ScopeKeyDemand {
-                                scope: *scope,
-                                workspace: *workspace,
-                                package: package.clone(),
-                                peer,
-                            }
-                        } else {
-                            JobKey::Records {
-                                scope: *scope,
-                                workspace: *workspace,
-                                package: package.clone(),
-                                peer,
-                            }
-                        };
-                        let consumed = progress.get(&(scope.to_vec(), peer)).copied().unwrap_or(0);
-                        let idle_due = self.kind != ReloadKind::Wake
-                            && (self.sweeping
-                                || self.attempts.get(&key).is_none_or(|attempt| {
-                                    self.now.duration_since(*attempt) >= self.limits.record_idle
-                                }));
-                        if *generation > consumed || idle_due {
-                            Some(DueJob {
-                                key,
-                                generation: *generation,
-                            })
-                        } else {
-                            None
-                        }
-                    })
+        wakes.iter().flat_map(move |wake| {
+            let RecordJobWake {
+                scope,
+                workspace,
+                package,
+                generation,
+                person,
+            } = wake;
+            let peers = match person {
+                Some((_, owner)) => person_peers(self.state, self.local, *workspace, *owner),
+                None => peers_of(self.state, self.local, *workspace),
+            };
+            peers.into_iter().filter_map(move |peer| {
+                let key = if let Some((id, _)) = person {
+                    JobKey::PersonRecords {
+                        scope: *scope,
+                        id: *id,
+                        workspace: *workspace,
+                        package: package.clone(),
+                        peer,
+                        demand,
+                    }
+                } else if demand {
+                    JobKey::ScopeKeyDemand {
+                        scope: *scope,
+                        workspace: *workspace,
+                        package: package.clone(),
+                        peer,
+                    }
+                } else {
+                    JobKey::Records {
+                        scope: *scope,
+                        workspace: *workspace,
+                        package: package.clone(),
+                        peer,
+                    }
+                };
+                let consumed = progress.get(&(scope.to_vec(), peer)).copied().unwrap_or(0);
+                self.is_due(&key, *generation, consumed).then_some(DueJob {
+                    key,
+                    generation: *generation,
+                })
             })
+        })
     }
 }
 
@@ -1140,35 +1274,82 @@ fn membership_wakes(state: &RuntimeState) -> Vec<(WorkspaceId, i64)> {
 
 type RecordWake = ([u8; 32], WorkspaceId, String, i64);
 
-fn record_wakes(state: &RuntimeState) -> Vec<RecordWake> {
-    // A scope isolated by a local integrity failure is never scheduled.
-    let Ok(mut statement) = state.connection.prepare(
-        "SELECT s.scope_id, s.workspace_id, s.package_identity, w.wake_generation
+struct RecordJobWake {
+    scope: [u8; 32],
+    workspace: WorkspaceId,
+    package: String,
+    generation: i64,
+    person: Option<(PersonScopeId, WorkspacePersonId)>,
+}
+
+fn record_wakes(state: &RuntimeState) -> Vec<RecordJobWake> {
+    scope_wakes(state, "SELECT s.scope_id, s.workspace_id, s.package_identity, w.wake_generation, s.person_scope_id, g.owner_person_id
          FROM sync_scopes s JOIN durable_wakes w USING(scope_id)
          LEFT JOIN quarantined_scopes q USING(scope_id)
-         WHERE s.person_scope_id IS NULL AND q.scope_id IS NULL
-         ORDER BY s.workspace_id, s.package_identity",
-    ) else {
+         LEFT JOIN person_scope_geneses g ON g.person_scope_id=s.person_scope_id
+         WHERE q.scope_id IS NULL ORDER BY s.workspace_id, s.package_identity, s.scope_id")
+}
+
+fn scope_wakes(state: &RuntimeState, query: &str) -> Vec<RecordJobWake> {
+    let Ok(mut statement) = state.connection.prepare(query) else {
         return Vec::new();
     };
     let Ok(rows) = statement.query_map([], |row| {
         Ok((
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Vec<u8>>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get::<_, Option<Vec<u8>>>(4)?,
+            row.get::<_, Option<Vec<u8>>>(5)?,
         ))
     }) else {
         return Vec::new();
     };
     rows.flatten()
-        .filter_map(|(scope, workspace, package, generation)| {
-            let scope = <[u8; 32]>::try_from(scope).ok()?;
-            let workspace = <[u8; 16]>::try_from(workspace).ok()?;
-            Some((
-                scope,
-                WorkspaceId::from_bytes(workspace),
+        .filter_map(|(scope, workspace, package, generation, id, owner)| {
+            let person = match (id, owner) {
+                (Some(id), Some(owner)) => Some((
+                    PersonScopeId(id.try_into().ok()?),
+                    WorkspacePersonId::from_bytes(owner.try_into().ok()?),
+                )),
+                (None, None) => None,
+                _ => return None,
+            };
+            Some(RecordJobWake {
+                scope: scope.try_into().ok()?,
+                workspace: WorkspaceId::from_bytes(workspace.try_into().ok()?),
                 package,
+                generation,
+                person,
+            })
+        })
+        .collect()
+}
+
+fn catalog_wakes(state: &RuntimeState) -> Vec<(CatalogKey, i64)> {
+    let Ok(mut statement) = state.connection.prepare(
+        "SELECT workspace_id, package_identity, owner_person_id, wake_generation FROM person_scope_catalog_interests
+         ORDER BY workspace_id, package_identity, owner_person_id",
+    ) else { return Vec::new(); };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+            row.get(3)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    rows.flatten()
+        .filter_map(|(workspace, package, owner, generation)| {
+            Some((
+                CatalogKey {
+                    workspace: WorkspaceId::from_bytes(workspace.try_into().ok()?),
+                    package,
+                    owner: WorkspacePersonId::from_bytes(owner.try_into().ok()?),
+                },
                 generation,
             ))
         })
@@ -1233,32 +1414,31 @@ fn blob_wakes_page(
     jobs
 }
 
-fn key_demands(state: &RuntimeState) -> Vec<RecordWake> {
-    let Ok(mut statement) = state.connection.prepare(
-        "SELECT scope_id, workspace_id, package_identity, demand_generation
-         FROM sync_scope_key_demands WHERE person_scope_id IS NULL ORDER BY workspace_id, package_identity",
-    ) else {
+fn key_demands(state: &RuntimeState) -> Vec<RecordJobWake> {
+    scope_wakes(state, "SELECT s.scope_id, s.workspace_id, s.package_identity, s.demand_generation, s.person_scope_id, g.owner_person_id
+         FROM sync_scope_key_demands s LEFT JOIN person_scope_geneses g USING(person_scope_id)
+         LEFT JOIN quarantined_scopes q USING(scope_id)
+         WHERE q.scope_id IS NULL ORDER BY s.workspace_id, s.package_identity, s.scope_id")
+}
+
+fn person_peers(
+    state: &RuntimeState,
+    local: PublicIdentity,
+    workspace: WorkspaceId,
+    owner: WorkspacePersonId,
+) -> Vec<PublicIdentity> {
+    let Some(projection) = state.memberships.get(&workspace) else {
         return Vec::new();
     };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, Vec<u8>>(0)?,
-            row.get::<_, Vec<u8>>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
-        ))
-    }) else {
+    let Some(group) = projection.person_group(local) else {
         return Vec::new();
     };
-    rows.flatten()
-        .filter_map(|(scope, workspace, package, generation)| {
-            Some((
-                <[u8; 32]>::try_from(scope).ok()?,
-                WorkspaceId::from_bytes(<[u8; 16]>::try_from(workspace).ok()?),
-                package,
-                generation,
-            ))
-        })
+    if crate::principals::derive(workspace, group) != owner {
+        return Vec::new();
+    }
+    projection
+        .person_devices(group)
+        .filter(|peer| *peer != local)
         .collect()
 }
 
@@ -1309,10 +1489,10 @@ fn consume_locked(state: &mut RuntimeState, key: &JobKey, generation: i64) {
                 generation
             ],
         ),
-        JobKey::ScopeKeyDemand { scope, peer, .. } => state.connection.execute(
+        JobKey::ScopeKeyDemand { scope, peer, .. } | JobKey::PersonRecords { scope, peer, demand: true, .. } => state.connection.execute(
             "INSERT INTO sync_scope_key_demand_peer_progress
                  (scope_id, peer_public_identity, consumed_generation)
-             VALUES (?1, ?2, ?3)
+             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sync_scope_key_demands WHERE scope_id=?1)
              ON CONFLICT DO UPDATE SET
                  consumed_generation = MAX(consumed_generation, excluded.consumed_generation)",
             rusqlite::params![scope.as_slice(), peer.as_bytes().as_slice(), generation],
@@ -1321,7 +1501,7 @@ fn consume_locked(state: &mut RuntimeState, key: &JobKey, generation: i64) {
             "INSERT INTO blob_peer_progress(scope,peer_public_identity,consumed_generation) VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET consumed_generation=MAX(consumed_generation,excluded.consumed_generation)",
             rusqlite::params![scope.as_slice(),peer.as_bytes().as_slice(),generation],
         ),
-        JobKey::Records { scope, peer, .. } => state.connection.execute(
+        JobKey::Records { scope, peer, .. } | JobKey::PersonRecords { scope, peer, demand: false, .. } => state.connection.execute(
             "INSERT INTO sync_peer_progress
                  (scope_id, peer_public_identity, consumed_generation)
              VALUES (?1, ?2, ?3)
@@ -1329,6 +1509,7 @@ fn consume_locked(state: &mut RuntimeState, key: &JobKey, generation: i64) {
                  consumed_generation = MAX(consumed_generation, excluded.consumed_generation)",
             rusqlite::params![scope.as_slice(), peer.as_bytes().as_slice(), generation],
         ),
+        JobKey::PersonCatalog { .. } => return, // The page and its progress commit together.
     };
     if result.is_err() {
         // Progress that cannot be recorded only means the job is due again.
@@ -1929,7 +2110,11 @@ mod tests {
                             demand_keys.insert(job.key);
                         }
                         JobKey::Membership { .. } => panic!("membership was already consumed"),
-                        JobKey::Blobs { .. } => panic!("no blob demand in this fixture"),
+                        JobKey::Blobs { .. }
+                        | JobKey::PersonRecords { .. }
+                        | JobKey::PersonCatalog { .. } => {
+                            panic!("fixture has only Workspace records and key demand")
+                        }
                     }
                 }
             }
@@ -2575,6 +2760,9 @@ mod tests {
                         seen.insert(job.key);
                     }
                     JobKey::Membership { .. } => panic!("fixture membership is consumed"),
+                    JobKey::PersonRecords { .. } | JobKey::PersonCatalog { .. } => {
+                        panic!("fixture has no Person scopes")
+                    }
                 }
             }
         }

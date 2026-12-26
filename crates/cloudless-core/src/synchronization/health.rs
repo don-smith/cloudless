@@ -77,6 +77,28 @@ impl SyncHealthRegistry {
         outcome: Option<PeerOutcome>,
         peer_truncated: Option<bool>,
     ) {
+        self.record_scope_outcome(scope, peer, outcome, peer_truncated, true);
+    }
+
+    /// Person records are not Workspace blob-holder evidence.
+    pub(crate) fn record_person_outcome(
+        &self,
+        scope: [u8; 32],
+        peer: PublicIdentity,
+        outcome: Option<PeerOutcome>,
+        peer_truncated: Option<bool>,
+    ) {
+        self.record_scope_outcome(scope, peer, outcome, peer_truncated, false);
+    }
+
+    fn record_scope_outcome(
+        &self,
+        scope: [u8; 32],
+        peer: PublicIdentity,
+        outcome: Option<PeerOutcome>,
+        peer_truncated: Option<bool>,
+        wake_workspace_blobs: bool,
+    ) {
         {
             let Ok(mut scopes) = self.scopes.lock() else {
                 return;
@@ -95,7 +117,8 @@ impl SyncHealthRegistry {
             }
         }
         self.scope_changed(scope);
-        if outcome == Some(PeerOutcome::Reachable)
+        if wake_workspace_blobs
+            && outcome == Some(PeerOutcome::Reachable)
             && let Some(wake) = self.peer_wake.lock().expect("peer wake lock").as_ref()
         {
             wake.notify_one();

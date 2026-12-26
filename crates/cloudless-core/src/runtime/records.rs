@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::synchronization::{
-    self as sync, person_scope, record_scope::RecordScope, record_subscription as records,
+    self as sync,
+    person_catalog::{self, CatalogKey},
+    person_scope,
+    record_scope::RecordScope,
+    record_subscription as records,
 };
 use crate::{PersonScopeId, SynchronizationError};
 
@@ -274,7 +278,7 @@ impl CoreRuntime {
             secret_key,
             ..
         } = &mut *state;
-        person_scope::create(
+        let id = person_scope::create(
             connection,
             secret_key,
             memberships.get(&workspace),
@@ -282,7 +286,60 @@ impl CoreRuntime {
             package,
             self.public_identity,
             creation_token,
+        )?;
+        let key = self.person_catalog_key(&state, workspace, package)?;
+        if let Some(head) = records::lookup_head(&state.record_heads, key.digest()) {
+            head.bump_revision();
+        }
+        self.sync_worker.wake();
+        Ok(id)
+    }
+
+    /// Lists this Installation's locally known Person scopes without requesting discovery.
+    pub fn list_person_scopes(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        after: Option<PersonScopeId>,
+    ) -> Result<(Vec<PersonScopeId>, Option<PersonScopeId>), SynchronizationError> {
+        let state = self.lock_record_state(package)?;
+        person_catalog::list(
+            &state.connection,
+            &self.person_catalog_key(&state, workspace, package)?,
+            after,
         )
+    }
+
+    /// Declares durable discovery interest and returns a coalesced re-list notification.
+    /// This does not create a scope or report that history has arrived.
+    pub fn subscribe_person_scopes(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+    ) -> Result<crate::RecordSubscriptionChanges, SynchronizationError> {
+        let state = self.lock_record_state(package)?;
+        let key = self.person_catalog_key(&state, workspace, package)?;
+        let changes =
+            records::RecordSubscriptionChanges::new(&records::scope_head(&state, key.digest()));
+        if person_catalog::subscribe(&state.connection, &key)? {
+            self.sync_worker.wake();
+        }
+        Ok(changes)
+    }
+
+    fn person_catalog_key(
+        &self,
+        state: &RuntimeState,
+        workspace: WorkspaceId,
+        package: &str,
+    ) -> Result<CatalogKey, SynchronizationError> {
+        person_scope::validate_package(package)?;
+        let authority = person_scope::LocalPersonAuthority::resolve(
+            state.memberships.get(&workspace),
+            workspace,
+            self.public_identity,
+        )?;
+        Ok(CatalogKey::new(workspace, package, authority.owner))
     }
 
     /// Appends as this Installation's current Workspace Person. The trusted caller
@@ -314,6 +371,7 @@ impl CoreRuntime {
             now,
         )?;
         records::scope_head(&state, scope.digest()).publish(sequence);
+        self.sync_worker.wake();
         Ok(record)
     }
 
@@ -345,7 +403,11 @@ impl CoreRuntime {
     ) -> Result<crate::RecordSubscription, SynchronizationError> {
         let state = self.lock_record_state(package)?;
         let scope = self.resolve_person_record_scope(&state, workspace, package, scope_id)?;
-        self.subscribe_in_scope(&state, scope, after)
+        let subscription = self.subscribe_in_scope(&state, scope.clone(), after)?;
+        if sync::declare_key_demand(&state.connection, &scope)? {
+            self.sync_worker.wake();
+        }
+        Ok(subscription)
     }
 
     fn subscribe_in_scope(

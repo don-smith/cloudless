@@ -421,6 +421,12 @@ pub struct RecordSubscriptionChanges {
 }
 
 impl RecordSubscriptionChanges {
+    pub(crate) fn new(head: &ScopeHead) -> Self {
+        Self {
+            head: head.subscribe(),
+        }
+    }
+
     /// Waits for a change since creation or the previous completed wait.
     /// Changes that arrive before waiting remain observable. Cancellation is safe.
     /// # Errors
@@ -711,23 +717,27 @@ impl RecordSubscription {
                 |row| row.get(0),
             )
             .map_err(|_| storage_error())?;
-        let parked = if self.scope.person.is_none() {
-            parking::parked_count(connection, self.scope.workspace, &self.scope.package)?
-        } else {
-            0 // Only Workspace routes can park operations in this runtime.
-        };
+        let parked = parking::parked_count(connection, &self.scope)?;
         let projection = state.memberships.get(&self.scope.workspace);
         let locally_revoked = projection.is_some_and(|projection| {
             !projection.contains_member(self.local) && projection.has_membership_history(self.local)
         });
         let peers = projection
-            .filter(|_| self.scope.person.is_none())
             .map(|projection| {
-                projection
-                    .installation_members()
-                    .into_iter()
-                    .filter(|member| *member != self.local)
-                    .collect()
+                if self.scope.person.is_some() {
+                    projection
+                        .person_group(self.local)
+                        .into_iter()
+                        .flat_map(|group| projection.person_devices(group))
+                        .filter(|member| *member != self.local)
+                        .collect()
+                } else {
+                    projection
+                        .installation_members()
+                        .into_iter()
+                        .filter(|member| *member != self.local)
+                        .collect()
+                }
             })
             .unwrap_or_default();
         drop(state);

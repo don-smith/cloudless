@@ -872,3 +872,115 @@ async fn peer_saturation_preserves_reachable_unknown_and_failed_health() {
         cluster.finish().await;
     }
 }
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07 (ADR 0063).
+#[tokio::test]
+async fn person_scope_routes_share_workspace_inbound_slots_but_not_membership_ingress() {
+    use crate::synchronization::network_handler::{LOG_SYNC_ALPN, PERSON_RECORDS_ALPN};
+    assert_eq!(SessionLimits::CURRENT.inbound_sessions, 8);
+    assert_eq!(SessionLimits::CURRENT.inbound_sessions_per_peer, 2);
+    assert_eq!(crate::network::MAX_OUTBOUND_PEERS, 4);
+    assert_eq!(
+        crate::synchronization::limits::SchedulerLimits::CURRENT.max_scheduled_jobs,
+        4_096
+    );
+    let limits = SessionLimits {
+        inbound_sessions: 2,
+        inbound_sessions_per_peer: 1,
+        ..SessionLimits::CURRENT
+    };
+    let cluster = SyncCluster::start_paused_with_limits(
+        "person-shared-inbound",
+        &["holder", "sibling", "member"],
+        &[("holder", limits)],
+    )
+    .await;
+    let holder = cluster.node("holder");
+    let workspace = holder.create_workspace("Shared slots").unwrap().id();
+    cluster.admit("holder", "member", workspace).await;
+    let invitation = holder
+        .create_device_pairing_invitation(workspace)
+        .await
+        .unwrap();
+    cluster
+        .node("sibling")
+        .link_device(&invitation, "Sibling")
+        .await
+        .unwrap();
+    let address = cluster.address("holder");
+    let held = cluster
+        .node("sibling")
+        .hold_package_sync_before_hello_for_test(address.clone())
+        .await;
+    cluster
+        .observe_until(
+            "the Workspace route occupies one inbound slot",
+            DEFAULT_DEADLINE,
+            |_| holder.inbound_package_sessions_for_test() == 1,
+        )
+        .await;
+
+    async fn close_code(connection: iroh::endpoint::Connection) -> Option<u64> {
+        match tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .unwrap()
+        {
+            iroh::endpoint::ConnectionError::ApplicationClosed(close) => {
+                Some(close.error_code.into_inner())
+            }
+            _ => None,
+        }
+    }
+    let sibling = cluster.node("sibling");
+    assert_eq!(
+        close_code(
+            sibling
+                .transport
+                .endpoint()
+                .connect(address.clone(), PERSON_RECORDS_ALPN)
+                .await
+                .unwrap()
+        )
+        .await,
+        Some(3)
+    );
+    let member = cluster.node("member");
+    let private = member
+        .transport
+        .endpoint()
+        .connect(address.clone(), PERSON_RECORDS_ALPN)
+        .await
+        .unwrap();
+    let (mut send, _receive) = private.open_bi().await.unwrap();
+    send.write_all(&64_u32.to_be_bytes()).await.unwrap();
+    cluster
+        .observe_until(
+            "the Person route occupies the other inbound slot",
+            DEFAULT_DEADLINE,
+            |_| holder.inbound_package_sessions_for_test() == 2,
+        )
+        .await;
+    assert_eq!(
+        close_code(
+            member
+                .transport
+                .endpoint()
+                .connect(address.clone(), LOG_SYNC_ALPN)
+                .await
+                .unwrap()
+        )
+        .await,
+        Some(2)
+    );
+    sibling
+        .membership_session_for_test(address, workspace, holder.public_identity())
+        .await
+        .unwrap();
+    assert_eq!(
+        holder.inbound_package_sessions_for_test(),
+        2,
+        "membership converged while both record permits were occupied"
+    );
+    drop((held, private, send));
+    cluster.finish().await;
+}

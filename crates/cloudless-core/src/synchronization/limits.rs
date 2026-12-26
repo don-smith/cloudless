@@ -6,6 +6,10 @@
 
 use std::time::Duration;
 
+pub(crate) const MAX_PACKAGE_IDENTITY: usize = 256;
+pub(crate) const PERSON_CATALOG_PAGE_ENTRIES: usize = 16;
+pub(crate) const PERSON_CATALOG_PAGE_BYTES: usize = 16 * 1024;
+
 /// How far beyond the highest local causal height a received record's order key
 /// may reach.
 ///
@@ -85,6 +89,8 @@ impl SessionLimits {
 pub(crate) struct SchedulerLimits {
     /// Sessions in flight across all peers.
     pub(crate) outbound_sessions: usize,
+    /// Share of the existing outbound slots available to catalog discovery.
+    pub(crate) catalog_sessions: usize,
     /// How many of those slots peers that keep failing may occupy.
     pub(crate) failing_peer_slots: usize,
     /// Consecutive failures after which a peer counts as failing.
@@ -105,6 +111,7 @@ pub(crate) struct SchedulerLimits {
 impl SchedulerLimits {
     pub(crate) const CURRENT: Self = Self {
         outbound_sessions: 4,
+        catalog_sessions: 1,
         failing_peer_slots: 2,
         failing_threshold: 2,
         retry_base: Duration::from_millis(500),

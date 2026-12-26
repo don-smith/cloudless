@@ -11,7 +11,9 @@ use crate::membership::replication::Disclosure;
 use crate::membership_sync::{ApplyOutcome, MembershipReplica, MembershipSummary, ReplicaError};
 use crate::synchronization::SynchronizationError;
 use crate::synchronization::parking::{self, ParkedOperation};
-use crate::synchronization::{RemoteInsert, RemoteInsertError};
+use crate::synchronization::{
+    RemoteInsert, RemoteInsertError, person_scope, record_scope::RecordScope,
+};
 
 /// Applies everything parked for `author` now that its admission is known.
 pub(super) fn promote_author(
@@ -30,9 +32,16 @@ pub(super) fn promote_scope(
     workspace: WorkspaceId,
     package: &str,
 ) -> Result<usize, SynchronizationError> {
-    let parked = parking::parked_for_scope(&state.connection, workspace, package)?;
+    promote_record_scope(state, &RecordScope::workspace(package, workspace))
+}
+
+pub(super) fn promote_record_scope(
+    state: &mut RuntimeState,
+    scope: &RecordScope,
+) -> Result<usize, SynchronizationError> {
+    let parked = parking::parked_for_scope(&state.connection, scope)?;
     let now = state.clock.now_unix_ms();
-    promote(state, workspace, parked, now)
+    promote(state, scope.workspace, parked, now)
 }
 
 /// Each promotion is its own transaction, so a crash between the insert and the
@@ -46,10 +55,61 @@ fn promote(
 ) -> Result<usize, SynchronizationError> {
     let mut applied = 0;
     for item in parked {
-        match crate::synchronization::insert_remote_operation(
+        let Some(author) =
+            crate::synchronization::key_bridge::identity(&item.operation.header.verifying_key)
+        else {
+            parking::remove(&state.connection, item.operation_hash)?;
+            continue;
+        };
+        let Some(projection) = state.memberships.get(&workspace) else {
+            break;
+        };
+        let scope = if let Some(id) = item.person_scope_id {
+            let Ok(session) = person_scope::PersonSession::authorize(
+                Some(projection),
+                workspace,
+                PublicIdentity(state.secret_key.public()),
+                item.received_from,
+            ) else {
+                parking::remove(&state.connection, item.operation_hash)?;
+                continue;
+            };
+            let scope = match person_scope::resolve_peer_scope(
+                &state.connection,
+                session,
+                &item.package,
+                id,
+            ) {
+                Ok(scope) => scope,
+                Err(SynchronizationError::PersonScopeUnavailable) => {
+                    parking::remove(&state.connection, item.operation_hash)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match person_scope::author_is_admitted(projection, session.owner, author) {
+                Some(true) => scope,
+                Some(false) => {
+                    parking::remove(&state.connection, item.operation_hash)?;
+                    continue;
+                }
+                None => continue,
+            }
+        } else {
+            let scope = RecordScope::workspace(&item.package, workspace);
+            if !projection.has_membership_history(author) || scope.digest() != item.scope_digest {
+                // A Person scope without its key is retried when that key arrives.
+                continue;
+            }
+            scope
+        };
+        if scope.digest() != item.scope_digest {
+            parking::remove(&state.connection, item.operation_hash)?;
+            continue;
+        }
+        match crate::synchronization::insert_remote_operation_in_scope(
             &mut state.connection,
-            workspace,
-            &item.package,
+            &scope,
             &item.operation,
             now_unix_ms,
         ) {
@@ -57,13 +117,11 @@ fn promote(
                 delivery_sequence, ..
             }) => {
                 parking::remove(&state.connection, item.operation_hash)?;
-                crate::synchronization::record_subscription::publish_commit(
-                    state,
-                    workspace,
-                    &item.package,
-                    delivery_sequence,
-                );
-                if crate::synchronization::is_reserved_record_scope(&item.package) {
+                crate::synchronization::record_subscription::scope_head(state, scope.digest())
+                    .publish(delivery_sequence);
+                if scope.person.is_none()
+                    && crate::synchronization::is_reserved_record_scope(&item.package)
+                {
                     let _ = super::principal_sync::reconcile(state, workspace);
                 }
                 applied += 1;
@@ -100,6 +158,9 @@ pub(super) fn after_membership_applied(
         state.peer_sessions.cancel(key);
         let local_revoked = key.as_bytes() == state.secret_key.public().as_bytes();
         state.forget_workspace_sync_peer(workspace, key, local_revoked);
+        if local_revoked {
+            state.peer_sessions.cancel_person_workspace(workspace);
+        }
         if local_revoked
             && let Err(error) = state.connection.execute(
                 "DELETE FROM sync_scope_key_demands WHERE workspace_id = ?1",
@@ -122,6 +183,10 @@ pub(super) fn after_membership_applied(
             [workspace.as_bytes().as_slice()],
         );
     }
+    let _ = state.connection.execute(
+        "UPDATE person_scope_catalog_interests SET wake_generation = wake_generation + 1 WHERE workspace_id=?1",
+        [workspace.as_bytes().as_slice()],
+    );
     CoreRuntime::publish_transition(state, transition.clone());
     if let Err(error) = super::principal_sync::initialize(state, workspace) {
         eprintln!("Person name scope activation after membership transition failed: {error}");

@@ -55,7 +55,9 @@ impl RuntimeState {
         let route = match job {
             JobKey::Membership { .. } => SyncRoute::Membership,
             JobKey::Records { .. } | JobKey::ScopeKeyDemand { .. } => SyncRoute::Records,
-            JobKey::Blobs { .. } => return,
+            JobKey::Blobs { .. } | JobKey::PersonRecords { .. } | JobKey::PersonCatalog { .. } => {
+                return;
+            }
         };
         let workspace = job.workspace();
         let peer = job.peer();
