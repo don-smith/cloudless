@@ -10,7 +10,7 @@
 
 use rusqlite::OptionalExtension;
 
-use super::SynchronizationError;
+use super::{RecordScope, SynchronizationError};
 use crate::PublicIdentity;
 
 /// Why one record is isolated.
@@ -94,6 +94,13 @@ pub(crate) fn quarantine_scope(
         )
         .map(|_| ())
         .map_err(|_| super::storage_error())
+}
+
+pub(super) fn scope_is_quarantined(
+    connection: &rusqlite::Connection,
+    scope: &RecordScope,
+) -> Result<bool, SynchronizationError> {
+    is_scope_quarantined(connection, scope.digest())
 }
 
 pub(crate) fn is_scope_quarantined(

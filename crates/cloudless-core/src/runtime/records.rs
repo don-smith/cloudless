@@ -2,6 +2,10 @@
 //! recipient-bound protection grant a scope travels under.
 
 use super::*;
+use crate::synchronization::{
+    self as sync, person_scope, record_scope::RecordScope, record_subscription as records,
+};
+use crate::{PersonScopeId, SynchronizationError};
 
 impl CoreRuntime {
     /// Appends one authenticated, protected immutable record to the workspace journal.
@@ -90,12 +94,12 @@ impl CoreRuntime {
             None
         };
         let now = self.clock.now_unix_ms();
+        let scope = RecordScope::workspace(package_identity, workspace_id);
         let (record, delivery_sequence) = match crate::synchronization::append_with_signer(
             &mut state.connection,
             &secret_key,
             agent_key.as_ref().unwrap_or(&secret_key),
-            workspace_id,
-            package_identity,
+            &scope,
             purpose,
             canonical,
             standing,
@@ -114,12 +118,7 @@ impl CoreRuntime {
             }
             other => other?,
         };
-        crate::synchronization::record_subscription::publish_commit(
-            &state,
-            workspace_id,
-            package_identity,
-            delivery_sequence,
-        );
+        records::scope_head(&state, scope.digest()).publish(delivery_sequence);
         self.sync_worker.wake();
         Ok(record)
     }
@@ -213,7 +212,6 @@ impl CoreRuntime {
         package_identity: &str,
         after: Option<crate::Cursor>,
     ) -> Result<crate::RecordSubscription, crate::SynchronizationError> {
-        use crate::synchronization::record_subscription as records;
         if crate::synchronization::is_reserved_record_scope(package_identity) {
             return Err(crate::SynchronizationError::InvalidInput);
         }
@@ -224,9 +222,10 @@ impl CoreRuntime {
         if state.poisoned {
             return Err(crate::SynchronizationError::RuntimeUnavailable);
         }
-        let scope = crate::synchronization::scope_digest(package_identity, workspace_id);
-        let journal = records::journal_of(&state.connection, scope)?;
-        let position = records::validate_cursor(&state.connection, scope, journal, after)?;
+        let scope = RecordScope::workspace(package_identity, workspace_id);
+        let journal = records::journal_of(&state.connection, scope.digest())?;
+        // Refuse a bad cursor before a legacy subscription can mint or demand a key.
+        records::validate_cursor(&state.connection, scope.digest(), journal, after)?;
         let is_current_creator = state
             .memberships
             .get(&workspace_id)
@@ -257,14 +256,112 @@ impl CoreRuntime {
         {
             self.sync_worker.wake();
         }
-        let journal = records::journal_of(&state.connection, scope)?;
-        let head = records::scope_head(&state, scope);
+        self.subscribe_in_scope(&state, scope, after)
+    }
+
+    /// Creates a local Person scope or recovers the result of this Installation's
+    /// exact create retry. The caller persists the 32-lowercase-hex token before calling.
+    pub fn create_person_scope(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        creation_token: &str,
+    ) -> Result<PersonScopeId, SynchronizationError> {
+        let mut state = self.lock_record_state(package)?;
+        let RuntimeState {
+            connection,
+            memberships,
+            secret_key,
+            ..
+        } = &mut *state;
+        person_scope::create(
+            connection,
+            secret_key,
+            memberships.get(&workspace),
+            workspace,
+            package,
+            self.public_identity,
+            creation_token,
+        )
+    }
+
+    /// Appends as this Installation's current Workspace Person. The trusted caller
+    /// supplies Package and Workspace context; no Agent selector is accepted.
+    pub fn append_person_record(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        scope_id: PersonScopeId,
+        purpose: &str,
+        canonical: &[u8],
+    ) -> Result<crate::ImmutableRecord, SynchronizationError> {
+        let mut state = self.lock_record_state(package)?;
+        let scope = self.resolve_person_record_scope(&state, workspace, package, scope_id)?;
+        let now = self.clock.now_unix_ms();
+        let RuntimeState {
+            connection,
+            memberships,
+            secret_key,
+            ..
+        } = &mut *state;
+        let (record, sequence) = sync::append_in_scope(
+            connection,
+            secret_key,
+            &scope,
+            purpose,
+            canonical,
+            sync::AppendAuthority::Person(memberships.get(&workspace), self.public_identity),
+            now,
+        )?;
+        records::scope_head(&state, scope.digest()).publish(sequence);
+        Ok(record)
+    }
+
+    /// Opens envelopes in the exact Person scope for this trusted Package context.
+    pub fn open_person_records(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        scope_id: PersonScopeId,
+        sealed_records: &[Vec<u8>],
+    ) -> Result<Vec<crate::OpenedRecord>, SynchronizationError> {
+        let state = self.lock_record_state(package)?;
+        let scope = self.resolve_person_record_scope(&state, workspace, package, scope_id)?;
+        sync::open_records_in_scope(
+            &state.connection,
+            &scope,
+            sealed_records,
+            state.clock.now_unix_ms(),
+        )
+    }
+
+    /// Replays the selected Person scope's local journal. Never creates a scope or key.
+    pub fn subscribe_person_records(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        scope_id: PersonScopeId,
+        after: Option<crate::Cursor>,
+    ) -> Result<crate::RecordSubscription, SynchronizationError> {
+        let state = self.lock_record_state(package)?;
+        let scope = self.resolve_person_record_scope(&state, workspace, package, scope_id)?;
+        self.subscribe_in_scope(&state, scope, after)
+    }
+
+    fn subscribe_in_scope(
+        &self,
+        state: &RuntimeState,
+        scope: RecordScope,
+        after: Option<crate::Cursor>,
+    ) -> Result<crate::RecordSubscription, SynchronizationError> {
+        let digest = scope.digest();
+        let journal = records::journal_of(&state.connection, digest)?;
+        let position = records::validate_cursor(&state.connection, digest, journal, after)?;
+        let head = records::scope_head(state, digest);
         let initial_high_water = after.is_none().then(|| head.subscribe().borrow().sequence);
         let initial_gap_free = journal.is_some();
         Ok(records::RecordSubscription::new(
             Arc::downgrade(&self.state),
-            workspace_id,
-            package_identity.to_owned(),
             scope,
             journal,
             position,
@@ -274,5 +371,36 @@ impl CoreRuntime {
             self.public_identity,
             Arc::clone(&self.health),
         ))
+    }
+
+    fn lock_record_state(
+        &self,
+        package: &str,
+    ) -> Result<std::sync::MutexGuard<'_, RuntimeState>, SynchronizationError> {
+        if sync::is_reserved_record_scope(package) {
+            return Err(SynchronizationError::InvalidInput);
+        }
+        let state = self.state.lock().map_err(crate::diag::fault!(
+            SynchronizationError::RuntimeUnavailable
+        ))?;
+        if state.poisoned {
+            return Err(SynchronizationError::RuntimeUnavailable);
+        }
+        Ok(state)
+    }
+
+    fn resolve_person_record_scope(
+        &self,
+        state: &RuntimeState,
+        workspace: WorkspaceId,
+        package: &str,
+        scope_id: PersonScopeId,
+    ) -> Result<RecordScope, SynchronizationError> {
+        let authority = person_scope::LocalPersonAuthority::resolve(
+            state.memberships.get(&workspace),
+            workspace,
+            self.public_identity,
+        )?;
+        person_scope::resolve_local_scope(&state.connection, authority, package, scope_id)
     }
 }

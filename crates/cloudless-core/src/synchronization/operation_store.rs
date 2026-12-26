@@ -9,7 +9,7 @@ use p2panda_core::operation::validate_operation;
 use p2panda_core::{Body, Hash, Header, Operation, SigningKey};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{OrderKey, RecordId, SealedRecordV1};
+use super::{OrderKey, RecordId, RecordScope, SealedRecordV1};
 use crate::PublicIdentity;
 use crate::diag::fault;
 use crate::error::StorageError;
@@ -69,7 +69,40 @@ fn p2panda_key(secret: &SecretKey) -> SigningKey {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn insert(
+pub(super) fn insert(
+    tx: &Transaction<'_>,
+    secret: &SecretKey,
+    scope: &RecordScope,
+    cloudless_operation_id: RecordId,
+    record_id: RecordId,
+    order_key: OrderKey,
+    author: PublicIdentity,
+    author_sequence: u32,
+    payload: &[u8],
+    causal_parents: &[u8],
+    causal_height: u64,
+    operation_kind: &str,
+    content_key_id: [u8; 32],
+) -> Result<[u8; 32], StorageError> {
+    insert_projected(
+        tx,
+        secret,
+        scope.digest(),
+        cloudless_operation_id,
+        record_id,
+        order_key,
+        author,
+        author_sequence,
+        payload,
+        causal_parents,
+        causal_height,
+        operation_kind,
+        content_key_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_projected(
     tx: &Transaction<'_>,
     secret: &SecretKey,
     scope_id: [u8; 32],
@@ -157,7 +190,7 @@ pub(crate) fn insert(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_remote(
     tx: &Transaction<'_>,
-    scope_id: [u8; 32],
+    scope: &RecordScope,
     cloudless_operation_id: RecordId,
     record_id: RecordId,
     order_key: OrderKey,
@@ -179,6 +212,7 @@ pub(crate) fn insert_remote(
         .backlink
         .map(|value| value.as_bytes().to_owned());
     let sequence = operation.header.seq_num;
+    let scope_id = scope.digest();
     let log = log_id(scope_id);
     tx.execute(
         "INSERT INTO p2panda_operations(
@@ -297,7 +331,7 @@ pub(crate) fn repair(connection: &mut Connection, secret: &SecretKey) -> Result<
                     .map_err(|_| StorageError::CorruptWorkspace)?,
             );
             let sequence = u32::try_from(sequence).map_err(|_| StorageError::CorruptWorkspace)?;
-            insert(
+            insert_projected(
                 &transaction,
                 secret,
                 scope_id,

@@ -2,6 +2,9 @@ use std::fs;
 #[path = "../test-support/test_directory.rs"]
 mod test_directory;
 use test_directory::TestDirectory;
+#[path = "../test-support/schema_26.rs"]
+mod schema_26;
+use schema_26::rewind_record_scopes_to_v26;
 
 use cloudless_core::{CoreRuntime, CoreRuntimeConfig};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,6 +14,7 @@ fn private_data_directory(test_name: &str) -> TestDirectory {
 }
 
 fn undo_device_pairing(connection: &Connection) {
+    rewind_record_scopes_to_v26(connection);
     connection
         .execute_batch("DROP TABLE principal_name_membership; DROP TABLE device_pairing_imports; DROP TABLE device_pairing_offers;")
         .unwrap();
@@ -269,7 +273,7 @@ async fn migration_0016_upgrades_v15_membership_actions_and_preserves_guards() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     let violations: i64 = connection
         .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
             row.get(0)
@@ -496,7 +500,7 @@ async fn migration_0007_adds_authenticated_p2panda_operation_projection() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     for column in [
         "scope_id",
         "log_id",
@@ -571,7 +575,7 @@ async fn ordered_migration_is_idempotent_on_reopen() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     assert_eq!(installation_count, 1);
 
     drop(connection);
@@ -910,7 +914,7 @@ async fn migration_0013_adds_bounded_key_demand_and_upgrades_v12() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     connection
         .execute(
             insert,
@@ -950,7 +954,7 @@ async fn migration_0017_replaces_names_with_principals_from_v16() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        26
+        27
     );
     assert_eq!(
         connection
@@ -997,7 +1001,7 @@ async fn migration_0018_opens_v17_and_is_idempotent() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     let columns: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('deferred_principal_names')",
@@ -1076,7 +1080,7 @@ async fn migration_0019_rekeys_agent_bindings_by_package_and_preserves_rows() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     let primary_key: Vec<String> = connection
         .prepare(
             "SELECT name FROM pragma_table_info('agent_package_bindings') WHERE pk > 0 ORDER BY pk",
@@ -1173,7 +1177,7 @@ async fn migration_0012_removes_duplicate_content_key_copy() {
             .iter()
             .any(|column| column == "creator_public_identity")
     );
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
 
     drop(connection);
     fs::remove_dir_all(directory).unwrap();
@@ -1275,7 +1279,7 @@ async fn migration_0022_preserves_keyless_owners_and_seeds_only_missing_fetch_de
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        26
+        27
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
@@ -1287,4 +1291,219 @@ async fn migration_0022_preserves_keyless_owners_and_seeds_only_missing_fetch_de
     );
     drop(db);
     fs::remove_dir_all(directory).unwrap();
+}
+
+/// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08 (ADR 0063 preserves Workspace state).
+#[tokio::test]
+async fn migration_0027_preserves_populated_v26_workspace_scopes() {
+    use cloudless_core::BlobDescriptor;
+    const PACKAGE: &str = "dev.test.workspace-records";
+    let directory = private_data_directory("migration-populated-v26-scope");
+    let config = CoreRuntimeConfig::new(&directory);
+    let core = CoreRuntime::open_loopback_for_tests(config.clone())
+        .await
+        .unwrap();
+    let ws = core.create_workspace("Legacy Scope").unwrap().id();
+    let first = core.append_record(ws, PACKAGE, "test", b"first").unwrap();
+    let second = core.append_record(ws, PACKAGE, "test", b"second").unwrap();
+    let third = core
+        .append_record(ws, PACKAGE, "test", b"quarantined")
+        .unwrap();
+    let mut replay = core.subscribe_records(ws, PACKAGE, None).unwrap();
+    assert_eq!(replay.next_page(1).unwrap().events[0].record(), &first);
+    let cursor = replay.cursor().unwrap();
+    core.retain_blobs(
+        ws,
+        PACKAGE,
+        "legacy-owner",
+        vec![BlobDescriptor {
+            id: "01".repeat(32).parse().unwrap(),
+            sha256: [3; 32],
+            size: 1024,
+        }],
+        true,
+    )
+    .await
+    .unwrap();
+    core.shutdown().await.unwrap();
+    drop(core);
+
+    let db_path = directory.join("core.sqlite3");
+    let db = Connection::open(&db_path).unwrap();
+    rewind_record_scopes_to_v26(&db);
+    let scope: Vec<u8> = db
+        .query_row(
+            "SELECT scope_id FROM sync_scopes WHERE package_identity=?1",
+            [PACKAGE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let keyless = [8_u8; 32];
+    db.execute("INSERT INTO sync_scope_key_demands(scope_id,package_identity,workspace_id,demand_generation) VALUES(?1,'dev.test.pending',?2,3)", params![keyless, hex_bytes(&ws.to_string())]).unwrap();
+    db.execute(
+        "INSERT INTO sync_scope_key_demand_peer_progress VALUES(?1,zeroblob(32),2)",
+        [keyless],
+    )
+    .unwrap();
+    db.execute("INSERT INTO parked_operations SELECT zeroblob(32),?1,?2,'dev.test.pending',zeroblob(32),0,'missing_content_key',zeroblob(32),x'01',MAX(created_at_unix_ms) FROM record_delivery", params![keyless, hex_bytes(&ws.to_string())]).unwrap();
+    db.execute(
+        "INSERT INTO quarantined_records VALUES(?1,?2,'open',1)",
+        params![hex_bytes(&third.record_id().to_string()), &scope],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE blob_downloads SET token=?1,offset=16,reserved=128",
+        [[0x5a_u8; 16]],
+    )
+    .unwrap();
+    let partial = directory
+        .join("blobs")
+        .join(format!("{}.part", "5a".repeat(16)));
+    fs::write(&partial, [0x42_u8; 16]).unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            "scope_id,package_identity,workspace_id,demand_generation FROM sync_scope_key_demands",
+            "* FROM sync_scope_key_demand_peer_progress",
+            "* FROM parked_operations",
+            "* FROM blob_owners",
+            "scope,id,token,size,offset,reserved FROM blob_downloads",
+            "* FROM quarantined_records",
+            "* FROM durable_wakes",
+            "* FROM record_delivery",
+            "* FROM immutable_records",
+        ]
+        .map(|projection| {
+            let mut statement = db
+                .prepare(&format!("SELECT {projection} ORDER BY rowid"))
+                .unwrap();
+            let width = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..width)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        })
+    };
+    let before = snapshot(&db);
+    drop(db);
+
+    let core = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+    let db = Connection::open(&db_path).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        27
+    );
+    let after: Vec<u8> = db
+        .query_row(
+            "SELECT scope_id FROM sync_scopes WHERE package_identity=?1",
+            [PACKAGE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after, scope);
+    let after = snapshot(&db);
+    for (index, (before, after)) in before.iter().zip(&after).enumerate() {
+        assert!(
+            before == after,
+            "legacy snapshot changed at projection {index}"
+        );
+    }
+    assert_eq!(fs::metadata(&partial).unwrap().len(), 16);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    assert!(
+        db.execute(
+            "DELETE FROM immutable_records WHERE record_id=?1",
+            [hex_bytes(&first.record_id().to_string())]
+        )
+        .is_err()
+    );
+    let mut replay = core.subscribe_records(ws, PACKAGE, Some(cursor)).unwrap();
+    let page = replay.next_page(8).unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].record(), &second);
+    assert_eq!(page.quarantined_skipped, 1);
+    core.delete_workspace(ws).unwrap();
+    assert!(snapshot(&db).iter().all(Vec::is_empty));
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    core.shutdown().await.unwrap();
+}
+
+/// Verifies: TEAM.SYS.TRANS-R07 (rollback rather than committing invalid ownership).
+#[tokio::test]
+async fn migration_0027_refuses_orphans_and_rolls_back_to_v26() {
+    use cloudless_core::{CoreError, StorageError};
+    let directory = private_data_directory("migration-v26-scope-rollback");
+    let config = CoreRuntimeConfig::new(&directory);
+    let core = CoreRuntime::open_loopback_for_tests(config.clone())
+        .await
+        .unwrap();
+    let ws = core.create_workspace("Legacy Scope").unwrap().id();
+    core.append_record(ws, "dev.test.records", "test", b"preserved")
+        .unwrap();
+    core.shutdown().await.unwrap();
+    drop(core);
+    let db = Connection::open(directory.join("core.sqlite3")).unwrap();
+    rewind_record_scopes_to_v26(&db);
+    db.execute_batch("PRAGMA foreign_keys=OFF; INSERT INTO sync_scope_key_demand_peer_progress VALUES(zeroblob(32),zeroblob(32),0);").unwrap();
+    assert!(matches!(
+        CoreRuntime::open_loopback_for_tests(config.clone()).await,
+        Err(CoreError::Storage(StorageError::Migration))
+    ));
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        26
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM sync_scope_key_demand_peer_progress",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM immutable_records", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='person_scope_geneses'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    db.execute("DELETE FROM sync_scope_key_demand_peer_progress", [])
+        .unwrap();
+    let core = CoreRuntime::open_loopback_for_tests(config).await.unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        27
+    );
+    core.shutdown().await.unwrap();
 }

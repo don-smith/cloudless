@@ -67,6 +67,10 @@ pub(crate) fn resolve_author(
 pub struct PrincipalId([u8; 32]);
 
 impl PrincipalId {
+    pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

@@ -1146,7 +1146,7 @@ fn record_wakes(state: &RuntimeState) -> Vec<RecordWake> {
         "SELECT s.scope_id, s.workspace_id, s.package_identity, w.wake_generation
          FROM sync_scopes s JOIN durable_wakes w USING(scope_id)
          LEFT JOIN quarantined_scopes q USING(scope_id)
-         WHERE q.scope_id IS NULL
+         WHERE s.person_scope_id IS NULL AND q.scope_id IS NULL
          ORDER BY s.workspace_id, s.package_identity",
     ) else {
         return Vec::new();
@@ -1236,7 +1236,7 @@ fn blob_wakes_page(
 fn key_demands(state: &RuntimeState) -> Vec<RecordWake> {
     let Ok(mut statement) = state.connection.prepare(
         "SELECT scope_id, workspace_id, package_identity, demand_generation
-         FROM sync_scope_key_demands ORDER BY workspace_id, package_identity",
+         FROM sync_scope_key_demands WHERE person_scope_id IS NULL ORDER BY workspace_id, package_identity",
     ) else {
         return Vec::new();
     };

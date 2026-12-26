@@ -10,6 +10,7 @@ mod cluster;
 mod membership_replication;
 mod order_keys;
 mod pairing;
+mod person_scope;
 mod record_delivery;
 mod recovery;
 mod scheduler_guard;

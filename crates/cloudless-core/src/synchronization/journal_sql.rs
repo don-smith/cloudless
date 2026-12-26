@@ -12,6 +12,8 @@
 use p2panda_core::Hash;
 use rusqlite::Transaction;
 
+use super::RecordScope;
+
 const INSERT_OPERATION: &str = "INSERT INTO immutable_operations(
      operation_id, scope_id, record_id, order_key, author_public_identity,
      author_sequence, operation_bytes, parents, causal_height, status)
@@ -46,7 +48,7 @@ const BUMP_WAKE: &str = "UPDATE durable_wakes SET wake_generation = wake_generat
 /// differently, so the rows they write stay byte-for-byte the same.
 pub(super) struct AcceptedOperation<'a> {
     pub(super) operation_id: &'a [u8],
-    pub(super) scope: &'a [u8],
+    pub(super) scope: &'a RecordScope,
     pub(super) record_id: &'a [u8],
     pub(super) order_key: &'a [u8],
     pub(super) author: &'a [u8],
@@ -71,11 +73,12 @@ pub(super) fn insert_operation(
     tx: &Transaction<'_>,
     row: &AcceptedOperation<'_>,
 ) -> Result<(), rusqlite::Error> {
+    let scope = row.scope.digest();
     tx.execute(
         INSERT_OPERATION,
         rusqlite::params![
             row.operation_id,
-            row.scope,
+            scope.as_slice(),
             row.record_id,
             row.order_key,
             row.author,
@@ -97,11 +100,12 @@ pub(super) fn insert_record_rows(
     row: &AcceptedOperation<'_>,
 ) -> Result<i64, rusqlite::Error> {
     let canonical_digest = Hash::digest(row.canonical);
+    let scope = row.scope.digest();
     tx.execute(
         INSERT_RECORD,
         rusqlite::params![
             row.record_id,
-            row.scope,
+            scope.as_slice(),
             row.purpose,
             canonical_digest.as_bytes().as_slice(),
             row.signature,
@@ -110,12 +114,12 @@ pub(super) fn insert_record_rows(
     )?;
     tx.execute(
         INSERT_SEALED_ENVELOPE,
-        rusqlite::params![row.record_id, row.scope, row.sealed_record],
+        rusqlite::params![row.record_id, scope.as_slice(), row.sealed_record],
     )?;
     tx.execute(
         INSERT_IDEMPOTENCY,
         rusqlite::params![
-            row.scope,
+            scope.as_slice(),
             row.author,
             row.purpose,
             canonical_digest.as_bytes().as_slice(),
@@ -124,19 +128,19 @@ pub(super) fn insert_record_rows(
     )?;
     tx.execute(
         UPSERT_AUTHOR_HEAD,
-        rusqlite::params![row.scope, row.author, row.operation_id],
+        rusqlite::params![scope.as_slice(), row.author, row.operation_id],
     )?;
     tx.execute(
         INSERT_DELIVERY,
         rusqlite::params![
-            row.scope,
+            scope.as_slice(),
             row.journal,
             row.record_id,
             row.created_at_unix_ms,
         ],
     )?;
     let delivery_sequence = tx.last_insert_rowid();
-    tx.execute(BUMP_WAKE, [row.scope])?;
+    tx.execute(BUMP_WAKE, [scope.as_slice()])?;
     Ok(delivery_sequence)
 }
 
@@ -147,17 +151,17 @@ mod tests {
 
     use super::*;
 
-    const SCOPE: [u8; 32] = [1; 32];
     const JOURNAL: [u8; 16] = [2; 16];
 
     fn row<'a>(
+        scope: &'a RecordScope,
         sealed: &'a [u8],
         canonical: &'a [u8],
         signature: &'a [u8],
     ) -> AcceptedOperation<'a> {
         AcceptedOperation {
             operation_id: &[3; 32],
-            scope: &SCOPE,
+            scope,
             record_id: &[4; 32],
             order_key: &[5; 41],
             author: &[6; 32],
@@ -202,10 +206,12 @@ mod tests {
     #[test]
     fn an_accepted_operation_lands_in_every_journal_table() {
         let mut connection = crate::storage::memory_schema_for_test();
+        let scope =
+            RecordScope::workspace("cloudless.test", crate::WorkspaceId::from_bytes([1; 16]));
         let sealed = vec![10_u8; 48];
         let canonical = vec![11_u8; 16];
         let signature = vec![12_u8; 64];
-        let accepted = row(&sealed, &canonical, &signature);
+        let accepted = row(&scope, &sealed, &canonical, &signature);
         let digest = blob(Hash::digest(&canonical).as_bytes());
 
         let tx = connection.transaction().unwrap();
@@ -222,7 +228,7 @@ mod tests {
             ),
             vec![vec![
                 blob(&[3; 32]),
-                blob(&SCOPE),
+                blob(&scope.digest()),
                 blob(&[4; 32]),
                 blob(&[5; 41]),
                 blob(&[6; 32]),
@@ -241,7 +247,7 @@ mod tests {
             ),
             vec![vec![
                 blob(&[4; 32]),
-                blob(&SCOPE),
+                blob(&scope.digest()),
                 text("chat.message"),
                 digest.clone(),
                 blob(&signature),
@@ -253,7 +259,7 @@ mod tests {
                 &connection,
                 "SELECT record_id, scope_id, envelope FROM sealed_envelopes",
             ),
-            vec![vec![blob(&[4; 32]), blob(&SCOPE), blob(&sealed)]]
+            vec![vec![blob(&[4; 32]), blob(&scope.digest()), blob(&sealed)]]
         );
         assert_eq!(
             dump(
@@ -262,7 +268,7 @@ mod tests {
                  FROM immutable_idempotency",
             ),
             vec![vec![
-                blob(&SCOPE),
+                blob(&scope.digest()),
                 blob(&[6; 32]),
                 text("chat.message"),
                 digest,
@@ -274,7 +280,7 @@ mod tests {
                 &connection,
                 "SELECT scope_id, author_public_identity, operation_id FROM immutable_author_heads",
             ),
-            vec![vec![blob(&SCOPE), blob(&[6; 32]), blob(&[3; 32])]]
+            vec![vec![blob(&scope.digest()), blob(&[6; 32]), blob(&[3; 32])]]
         );
         assert_eq!(
             dump(
@@ -284,7 +290,7 @@ mod tests {
             ),
             vec![vec![
                 Value::Integer(delivery_sequence),
-                blob(&SCOPE),
+                blob(&scope.digest()),
                 blob(&JOURNAL),
                 blob(&[4; 32]),
                 Value::Integer(1_700_000_000_000),
@@ -297,14 +303,16 @@ mod tests {
     #[test]
     fn a_later_operation_replaces_the_author_head() {
         let mut connection = crate::storage::memory_schema_for_test();
+        let scope =
+            RecordScope::workspace("cloudless.test", crate::WorkspaceId::from_bytes([1; 16]));
         let sealed = vec![10_u8; 48];
         let canonical = vec![11_u8; 16];
         let signature = vec![12_u8; 64];
 
         let tx = connection.transaction().unwrap();
-        insert_record_rows(&tx, &row(&sealed, &canonical, &signature)).unwrap();
+        insert_record_rows(&tx, &row(&scope, &sealed, &canonical, &signature)).unwrap();
         let second_canonical = vec![15_u8; 16];
-        let mut later = row(&sealed, &second_canonical, &signature);
+        let mut later = row(&scope, &sealed, &second_canonical, &signature);
         later.operation_id = &[13; 32];
         later.record_id = &[14; 32];
         insert_record_rows(&tx, &later).unwrap();

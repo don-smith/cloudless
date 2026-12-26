@@ -298,7 +298,8 @@ mod tests {
     use p2panda_core::{Body, Hash, Header, SigningKey};
 
     use super::super::{
-        ContentKey, OrderKey, P2pandaRecordProtection, RecordId, RecordProtection, SignedRecordV1,
+        ContentKey, OrderKey, P2pandaRecordProtection, RecordId, RecordProtection, RecordScope,
+        SignedRecord,
     };
     use super::*;
 
@@ -343,7 +344,7 @@ mod tests {
         }
 
         fn sealed(&self, package: &str, canonical: &[u8], height: u64) -> Vec<u8> {
-            let signed = SignedRecordV1::sign(
+            let signed = SignedRecord::sign(
                 &self.secret,
                 package,
                 self.workspace,
@@ -352,8 +353,8 @@ mod tests {
             )
             .expect("a signed test record");
             let protection = P2pandaRecordProtection {
-                package_identity: package.to_owned(),
-                workspace_id: self.workspace,
+                scope: RecordScope::workspace(package, self.workspace),
+
                 content_key: self.key.clone(),
             };
             let record_id = RecordId::digest(&signed.canonical_bytes());
