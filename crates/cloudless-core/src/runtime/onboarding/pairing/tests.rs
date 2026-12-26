@@ -92,7 +92,14 @@ async fn pairing_commit_edges_recover_one_attachment_and_one_import_after_reopen
     assert_eq!(rows(&issuer), (1, 0));
 
     issuer.drop_next_onboarding_response_for_test();
-    assert!(joiner.link_device(&offer, "Different label").await.is_err());
+    let Err(interruption) = joiner.link_device(&offer, "Different label").await else {
+        panic!("lost response cannot confirm the import");
+    };
+    assert!(interruption.is_retryable());
+    assert_eq!(
+        interruption.to_string(),
+        "workspace onboarding connection was interrupted"
+    );
     assert!(joiner.list_workspaces().unwrap().is_empty());
     assert_eq!(rows(&issuer), (1, 0));
 

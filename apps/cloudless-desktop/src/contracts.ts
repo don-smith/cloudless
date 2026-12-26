@@ -69,6 +69,7 @@ export type BridgeErrorCode =
   | "already_used"
   | "readiness"
   | "timeout"
+  | "connection_interrupted"
   | "overload"
   | "invalid_bootstrap"
   | "local_conflict"

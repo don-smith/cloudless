@@ -180,6 +180,10 @@ mod tests {
                 ErrorResponse { error, retryable }
             );
         }
+        assert_eq!(
+            encode_error(OnboardingError::ConnectionInterrupted),
+            Err(CodecError::InvalidValue)
+        );
     }
 
     #[test]

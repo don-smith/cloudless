@@ -788,6 +788,17 @@ mod tests {
             .create_device_pairing_invitation(workspace)
             .await
             .unwrap();
+        creator.drop_next_onboarding_response_for_test();
+        let Err(interruption) =
+            link_device_mutation(&device, offer.encoded(), "Travel laptop").await
+        else {
+            panic!("lost response cannot confirm the import");
+        };
+        assert_eq!(
+            serde_json::to_value(interruption).unwrap(),
+            serde_json::json!({"code":"connection_interrupted","retryable":true})
+        );
+        assert!(device.list_workspaces().unwrap().is_empty());
         let imported = link_device_mutation(&device, offer.encoded(), "Travel laptop")
             .await
             .unwrap();

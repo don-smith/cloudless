@@ -52,6 +52,26 @@ describe("Workspace Person presentation", () => {
     expect((await rows(third.identity))[0]?.devices).toEqual([]);
   });
 
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("qualifies matching labels identically in the Manager and This device projections", async () => {
+    const original = membership.members[0]!;
+    const first = { ...original, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const second = { ...original, identity: "8".repeat(64), deviceLabel: "Laptop" };
+    const named = { ...original, identity: "9".repeat(64), deviceLabel: "Laptop (device 1)" };
+    const members = [...membership.members, second, named, first];
+    const devices = async (identity: string, rows: Membership["members"]) =>
+      (await presentMembers({ ...installation, identity }, workspace, { ...membership, members: rows }))
+        .find(({ principalId }) => principalId === original.principalId)!.devices;
+    const manager = await devices(local, members);
+    expect(manager.find(({ identity }) => identity === first.identity)).toMatchObject({ label: "Laptop (device 2)", canRemove: true });
+    expect(manager.find(({ identity }) => identity === second.identity)).toMatchObject({ label: "Laptop (device 3)", canRemove: true });
+    expect(manager.find(({ identity }) => identity === named.identity)?.label).toBe("Laptop (device 1)");
+    expect(manager.find(({ identity }) => identity === original.identity)?.label).toBe("Original device");
+    const own = await devices(second.identity, [...members].reverse());
+    expect(own.find(({ isCurrent }) => isCurrent)).toMatchObject({ label: "Laptop (device 3)", identity: second.identity, canRemove: false });
+    expect(own.find(({ identity }) => identity === first.identity)).toMatchObject({ label: "Laptop (device 2)", canRemove: true });
+  });
+
   it("does not inherit names from a different Workspace", async () => {
     const other = { ...names([person(remote, "Other")]), workspaceId: "f".repeat(32) };
     const before = (await presentMembers(installation, workspace, membership))[0]!.name;

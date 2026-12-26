@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use iroh::endpoint::ReadToEndError;
+
 use super::transfer::VerifiedWorkspaceInvitation;
 use super::transport::{OutboundPermit, Transport};
 use super::wire::{
@@ -7,7 +9,7 @@ use super::wire::{
     decode_success, encode_pairing_request, encode_request,
 };
 use crate::OnboardingError;
-use crate::invitation::VerifiedInvitationClaim;
+use crate::invitation::{InvitationKind, VerifiedInvitationClaim};
 
 pub(crate) async fn join(
     transport: &Arc<Transport>,
@@ -64,30 +66,35 @@ async fn exchange(
     if invitation.endpoint_addr.id != expected_peer {
         return Err(OnboardingError::Authentication);
     }
+    let kind = invitation.token.kind;
     let connection = transport.connect(invitation.endpoint_addr, permit).await?;
     if connection.remote_id() != expected_peer {
         return Err(OnboardingError::Authentication);
     }
+    let stream_error = match kind {
+        InvitationKind::Person => OnboardingError::Authentication,
+        InvitationKind::Device => OnboardingError::ConnectionInterrupted,
+    };
     let (mut send, mut receive) = transport
-        .response_io(async {
-            connection
-                .open_bi()
-                .await
-                .map_err(|_| OnboardingError::Authentication)
-        })
+        .response_io(async { connection.open_bi().await.map_err(|_| stream_error) })
         .await?;
     transport
         .response_io(async {
-            send.write_all(&request)
-                .await
-                .map_err(|_| OnboardingError::Authentication)?;
-            send.finish().map_err(|_| OnboardingError::Authentication)?;
+            send.write_all(&request).await.map_err(|_| stream_error)?;
+            send.finish().map_err(|_| stream_error)?;
             receive
                 .read_to_end(limit + 4)
                 .await
-                .map_err(|_| OnboardingError::Overload)
+                .map_err(|error| response_read_error(kind, error))
         })
         .await
+}
+
+fn response_read_error(kind: InvitationKind, error: ReadToEndError) -> OnboardingError {
+    match (kind, error) {
+        (InvitationKind::Device, ReadToEndError::Read(_)) => OnboardingError::ConnectionInterrupted,
+        _ => OnboardingError::Overload,
+    }
 }
 
 fn decode_bootstrap(
@@ -101,4 +108,29 @@ fn decode_bootstrap(
 
 fn response_error(frame: &[u8]) -> OnboardingError {
     decode_error(frame).map_or(OnboardingError::InvalidBootstrap, |response| response.error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::onboarding::wire::encode_error;
+
+    /// Verifies: TEAM.SYS.TRANS-R05
+    #[test]
+    fn pairing_distinguishes_response_size_and_issuer_authentication_refusal() {
+        assert_eq!(
+            response_read_error(InvitationKind::Device, ReadToEndError::TooLong),
+            OnboardingError::Overload,
+        );
+        assert_eq!(
+            response_read_error(
+                InvitationKind::Person,
+                ReadToEndError::Read(iroh::endpoint::ReadError::ClosedStream),
+            ),
+            OnboardingError::Overload,
+        );
+        let refusal = response_error(&encode_error(OnboardingError::Authentication).unwrap());
+        assert_eq!(refusal, OnboardingError::Authentication);
+        assert!(!refusal.is_retryable());
+    }
 }

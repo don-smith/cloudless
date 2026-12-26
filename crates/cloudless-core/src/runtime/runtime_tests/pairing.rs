@@ -160,9 +160,37 @@ async fn a_revoked_issuer_cannot_redeem_or_recover_even_if_its_prior_attachment_
     cluster
         .replicate_membership("issuer", "manager", workspace)
         .await;
-    manager
-        .remove_device(workspace, issuer.public_identity())
-        .unwrap();
+    // The export is still authorized, but the joiner learns of the issuer's
+    // retirement before confirming the exact import it already committed.
+    device.hold_next_join_after_response_for_test();
+    let (confirmation, current_version) =
+        tokio::join!(device.link_device(&used, "Laptop"), async {
+            tokio::time::timeout(
+                DEFAULT_DEADLINE,
+                device.wait_for_join_held_after_response_for_test(),
+            )
+            .await
+            .unwrap();
+            manager
+                .remove_device(workspace, issuer.public_identity())
+                .unwrap();
+            cluster
+                .replicate_membership("manager", "device", workspace)
+                .await;
+            let current = cluster.members("device", workspace);
+            assert!(!current.contains(&issuer.public_identity()));
+            assert!(current.contains(&device.public_identity()));
+            let version = device.membership_snapshot(workspace).unwrap().version();
+            device.release_join_held_after_response_for_test();
+            version
+        });
+    assert_eq!(
+        confirmation
+            .expect("the exact local import is still current")
+            .membership
+            .version(),
+        current_version,
+    );
     cluster
         .replicate_membership("manager", "issuer", workspace)
         .await;

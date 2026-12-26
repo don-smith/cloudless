@@ -825,8 +825,9 @@ impl CoreRuntime {
         Self::open_with_clock(config, Box::new(SystemClock)).await
     }
 
-    #[cfg(test)]
-    pub(crate) fn drop_next_onboarding_response_for_test(&self) {
+    /// Closes the loopback onboarding connection instead of sending its next response.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn drop_next_onboarding_response_for_test(&self) {
         self.transport.handler().drop_next_response();
     }
 

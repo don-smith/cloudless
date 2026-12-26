@@ -2,6 +2,8 @@ import type { Installation, Member, Membership, PrincipalsSnapshot, Workspace } 
 
 export type RemovalSubject = Readonly<{ kind: "person" | "device"; id: string }>;
 
+const ORIGINAL_DEVICE = "Original device";
+
 type DevicePresentation = Readonly<{
   identity: string;
   label: string;
@@ -54,6 +56,36 @@ export function offersRemoval(
     membership.members.filter(({ principalId }) => principalId === device.principalId), device);
 }
 
+function visibleDeviceLabel(label: string): string {
+  return label.normalize("NFC").replace(/ +/g, " ");
+}
+
+function qualifyDeviceLabels(devices: readonly Member[]): ReadonlyMap<string, string> {
+  const byLabel = new Map<string, { identity: string; label: string }[]>();
+  for (const { identity, deviceLabel } of devices) {
+    const label = deviceLabel ?? ORIGINAL_DEVICE;
+    const visible = visibleDeviceLabel(label);
+    const matches = byLabel.get(visible);
+    if (matches) matches.push({ identity, label });
+    else byLabel.set(visible, [{ identity, label }]);
+  }
+  const qualified = new Map<string, string>();
+  for (const matches of byLabel.values()) {
+    if (matches.length < 2) continue;
+    // Rank by stable internal identity, not roster order or which device is local.
+    matches.sort((a, b) => a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0);
+    let ordinal = 0;
+    for (const { identity, label } of matches) {
+      let display: string;
+      do {
+        display = `${label} (device ${++ordinal})`;
+      } while (byLabel.has(visibleDeviceLabel(display)));
+      qualified.set(identity, display);
+    }
+  }
+  return qualified;
+}
+
 export async function presentMembers(
   installation: Installation,
   workspace: Workspace,
@@ -77,14 +109,15 @@ export async function presentMembers(
     const hasLocalAgentCustody = self?.kind === "person" && member.localAgentCustody === true;
     const principal = scoped.find((row) => row.principalId === principalId);
     const steward = scoped.find((row) => row.principalId === member.stewardPrincipalId);
-    const devices = member.kind === "person" && (self?.principalId === principalId || isManager(self, workspace))
-      ? group.map((device) => ({
-        identity: device.identity,
-        label: device.deviceLabel ?? "Original device",
-        isCurrent: device.identity === installation.identity,
-        isManager: device.identity === workspace.createdBy,
-        canRemove: canRemoveDevice(self, workspace, group, device),
-      })) : [];
+    const visibleDevices = member.kind === "person" && (self?.principalId === principalId || isManager(self, workspace)) ? group : [];
+    const qualified = qualifyDeviceLabels(visibleDevices);
+    const devices = visibleDevices.map((device) => ({
+      identity: device.identity,
+      label: qualified.get(device.identity) ?? device.deviceLabel ?? ORIGINAL_DEVICE,
+      isCurrent: device.identity === installation.identity,
+      isManager: device.identity === workspace.createdBy,
+      canRemove: canRemoveDevice(self, workspace, group, device),
+    }));
     return {
       principalId,
       name: principal?.name ?? (member.kind === "agent" ? "Unnamed Agent" : "Unnamed Member"),

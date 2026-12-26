@@ -68,6 +68,10 @@
       "retryable": true
     },
     {
+      "code": "connection_interrupted",
+      "retryable": true
+    },
+    {
       "code": "overload",
       "retryable": true
     },

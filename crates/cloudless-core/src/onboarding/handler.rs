@@ -27,7 +27,7 @@ pub(crate) struct OnboardingHandler {
     handled: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     handled_notify: tokio::sync::Notify,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     drop_next_response: AtomicBool,
 }
 
@@ -52,7 +52,7 @@ impl OnboardingHandler {
             handled: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             handled_notify: tokio::sync::Notify::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             drop_next_response: AtomicBool::new(false),
         }
     }
@@ -102,7 +102,7 @@ impl OnboardingHandler {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn drop_next_response(&self) {
         self.drop_next_response.store(true, Ordering::Release);
     }
@@ -153,7 +153,7 @@ impl ProtocolHandler for OnboardingHandler {
                 },
             };
             if let Some(response) = response {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 if self.drop_next_response.swap(false, Ordering::AcqRel) {
                     connection.close(3_u8.into(), b"simulated response loss");
                     return Ok(());

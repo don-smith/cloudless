@@ -989,7 +989,7 @@ describe("shared bridge fixture", () => {
   it("contains every stable public error and typed success shape", () => {
     expect(fixture.errors.map(({ code }) => code)).toEqual([
       "invalid_input", "authentication", "expired", "already_used", "readiness", "timeout",
-      "overload", "invalid_bootstrap", "local_conflict", "admission_no_longer_current",
+      "connection_interrupted", "overload", "invalid_bootstrap", "local_conflict", "admission_no_longer_current",
       "uncertain_storage_outcome", "shutdown", "not_steward", "principal_not_bound",
       "not_workspace_creator", "workspace_has_members", "workspace_deletion_failed",
       "member_removal_forbidden", "member_not_removable", "member_removal_failed",

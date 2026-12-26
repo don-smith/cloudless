@@ -205,7 +205,7 @@ pub(crate) fn decode_success(frame: &[u8]) -> Result<SuccessResponse, CodecError
 }
 
 pub(super) fn encode_error(error: OnboardingError) -> Result<Vec<u8>, CodecError> {
-    let code = RemoteErrorCode::from_error(error);
+    let code = RemoteErrorCode::from_error(error)?;
     encode_frame(
         &[
             VERSION,
@@ -360,14 +360,16 @@ impl RemoteErrorCode {
         Self::UpgradeRequired,
     ];
 
-    const fn from_error(error: OnboardingError) -> Self {
-        match error {
+    const fn from_error(error: OnboardingError) -> Result<Self, CodecError> {
+        Ok(match error {
             OnboardingError::InvalidInput => Self::InvalidInput,
             OnboardingError::Authentication => Self::Authentication,
             OnboardingError::Expired => Self::Expired,
             OnboardingError::AlreadyUsed => Self::AlreadyUsed,
             OnboardingError::Readiness => Self::Readiness,
             OnboardingError::Timeout => Self::Timeout,
+            // An interrupted exchange is observed locally; it is not an issuer response.
+            OnboardingError::ConnectionInterrupted => return Err(CodecError::InvalidValue),
             OnboardingError::Overload => Self::Overload,
             OnboardingError::InvalidBootstrap => Self::InvalidBootstrap,
             OnboardingError::LocalConflict => Self::LocalConflict,
@@ -375,7 +377,7 @@ impl RemoteErrorCode {
             OnboardingError::UncertainStorageOutcome => Self::UncertainStorageOutcome,
             OnboardingError::Shutdown => Self::Shutdown,
             OnboardingError::UpgradeRequired => Self::UpgradeRequired,
-        }
+        })
     }
 
     const fn error(self) -> OnboardingError {

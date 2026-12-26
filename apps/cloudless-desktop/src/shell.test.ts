@@ -4,7 +4,7 @@ import fixture from "../contracts/fixtures/bridge-contract.json";
 import { ADDRESS_ICONS } from "./address-bar";
 import { ApplicationUpdateController, BrowserApplicationUpdateView } from "./application-update";
 import type { ApplicationUpdateBridge, ApplicationUpdateSnapshot } from "./application-update-contracts";
-import type { CloudlessBridge } from "./bridge";
+import { bridge, type CloudlessBridge } from "./bridge";
 import type { Installation, Invitation, Membership, PrincipalsSnapshot, Workspace, WorkspaceState } from "./contracts";
 import type { PackageHostSnapshot, PackageInstanceKey, PackageManagementBridge } from "./package-contracts";
 import type { PackageLifecycleResult } from "./package-shell";
@@ -2343,6 +2343,34 @@ describe("Members tab Person removal", () => {
     expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${laptop.identity}`]);
   });
 
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R08
+  it("distinguishes duplicate devices and updates the same removal confirmation as the roster changes", async () => {
+    const { screen, shell, calls } = await membersPage();
+    const first = { ...target, identity: "7".repeat(64), deviceLabel: "Laptop" };
+    const second = { ...target, identity: "8".repeat(64), deviceLabel: "Laptop" };
+    const earlier = { ...target, identity: "6".repeat(64), deviceLabel: "Laptop" };
+    const show = (devices: Membership["members"]) => shell.updateWorkspace(withRoster({ ...roster, members: devices }));
+    const question = () => screen.querySelector("#member-removal-question")?.textContent;
+    const members = [...roster.members, second, first];
+    await show(members);
+    for (const suffix of ["1", "2"]) {
+      const label = `Laptop (device ${suffix})`;
+      const remove = screen.querySelector<HTMLButtonElement>(`[aria-label="Remove device ${label}"]`)!;
+      expect(remove?.closest(".member-device")?.querySelector("span")?.textContent?.trim()).toBe(label);
+    }
+    for (const device of [first, second]) expect(screen.innerHTML).not.toContain(device.identity.slice(0, 12));
+    screen.querySelector<HTMLButtonElement>('[aria-label="Remove device Laptop (device 2)"]')!.click();
+    expect(question()).toBe("Remove Laptop (device 2) from Remote?");
+    await show([...members].reverse());
+    expect(question()).toBe("Remove Laptop (device 2) from Remote?");
+    await show([earlier, ...members]);
+    expect(question()).toBe("Remove Laptop (device 3) from Remote?");
+    await show([...roster.members, second]);
+    expect(question()).toBe("Remove Laptop from Remote?");
+    screen.querySelector<HTMLButtonElement>("[data-confirm-member-removal]")!.click();
+    expect(calls.filter((call) => call.startsWith("remove-"))).toEqual([`remove-device:${workspace.id}:${second.identity}`]);
+  });
+
   // Verifies: TEAM.SYS.SHELL-R04
   it("links in one submission with a friendly label and no visible Installation identity", async () => {
     const screen = document.body.appendChild(document.createElement("main"));
@@ -2370,6 +2398,55 @@ describe("Members tab Person removal", () => {
     await test.shell.updateWorkspace(model());
     expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id });
     expect(screen.querySelector("#pairing-invitation")).toBeNull();
+  });
+
+  // Verifies: TEAM.SYS.SHELL-R04, TEAM.SYS.MEM-R09, TEAM.SYS.TRANS-R05
+  it("offers a deliberate retry with the same pairing form after the connection is interrupted", async () => {
+    const screen = document.body.appendChild(document.createElement("main"));
+    const link = vi.fn<CloudlessBridge["linkDevice"]>()
+      .mockRejectedValueOnce({ code: "connection_interrupted", retryable: true })
+      .mockResolvedValueOnce({ workspace, packageError: null });
+    const test = harness(screen, { linkDevice: (invitation, label) => controller.linkDevice(invitation, label) });
+    let rendered = Promise.resolve();
+    const controller = new ShellController({
+      ...bridge,
+      installationDetails: async () => installation,
+      listWorkspaces: async () => [],
+      linkDevice: link,
+      currentMembership: async () => membership,
+      principalsSnapshot: async () => fixture.principals as PrincipalsSnapshot,
+      subscribePrincipals: async () => undefined,
+    }, (next) => {
+      rendered = test.shell.updateWorkspace(next);
+      void rendered.catch(() => undefined);
+    }, undefined, test.timers);
+    try {
+      await controller.load();
+      await rendered;
+      const form = () => screen.querySelector<HTMLFormElement>("#pair-device")!;
+      const invitationField = () => form().querySelector<HTMLTextAreaElement>("#pairing-invitation")!;
+      const labelField = () => form().querySelector<HTMLInputElement>("#pairing-device-label")!;
+      const invitation = "synthetic pairing retry input";
+      const label = "Travel laptop";
+      invitationField().value = invitation;
+      labelField().value = label;
+      form().requestSubmit();
+      await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ error: "connection_interrupted", loading: false }));
+      await rendered;
+      expect(screen.querySelector('[role="alert"]')?.textContent).toContain("retry here with the same invitation");
+      expect(screen.querySelector('[role="alert"]')?.textContent).not.toContain("Restart");
+      expect(invitationField().value).toBe(invitation);
+      expect(labelField().value).toBe(label);
+      expect(screen.innerHTML).not.toContain(invitation);
+      expect(JSON.stringify(controller.snapshot())).not.toContain(invitation);
+      expect(link).toHaveBeenCalledExactlyOnceWith(invitation, label);
+      form().requestSubmit();
+      await vi.waitFor(() => expect(test.shell.route()).toEqual({ kind: "home", workspaceId: workspace.id }));
+      expect(link.mock.calls).toEqual([[invitation, label], [invitation, label]]);
+      expect(screen.querySelector("#pairing-invitation")).toBeNull();
+    } finally {
+      controller.dispose();
+    }
   });
 
   // Verifies: TEAM.SYS.SHELL-R04

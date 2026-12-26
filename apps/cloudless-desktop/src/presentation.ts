@@ -168,6 +168,7 @@ function errorMessage(code: ShellErrorCode, linking: boolean): string {
     already_used: "This invitation has already been used.",
     readiness: "Invitation addressing is not ready. Try again.",
     timeout: "Workspace onboarding timed out. Try again.",
+    connection_interrupted: "The connection to the existing device was interrupted. Keep it online and retry here with the same invitation.",
     overload: "Workspace onboarding is busy. Try again.",
     invalid_bootstrap: "The received Workspace history is invalid.",
     local_conflict: "Local Workspace state conflicts with this Workspace Invitation.",

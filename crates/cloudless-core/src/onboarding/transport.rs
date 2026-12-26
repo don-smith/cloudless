@@ -363,7 +363,7 @@ impl Transport {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn handler(&self) -> &Arc<OnboardingHandler> {
         &self.handler
     }
