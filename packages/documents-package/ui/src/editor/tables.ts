@@ -657,7 +657,7 @@ const TOOLBAR_GROUPS: ReadonlyArray<Readonly<{ label: string; entries: readonly 
 const toolbarKey = new PluginKey("documentsTableToolbar");
 
 /**
- * The table toolbar (variant B): while the editor is editable and the selection is in a table, a
+ * The table toolbar: while the editor is editable and the selection is in a table, a
  * strip of icon buttons docks to that table's top edge. It lives in a layer beside the
  * ProseMirror DOM inside the scrolling editor surface, so it is never part of the document, and
  * it is placed through the CSSOM (the frame's policy forbids inline style attributes).

@@ -496,7 +496,7 @@ mod tests {
         run
     }
 
-    // Verifies: ADR 0060, Verify finding CR-001 (accepted) — two Installations converting the same
+    // Verifies: TEAM.SYS.DOCS-R11 (ADR 0060, accepted behaviour) — two Installations converting the same
     // stored body before they sync converge on one node per block, but on one side's containers:
     // Loro keeps the `attributes` and `children` written by the peer that wins the map keys (the
     // higher peer for concurrent writes). An edit made inside a converted table or front matter on
