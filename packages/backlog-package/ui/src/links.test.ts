@@ -25,19 +25,20 @@ function setup() {
 }
 
 describe("Backlog Ticket links", () => {
-  it("opens full IDs, lists the Ticket's Epic, preserves filters and copies current titles", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R13 — a linked Ticket opens and the filters stay as they are
+  it("opens full IDs, keeps the filters and copies current titles", async () => {
     const { backend, controller } = setup();
     expect(controller.currentResource).toBeNull();
+    const filters = controller.state.filters;
     controller.navigate(target, new AbortController().signal);
     expect(controller.currentResource).toBeNull();
     await tick();
     expect(controller.currentResource).toEqual({ target, label: "Ticket" });
-    expect(controller.state.selectedEpicId).toBe(epicId);
+    expect(controller.state.filters).toBe(filters);
     controller.navigate({ segments: ["tickets", otherId] }, new AbortController().signal);
     await tick();
     expect(controller.state.detail?.ticket?.title).toBe("Archived");
     expect(controller.state.showArchived).toBe(false);
-    expect(controller.currentEpic?.epicId).toBe(epicId);
     controller.navigate(target, new AbortController().signal);
     await tick();
     backend.remoteChange(ticketId, { title: "Renamed", epicId: otherId });
@@ -45,21 +46,26 @@ describe("Backlog Ticket links", () => {
     controller.applySnapshot(backend.snapshot());
     await tick();
     expect(controller.currentResource).toEqual({ target, label: "Renamed" });
-    expect(controller.state.selectedEpicId).toBe(otherId);
+    expect(controller.state.filters).toBe(filters);
     controller.selectTicket(null);
     expect(controller.currentResource).toBeNull();
   });
 
-  it("opens a filtered Ticket without changing filters or selecting a different visible row", async () => {
-    const { controller } = setup();
-    controller.setPriorityFilter("high");
+  // Verifies: TEAM.SYS.BACKLOG-R13 — whatever the filters, the linked Ticket opens
+  it("opens a filtered-out Ticket without changing filters or selecting a different visible row", async () => {
+    const { backend, controller } = setup();
+    backend.epics.set(otherId, { epicId: otherId, title: "Other", archived: false, createdOrder: order(3) });
+    controller.applySnapshot(backend.snapshot());
+    controller.setFilter({ epicId: otherId, priority: "high", assignee: "unassigned", status: "done", text: "nothing" });
+    controller.setView("list");
     const filters = controller.state.filters;
     controller.navigate(target, new AbortController().signal);
     await tick();
     expect(controller.state.detail?.ticket?.ticketId).toBe(ticketId);
     expect(controller.currentResource).toEqual({ target, label: "Ticket" });
-    expect(controller.state.filters).toEqual(filters);
-    expect(controller.visibleTickets(epicId)).toEqual([]);
+    expect(controller.state.filters).toBe(filters);
+    expect(controller.state.view).toBe("list");
+    expect(controller.visibleTickets()).toEqual([]);
     expect(controller.state.selectedTicketId).toBe(ticketId);
   });
 
@@ -159,8 +165,8 @@ describe("Backlog Ticket links", () => {
   it("mount registers the sole opener, suppresses remembered selection, reports and cleans up links", async () => {
     const { backend } = setup();
     await backend.client.request("backlog.draft.put", { state: {
-      selectedTicketId: otherId, editing: false, filters: { priority: null, status: null },
-      showArchived: false, expandedEpicIds: [], drafts: {},
+      view: "list", lanes: "none", selectedTicketId: otherId,
+      filters: { epicId: null, priority: null, assignee: null, status: null, text: "" }, showArchived: false, drafts: {},
     } });
     let handler: ((target: LinkTarget, signal: AbortSignal) => void | Promise<void>) | undefined;
     const resources: (CurrentResource | null)[] = [];

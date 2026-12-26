@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it } from "vitest";
+import checklistCases from "../../fixtures/checklist-cases.json";
 import { renderMarkdown, sanitizeHtml } from "./markdown";
 
 function fragment(html: string): HTMLElement {
@@ -89,5 +90,13 @@ describe("Backlog Markdown", () => {
     expect(link?.getAttribute("href")).toBe("https://example.invalid/docs");
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Backend's checklist counts (`backend/src/checklist.rs`)
+  // assert the same shared fixture, so cards and the rendered body cannot disagree.
+  it.each(checklistCases)("counts the same task items as the Backend: $name", ({ body, expected }) => {
+    const boxes = [...fragment(renderMarkdown(body)).querySelectorAll("input[type=checkbox]")] as HTMLInputElement[];
+    const counted = boxes.length === 0 ? null : { done: boxes.filter((box) => box.checked).length, total: boxes.length };
+    expect(counted).toEqual(expected);
   });
 });

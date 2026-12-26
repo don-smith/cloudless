@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::checklist::Checklist;
 use crate::domain::{DomainRecord, Priority, Status};
 use crate::refs;
 use projection::{EpicState, Outcome, Projection, TicketState, Touched, WAITING};
@@ -74,6 +75,8 @@ pub struct TicketView {
     /// `None` until the record that set it has been opened.
     pub title: Option<String>,
     pub body: Option<String>,
+    /// The body's checklist counts, kept in memory beside it; `None` without task items.
+    pub checklist: Option<Checklist>,
     pub status: Status,
     pub priority: Priority,
     pub assignee: Option<String>,
@@ -515,6 +518,7 @@ fn ticket_view(
         epic_id: ticket.epic.clone(),
         title: projection.texts().title(id).map(str::to_owned),
         body: projection.texts().body(id).map(str::to_owned),
+        checklist: projection.texts().checklist(id),
         status: ticket.status,
         priority: ticket.priority,
         assignee: ticket.assignee.clone(),
@@ -927,6 +931,7 @@ mod tests {
             TicketView {
                 title: before.title.clone(),
                 body: before.body.clone(),
+                checklist: before.checklist,
                 ..after
             },
             before

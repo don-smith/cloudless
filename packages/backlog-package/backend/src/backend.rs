@@ -190,7 +190,7 @@ impl BacklogActive {
             .map_err(storage_failed)?
             .into_iter()
             .map(|ticket| {
-                json!({
+                let mut summary = json!({
                     "ticketId": ticket.id,
                     "ref": ticket.reference,
                     "epicId": ticket.epic_id,
@@ -201,7 +201,12 @@ impl BacklogActive {
                     "archived": ticket.archived,
                     "version": ticket.version,
                     "createdOrder": ticket.create_order,
-                })
+                });
+                if let Some(checklist) = ticket.checklist {
+                    summary["checklist"] =
+                        json!({ "done": checklist.done, "total": checklist.total });
+                }
+                summary
             })
             .collect();
         let mut warnings = report.warnings;
@@ -1607,6 +1612,49 @@ mod tests {
         session.harness.shutdown().await.unwrap();
     }
 
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the snapshot counts a body's task items and omits the
+    // counts for a body without them, and a body change recounts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_snapshot_carries_checklist_counts_only_for_bodies_with_task_items() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), &Ledger::default()).await;
+        let epic_id = epic(&mut session, "Launch").await;
+        let created = request(
+            &mut session,
+            "backlog.ticket.create",
+            json!({ "epicId": epic_id, "title": "Tasks",
+                    "body": "- [x] plan\n- [ ] build\n- [X] test\n- note" }),
+        )
+        .await;
+        let tasks = created["ticketId"].as_str().unwrap().to_owned();
+        let (plain, _) = ticket(&mut session, &epic_id, "Plain").await;
+        let summary = |snapshot: &JsonValue, id: &str| {
+            snapshot["tickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|ticket| ticket["ticketId"] == id)
+                .unwrap()
+                .clone()
+        };
+        let listed = snapshot(&mut session).await;
+        assert_eq!(
+            summary(&listed, &tasks)["checklist"],
+            json!({ "done": 2, "total": 3 })
+        );
+        assert!(summary(&listed, &plain).get("checklist").is_none());
+
+        request(
+            &mut session,
+            "backlog.ticket.update",
+            json!({ "ticketId": tasks, "baseVersion": created["version"], "body": "No tasks" }),
+        )
+        .await;
+        let listed = snapshot(&mut session).await;
+        assert!(summary(&listed, &tasks).get("checklist").is_none());
+        session.harness.shutdown().await.unwrap();
+    }
+
     // Verifies: TEAM.SYS.BACKLOG-R02, TEAM.SYS.BACKLOG-R04
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ticket_changes_check_the_base_version_and_their_targets() {
@@ -1809,9 +1857,10 @@ mod tests {
 
     fn remembered(drafts: JsonValue) -> JsonValue {
         json!({
-            "selectedTicketId": hex(64, 1), "editing": true,
-            "filters": { "priority": "high", "status": null }, "showArchived": false,
-            "expandedEpicIds": [hex(64, 2)], "drafts": drafts,
+            "view": "list", "lanes": "none", "selectedTicketId": hex(64, 1),
+            "filters": { "epicId": hex(64, 3), "priority": "high", "assignee": null,
+                         "status": null, "text": "" },
+            "showArchived": false, "drafts": drafts,
         })
     }
 
@@ -1826,10 +1875,10 @@ mod tests {
             json!({ "state": null })
         );
         let ticket_key = hex(64, 1);
-        let new_key = format!("new:{}", hex(64, 2));
+        let other_key = hex(64, 2);
         let state = remembered(json!({
             ticket_key.clone(): { "body": SENTINEL, "baseVersion": hex(82, 5) },
-            new_key.clone(): { "title": "New", "baseVersion": "" },
+            other_key.clone(): { "title": "Other", "baseVersion": hex(82, 6) },
         }));
         request(&mut session, "backlog.draft.put", json!({ "state": state })).await;
         assert_eq!(
@@ -1847,15 +1896,15 @@ mod tests {
         let cleared = request(&mut session, "backlog.draft.get", json!({})).await["state"].clone();
         assert_eq!(
             cleared["drafts"],
-            json!({ new_key: { "title": "New", "baseVersion": "" } })
+            json!({ other_key: { "title": "Other", "baseVersion": hex(82, 6) } })
         );
         assert_eq!(cleared["filters"], state["filters"]);
 
         let oversized = remembered(json!({
-            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": "" },
-            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": "" },
+            hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": hex(82, 1) },
+            hex(64, 2): { "body": "x".repeat(65_536), "baseVersion": hex(82, 2) },
+            hex(64, 3): { "body": "x".repeat(65_536), "baseVersion": hex(82, 3) },
+            hex(64, 4): { "body": "x".repeat(65_536), "baseVersion": hex(82, 4) },
         }));
         let failure = refusal(
             &mut session,
@@ -2085,6 +2134,7 @@ mod tests {
             epic_id: hex(64, 2),
             title: Some("Plan".into()),
             body: Some("short".into()),
+            checklist: None,
             status: Status::Ready,
             priority: Priority::High,
             assignee: None,

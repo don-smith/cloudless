@@ -148,6 +148,26 @@
         },
         "createdOrder": {
           "$ref": "#/$defs/version"
+        },
+        "checklist": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "total"
+          ],
+          "properties": {
+            "done": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            }
+          }
         }
       }
     },
@@ -398,7 +418,7 @@
     },
     "draftKey": {
       "type": "string",
-      "pattern": "^([0-9a-f]{64}|new:[0-9a-f]{64})$"
+      "pattern": "^[0-9a-f]{64}$"
     },
     "draft": {
       "type": "object",
@@ -407,38 +427,15 @@
         "baseVersion"
       ],
       "properties": {
+        "baseVersion": {
+          "$ref": "#/$defs/version"
+        },
         "title": {
           "type": "string",
           "maxLength": 256
         },
         "body": {
           "$ref": "#/$defs/body"
-        },
-        "status": {
-          "$ref": "#/$defs/status"
-        },
-        "priority": {
-          "$ref": "#/$defs/priority"
-        },
-        "assignee": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/principalId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "baseVersion": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/version"
-            },
-            {
-              "const": ""
-            }
-          ]
         }
       }
     },
@@ -446,32 +443,68 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "view",
+        "lanes",
         "filters",
         "showArchived",
         "drafts"
       ],
       "properties": {
-        "selectedTicketId": {
-          "$ref": "#/$defs/recordId"
+        "view": {
+          "type": "string",
+          "enum": [
+            "board",
+            "ticket",
+            "list"
+          ]
         },
-        "selectedEpicId": {
-          "$ref": "#/$defs/recordId"
-        },
-        "editing": {
-          "type": "boolean"
+        "lanes": {
+          "type": "string",
+          "enum": [
+            "none",
+            "epic",
+            "assignee",
+            "priority"
+          ]
         },
         "filters": {
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "epicId",
             "priority",
-            "status"
+            "assignee",
+            "status",
+            "text"
           ],
           "properties": {
+            "epicId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/recordId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "priority": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/priority"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "assignee": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/principalId"
+                },
+                {
+                  "const": "unassigned"
                 },
                 {
                   "type": "null"
@@ -490,18 +523,21 @@
                   "type": "null"
                 }
               ]
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 256
             }
           }
         },
         "showArchived": {
           "type": "boolean"
         },
-        "expandedEpicIds": {
-          "type": "array",
-          "maxItems": 1024,
-          "items": {
-            "$ref": "#/$defs/recordId"
-          }
+        "selectedTicketId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "layout": {
+          "$ref": "#/$defs/panelLayout"
         },
         "drafts": {
           "type": "object",
@@ -512,14 +548,6 @@
           "additionalProperties": {
             "$ref": "#/$defs/draft"
           }
-        },
-        "navWidth": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4096
-        },
-        "layout": {
-          "$ref": "#/$defs/panelLayout"
         }
       }
     },
