@@ -1,5 +1,5 @@
 {
-  "description": "Shared Markdown merge scenarios. Each row runs against markdown::merge (backend cargo test) and through document.revise (system test). Steps: (1) a new Document's genesis is revised to `initial` and that version is `initial`; (2) a person applies `concurrentHumanEdits` on their own replica, each inserting `text` at the start or end of the first text run of top-level block `block`, and the replicas sync; (3) the revision is merged against `base`: `initial` (the version the agent exported) or `current` (after the person's edits); (4) every replica exports `expectedMarkdown`, and when `expectedOps` is present the revision produced exactly that many Loro operations (0 means no change and no record).",
+  "description": "Shared Markdown merge scenarios. Each row runs against markdown::merge (backend cargo test) and through document.revise (system test). Steps: (1) a new Document's genesis is revised to `initial` and that version is `initial`; (2) a person applies `concurrentHumanEdits` on their own replica and the replicas sync. An edit with `at` and `text` inserts `text` at the start or end of the first text run of top-level block `block`, or, with `cell` [row, column], of that cell of the table `block` (creating the run when the cell is empty), or, with `item`, of the leading paragraph of that item of the list `block`; an edit with `item` and `checked` ticks (true) or clears (false) that task item of the list `block`; an edit with `insertRow` inserts a table row of body cells holding `cells` at that row index of the table `block`, as the editor does; (3) the revision is merged against `base`: `initial` (the version the agent exported) or `current` (after the person's edits); (4) every replica exports `expectedMarkdown`, and when `expectedOps` is present the revision produced exactly that many Loro operations (0 means no change and no record).",
   "scenarios": [
     {
       "name": "agent rewrites a sentence and adds a list item while a person types in two other places",
@@ -114,12 +114,12 @@
       "initial": "x\n",
       "base": "initial",
       "concurrentHumanEdits": [],
-      "revision": "- [ ] task\n\n![alt](https://x.test/a.png)\n",
-      "expectedMarkdown": "- \\[ \\] task\n\n\\!\\[alt\\](https://x.test/a.png)\n"
+      "revision": "![alt](https://x.test/a.png)\n",
+      "expectedMarkdown": "\\!\\[alt\\](https://x.test/a.png)\n"
     },
     {
-      "name": "a person adds a table row while an agent edits a cell; the table merges and is not duplicated",
-      "initial": "# Team\n\n| Name | Role |\n|---|---|\n| Ada | lead |\n| Lin | dev |\n",
+      "name": "a person adds a row to a Preserved Block table while an agent edits a cell; the table merges and is not duplicated",
+      "initial": "# Team\n\n| Name <br> | Role |\n|---|---|\n| Ada | lead |\n| Lin | dev |\n",
       "base": "initial",
       "concurrentHumanEdits": [
         {
@@ -128,12 +128,182 @@
           "text": "\n| Mo | ops |"
         }
       ],
-      "revision": "# Team\n\n| Name | Role |\n|---|---|\n| Ada | owner |\n| Lin | dev |\n",
-      "expectedMarkdown": "# Team\n\n| Name | Role |\n|---|---|\n| Ada | owner |\n| Lin | dev |\n| Mo | ops |\n"
+      "revision": "# Team\n\n| Name <br> | Role |\n|---|---|\n| Ada | owner |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name <br> | Role |\n|---|---|\n| Ada | owner |\n| Lin | dev |\n| Mo | ops |\n"
+    },
+    {
+      "name": "an agent edits one table cell while a person types in another cell of the same row; both land in their cells",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "cell": [
+            2,
+            0
+          ],
+          "at": "end",
+          "text": " Chen"
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | developer |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin Chen | developer |\n"
+    },
+    {
+      "name": "a person adds a table row while an agent edits a cell; the table merges and is not duplicated",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "insertRow": 3,
+          "cells": [
+            "Mo",
+            "ops"
+          ]
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | owner |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | owner |\n| Lin | dev |\n| Mo | ops |\n"
+    },
+    {
+      "name": "an agent adds a table row in the middle while a person types in the row after it",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "cell": [
+            2,
+            1
+          ],
+          "at": "end",
+          "text": " (acting)"
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Kim | design |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Kim | design |\n| Lin | dev (acting) |\n"
+    },
+    {
+      "name": "an agent deletes a table row while a person types in another row",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "cell": [
+            2,
+            0
+          ],
+          "at": "start",
+          "text": "Dr "
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Dr Lin | dev |\n",
+      "expectedOps": 1
+    },
+    {
+      "name": "an agent adds a table column in the middle while a person types in a cell after it",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "cell": [
+            1,
+            1
+          ],
+          "at": "end",
+          "text": " now"
+        }
+      ],
+      "revision": "# Team\n\n| Name | Home | Role |\n| --- | --- | --- |\n| Ada | UK | lead |\n| Lin | NZ | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Home | Role |\n| --- | --- | --- |\n| Ada | UK | lead now |\n| Lin | NZ | dev |\n"
+    },
+    {
+      "name": "an agent deletes a table column while a person types in a kept cell",
+      "initial": "| Name | Home | Role |\n| --- | --- | --- |\n| Ada | UK | lead |\n| Lin | NZ | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "cell": [
+            2,
+            2
+          ],
+          "at": "end",
+          "text": "eloper"
+        }
+      ],
+      "revision": "| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "expectedMarkdown": "| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | developer |\n",
+      "expectedOps": 3
+    },
+    {
+      "name": "an agent renames a table header; its column keeps its cells and a person's edit below it",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "cell": [
+            1,
+            1
+          ],
+          "at": "start",
+          "text": "team "
+        }
+      ],
+      "revision": "# Team\n\n| Name | Duty |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Duty |\n| --- | --- |\n| Ada | team lead |\n| Lin | dev |\n"
+    },
+    {
+      "name": "an agent changes table column alignment, clearing one and setting another",
+      "initial": "| a | b | c |\n| :-- | --: | --- |\n| 1 | 2 | 3 |\n",
+      "base": "initial",
+      "concurrentHumanEdits": [],
+      "revision": "| a | b | c |\n| --- | --: | :-: |\n| 1 | 2 | 3 |\n",
+      "expectedMarkdown": "| a | b | c |\n| --- | --: | :-: |\n| 1 | 2 | 3 |\n",
+      "expectedOps": 2
+    },
+    {
+      "name": "a revision against a table a person left ragged merges into its cells",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "current",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "insertRow": 3,
+          "cells": [
+            "Mo"
+          ]
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n| Mo | ops |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n| Mo | ops |\n",
+      "expectedOps": 10
+    },
+    {
+      "name": "an unchanged export of a table a person left ragged is a no-op",
+      "initial": "# Team\n\n| Name | Role |\n| --- | --- |\n| Ada | lead |\n| Lin | dev |\n",
+      "base": "current",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "insertRow": 1,
+          "cells": [
+            "Mo"
+          ]
+        }
+      ],
+      "revision": "# Team\n\n| Name | Role |\n| --- | --- |\n| Mo |  |\n| Ada | lead |\n| Lin | dev |\n",
+      "expectedMarkdown": "# Team\n\n| Name | Role |\n| --- | --- |\n| Mo |  |\n| Ada | lead |\n| Lin | dev |\n",
+      "expectedOps": 0
     },
     {
       "name": "an agent replaces a table with prose",
-      "initial": "Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nOutro.\n",
+      "initial": "Intro.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nOutro.\n",
       "base": "current",
       "concurrentHumanEdits": [],
       "revision": "Intro.\n\nThe table said one and two.\n\nOutro.\n",
@@ -141,20 +311,70 @@
     },
     {
       "name": "an unchanged table, front matter and HTML block merge to nothing",
-      "initial": "---\nt: 1\n---\n\n| a |\n|---|\n\n<div>\n</div>\n",
+      "initial": "---\nt: 1\n---\n\n| a |\n| --- |\n\n<div>\n</div>\n",
       "base": "current",
       "concurrentHumanEdits": [],
-      "revision": "---\nt: 1\n---\n\n| a |\n|---|\n\n<div>\n</div>\n",
-      "expectedMarkdown": "---\nt: 1\n---\n\n| a |\n|---|\n\n<div>\n</div>\n",
+      "revision": "---\nt: 1\n---\n\n| a |\n| --- |\n\n<div>\n</div>\n",
+      "expectedMarkdown": "---\nt: 1\n---\n\n| a |\n| --- |\n\n<div>\n</div>\n",
       "expectedOps": 0
     },
     {
-      "name": "an agent's table that uses a reference definition keeps its lines and its target",
+      "name": "an agent edits one front matter field while a person adds a field at its end; both land in the front matter",
+      "initial": "---\ntitle: Plan\nstatus: draft\n---\n\nBody.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "at": "end",
+          "text": "\nowner: don"
+        }
+      ],
+      "revision": "---\ntitle: Plan\nstatus: done\n---\n\nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\nstatus: done\nowner: don\n---\n\nBody.\n"
+    },
+    {
+      "name": "an agent adds front matter while a person types in the first paragraph; it goes first",
+      "initial": "Body.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "at": "start",
+          "text": "Today "
+        }
+      ],
+      "revision": "---\ntitle: Plan\n---\n\nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\n---\n\nToday Body.\n"
+    },
+    {
+      "name": "an agent removes front matter while a person types in the paragraph after it",
+      "initial": "---\ntitle: Plan\n---\n\nBody.\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 1,
+          "at": "end",
+          "text": " More."
+        }
+      ],
+      "revision": "Body.\n",
+      "expectedMarkdown": "Body. More.\n"
+    },
+    {
+      "name": "front matter with whitespace after its delimiters is front matter, written without it",
+      "initial": "Body.\n",
+      "base": "current",
+      "concurrentHumanEdits": [],
+      "revision": "--- \ntitle: Plan\n---  \nBody.\n",
+      "expectedMarkdown": "---\ntitle: Plan\n---\n\nBody.\n"
+    },
+    {
+      "name": "an agent's table that uses a reference definition keeps its target in its cell",
       "initial": "Intro.\n",
       "base": "current",
       "concurrentHumanEdits": [],
       "revision": "Intro.\n\n| a |\n|---|\n| [x][r] ![p][i] |\n\n[r]: https://x.test/page\n[i]: https://x.test/p.png\n",
-      "expectedMarkdown": "Intro.\n\n| a |\n|---|\n| [x][r] ![p][i] |\n\n[x](https://x.test/page) \\!\\[p\\](https://x.test/p.png)\n"
+      "expectedMarkdown": "Intro.\n\n| a |\n| --- |\n| [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png) |\n"
     },
     {
       "name": "the same in a list item",
@@ -162,7 +382,7 @@
       "base": "current",
       "concurrentHumanEdits": [],
       "revision": "- Item\n\n  | a |\n  |---|\n  | [x][r] ![p][i] |\n\n[r]: https://x.test/page\n[i]: https://x.test/p.png\n",
-      "expectedMarkdown": "- Item\n  \n  | a |\n  |---|\n  | [x][r] ![p][i] |\n  \n  [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png)\n"
+      "expectedMarkdown": "- Item\n  \n  | a |\n  | --- |\n  | [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png) |\n"
     },
     {
       "name": "the same in a blockquote",
@@ -170,23 +390,84 @@
       "base": "current",
       "concurrentHumanEdits": [],
       "revision": "> | a |\n> |---|\n> | [x][r] ![p][i] |\n\n[r]: https://x.test/page\n[i]: https://x.test/p.png\n",
-      "expectedMarkdown": "> | a |\n> |---|\n> | [x][r] ![p][i] |\n> \n> [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png)\n"
+      "expectedMarkdown": "> | a |\n> | --- |\n> | [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png) |\n"
     },
     {
-      "name": "the same for a table that falls back to literal text",
+      "name": "a table that falls back to literal text keeps its target in a paragraph after it",
       "initial": "Intro.\n",
       "base": "current",
       "concurrentHumanEdits": [],
-      "revision": "-\t| a |\n\t|---|\n\t| [x][r] ![p][i] |\n\n[r]: https://x.test/page\n[i]: https://x.test/p.png\n",
-      "expectedMarkdown": "- | a | |---| | \\[x\\]\\[r\\] \\!\\[p\\]\\[i\\] |\n  \n  [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png)\n"
+      "revision": "-\t| a |\n\t|---|\n\t| [x][r] ![p][i] <br> |\n\n[r]: https://x.test/page\n[i]: https://x.test/p.png\n",
+      "expectedMarkdown": "- | a | |---| | \\[x\\]\\[r\\] \\!\\[p\\]\\[i\\] \\<br\\> |\n  \n  [x](https://x.test/page) \\!\\[p\\](https://x.test/p.png)\n"
     },
     {
-      "name": "a table with its links paragraph merges to nothing, and so does the same text with the definition back",
-      "initial": "| a |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n",
+      "name": "a Preserved Block table with its links paragraph merges to nothing, and so does the same text with the definition back",
+      "initial": "| a <br> |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n",
       "base": "current",
       "concurrentHumanEdits": [],
-      "revision": "| a |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n\n[r]: https://x.test/page\n",
-      "expectedMarkdown": "| a |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n",
+      "revision": "| a <br> |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n\n[r]: https://x.test/page\n",
+      "expectedMarkdown": "| a <br> |\n|---|\n| [x][r] |\n\n[x](https://x.test/page)\n",
+      "expectedOps": 0
+    },
+    {
+      "name": "a person ticks a task while an agent edits its text",
+      "initial": "- [ ] Write the plan\n- [ ] Review it\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "item": 0,
+          "checked": true
+        }
+      ],
+      "revision": "- [ ] Write the plan today\n- [ ] Review it\n",
+      "expectedMarkdown": "- [x] Write the plan today\n- [ ] Review it\n"
+    },
+    {
+      "name": "an agent ticks a task while a person types in it",
+      "initial": "- [ ] Write the plan\n- [ ] Review it\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "item": 1,
+          "at": "end",
+          "text": " twice"
+        }
+      ],
+      "revision": "- [ ] Write the plan\n- [x] Review it\n",
+      "expectedMarkdown": "- [ ] Write the plan\n- [x] Review it twice\n"
+    },
+    {
+      "name": "a person clears a task while an agent adds one",
+      "initial": "1. [x] One\n2. [x] Two\n",
+      "base": "initial",
+      "concurrentHumanEdits": [
+        {
+          "block": 0,
+          "item": 0,
+          "checked": false
+        }
+      ],
+      "revision": "1. [x] One\n2. [x] Two\n3. [ ] Three\n",
+      "expectedMarkdown": "1. [ ] One\n2. [x] Two\n3. [ ] Three\n"
+    },
+    {
+      "name": "an agent turns an item into a task and a task back into an item",
+      "initial": "- a\n- [x] b\n  - [ ] c\n",
+      "base": "current",
+      "concurrentHumanEdits": [],
+      "revision": "- [ ] a\n- b\n  - [ ] c\n",
+      "expectedMarkdown": "- [ ] a\n- b\n  - [ ] c\n",
+      "expectedOps": 2
+    },
+    {
+      "name": "an unchanged task list revision changes nothing",
+      "initial": "- [x] done\n  - [ ] nested\n- plain\n\n<!-- end list -->\n\n3. [ ] ordered\n",
+      "base": "current",
+      "concurrentHumanEdits": [],
+      "revision": "- [x] done\n  - [ ] nested\n- plain\n\n<!-- end list -->\n\n3. [ ] ordered\n",
+      "expectedMarkdown": "- [x] done\n  - [ ] nested\n- plain\n\n<!-- end list -->\n\n3. [ ] ordered\n",
       "expectedOps": 0
     }
   ]

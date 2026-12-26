@@ -14,12 +14,15 @@ import { EditorView } from "prosemirror-view";
 import { LoroSyncPlugin, LoroUndoPlugin, createNodeFromLoroObj } from "loro-prosemirror";
 import type { LoroDocType } from "loro-prosemirror";
 import type { LoroDoc } from "loro-crdt";
-import { guardPlugin, selectionIsPreserved } from "./guard";
+import { MAX_TABLE_CELLS, guardPlugin, selectionIsPreserved } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { preservedPlugin } from "./preserved";
+import { clearEmptyFrontMatter, selectionInFrontMatter } from "./front-matter";
 import { schema } from "./schema";
 import { headingCopyPlugin, headingLinksOf } from "./heading-copy";
 import type { HeadingLink } from "./heading-links";
+import { insertTable, localTableEditing, tableDecorations, tableIcon, tableKeymap, tableToolbarPlugin } from "./tables";
+import { splitTaskItem, taskInputRule, taskItemViews } from "./tasks";
 import { UndoHistory, guardedRedo, guardedUndo, historyPlugin } from "./undo";
 
 /** A Comment quote is at most this many UTF-8 bytes (the Backend's `MAX_QUOTE`). */
@@ -129,9 +132,12 @@ const fenceOnEnter: Command = (state, dispatch) => {
   return true;
 };
 
-/** A block style never applies to a selected Preserved Block, whose source cannot become text. */
+/**
+ * A block style never applies to a selected Preserved Block, whose source cannot become text, nor
+ * to front matter, which stays YAML.
+ */
 function notOnPreserved(command: Command): Command {
-  return (state, dispatch, view) => !selectionIsPreserved(state) && command(state, dispatch, view);
+  return (state, dispatch, view) => !selectionIsPreserved(state) && !selectionInFrontMatter(state) && command(state, dispatch, view);
 }
 
 /**
@@ -280,6 +286,7 @@ export function editorInputRules(): Plugin {
       wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list),
       textblockTypeInputRule(/^```([A-Za-z0-9_+-]*)\s$/, nodes.code_block, (match) => ({ params: match[1] ?? "" })),
       ruleInputRule,
+      taskInputRule,
       markRule(/(?<![*\w])\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/, marks.strong),
       markRule(/(?<![_\w])__([^_\s](?:[^_]*[^_\s])?)__$/, marks.strong),
       markRule(/(?<![*\w])\*([^*\s](?:[^*]*[^*\s])?)\*$/, marks.em),
@@ -296,7 +303,7 @@ export function editorKeymap(openLink: () => boolean): Record<string, Command> {
     "Mod-z": guardedUndo,
     "Shift-Mod-z": guardedRedo,
     "Mod-y": guardedRedo,
-    Backspace: chainCommands(undoInputRule, selectPreservedBeside(-1)),
+    Backspace: chainCommands(undoInputRule, clearEmptyFrontMatter, selectPreservedBeside(-1)),
     Delete: selectPreservedBeside(1),
     "Mod-b": editorCommands.strong,
     "Mod-i": editorCommands.em,
@@ -313,7 +320,7 @@ export function editorKeymap(openLink: () => boolean): Record<string, Command> {
     "Mod-_": editorCommands.horizontalRule,
     "Shift-Enter": chainCommands(exitCode, insertHardBreak),
     "Mod-Enter": chainCommands(exitCode, insertHardBreak),
-    Enter: chainCommands(paragraphBelowPreserved, fenceOnEnter, splitListItem(nodes.list_item)),
+    Enter: chainCommands(paragraphBelowPreserved, fenceOnEnter, splitTaskItem, splitListItem(nodes.list_item)),
     "Mod-[": liftListItem(nodes.list_item),
     "Mod-]": sinkListItem(nodes.list_item),
   };
@@ -331,7 +338,12 @@ export function editorPlugins(doc: LoroDoc, guard: GuardHost, openLink: () => bo
     LoroSyncPlugin({ doc: loro }),
     historyPlugin(history),
     LoroUndoPlugin({ doc, undoManager: history.manager }),
+    // Tables come after history and undo, and their keys before every other keymap.
+    localTableEditing(),
+    tableDecorations(),
+    keymap(tableKeymap()),
     preservedPlugin(),
+    taskItemViews(),
     editorInputRules(),
     keymap(editorKeymap(openLink)),
     keymap(baseKeymap),
@@ -372,7 +384,11 @@ const REFUSAL_TEXT: Readonly<Record<GuardRefusal, string>> = {
   step_unknown: "That change could not be checked, so it cannot be undone or redone.",
   preserved_read_only: "This block is kept exactly as written. Edit it in a mapped file or ask an agent.",
   front_matter_first: "Front matter stays at the very top of the Document.",
+  table_too_large: `A table holds at most ${MAX_TABLE_CELLS.toLocaleString("en")} cells. Split it into smaller tables, or remove rows or columns first.`,
 };
+
+/** The largest table the insert picker offers, in rows and in columns. */
+export const TABLE_PICKER_SIZE = 8;
 
 export type DocumentEditorOptions = Readonly<{
   guard: Omit<GuardHost, "refused">;
@@ -403,6 +419,11 @@ export class DocumentEditor {
   private readonly linkInput: HTMLInputElement;
   private readonly linkError: HTMLElement;
   private readonly buttons: Array<{ element: HTMLButtonElement; item: ToolbarItem }> = [];
+  private readonly tableButton: HTMLButtonElement;
+  private readonly tablePicker: HTMLElement;
+  private readonly tablePopover: HTMLElement;
+  private readonly tableCaption: HTMLElement;
+  private readonly tableCells: HTMLButtonElement[] = [];
   private readonly actionButtons: HTMLButtonElement[] = [];
   private readonly options: DocumentEditorOptions;
   private view: EditorView | null = null;
@@ -426,6 +447,10 @@ export class DocumentEditor {
     this.toolbar.className = "editor-toolbar";
     this.toolbar.setAttribute("role", "toolbar");
     this.toolbar.setAttribute("aria-label", "Formatting");
+    this.tableButton = document.createElement("button");
+    this.tablePopover = document.createElement("div");
+    this.tableCaption = document.createElement("p");
+    this.tablePicker = this.createTablePicker();
 
     // Block styles are buttons, not a `<select>`: WebKit's own select rendering trips the
     // frame's `style-src` policy.
@@ -456,7 +481,7 @@ export class DocumentEditor {
         { label: "Redo", title: "Redo (⇧⌘Z)", command: guardedRedo },
       ],
     ];
-    for (const group of groups) {
+    for (const [index, group] of groups.entries()) {
       const wrapper = document.createElement("span");
       wrapper.className = "editor-toolbar-group";
       for (const item of group) {
@@ -473,6 +498,8 @@ export class DocumentEditor {
         wrapper.append(element);
         this.buttons.push({ element, item });
       }
+      // The insert-table control sits with the other block inserts, after the rule.
+      if (index === 2) wrapper.append(this.tablePicker);
       this.toolbar.append(wrapper);
     }
     const actions = document.createElement("span");
@@ -623,6 +650,7 @@ export class DocumentEditor {
   }
 
   destroy(): void {
+    this.closeTablePicker(false);
     const owner = this.element.ownerDocument;
     owner.removeEventListener("keydown", this.followModifier, true);
     owner.removeEventListener("keyup", this.followModifier, true);
@@ -648,6 +676,7 @@ export class DocumentEditor {
       plugins: [
         ...editorPlugins(doc, guard, () => this.openLink()),
         headingCopyPlugin({ indicator: this.headingCopied, ...(this.options.copyHeading ? { copy: this.options.copyHeading } : {}) }),
+        tableToolbarPlugin(),
       ],
     });
     const view: EditorView = new EditorView(this.surface, {
@@ -744,6 +773,124 @@ export class DocumentEditor {
       if (item.active) element.setAttribute("aria-pressed", String(state !== null && item.active(state)));
     }
     for (const action of this.actionButtons) action.disabled = this.view === null;
+    this.tableButton.disabled = state === null || !usable || !insertTable(1, 1)(state, undefined, view ?? undefined);
+    if (this.tableButton.disabled) this.closeTablePicker(false);
+  }
+
+  /**
+   * The insert-table control: an icon button that opens a size picker of up to
+   * {@link TABLE_PICKER_SIZE} × {@link TABLE_PICKER_SIZE} cells. Pointing at a cell, or moving to
+   * it with the arrow keys, previews the size; choosing it inserts the table.
+   */
+  private createTablePicker(): HTMLElement {
+    const wrapper = document.createElement("span");
+    wrapper.className = "table-picker-control";
+    const button = this.tableButton;
+    button.type = "button";
+    button.className = "editor-tool editor-insert-table";
+    button.title = "Insert table";
+    button.setAttribute("aria-label", "Insert table");
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-expanded", "false");
+    button.append(tableIcon("table"));
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      if (this.tablePopover.hidden) this.openTablePicker();
+      else this.closeTablePicker(true);
+    });
+
+    const popover = this.tablePopover;
+    popover.className = "table-picker";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", "Table size");
+    popover.hidden = true;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "table-picker-close";
+    close.title = "Close";
+    close.setAttribute("aria-label", "Close");
+    close.append(tableIcon("close"));
+    close.addEventListener("click", () => this.closeTablePicker(true));
+    const grid = document.createElement("div");
+    grid.className = "table-picker-grid";
+    const size = TABLE_PICKER_SIZE;
+    for (let row = 1; row <= size; row += 1) {
+      for (let column = 1; column <= size; column += 1) {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "table-picker-cell";
+        cell.tabIndex = -1;
+        cell.setAttribute("aria-label", `${String(column)} by ${String(row)} table`);
+        cell.addEventListener("mouseenter", () => this.previewTable(row, column));
+        cell.addEventListener("focus", () => this.previewTable(row, column));
+        cell.addEventListener("click", () => {
+          this.closeTablePicker(false);
+          this.run(insertTable(row, column));
+        });
+        cell.addEventListener("keydown", (event) => {
+          const move: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+          const step = move[event.key];
+          if (step === undefined) return;
+          event.preventDefault();
+          const nextRow = Math.min(size, Math.max(1, row + step[0]));
+          const nextColumn = Math.min(size, Math.max(1, column + step[1]));
+          this.tableCells[(nextRow - 1) * size + nextColumn - 1]?.focus();
+        });
+        this.tableCells.push(cell);
+        grid.append(cell);
+      }
+    }
+    grid.addEventListener("mouseleave", () => this.previewTable(0, 0));
+    this.tableCaption.className = "table-picker-caption";
+    this.tableCaption.setAttribute("aria-live", "polite");
+    popover.append(close, grid, this.tableCaption);
+    popover.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeTablePicker(true);
+    });
+    wrapper.append(button, popover);
+    return wrapper;
+  }
+
+  private readonly closeOnOutsidePress = (event: Event): void => {
+    if (!event.composedPath().includes(this.tablePicker)) this.closeTablePicker(false);
+  };
+
+  private openTablePicker(): void {
+    if (this.view === null || !this.editable || this.tableButton.disabled) return;
+    this.tablePopover.hidden = false;
+    this.tableButton.setAttribute("aria-expanded", "true");
+    this.tableButton.setAttribute("aria-pressed", "true");
+    this.previewTable(0, 0);
+    this.element.ownerDocument.addEventListener("mousedown", this.closeOnOutsidePress, true);
+    const first = this.tableCells[0];
+    if (first) {
+      first.tabIndex = 0;
+      first.focus({ preventScroll: true });
+    }
+  }
+
+  /** Closes the size picker; `refocus` returns the caret to the editor. */
+  private closeTablePicker(refocus: boolean): void {
+    if (this.tablePopover.hidden) return;
+    this.tablePopover.hidden = true;
+    this.tableButton.setAttribute("aria-expanded", "false");
+    this.tableButton.removeAttribute("aria-pressed");
+    this.element.ownerDocument.removeEventListener("mousedown", this.closeOnOutsidePress, true);
+    if (refocus) this.view?.focus();
+  }
+
+  /** Marks the cells of a `columns` × `rows` table (none for 0) and names its size. */
+  private previewTable(rows: number, columns: number): void {
+    const size = TABLE_PICKER_SIZE;
+    this.tableCells.forEach((cell, index) => {
+      cell.classList.toggle("is-chosen", Math.floor(index / size) < rows && index % size < columns);
+    });
+    this.tableCaption.textContent = rows > 0 && columns > 0
+      ? `${String(columns)} × ${String(rows)}: the first row is the header`
+      : "Choose a size";
   }
 }
 

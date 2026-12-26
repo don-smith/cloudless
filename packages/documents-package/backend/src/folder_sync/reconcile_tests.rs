@@ -589,6 +589,24 @@ async fn lossy_files_are_refused_and_left_byte_for_byte() {
     fixture.shutdown().await;
 }
 
+// Verifies: TEAM.SYS.DOCS-R14 (No lost text) — an ordered task list loses no text: the item
+// numbers export renumbers and an `[X]` it writes `[x]` are syntax, so the file imports.
+#[tokio::test]
+async fn an_ordered_task_list_imports_without_a_lossy_refusal() {
+    let fixture = Fixture::new().await;
+    fixture.write("Tasks.md", "1) [ ] Draft\n1) [X] Review\n   * [ ] nested\n");
+    let outcome = fixture.folder().await;
+    assert_eq!(outcome.refused, 0, "{outcome:?}");
+    assert_eq!(outcome.created, 1, "{outcome:?}");
+    assert!(fixture.refusals().is_empty());
+    let tasks = fixture.titled("Tasks").id;
+    assert_eq!(
+        fixture.text(&tasks),
+        "1. [ ] Draft\n2. [x] Review\n   - [ ] nested\n"
+    );
+    fixture.shutdown().await;
+}
+
 // Verifies: TEAM.SYS.DOCS-R14 (No lost text) — an oversize file is refused before any record: no Document, empty or not.
 #[tokio::test]
 async fn an_oversize_file_leaves_no_document() {

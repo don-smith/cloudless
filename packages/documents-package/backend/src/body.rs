@@ -21,7 +21,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use loro::{ExportMode, Frontiers, LoroDoc, LoroError, VersionVector};
 
 use crate::domain::MAX_UPDATE;
-use crate::markdown::{self, Block, Inline, MergeError, SchemaViolation};
+use crate::markdown::{self, Block, Inline, MAX_TABLE_CELLS, MergeError, SchemaViolation};
 
 /// Local growth budget, in UTF-8 bytes of text content. Valid remote merges can exceed it, and
 /// then only edits that do not grow the body are accepted until it is back under budget.
@@ -30,7 +30,7 @@ pub(crate) const MAX_TEXT_BYTES: usize = 192 * 1024;
 pub(crate) const MAX_RECENT_IDENTITIES: usize = 256;
 /// The format this build reads. Bump it in any change that adds a body node or a record kind, so
 /// that an Installation re-evaluates once what an older build paused or quarantined (ADR 0042).
-pub(crate) const FORMAT_GENERATION: u32 = 2;
+pub(crate) const FORMAT_GENERATION: u32 = 3;
 
 /// Every peer this process has handed out, so a peer is never reused even across Documents.
 static ALLOCATED_PEERS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
@@ -44,7 +44,8 @@ pub(crate) enum BodyError {
     RecordTooLarge,
     /// The resulting tree is not a body under the shared schema.
     Schema(SchemaViolation),
-    /// The update would grow the body beyond [`MAX_TEXT_BYTES`], or grow one already above it.
+    /// The update would grow the body beyond [`MAX_TEXT_BYTES`], or grow one already above it,
+    /// or grow a table beyond [`MAX_TABLE_CELLS`] cells (see [`table_overflow`]).
     TooLarge,
     /// The bytes are not a Loro update, add no operation, or depend on history the body lacks.
     InvalidUpdate,
@@ -336,8 +337,9 @@ impl DocumentBody {
     /// Validates one local update on a fork, then stages it as the next record.
     ///
     /// The update must hold operations only from `session_peer`, fit one record, leave a tree
-    /// valid under the shared schema, and respect the growth budget. Only then is it staged
-    /// for exactly one `document.edit` append and adopted as the visible body.
+    /// valid under the shared schema, and respect the growth budgets of text and of table cells.
+    /// Only then is it staged for exactly one `document.edit` append and adopted as the visible
+    /// body.
     pub(crate) fn accept_local_update(
         &mut self,
         session_peer: u64,
@@ -375,6 +377,10 @@ impl DocumentBody {
         let blocks = markdown::read_tree(&candidate.doc).map_err(BodyError::Schema)?;
         let next = content_bytes(&blocks);
         if next > MAX_TEXT_BYTES && next > self.content_bytes() {
+            return Err(BodyError::TooLarge);
+        }
+        let overflow = table_overflow(&blocks);
+        if overflow > 0 && overflow > self.table_overflow() {
             return Err(BodyError::TooLarge);
         }
         let text = render(&candidate.doc);
@@ -535,6 +541,12 @@ impl DocumentBody {
             .map(|blocks| content_bytes(&blocks))
             .unwrap_or(0)
     }
+
+    fn table_overflow(&self) -> usize {
+        markdown::read_tree(&self.doc)
+            .map(|blocks| table_overflow(&blocks))
+            .unwrap_or(0)
+    }
 }
 
 /// Merges `revision`, a Markdown revision of `base`, into `source` as `peer` (see
@@ -550,6 +562,22 @@ pub(crate) fn merge_revision(
         MergeError::BaseUnavailable => BodyError::BaseUnavailable,
         MergeError::Schema(violation) => BodyError::Schema(violation),
         MergeError::PeerInUse | MergeError::Loro(_) | MergeError::Internal(_) => BodyError::Loro,
+    })
+}
+
+/// Converts what an older build stored in `source` into structured nodes, as `peer`, in one
+/// update that fits a record (see [`markdown::convert_legacy`]); `None` when nothing converts.
+/// `source` is not changed. The caller stages the update as a local update from `peer`.
+pub(crate) fn convert_legacy(
+    source: &LoroDoc,
+    peer: u64,
+) -> Result<Option<markdown::Converted>, BodyError> {
+    markdown::convert_legacy(source, peer, MAX_UPDATE).map_err(|error| match error {
+        MergeError::Schema(violation) => BodyError::Schema(violation),
+        MergeError::BaseUnavailable
+        | MergeError::PeerInUse
+        | MergeError::Loro(_)
+        | MergeError::Internal(_) => BodyError::Loro,
     })
 }
 
@@ -635,10 +663,47 @@ fn content_bytes(blocks: &[Block]) -> usize {
                 .sum(),
             Block::Blockquote(children) => content_bytes(children),
             Block::Rule => 0,
-            Block::Code { text, .. } | Block::Preserved { source: text, .. } => text.len(),
+            Block::Code { text, .. }
+            | Block::FrontMatter { yaml: text }
+            | Block::Preserved { source: text, .. } => text.len(),
+            Block::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|inline| match inline {
+                    Inline::Text(text, _) => text.len(),
+                    Inline::Break => 1,
+                })
+                .sum(),
             Block::Bullet { items } | Block::Ordered { items, .. } => {
-                items.iter().map(|item| content_bytes(item)).sum()
+                items.iter().map(|item| content_bytes(&item.blocks)).sum()
             }
+        })
+        .sum()
+}
+
+/// How many cells the tables in `blocks` hold beyond [`MAX_TABLE_CELLS`], summed over tables, as
+/// each is written: every row as wide as the widest. A local update may not raise it; one that
+/// keeps or lowers it is accepted, so a table that concurrent edits grew past the budget stays
+/// editable and readable. It is never a schema violation.
+fn table_overflow(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Table { rows, .. } => {
+                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                (rows.len() * width).saturating_sub(MAX_TABLE_CELLS)
+            }
+            Block::Blockquote(children) => table_overflow(children),
+            Block::Bullet { items } | Block::Ordered { items, .. } => {
+                items.iter().map(|item| table_overflow(&item.blocks)).sum()
+            }
+            Block::Paragraph(_)
+            | Block::Heading { .. }
+            | Block::Rule
+            | Block::Code { .. }
+            | Block::FrontMatter { .. }
+            | Block::Preserved { .. } => 0,
         })
         .sum()
 }
@@ -737,7 +802,7 @@ mod tests {
             _ => panic!("the genesis has a children list"),
         };
         let node = children.insert_container(0, loro::LoroMap::new()).unwrap();
-        node.insert("nodeName", "table").unwrap();
+        node.insert("nodeName", "spreadsheet").unwrap();
         fork.commit();
         fork.export(ExportMode::updates(&before)).unwrap()
     }
@@ -857,7 +922,7 @@ mod tests {
         assert_eq!(
             body.accept_local_update(peer, request_id(), &junk),
             Err(BodyError::Schema(SchemaViolation::UnknownNode(
-                "table".into()
+                "spreadsheet".into()
             )))
         );
         assert_unchanged(&body);
@@ -940,6 +1005,167 @@ mod tests {
         alice
             .accept_local_update(peer, request_id(), &shrink)
             .expect("a shrinking edit stays allowed while over budget");
+    }
+
+    /// The `children` list of a node map.
+    fn children(map: &loro::LoroMap) -> loro::LoroList {
+        match map.get("children") {
+            Some(loro::ValueOrContainer::Container(loro::Container::List(list))) => list,
+            _ => panic!("the node has a children list"),
+        }
+    }
+
+    /// The `index`th child map of a node map.
+    fn child(map: &loro::LoroMap, index: usize) -> loro::LoroMap {
+        match children(map).get(index) {
+            Some(loro::ValueOrContainer::Container(loro::Container::Map(child))) => child,
+            _ => panic!("the node has a child map at {index}"),
+        }
+    }
+
+    /// A session update, as the editor's binding writes it, that changes the body's first block
+    /// (a table) through `change`.
+    fn table_update(
+        body: &DocumentBody,
+        peer: u64,
+        change: impl FnOnce(&loro::LoroMap),
+    ) -> Vec<u8> {
+        let fork = body.doc.fork();
+        fork.set_peer_id(peer).unwrap();
+        let before = fork.oplog_vv();
+        change(&child(&fork.get_map("doc"), 0));
+        fork.commit();
+        fork.export(ExportMode::updates(&before)).unwrap()
+    }
+
+    /// Appends a body row of `width` empty cells to `table`, as the editor's binding does.
+    fn add_row(table: &loro::LoroMap, width: usize) {
+        let rows = children(table);
+        let row = rows
+            .insert_container(rows.len(), loro::LoroMap::new())
+            .unwrap();
+        row.insert("nodeName", "table_row").unwrap();
+        row.insert_container("attributes", loro::LoroMap::new())
+            .unwrap();
+        let cells = row
+            .insert_container("children", loro::LoroList::new())
+            .unwrap();
+        for index in 0..width {
+            let cell = cells.insert_container(index, loro::LoroMap::new()).unwrap();
+            cell.insert("nodeName", "table_cell").unwrap();
+            let attributes = cell
+                .insert_container("attributes", loro::LoroMap::new())
+                .unwrap();
+            attributes.insert("colspan", 1.0).unwrap();
+            attributes.insert("rowspan", 1.0).unwrap();
+            cell.insert_container("children", loro::LoroList::new())
+                .unwrap();
+        }
+    }
+
+    /// Types `text` at the start of the first cell of `row`, which must hold a text run.
+    fn type_in_row(table: &loro::LoroMap, row: usize, text: &str) {
+        match children(&child(&child(table, row), 0)).get(0) {
+            Some(loro::ValueOrContainer::Container(loro::Container::Text(run))) => {
+                run.insert(0, text).unwrap();
+            }
+            _ => panic!("the cell holds text"),
+        }
+    }
+
+    /// A Markdown table of `columns` columns and `rows` rows, header included; every cell holds text.
+    fn table_markdown(columns: usize, rows: usize) -> String {
+        let row = |label: &str| {
+            let cells: Vec<String> = (0..columns)
+                .map(|column| format!("{label}{column}"))
+                .collect();
+            format!("| {} |\n", cells.join(" | "))
+        };
+        let mut markdown = row("h");
+        markdown.push_str(&format!("|{}\n", " --- |".repeat(columns)));
+        for index in 1..rows {
+            markdown.push_str(&row(&format!("r{index}c")));
+        }
+        markdown
+    }
+
+    fn cells_of_first_table(body: &DocumentBody) -> usize {
+        match markdown::read_tree(&body.doc).unwrap().first() {
+            Some(Block::Table { rows, .. }) => {
+                rows.len() * rows.iter().map(Vec::len).max().unwrap_or(0)
+            }
+            other => panic!("the first block is a table, not {other:?}"),
+        }
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R13 — a local update may grow a table to the cell budget, never past
+    // it; the refused update stages nothing.
+    #[test]
+    fn a_local_update_never_grows_a_table_past_its_cell_budget() {
+        let mut body = body_from(&genesis());
+        // 10 columns × 99 rows: one more row reaches exactly 1 000 cells.
+        edit(&mut body, &table_markdown(10, 99));
+        assert_eq!(cells_of_first_table(&body), 990);
+        let peer = body.allocate_peer();
+        let fill = table_update(&body, peer, |table| add_row(table, 10));
+        body.accept_local_update(peer, request_id(), &fill)
+            .expect("a table may reach the budget");
+        body.append_succeeded();
+        assert_eq!(cells_of_first_table(&body), MAX_TABLE_CELLS);
+        let text = body.text().to_owned();
+        let peer = body.allocate_peer();
+        let past = table_update(&body, peer, |table| add_row(table, 10));
+        assert_eq!(
+            body.accept_local_update(peer, request_id(), &past),
+            Err(BodyError::TooLarge)
+        );
+        assert!(!body.has_pending());
+        assert_eq!(body.text(), text);
+        assert_eq!(cells_of_first_table(&body), MAX_TABLE_CELLS);
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R13 — concurrent growth past the cell budget stays readable and
+    // editable: only an update that grows the table further is refused.
+    #[test]
+    fn a_table_grown_past_its_budget_concurrently_reads_and_accepts_non_growing_edits() {
+        let genesis = genesis();
+        let mut alice = body_from(&genesis);
+        let mut bob = body_from(&genesis);
+        let base = edit(&mut alice, &table_markdown(10, 99));
+        bob.import(&base).unwrap();
+        let peer = alice.allocate_peer();
+        let a = table_update(&alice, peer, |table| add_row(table, 10));
+        alice.accept_local_update(peer, request_id(), &a).unwrap();
+        alice.append_succeeded();
+        let peer = bob.allocate_peer();
+        let b = table_update(&bob, peer, |table| add_row(table, 10));
+        bob.accept_local_update(peer, request_id(), &b).unwrap();
+        bob.append_succeeded();
+        // Each reached the budget alone: merged, the table holds 101 rows.
+        alice.import(&b).unwrap();
+        bob.import(&a).unwrap();
+        assert_eq!(alice.text(), bob.text());
+        assert_eq!(cells_of_first_table(&alice), 1_010);
+
+        let peer = alice.allocate_peer();
+        let grow = table_update(&alice, peer, |table| add_row(table, 10));
+        assert_eq!(
+            alice.accept_local_update(peer, request_id(), &grow),
+            Err(BodyError::TooLarge)
+        );
+        let peer = alice.allocate_peer();
+        let typing = table_update(&alice, peer, |table| type_in_row(table, 1, "typed "));
+        alice
+            .accept_local_update(peer, request_id(), &typing)
+            .expect("typing in a cell keeps the table's size");
+        alice.append_succeeded();
+        assert!(alice.text().contains("typed r1c0"), "{}", alice.text());
+        let peer = alice.allocate_peer();
+        let shrink = table_update(&alice, peer, |table| children(table).delete(1, 1).unwrap());
+        alice
+            .accept_local_update(peer, request_id(), &shrink)
+            .expect("removing a row stays allowed while over budget");
+        assert_eq!(cells_of_first_table(&alice), MAX_TABLE_CELLS);
     }
 
     #[test]

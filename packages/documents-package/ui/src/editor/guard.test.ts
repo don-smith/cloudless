@@ -12,12 +12,13 @@ import type { Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  BLOCK_BUDGET_BYTES, RECORD_LIMIT_BYTES, TEXT_BUDGET_BYTES, estimateFragmentBytes, estimateNodeBytes,
-  estimateTransactionBytes, guardPlugin, planPaste, textBytes,
+  BLOCK_BUDGET_BYTES, MAX_TABLE_CELLS, RECORD_LIMIT_BYTES, TEXT_BUDGET_BYTES, estimateFragmentBytes, estimateNodeBytes,
+  estimateTransactionBytes, guardPlugin, planPaste, tableCells, tableOverflow, textBytes,
 } from "./guard";
 import type { GuardHost, GuardRefusal } from "./guard";
 import { MARK_EXPAND, schema } from "./schema";
 import { EXPORT_BUDGET_BYTES } from "./session";
+import { tableCommands } from "./tables";
 import { editorCommands, editorPlugins, initialDocument } from "./view";
 
 const GENESIS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/00-genesis.loro");
@@ -269,6 +270,72 @@ describe("structural edits", () => {
   });
 });
 
+describe("tables", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — a structural table command is costed as the whole table, typing
+  // in a cell as a text edit, and a full table's commands still fit one record.
+  function tableOf(columns: number, rows: number): Node {
+    return schema.node("table", null, Array.from({ length: rows }, (_, row) => schema.node("table_row", null,
+      Array.from({ length: columns }, (_, column) => schema.node(row === 0 ? "table_header" : "table_cell", null, [schema.text(`r${row}c${column}`)])))));
+  }
+
+  /** The position of the start of the text of cell (`row`, `column`) of the first block. */
+  function cellText(content: Node, row: number, column: number): number {
+    const table = content.child(0);
+    let pos = 1;
+    for (let index = 0; index < row; index += 1) pos += table.child(index).nodeSize;
+    pos += 1;
+    for (let index = 0; index < column; index += 1) pos += table.child(row).child(index).nodeSize;
+    return pos + 1;
+  }
+
+  it("cost typing in a cell as a text edit and a structural command as the whole table", () => {
+    const content = doc(tableOf(4, 30), paragraph("after"));
+    const state = EditorState.create({ schema, doc: content, selection: TextSelection.create(content, cellText(content, 5, 2)) });
+    const typing = state.tr.insertText("abc");
+    expect(estimateTransactionBytes(typing)).toBe(3);
+    let added: Transaction | null = null;
+    tableCommands.rowBelow(state, (tr) => { added = tr; });
+    expect(added).not.toBeNull();
+    expect(estimateTransactionBytes(added!)).toBeGreaterThanOrEqual(estimateNodeBytes(content.child(0)));
+  });
+
+  it("estimate a structural command on a full table within one record, and apply it", async () => {
+    const content = doc(tableOf(10, 100));
+    expect(estimateNodeBytes(content.child(0))).toBeLessThan(BLOCK_BUDGET_BYTES);
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(GENESIS)));
+    loro.configTextStyle(MARK_EXPAND);
+    loro.setPeerId(5n);
+    updateLoroToPmState(loro as unknown as LoroDocType, new Map(), EditorState.create({ schema, doc: content }));
+    loro.setPeerId(78n);
+    const sizes: number[] = [];
+    loro.subscribeLocalUpdates((update) => { sizes.push(update.byteLength); });
+    const host = new Host();
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ schema, doc: initialDocument(loro), plugins: editorPlugins(loro, host, () => true) }),
+    });
+    views.push(view);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, cellText(view.state.doc, 50, 4))));
+    expect(tableCommands.columnDelete(view.state, view.dispatch, view)).toBe(true);
+    expect(host.refusals).toEqual([]);
+    expect(view.state.doc.child(0).firstChild!.childCount).toBe(9);
+    expect(sizes.length).toBe(1);
+    expect(sizes[0]!).toBeLessThanOrEqual(RECORD_LIMIT_BYTES);
+  });
+
+  it("count the cells a table writes, padded to its widest row, beyond the budget", () => {
+    const ragged = schema.node("table", null, [
+      schema.node("table_row", null, Array.from({ length: 11 }, () => schema.node("table_header"))),
+      ...Array.from({ length: 99 }, () => schema.node("table_row", null, Array.from({ length: 10 }, () => schema.node("table_cell")))),
+    ]);
+    expect(tableCells(ragged)).toBe(1_100);
+    expect(tableOverflow(doc(ragged, paragraph("x"), tableOf(2, 2)))).toBe(1_100 - MAX_TABLE_CELLS);
+    expect(tableOverflow(doc(schema.node("blockquote", null, [ragged])))).toBe(100);
+    expect(tableOverflow(doc(tableOf(10, 100)))).toBe(0);
+  });
+});
+
 describe("Preserved Blocks", () => {
   const TABLE = "| a |\n|---|\n| 1 |";
   const FRONT_MATTER = "---\ntitle: x\n---";
@@ -363,9 +430,13 @@ describe("Preserved Blocks", () => {
     expect(host.refusals).toEqual([]);
   });
 
-  it("a local step never leaves front matter anywhere but first, which the Backend refuses", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — front matter, the block or an older build's Preserved Block, stays first.
+  it.each([
+    ["the front matter block", () => schema.nodes.front_matter!.create(null, schema.text("title: x"))],
+    ["an older build's Preserved Block", () => preserved("front_matter", FRONT_MATTER)],
+  ])("a local step never leaves front matter anywhere but first, which the Backend refuses: %s", (_name, make) => {
     const host = new Host();
-    const matter = preserved("front_matter", FRONT_MATTER);
+    const matter = make();
     const content = doc(matter, paragraph("a"));
     const size = matter.nodeSize;
     const view = guarded(host, content);
@@ -374,6 +445,7 @@ describe("Preserved Blocks", () => {
       ["moving it down", (tr) => tr.delete(0, size).insert(3, matter)],
       ["nesting it", (tr) => tr.wrap(view.state.doc.resolve(0).blockRange(view.state.doc.resolve(size))!, [{ type: schema.nodes.blockquote! }])],
       ["a second one", (tr) => tr.insert(view.state.doc.content.size, matter)],
+      ["one of each kind", (tr) => tr.insert(0, matter.type === schema.nodes.front_matter ? preserved("front_matter", FRONT_MATTER) : schema.nodes.front_matter!.create())],
     ];
     for (const [name, change] of refused) {
       host.refusals.length = 0;
@@ -391,6 +463,15 @@ describe("Preserved Blocks", () => {
     expect(applies(view, (tr) => tr.insert(size, paragraph("below")))).toBe(true);
     expect(applies(view, (tr) => tr.delete(0, size))).toBe(true);
     expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+  });
+
+  it("the front matter block is edited in place, unlike a Preserved Block", () => {
+    const host = new Host();
+    const matter = schema.nodes.front_matter!.create(null, schema.text("title: x"));
+    const view = guarded(host, doc(matter, paragraph("a")));
+    expect(applies(view, (tr) => tr.insertText("\ntags: [a]", matter.nodeSize - 1))).toBe(true);
+    expect(view.state.doc.firstChild?.textContent).toBe("title: x\ntags: [a]");
+    expect(host.refusals).toEqual([]);
   });
 
   it("counts a Preserved Block's source in the text and export estimates", () => {

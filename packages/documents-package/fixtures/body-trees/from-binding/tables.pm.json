@@ -1,0 +1,362 @@
+{
+ "type": "doc",
+ "content": [
+  {
+   "type": "table",
+   "content": [
+    {
+     "type": "table_row",
+     "content": [
+      {
+       "type": "table_header",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null,
+        "align": "left"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "Left"
+        }
+       ]
+      },
+      {
+       "type": "table_header",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null,
+        "align": "center"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "Centre"
+        }
+       ]
+      },
+      {
+       "type": "table_header",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null,
+        "align": "right"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "Right"
+        }
+       ]
+      },
+      {
+       "type": "table_header",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null,
+        "align": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "None"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "table_row",
+     "content": [
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strong"
+          }
+         ],
+         "text": "bold"
+        }
+       ]
+      },
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "code"
+          }
+         ],
+         "text": "a | b"
+        }
+       ]
+      },
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "link",
+           "attrs": {
+            "href": "https://example.com/t",
+            "title": null
+           }
+          }
+         ],
+         "text": "link"
+        }
+       ]
+      },
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "table",
+   "content": [
+    {
+     "type": "table_row",
+     "content": [
+      {
+       "type": "table_header",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null,
+        "align": "right"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "h"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "table_row"
+    },
+    {
+     "type": "table_row",
+     "content": [
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "1"
+        }
+       ]
+      },
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "2"
+        }
+       ]
+      },
+      {
+       "type": "table_cell",
+       "attrs": {
+        "colspan": 1,
+        "rowspan": 1,
+        "colwidth": null
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "bullet_list",
+   "content": [
+    {
+     "type": "list_item",
+     "attrs": {
+      "checked": null
+     },
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "item"
+        }
+       ]
+      },
+      {
+       "type": "table",
+       "content": [
+        {
+         "type": "table_row",
+         "content": [
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "align": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "a"
+            }
+           ]
+          },
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "align": "right"
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "b"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "table_row",
+         "content": [
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "1"
+            }
+           ]
+          },
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "2"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "blockquote",
+   "content": [
+    {
+     "type": "table",
+     "content": [
+      {
+       "type": "table_row",
+       "content": [
+        {
+         "type": "table_header",
+         "attrs": {
+          "colspan": 1,
+          "rowspan": 1,
+          "colwidth": null,
+          "align": "center"
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "c"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "table_row",
+       "content": [
+        {
+         "type": "table_cell",
+         "attrs": {
+          "colspan": 1,
+          "rowspan": 1,
+          "colwidth": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "3"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

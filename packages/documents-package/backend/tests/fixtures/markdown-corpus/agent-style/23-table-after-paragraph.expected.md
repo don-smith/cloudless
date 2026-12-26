@@ -1,8 +1,8 @@
 A paragraph line
 
 | a | b |
-|---|---|
+| --- | --- |
 | 1 | 2 |
-more row
+| more row |  |
 
 end
