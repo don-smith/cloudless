@@ -179,12 +179,14 @@ async fn generic_client_discovers_guidance_posts_as_agent_and_reconciles_after_r
     assert_eq!(row["summary"]["enabled"], false);
     assert_eq!(row["summary"]["available"], true);
     let document = &row["document"];
-    assert_eq!(document["contracts"][0]["minor"], 3);
+    assert_eq!(document["contracts"][0]["minor"], 4);
     let ports = document["contracts"][0]["ports"].as_array().unwrap();
-    assert_eq!(ports.len(), 6);
+    assert_eq!(ports.len(), 8);
     for name in [
         "runtime.guide",
         "channel.list",
+        "channel.create",
+        "message.around",
         "message.post",
         "message.page",
         "message.changes",

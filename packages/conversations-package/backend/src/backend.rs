@@ -181,6 +181,13 @@ struct CreateRequest {
     slug: String,
 }
 
+/// The public `channel.create` request (1.4), which names the Channel as `channel.list` does.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PortCreateRequest {
+    name: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HideRequest {
@@ -514,6 +521,19 @@ pub(crate) fn router_observing(
         },
     )
     .port_request(
+        "team.cloudless.conversations", "channel.create", "command",
+        |context: Context<ConversationsActive>, actor: PortActor, request: PortCreateRequest| async move {
+            let author = authorize_actor(&context, actor)?;
+            create_channel(&context, author, request.name).await
+        },
+    )
+    .port_request(
+        "team.cloudless.conversations", "message.around", "query",
+        |context: Context<ConversationsActive>, _actor: PortActor, request: JumpRequest| async move {
+            around(&context, request).await
+        },
+    )
+    .port_request(
         "team.cloudless.conversations", "runtime.guide", "query",
         |_context: Context<ConversationsActive>, _actor: PortActor, _: Empty| async move {
             Ok(crate::guide::response(CHANNEL_LIST_LIMIT))
@@ -810,6 +830,94 @@ async fn post(
     let record = DomainRecord::message_post(channel, &author.identity, request.markdown)
         .map_err(|_| error("conversations.invalid_markdown", false))?;
     append_as(context, "message.post", record, author.principal.as_deref()).await
+}
+
+/// The `channel.create` Port (1.4): the UI's Channel creation, written as the Host-derived actor.
+///
+/// It answers with the projected `{id, name}`, because a name another Channel already uses is
+/// kept with an ID suffix exactly as the UI shows it.
+async fn create_channel(
+    context: &Context<ConversationsActive>,
+    author: Author,
+    name: String,
+) -> Result<JsonValue, BackendError> {
+    let record = DomainRecord::channel_create(&author.identity, name)
+        .map_err(|_| error("conversations.invalid_slug", false))?;
+    let id = hex_id(record.id());
+    append_as(
+        context,
+        "channel.create",
+        record,
+        author.principal.as_deref(),
+    )
+    .await?;
+    let state = context.state().clone();
+    context
+        .blocking(move |_| {
+            state
+                .store
+                .channels()
+                .map_err(|_| storage_failed())?
+                .into_iter()
+                .find(|channel| channel.id == id)
+                .map(|channel| json!({ "id": channel.id, "name": channel.slug }))
+                .ok_or_else(storage_failed)
+        })
+        .await
+        // The creation is already committed; only its answer is missing.
+        .map_err(|failure| failure.with_outcome_uncertain(true))
+}
+
+/// The `message.around` Port (1.4): the UI jump window, newest first like `message.page`,
+/// without marking the Channel read.
+///
+/// The opaque UI window cursors are replaced by `message.page` continuation: `nextBefore` is the
+/// oldest retained position when older rows exist, and `hasNewer` reports rows past the window.
+async fn around(
+    context: &Context<ConversationsActive>,
+    request: JumpRequest,
+) -> Result<JsonValue, BackendError> {
+    if decode_id(&request.message_id).is_none() {
+        return Err(error("conversations.invalid_request", false));
+    }
+    let mut response = window(
+        context,
+        request.channel_id,
+        WindowQuery::Around(request.message_id),
+        request.limit,
+    )
+    .await?;
+    let JsonValue::Object(fields) = &mut response else {
+        return Err(storage_failed());
+    };
+    // A missing target opens the head page in the UI; a Port caller asked for one Message.
+    if !matches!(
+        fields.get("target").and_then(JsonValue::as_str),
+        Some("ready" | "pending" | "unavailable")
+    ) {
+        return Err(error("conversations.unknown_message", false));
+    }
+    let older = fields.remove("older").is_some();
+    let newer = fields.remove("newer").is_some();
+    fields.remove("resyncRequired");
+    let mut oldest: Option<String> = None;
+    for list in ["messages", "pending"] {
+        if let Some(JsonValue::Array(rows)) = fields.get_mut(list) {
+            rows.sort_by(|a, b| b["position"].as_str().cmp(&a["position"].as_str()));
+            if let Some(position) = rows.last().and_then(|row| row["position"].as_str())
+                && oldest.as_deref().is_none_or(|current| position < current)
+            {
+                oldest = Some(position.to_owned());
+            }
+        }
+    }
+    if older && let Some(position) = oldest {
+        fields.insert("nextBefore".into(), JsonValue::String(position));
+    }
+    if newer {
+        fields.insert("hasNewer".into(), JsonValue::Bool(true));
+    }
+    Ok(response)
 }
 
 /// Appends one domain record signed by this Installation and projects it locally.
@@ -1661,9 +1769,9 @@ mod session_tests {
         .unwrap();
         assert_eq!(
             (contract.contracts[0].major, contract.contracts[0].minor),
-            (1, 3)
+            (1, 4)
         );
-        assert_eq!(contract.contracts[0].ports.len(), 6);
+        assert_eq!(contract.contracts[0].ports.len(), 8);
         // Snapshot of the five operations at 9985fd9: names, kinds, schemas and all
         // reachable definitions. Ignore descriptions and the additive minor only.
         let names = BTreeSet::from([
@@ -1696,8 +1804,8 @@ mod session_tests {
         assert_eq!(contract.contracts.len(), 1);
         let provided = &contract.contracts[0];
         assert_eq!(provided.identity, "team.cloudless.conversations");
-        assert_eq!((provided.major, provided.minor), (1, 3));
-        assert_eq!(provided.ports.len(), 6);
+        assert_eq!((provided.major, provided.minor), (1, 4));
+        assert_eq!(provided.ports.len(), 8);
         let list = |direction: &str, value: &JsonValue| {
             contract.validate(
                 "team.cloudless.conversations",
@@ -1979,7 +2087,7 @@ mod session_tests {
         let old =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.1.json")).unwrap();
         let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
-        assert_eq!(new.contracts[0].minor, 3);
+        assert_eq!(new.contracts[0].minor, 4);
         check_additive_minor_documents(&old, &new, "team.cloudless.conversations").unwrap();
         for before in &old.contracts[0].ports {
             let after = new.contracts[0]
@@ -2046,7 +2154,7 @@ mod session_tests {
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.0.json")).unwrap();
         let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
         assert_eq!((old.contracts[0].major, old.contracts[0].minor), (1, 0));
-        assert_eq!((new.contracts[0].major, new.contracts[0].minor), (1, 3));
+        assert_eq!((new.contracts[0].major, new.contracts[0].minor), (1, 4));
         check_additive_minor_documents(&old, &new, "team.cloudless.conversations").unwrap();
         for name in ["message.post", "message.page", "messages.changed"] {
             let before = old.contracts[0]
@@ -4275,6 +4383,309 @@ mod session_tests {
             json!({})
         );
         restarted.harness.shutdown().await.unwrap();
+    }
+
+    fn port_envelope(port: &str, actor: JsonValue, request: JsonValue) -> JsonValue {
+        json!({
+            "contract": "team.cloudless.conversations", "major": 1, "minor": 4,
+            "port": port, "actor": actor, "request": request
+        })
+    }
+
+    fn validate_port(port: &str, direction: &str, value: &JsonValue) {
+        let contract = cloudless_package_contract::port_contract::compile_port_contracts(
+            include_bytes!("../../ports.json"),
+        )
+        .unwrap();
+        if let Err(error) =
+            contract.validate("team.cloudless.conversations", port, direction, value)
+        {
+            panic!("{port} {direction} {value} is outside the contract: {error:?}");
+        }
+    }
+
+    // Verifies: TEAM.SYS.PKG-R12
+    #[test]
+    fn current_port_contract_is_additive_over_1_3() {
+        use cloudless_package_contract::port_contract::{
+            check_additive_minor_documents, compile_port_contracts,
+        };
+        let old =
+            compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.3.json")).unwrap();
+        let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
+        assert_eq!((old.contracts[0].major, old.contracts[0].minor), (1, 3));
+        check_additive_minor_documents(&old, &new, "team.cloudless.conversations").unwrap();
+        for before in &old.contracts[0].ports {
+            let after = new.contracts[0]
+                .ports
+                .iter()
+                .find(|port| port.name == before.name)
+                .unwrap();
+            assert_eq!(before.kind, after.kind);
+            assert_eq!(before.request, after.request);
+            assert_eq!(before.response, after.response);
+            assert_eq!(before.event, after.event);
+        }
+        use cloudless_package_contract::port_contract::PortKind;
+        for (name, kind) in [
+            ("channel.create", PortKind::Command),
+            ("message.around", PortKind::Query),
+        ] {
+            let port = new.contracts[0]
+                .ports
+                .iter()
+                .find(|port| port.name == name)
+                .unwrap();
+            assert_eq!(port.kind, kind);
+            assert!(port.description.contains("(1.4)"));
+        }
+        let validate = |port: &str, direction: &str, value: &JsonValue| {
+            new.validate("team.cloudless.conversations", port, direction, value)
+        };
+        assert!(validate("channel.create", "request", &json!({"name": "team-a"})).is_ok());
+        for invalid in [
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": "Bad Name"}),
+            json!({"name": "a".repeat(49)}),
+            json!({"name": "team", "actor": "forged"}),
+        ] {
+            assert!(
+                validate("channel.create", "request", &invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        let around =
+            json!({"channelId": hex_id(GENERAL_ID), "messageId": "a".repeat(32), "limit": 64});
+        assert!(validate("message.around", "request", &around).is_ok());
+        for (field, value) in [
+            ("limit", json!(0)),
+            ("limit", json!(65)),
+            ("messageId", json!("short")),
+            ("cursor", json!("x")),
+        ] {
+            let mut invalid = around.clone();
+            invalid[field] = value;
+            assert!(validate("message.around", "request", &invalid).is_err());
+        }
+        let window = json!({"messages": [], "pending": [], "epoch": "a".repeat(32),
+            "revision": "0", "target": "ready"});
+        assert!(validate("message.around", "response", &window).is_ok());
+        let mut missing = window.clone();
+        missing["target"] = json!("missing");
+        assert!(validate("message.around", "response", &missing).is_err());
+        let mut cursor = window.clone();
+        cursor["older"] = json!("opaque");
+        assert!(validate("message.around", "response", &cursor).is_err());
+    }
+
+    // Verifies: TEAM.SYS.CONV-R18
+    #[tokio::test]
+    async fn channel_create_port_creates_as_the_host_derived_actor_and_invalidates() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let person = json!({"kind":"person","identity":ALICE});
+        let agent = json!({"kind":"agent","principal":AGENT_PRINCIPAL,"identity":AGENT_KEY});
+        let mut events = session
+            .harness
+            .subscribe_confirmed(
+                "cloudless.port.event.v1",
+                port_envelope("messages.changed", person.clone(), json!({})),
+            )
+            .await
+            .unwrap();
+        let create = |actor: &JsonValue, name: &str| {
+            port_envelope("channel.create", actor.clone(), json!({ "name": name }))
+        };
+        let created = session
+            .harness
+            .request("cloudless.port.command.v1", create(&person, "team"))
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        validate_port("channel.create", "response", &created);
+        assert_eq!(created["name"], "team");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), events.next_event())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            json!({"$cloudlessPortEnvelope":1,"$cloudlessPortValue":{}})
+        );
+        // A duplicate name is accepted as the UI accepts it, under the projected suffixed name.
+        let duplicate = session
+            .harness
+            .request("cloudless.port.command.v1", create(&agent, "team"))
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        validate_port("channel.create", "response", &duplicate);
+        assert_ne!(duplicate["id"], created["id"]);
+        assert_ne!(duplicate["name"], "team");
+        assert!(duplicate["name"].as_str().unwrap().starts_with("team-"));
+        let listed = session
+            .harness
+            .request(
+                "cloudless.port.query.v1",
+                port_envelope("channel.list", person.clone(), json!({})),
+            )
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        assert_eq!(
+            listed["channels"],
+            json!([
+                {"id": hex_id(GENERAL_ID), "name": "general"},
+                created,
+                duplicate,
+            ])
+        );
+        let appends: Vec<_> = session
+            .scripted
+            .recorded_calls()
+            .into_iter()
+            .filter(|call| call.method == "append")
+            .collect();
+        assert_eq!(appends.len(), 2);
+        assert!(appends[0].payload.get("principal").is_none());
+        assert_eq!(appends[1].payload["principal"], AGENT_PRINCIPAL);
+        for (call, creator) in appends.iter().zip([ALICE, AGENT_KEY]) {
+            assert_eq!(call.payload["purpose"], "channel.create");
+            let canonical = URL_SAFE_NO_PAD
+                .decode(call.payload["canonical"].as_str().unwrap())
+                .unwrap();
+            let DomainRecord::ChannelCreate {
+                creator: signed, ..
+            } = DomainRecord::decode(&canonical).unwrap()
+            else {
+                panic!("a Channel record");
+            };
+            assert_eq!(signed, creator);
+        }
+
+        let invalid = session
+            .harness
+            .request("cloudless.port.command.v1", create(&person, "Bad_Name"))
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code(), "conversations.invalid_slug");
+        assert!(!invalid.outcome_uncertain());
+        let stranger = session
+            .harness
+            .request(
+                "cloudless.port.command.v1",
+                create(&json!({"kind":"person","identity":"stranger"}), "theirs"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(stranger.code(), "conversations.actor_unauthorized");
+        assert_eq!(session.store().record_count().unwrap(), 2);
+        events.close().await;
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.CONV-R19
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn message_around_port_reads_the_link_window_without_marking_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let (entered, _) = std::sync::mpsc::channel();
+        let (_, release) = std::sync::mpsc::channel();
+        let mut session = start(
+            directory.path(),
+            paused_history_log(
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                entered,
+                release,
+            ),
+        )
+        .await;
+        let store = session.store();
+        let mut ids = Vec::new();
+        for seed in 1..=100 {
+            ids.push(commit_history_row(&store, seed));
+        }
+        let person = json!({"kind":"person","identity":ALICE});
+        let around = |request: JsonValue| port_envelope("message.around", person.clone(), request);
+        let window = session
+            .harness
+            .request(
+                "cloudless.port.query.v1",
+                around(json!({"channelId": hex_id(GENERAL_ID), "messageId": ids[39], "limit": 8})),
+            )
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        validate_port("message.around", "response", &window);
+        assert_eq!(window["target"], "ready");
+        assert_eq!(window["revision"], "100");
+        assert_eq!(window["hasNewer"], true);
+        let rows = window["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().any(|row| row["id"] == ids[39]));
+        let positions: Vec<&str> = rows
+            .iter()
+            .map(|row| row["position"].as_str().unwrap())
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] > pair[1]),
+            "newest first"
+        );
+        assert_eq!(window["nextBefore"], *positions.last().unwrap());
+        // nextBefore continues contiguously through message.page.
+        let older = session
+            .harness
+            .request(
+                "cloudless.port.query.v1",
+                port_envelope(
+                    "message.page",
+                    person.clone(),
+                    json!({"channelId": hex_id(GENERAL_ID), "before": window["nextBefore"], "limit": 1}),
+                ),
+            )
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        let next = older["messages"][0]["position"].as_str().unwrap();
+        assert!(next < *positions.last().unwrap());
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["id"] == older["messages"][0]["id"])
+        );
+        // The newest Message has nothing newer.
+        let head = session
+            .harness
+            .request(
+                "cloudless.port.query.v1",
+                around(json!({"channelId": hex_id(GENERAL_ID), "messageId": ids[99]})),
+            )
+            .await
+            .unwrap()["$cloudlessPortValue"]
+            .clone();
+        validate_port("message.around", "response", &head);
+        assert!(head.get("hasNewer").is_none());
+        assert_eq!(head["messages"][0]["id"], ids[99]);
+
+        for (request, code) in [
+            (
+                json!({"channelId": hex_id(GENERAL_ID), "messageId": hex_id([99; 16])}),
+                "conversations.unknown_message",
+            ),
+            (
+                json!({"channelId": hex_id([1; 16]), "messageId": ids[39]}),
+                "conversations.unknown_channel",
+            ),
+        ] {
+            let refused = session
+                .harness
+                .request("cloudless.port.query.v1", around(request))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), code);
+        }
+        assert_eq!(store.read_ordinal(&hex_id(GENERAL_ID)).unwrap(), 0);
+        session.harness.shutdown().await.unwrap();
     }
 
     #[test]
