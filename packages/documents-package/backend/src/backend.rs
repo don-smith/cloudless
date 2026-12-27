@@ -1881,6 +1881,89 @@ pub(crate) fn router_configured(
             ports::comment_add(&context, signer, request).await
         },
     )
+    .port_request(
+        ports::CONTRACT, "document.rename", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::DocumentRenameRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::document_rename(&context, signer, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "document.move", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::DocumentMoveRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::document_move(&context, signer, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "document.place", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::DocumentPlaceRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::document_place(&context, signer, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "document.archive", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::DocumentRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::document_toggle(&context, signer, ports::Toggle::Archive, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "document.restore", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::DocumentRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::document_toggle(&context, signer, ports::Toggle::Restore, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "collection.create", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CollectionCreateRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::collection_create(&context, signer, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "collection.rename", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CollectionRenameRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::collection_rename(&context, signer, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "collection.archive", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CollectionRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::collection_toggle(&context, signer, ports::Toggle::Archive, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "collection.restore", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CollectionRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::collection_toggle(&context, signer, ports::Toggle::Restore, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "comment.list", "query",
+        |context: Context<DocumentsActive>, _actor: PortActor, request: ports::CommentListRequest| async move {
+            ports::comment_list(&context, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "comment.resolve", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CommentRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::comment_resolution(&context, signer, true, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "comment.reopen", "command",
+        |context: Context<DocumentsActive>, actor: PortActor, request: ports::CommentRequest| async move {
+            let signer = ports::authorize_actor(&context, actor)?;
+            ports::comment_resolution(&context, signer, false, request).await
+        },
+    )
 }
 
 /// `documents.mapping.set`: checks the folder, then reports (dry run) or maps it, creating the
@@ -8451,7 +8534,7 @@ mod tests {
         assert_eq!(contract.contracts.len(), 1);
         let provided = &contract.contracts[0];
         assert_eq!(provided.identity, ports::CONTRACT);
-        assert_eq!((provided.major, provided.minor), (1, 4));
+        assert_eq!((provided.major, provided.minor), (1, 5));
         let names: Vec<_> = provided
             .ports
             .iter()
@@ -8470,8 +8553,68 @@ mod tests {
                 ("comment.changes", json!("query")),
                 ("comment.thread", json!("query")),
                 ("comment.add", json!("command")),
+                ("document.rename", json!("command")),
+                ("document.move", json!("command")),
+                ("document.place", json!("command")),
+                ("document.archive", json!("command")),
+                ("document.restore", json!("command")),
+                ("collection.create", json!("command")),
+                ("collection.rename", json!("command")),
+                ("collection.archive", json!("command")),
+                ("collection.restore", json!("command")),
+                ("comment.list", json!("query")),
+                ("comment.resolve", json!("command")),
+                ("comment.reopen", json!("command")),
             ]
         );
+        // Every 1.5 command names its uncertain outcome and each code its provider returns.
+        for (name, codes) in [
+            (
+                "document.rename",
+                &["documents.unknown_document", "documents.invalid_title"][..],
+            ),
+            (
+                "document.move",
+                &[
+                    "documents.unknown_document",
+                    "documents.unknown_collection",
+                    "documents.collection_archived",
+                ],
+            ),
+            (
+                "document.place",
+                &["documents.unknown_document", "documents.invalid_folder"],
+            ),
+            ("document.archive", &["documents.unknown_document"]),
+            ("document.restore", &["documents.unknown_document"]),
+            ("collection.create", &["documents.invalid_name"]),
+            (
+                "collection.rename",
+                &["documents.unknown_collection", "documents.invalid_name"],
+            ),
+            ("collection.archive", &["documents.unknown_collection"]),
+            ("collection.restore", &["documents.unknown_collection"]),
+            ("comment.resolve", &["documents.unknown_comment"]),
+            ("comment.reopen", &["documents.unknown_comment"]),
+        ] {
+            let port = provided
+                .ports
+                .iter()
+                .find(|port| port.name == name)
+                .unwrap();
+            assert!(port.description.contains("(1.5)"), "{name}");
+            assert!(
+                port.description
+                    .contains("must not be retried automatically"),
+                "{name}"
+            );
+            for code in codes.iter().chain(&[
+                "documents.actor_unauthorized",
+                "documents.principal_not_bound",
+            ]) {
+                assert!(port.description.contains(code), "{name}: {code}");
+            }
+        }
         assert!(contract.has_guide(ports::CONTRACT));
         let create = provided
             .ports
@@ -8700,7 +8843,115 @@ mod tests {
         }
         assert!(valid("comment.add", "response", json!({"commentId":id})));
         assert!(!valid("comment.add", "response", json!({"ok":true})));
+
+        // Organizing and Comment resolution Ports (1.5).
+        let other = hex(64, 2);
+        for (port, request) in [
+            ("document.rename", json!({"documentId":id,"title":"Q5"})),
+            (
+                "document.move",
+                json!({"documentId":id,"collectionId":other}),
+            ),
+            (
+                "document.place",
+                json!({"documentId":id,"folder":"notes/2026"}),
+            ),
+            ("document.place", json!({"documentId":id,"folder":""})),
+            ("document.archive", json!({"documentId":id})),
+            ("document.restore", json!({"documentId":id})),
+            ("collection.create", json!({"name":"Plans"})),
+            (
+                "collection.rename",
+                json!({"collectionId":id,"name":"Plans"}),
+            ),
+            ("collection.archive", json!({"collectionId":id})),
+            ("collection.restore", json!({"collectionId":id})),
+            ("comment.list", json!({"documentId":id})),
+            ("comment.list", json!({"documentId":id,"cursor":"a0:b"})),
+            ("comment.resolve", json!({"commentId":id})),
+            ("comment.reopen", json!({"commentId":id})),
+        ] {
+            assert!(valid(port, "request", request.clone()), "{port} {request}");
+        }
+        for (port, request) in [
+            ("document.rename", json!({"documentId":id,"title":""})),
+            (
+                "document.rename",
+                json!({"documentId":id,"title":"x".repeat(257)}),
+            ),
+            ("document.move", json!({"documentId":id})),
+            (
+                "document.move",
+                json!({"documentId":id,"collectionId":other,"folder":"a"}),
+            ),
+            ("document.place", json!({"documentId":id})),
+            (
+                "document.place",
+                json!({"documentId":id,"folder":"x".repeat(513)}),
+            ),
+            ("document.archive", json!({"documentId":"x"})),
+            ("collection.create", json!({"name":""})),
+            ("collection.create", json!({"name":"x".repeat(129)})),
+            ("collection.create", json!({"name":"Plans","author":ALICE})),
+            ("collection.rename", json!({"collectionId":id})),
+            ("collection.restore", json!({})),
+            ("comment.list", json!({"documentId":id,"cursor":""})),
+            ("comment.list", json!({"documentId":id,"limit":5})),
+            ("comment.resolve", json!({"commentId":id,"actor":"forged"})),
+            ("comment.reopen", json!({})),
+        ] {
+            assert!(!valid(port, "request", request.clone()), "{port} {request}");
+        }
+        for port in PORTS_15
+            .iter()
+            .filter(|port| !matches!(**port, "collection.create" | "comment.list"))
+        {
+            assert!(valid(port, "response", json!({})), "{port}");
+            assert!(!valid(port, "response", json!({"ok":true})), "{port}");
+        }
+        assert!(valid(
+            "collection.create",
+            "response",
+            json!({"collectionId":id})
+        ));
+        assert!(!valid("collection.create", "response", json!({})));
+        assert!(valid(
+            "comment.list",
+            "response",
+            json!({"comments":[comment]})
+        ));
+        assert!(valid(
+            "comment.list",
+            "response",
+            json!({"comments":[comment],"nextCursor":"a0:b"})
+        ));
+        assert!(!valid(
+            "comment.list",
+            "response",
+            json!({"comments":[comment],"hasMore":true})
+        ));
+        assert!(!valid(
+            "comment.list",
+            "response",
+            json!({"comments":[{"id":id,"documentId":id,"author":ALICE,"resolved":false}]})
+        ));
     }
+
+    /// The Ports Documents 1.5 adds, in declaration order.
+    const PORTS_15: [&str; 12] = [
+        "document.rename",
+        "document.move",
+        "document.place",
+        "document.archive",
+        "document.restore",
+        "collection.create",
+        "collection.rename",
+        "collection.archive",
+        "collection.restore",
+        "comment.list",
+        "comment.resolve",
+        "comment.reopen",
+    ];
 
     // Verifies: TEAM.SYS.DOCS-R12 — every shared merge scenario holds through the provider, with
     // each person's concurrent edits applied through the local write path before the revise
@@ -9184,7 +9435,7 @@ mod tests {
         };
         let old =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.3.json")).unwrap();
-        let current = include_bytes!("../../ports.json");
+        let current = include_bytes!("../tests/fixtures/ports-1.4.json");
         let new = compile_port_contracts(current).unwrap();
         assert_eq!(new.contracts[0].minor, 4);
         assert_eq!(old.contracts[0].ports.len(), new.contracts[0].ports.len());
@@ -9237,6 +9488,30 @@ mod tests {
             .remove("folder");
         let normalized = compile_port_contracts(&serde_json::to_vec(&normalized).unwrap()).unwrap();
         check_additive_minor_documents(&old, &normalized, ports::CONTRACT).unwrap();
+    }
+
+    #[test]
+    fn port_contract_15_only_adds_ports() {
+        use cloudless_package_contract::port_contract::{
+            check_additive_minor_documents, compile_port_contracts,
+        };
+        let old =
+            compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.4.json")).unwrap();
+        let new = compile_port_contracts(include_bytes!("../../ports.json")).unwrap();
+        assert_eq!(new.contracts[0].minor, 5);
+        check_additive_minor_documents(&old, &new, ports::CONTRACT).unwrap();
+        let added: Vec<_> = new.contracts[0]
+            .ports
+            .iter()
+            .filter(|port| {
+                !old.contracts[0]
+                    .ports
+                    .iter()
+                    .any(|known| known.name == port.name)
+            })
+            .map(|port| port.name.as_str())
+            .collect();
+        assert_eq!(added, PORTS_15);
     }
 
     fn agent() -> JsonValue {
@@ -10167,6 +10442,7 @@ mod tests {
         for heading in [
             "## Discover and read",
             "## Create",
+            "## Organize Documents and Collections",
             "## Revise against a version",
             "## Host-derived authorship",
             "## Comments",
@@ -10197,9 +10473,19 @@ mod tests {
             "comment.thread".into(),
             "Never automatically retry an uncertain comment.add".into(),
             format!("at most {} changes", ports::MAX_COMMENT_CHANGES),
+            format!(
+                "1 to {} characters with no control",
+                crate::domain::MAX_NAME
+            ),
+            format!("at most {} per page", ports::MAX_COMMENT_PAGE),
+            "document.move, then document.place".into(),
+            "collection.create makes a second Collection".into(),
+            "comment.resolve and comment.reopen".into(),
+            "Ports do not configure mappings".into(),
         ] {
             assert!(markdown.contains(&advice), "missing guidance: {advice}");
         }
+        assert!(!markdown.contains("There is no Agent move Port"));
         let refused = session
             .harness
             .request(
@@ -11261,6 +11547,665 @@ mod tests {
         assert_eq!(again.markdown(), markdown);
         again.close().await;
         assert_eq!(append_calls(&session).len(), 1);
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // ------------------------------------------------------------ Port Contract 1.5
+
+    async fn command_as(
+        harness: &mut Harness,
+        actor: JsonValue,
+        port: &str,
+        request: JsonValue,
+    ) -> Result<JsonValue, BackendError> {
+        let value = port_as(harness, "command", port, actor, request).await?;
+        assert_port_value(port, "response", &value);
+        Ok(value)
+    }
+
+    /// The Document or Collection `id` as `document.list` shows it.
+    async fn listed(harness: &mut Harness, kind: &str, id: &str) -> JsonValue {
+        let page = query(harness, "document.list", json!({})).await.unwrap();
+        assert!(page.get("next").is_none());
+        page[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap_or_else(|| panic!("{kind} {id} is listed"))
+            .clone()
+    }
+
+    async fn list(harness: &mut Harness, request: JsonValue) -> Result<JsonValue, BackendError> {
+        port_as(harness, "query", "comment.list", agent(), request).await
+    }
+
+    async fn next_listing_event(events: &mut cloudless_package_sdk::testing::HarnessSubscription) {
+        let event = tokio::time::timeout(Duration::from_secs(2), events.next_event())
+            .await
+            .expect("documents.changed in time")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event["$cloudlessPortValue"],
+            json!({}),
+            "a listing change re-lists"
+        );
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R12 — a bound Agent creates, renames, moves, places, archives and
+    // restores through the 1.5 Ports as itself: one record per command, signed with its
+    // Principal ID, IDs kept, and each change observed through documents.changed. The local
+    // Person's command is the Person's.
+    #[tokio::test]
+    async fn agent_organizes_documents_and_collections_as_itself() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let (plans, document) = ported_document(&mut session).await;
+        let mut events = session
+            .harness
+            .subscribe(
+                "cloudless.port.event.v1",
+                port_envelope("documents.changed", agent(), json!({})),
+            )
+            .await
+            .unwrap();
+        let signed_by_agent = |session: &Session, kind: &str| {
+            let calls = append_calls(session);
+            let call = calls.last().unwrap();
+            assert_eq!(call.payload["principal"], AGENT_PRINCIPAL, "{kind}");
+            assert_eq!(call.payload["purpose"], kind);
+            let record = appended_record(call);
+            assert_eq!(record.kind(), kind);
+            assert_eq!(
+                record.author(),
+                AGENT_KEY,
+                "{kind}: the record names the Agent"
+            );
+            record
+        };
+
+        let before = appends(&session);
+        let created = command_as(
+            &mut session.harness,
+            agent(),
+            "collection.create",
+            json!({"name":"Archive"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(appends(&session), before + 1);
+        signed_by_agent(&session, "collection.create");
+        let archive = created["collectionId"].as_str().unwrap().to_owned();
+        assert_eq!(
+            listed(&mut session.harness, "collections", &archive).await,
+            json!({"id":archive,"name":"Archive","archived":false})
+        );
+        next_listing_event(&mut events).await;
+
+        let steps: Vec<(&str, JsonValue, &str)> = vec![
+            (
+                "document.rename",
+                json!({"documentId":document,"title":"Q5"}),
+                "title",
+            ),
+            (
+                "document.place",
+                json!({"documentId":document,"folder":"notes/2026"}),
+                "folder",
+            ),
+            (
+                "document.move",
+                json!({"documentId":document,"collectionId":archive}),
+                "collectionId",
+            ),
+            (
+                "document.archive",
+                json!({"documentId":document}),
+                "archived",
+            ),
+            (
+                "document.restore",
+                json!({"documentId":document}),
+                "archived",
+            ),
+        ];
+        for (port, request, field) in steps {
+            let before = appends(&session);
+            assert_eq!(
+                command_as(&mut session.harness, agent(), port, request)
+                    .await
+                    .unwrap(),
+                json!({})
+            );
+            assert_eq!(appends(&session), before + 1, "{port} is one record");
+            signed_by_agent(&session, port);
+            next_listing_event(&mut events).await;
+            let shown = listed(&mut session.harness, "documents", &document).await;
+            let expected = match port {
+                "document.rename" => json!("Q5"),
+                "document.place" => json!("notes/2026"),
+                "document.move" => json!(archive),
+                "document.archive" => json!(true),
+                _ => json!(false),
+            };
+            assert_eq!(shown[field], expected, "{port}");
+        }
+        // The move kept the folder, the title and the body.
+        let shown = listed(&mut session.harness, "documents", &document).await;
+        assert_eq!(shown["folder"], "notes/2026");
+        assert_eq!(shown["title"], "Q5");
+        assert_eq!(shown["body"], "available");
+        let read = query(
+            &mut session.harness,
+            "document.markdown",
+            json!({"documentId":document}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read["markdown"], "");
+        // An empty folder places the Document at its Collection root.
+        command_as(
+            &mut session.harness,
+            agent(),
+            "document.place",
+            json!({"documentId":document,"folder":""}),
+        )
+        .await
+        .unwrap();
+        next_listing_event(&mut events).await;
+        assert_eq!(
+            listed(&mut session.harness, "documents", &document).await["folder"],
+            ""
+        );
+
+        for (port, request, field, expected) in [
+            (
+                "collection.rename",
+                json!({"collectionId":archive,"name":"Old"}),
+                "name",
+                json!("Old"),
+            ),
+            (
+                "collection.archive",
+                json!({"collectionId":archive}),
+                "archived",
+                json!(true),
+            ),
+            (
+                "collection.restore",
+                json!({"collectionId":archive}),
+                "archived",
+                json!(false),
+            ),
+        ] {
+            let before = appends(&session);
+            command_as(&mut session.harness, agent(), port, request)
+                .await
+                .unwrap();
+            assert_eq!(appends(&session), before + 1, "{port} is one record");
+            signed_by_agent(&session, port);
+            next_listing_event(&mut events).await;
+            assert_eq!(
+                listed(&mut session.harness, "collections", &archive).await[field],
+                expected,
+                "{port}"
+            );
+        }
+
+        // The local Person's command is signed by this Installation, with no Principal.
+        command_as(
+            &mut session.harness,
+            alice(),
+            "document.move",
+            json!({"documentId":document,"collectionId":plans}),
+        )
+        .await
+        .unwrap();
+        let calls = append_calls(&session);
+        assert!(calls.last().unwrap().payload.get("principal").is_none());
+        assert_eq!(appended_record(calls.last().unwrap()).author(), ALICE);
+        next_listing_event(&mut events).await;
+        assert_eq!(
+            listed(&mut session.harness, "documents", &document).await["collectionId"],
+            plans
+        );
+        events.close().await;
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R12 — every 1.5 refusal is certain, not retryable, and appends
+    // nothing: unknown targets, an archived destination, invalid text, a foreign Person and an
+    // Agent Core does not sign for.
+    #[tokio::test]
+    async fn organizing_refusals_are_certain_and_append_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let (plans, document) = ported_document(&mut session).await;
+        let archived = command_as(
+            &mut session.harness,
+            agent(),
+            "collection.create",
+            json!({"name":"Old"}),
+        )
+        .await
+        .unwrap()["collectionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        command_as(
+            &mut session.harness,
+            agent(),
+            "collection.archive",
+            json!({"collectionId":archived}),
+        )
+        .await
+        .unwrap();
+        let comment = agent_comment(
+            &mut session.harness,
+            agent(),
+            json!({"documentId":document,"markdown":"Root"}),
+        )
+        .await
+        .unwrap()["commentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let unknown = hex(64, 0xdead);
+        let before = appends(&session);
+        let stranger = json!({"kind":"person","identity":"stranger"});
+        let stale = json!({"kind":"agent","principal":hex(64, 0x57a1e),"identity":AGENT_KEY});
+        for (actor, port, request, code) in [
+            (
+                agent(),
+                "document.rename",
+                json!({"documentId":unknown,"title":"x"}),
+                "documents.unknown_document",
+            ),
+            (
+                agent(),
+                "document.rename",
+                json!({"documentId":document,"title":" padded"}),
+                "documents.invalid_title",
+            ),
+            (
+                agent(),
+                "document.move",
+                json!({"documentId":unknown,"collectionId":plans}),
+                "documents.unknown_document",
+            ),
+            (
+                agent(),
+                "document.move",
+                json!({"documentId":document,"collectionId":unknown}),
+                "documents.unknown_collection",
+            ),
+            (
+                agent(),
+                "document.move",
+                json!({"documentId":document,"collectionId":archived}),
+                "documents.collection_archived",
+            ),
+            (
+                agent(),
+                "document.place",
+                json!({"documentId":unknown,"folder":"a"}),
+                "documents.unknown_document",
+            ),
+            (
+                agent(),
+                "document.place",
+                json!({"documentId":document,"folder":"../a"}),
+                "documents.invalid_folder",
+            ),
+            (
+                agent(),
+                "document.place",
+                json!({"documentId":document,"folder":"/a"}),
+                "documents.invalid_folder",
+            ),
+            (
+                agent(),
+                "document.archive",
+                json!({"documentId":unknown}),
+                "documents.unknown_document",
+            ),
+            (
+                agent(),
+                "document.restore",
+                json!({"documentId":unknown}),
+                "documents.unknown_document",
+            ),
+            (
+                agent(),
+                "collection.create",
+                json!({"name":" padded"}),
+                "documents.invalid_name",
+            ),
+            (
+                agent(),
+                "collection.rename",
+                json!({"collectionId":unknown,"name":"x"}),
+                "documents.unknown_collection",
+            ),
+            (
+                agent(),
+                "collection.rename",
+                json!({"collectionId":plans,"name":"a\u{7}"}),
+                "documents.invalid_name",
+            ),
+            (
+                agent(),
+                "collection.archive",
+                json!({"collectionId":unknown}),
+                "documents.unknown_collection",
+            ),
+            (
+                agent(),
+                "collection.restore",
+                json!({"collectionId":unknown}),
+                "documents.unknown_collection",
+            ),
+            (
+                agent(),
+                "comment.resolve",
+                json!({"commentId":unknown}),
+                "documents.unknown_comment",
+            ),
+            (
+                agent(),
+                "comment.reopen",
+                json!({"commentId":unknown}),
+                "documents.unknown_comment",
+            ),
+            (
+                stranger.clone(),
+                "document.rename",
+                json!({"documentId":document,"title":"x"}),
+                "documents.actor_unauthorized",
+            ),
+            (
+                stranger.clone(),
+                "collection.create",
+                json!({"name":"x"}),
+                "documents.actor_unauthorized",
+            ),
+            (
+                stranger,
+                "comment.resolve",
+                json!({"commentId":comment}),
+                "documents.actor_unauthorized",
+            ),
+            (
+                stale.clone(),
+                "document.archive",
+                json!({"documentId":document}),
+                "documents.principal_not_bound",
+            ),
+            (
+                stale,
+                "comment.resolve",
+                json!({"commentId":comment}),
+                "documents.principal_not_bound",
+            ),
+        ] {
+            let refused = port_as(&mut session.harness, "command", port, actor, request)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), code, "{port}");
+            assert!(!refused.retryable(), "{port}: {code}");
+            assert!(!refused.outcome_uncertain(), "{port}: {code}");
+        }
+        // Only the two stale-Principal requests reach Core, which refuses them committing nothing.
+        assert_eq!(
+            appends(&session),
+            before + 2,
+            "no other refused command is appended"
+        );
+        // Creating in the archived Collection is refused as before.
+        let refused = create_as(&mut session.harness, agent(), &archived, "x")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "documents.collection_archived");
+        let shown = listed(&mut session.harness, "documents", &document).await;
+        assert_eq!(shown["collectionId"], plans);
+        assert_eq!(shown["title"], "Q4");
+        assert_eq!(shown["folder"], "");
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R12 — a 1.5 command that fails once its append is requested is
+    // uncertain, so a Consumer does not repeat it.
+    #[tokio::test]
+    async fn organizing_failing_after_its_append_request_is_uncertain() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let failing = fail.clone();
+        let next = Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let scripted = ScriptedCapability::new().calls(move |method, payload| match method {
+            "open" => Ok(json!({"results":payload["sealedRecords"].as_array().unwrap().iter()
+                .map(|_| json!({"status":"waiting_for_history_access"})).collect::<Vec<_>>()})),
+            "append" if failing.load(Ordering::SeqCst) => Err(error("unavailable", true)),
+            "append" => {
+                let seed = next.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"recordId":hex(64, seed),"orderKey":hex(82, seed),
+                    "author":ALICE,"signature":"c2ln","sealedRecord":"c2VhbGVk","durability":"committed"}))
+            }
+            _ => Err(error("unavailable", false)),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted).await;
+        let (collection, document) = ported_document(&mut session).await;
+        let comment = session
+            .harness
+            .request(
+                "documents.comment.add",
+                json!({"documentId":document,"markdown":"Root"}),
+            )
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fail.store(true, Ordering::SeqCst);
+        for (port, request) in [
+            (
+                "document.rename",
+                json!({"documentId":document,"title":"Q5"}),
+            ),
+            (
+                "document.move",
+                json!({"documentId":document,"collectionId":collection}),
+            ),
+            (
+                "document.place",
+                json!({"documentId":document,"folder":"a"}),
+            ),
+            ("document.archive", json!({"documentId":document})),
+            ("collection.create", json!({"name":"New"})),
+            ("collection.restore", json!({"collectionId":collection})),
+            ("comment.resolve", json!({"commentId":comment})),
+        ] {
+            let uncertain = port_as(&mut session.harness, "command", port, alice(), request)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                uncertain.code(),
+                "documents.capability_unavailable",
+                "{port}"
+            );
+            assert!(uncertain.outcome_uncertain(), "{port}");
+        }
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R07, TEAM.SYS.DOCS-R12 — a bound Agent lists a Document's
+    // Comments newest first in bounded pages, and resolves and reopens a Comment as itself,
+    // observed through comments.changed and the Comment feed.
+    #[tokio::test]
+    async fn agent_lists_resolves_and_reopens_comments() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let (collection, document) = ported_document(&mut session).await;
+        let empty = list(&mut session.harness, json!({"documentId":document}))
+            .await
+            .unwrap();
+        assert_port_value("comment.list", "response", &empty);
+        assert_eq!(empty, json!({"comments":[]}));
+
+        let mut events = session
+            .harness
+            .subscribe(
+                "cloudless.port.event.v1",
+                port_envelope("comments.changed", agent(), json!({})),
+            )
+            .await
+            .unwrap();
+        let root = session
+            .harness
+            .request(
+                "documents.comment.add",
+                json!({"documentId":document,"quote":"Q4","markdown":"Dates?"}),
+            )
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        next_comment_event(&mut events).await;
+        let reply = agent_comment(
+            &mut session.harness,
+            agent(),
+            json!({"documentId":document,"parentId":root,"markdown":"Added."}),
+        )
+        .await
+        .unwrap()["commentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        next_comment_event(&mut events).await;
+        let page = list(&mut session.harness, json!({"documentId":document}))
+            .await
+            .unwrap();
+        assert_port_value("comment.list", "response", &page);
+        assert!(page.get("nextCursor").is_none());
+        let comments = page["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0]["id"], reply, "newest first");
+        assert_eq!(comments[0]["parentId"], root);
+        assert_eq!(comments[0]["author"], AGENT_KEY);
+        assert_eq!(comments[1]["id"], root);
+        assert_eq!(comments[1]["quote"], "Q4");
+        assert_eq!(comments[1]["resolved"], false);
+
+        // Resolve, then reopen, as the Agent: one record each, a wake each, and the feed.
+        let (epoch, head) = session.handles.store.comment_head().unwrap();
+        for (port, kind, resolved) in [
+            ("comment.resolve", "comment.resolve", true),
+            ("comment.reopen", "comment.reopen", false),
+        ] {
+            let before = appends(&session);
+            assert_eq!(
+                command_as(
+                    &mut session.harness,
+                    agent(),
+                    port,
+                    json!({"commentId":root})
+                )
+                .await
+                .unwrap(),
+                json!({})
+            );
+            assert_eq!(appends(&session), before + 1, "{port}");
+            let calls = append_calls(&session);
+            let call = calls.last().unwrap();
+            assert_eq!(call.payload["principal"], AGENT_PRINCIPAL);
+            assert_eq!(appended_record(call).kind(), kind);
+            assert_eq!(appended_record(call).author(), AGENT_KEY);
+            next_comment_event(&mut events).await;
+            let page = list(&mut session.harness, json!({"documentId":document}))
+                .await
+                .unwrap();
+            assert_eq!(page["comments"][1]["resolved"], resolved, "{port}");
+        }
+        let changes = comment_changes(
+            &mut session.harness,
+            json!({"epoch":epoch,"after":head.to_string()}),
+        )
+        .await;
+        let kinds: Vec<_> = changes["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["resolve", "reopen"]);
+
+        // Pages are bounded by the Port value bound and continue from nextCursor without gaps.
+        let other = create_as(&mut session.harness, alice(), &collection, "Long")
+            .await
+            .unwrap()["documentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut added = Vec::new();
+        for index in 0..10 {
+            let markdown = format!("{index} {}", "x".repeat(30 * 1024));
+            added.push(
+                session
+                    .harness
+                    .request(
+                        "documents.comment.add",
+                        json!({"documentId":other,"markdown":markdown}),
+                    )
+                    .await
+                    .unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        added.reverse();
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        let mut pages = 0;
+        loop {
+            let mut request = json!({"documentId":other});
+            if let Some(cursor) = &cursor {
+                request["cursor"] = json!(cursor);
+            }
+            let page = list(&mut session.harness, request).await.unwrap();
+            assert_port_value("comment.list", "response", &page);
+            assert!(page.to_string().len() <= ports::PORT_PAYLOAD_BYTES);
+            pages += 1;
+            seen.extend(
+                page["comments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|comment| comment["id"].as_str().unwrap().to_owned()),
+            );
+            match page.get("nextCursor") {
+                Some(next) => cursor = Some(next.as_str().unwrap().to_owned()),
+                None => break,
+            }
+        }
+        assert!(pages > 1, "ten 30 KiB Comments need more than one page");
+        assert_eq!(seen, added);
+
+        for (request, code) in [
+            (
+                json!({"documentId":hex(64, 0xdead)}),
+                "documents.unknown_document",
+            ),
+            (
+                json!({"documentId":other,"cursor":"nope"}),
+                "documents.invalid_cursor",
+            ),
+        ] {
+            let refused = list(&mut session.harness, request).await.unwrap_err();
+            assert_eq!(refused.code(), code);
+        }
+        events.close().await;
         session.harness.shutdown().await.unwrap();
     }
 }
