@@ -60,7 +60,7 @@ pub(crate) struct ParkedOperation {
     pub(crate) package: String,
     pub(crate) scope_digest: [u8; 32],
     pub(crate) person_scope_id: Option<super::PersonScopeId>,
-    pub(crate) received_from: PublicIdentity,
+    pub(crate) received_from_bytes: Vec<u8>,
     pub(crate) operation: Operation<()>,
 }
 
@@ -232,7 +232,7 @@ fn load(
         .map_err(|_| storage_error())?;
     let mut parked = Vec::new();
     for row in rows {
-        let (hash, package, bytes, person, received_from, digest) =
+        let (hash, package, bytes, person, received_from_bytes, digest) =
             row.map_err(|_| storage_error())?;
         let (header, payload) = super::operation_store::decode_operation(&bytes)
             .map_err(|_| SynchronizationError::CorruptRecord)?;
@@ -246,8 +246,7 @@ fn load(
             package,
             scope_digest: fixed(digest)?,
             person_scope_id: person.map(fixed).transpose()?.map(super::PersonScopeId),
-            received_from: PublicIdentity::from_bytes(fixed(received_from)?)
-                .map_err(|_| SynchronizationError::CorruptRecord)?,
+            received_from_bytes,
             operation,
         });
     }

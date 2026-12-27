@@ -1724,7 +1724,7 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
                 .unwrap()
         })
         .collect();
-    let private_digest = {
+    let forwarder_digest = {
         let state = holder.state.lock().unwrap();
         let session = crate::synchronization::person_scope::PersonSession::authorize(
             state.memberships.get(&workspace),
@@ -1744,14 +1744,16 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
             .digest()
         };
         scopes.sort_by_cached_key(|&id| digest(id));
-        digest(scopes[0])
+        digest(scopes[1])
     };
-    let damaged = scopes[0];
-    let independent = scopes[1];
+    let damaged_genesis = scopes[0];
+    let damaged_forwarder = scopes[1];
+    let independent = scopes[2];
+    let person_scopes = [damaged_genesis, damaged_forwarder, independent];
     let ordinary = (0..4096)
         .map(|n| format!("{PACKAGE}.ordinary-{n}"))
-        .find(|package| RecordScope::workspace(package, workspace).digest() > private_digest)
-        .expect("choose a Workspace scope that sorts after the damaged Person scope");
+        .find(|package| RecordScope::workspace(package, workspace).digest() > forwarder_digest)
+        .expect("choose a Workspace scope that sorts after the damaged Person rows");
     drop(
         holder
             .subscribe_records(workspace, &ordinary, None)
@@ -1781,7 +1783,7 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
                 .await
                 .unwrap()
         );
-        for id in [damaged, independent] {
+        for id in person_scopes {
             replicate_person(&cluster, node, "holder", workspace, id)
                 .await
                 .unwrap();
@@ -1792,8 +1794,10 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
     link(&cluster, "holder", "late", workspace).await;
     fetch_private("late").await;
     replicate_workspace("late", "holder").await;
-    late.append_person_record(workspace, PACKAGE, damaged, "test", b"private parked")
-        .unwrap();
+    for id in [damaged_genesis, damaged_forwarder] {
+        late.append_person_record(workspace, PACKAGE, id, "test", b"private parked")
+            .unwrap();
+    }
     let healthy_person = late
         .append_person_record(
             workspace,
@@ -1806,7 +1810,7 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
     let healthy = late
         .append_record(workspace, &ordinary, "test", b"Workspace parked")
         .unwrap();
-    for id in [damaged, independent] {
+    for id in person_scopes {
         replicate_person(&cluster, "holder", "late", workspace, id)
             .await
             .unwrap();
@@ -1817,7 +1821,7 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
             .members("reader", workspace)
             .contains(&late.public_identity())
     );
-    for id in [damaged, independent] {
+    for id in person_scopes {
         assert_eq!(
             replicate_person(&cluster, "reader", "holder", workspace, id)
                 .await
@@ -1840,17 +1844,41 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
             parking::parked_for_author(&state.connection, workspace, late.public_identity())
                 .unwrap();
         let scopes: Vec<_> = parked.iter().map(|item| item.person_scope_id).collect();
-        assert_eq!(scopes.len(), 3);
-        assert_eq!(scopes[0], Some(damaged));
-        assert!(scopes[1..].contains(&None));
-        assert!(scopes[1..].contains(&Some(independent)));
+        assert_eq!(scopes.len(), 4);
+        assert_eq!(
+            &scopes[..2],
+            &[Some(damaged_genesis), Some(damaged_forwarder)]
+        );
+        assert!(scopes[2..].contains(&None));
+        assert!(scopes[2..].contains(&Some(independent)));
+
+        let malformed_identity = (0..=u8::MAX)
+            .map(|byte| [byte; 32])
+            .find(|bytes| crate::PublicIdentity::from_bytes(*bytes).is_err())
+            .expect("a malformed encoding of the stored identity length");
+        let workspace_digest = RecordScope::workspace(&ordinary, workspace).digest();
+        for digest in [forwarder_digest, workspace_digest] {
+            assert_eq!(
+                state
+                    .connection
+                    .execute(
+                        "UPDATE parked_operations SET received_from=?1 WHERE scope_id=?2",
+                        rusqlite::params![malformed_identity.as_slice(), digest.as_slice()],
+                    )
+                    .unwrap(),
+                1,
+            );
+        }
     }
-    damage_catalog_rows(reader, &[damaged]);
+    damage_catalog_rows(reader, &[damaged_genesis]);
     let mut replay = reader
         .subscribe_records(workspace, &ordinary, None)
         .unwrap();
     let mut person_replay = reader
         .subscribe_person_records(workspace, PACKAGE, independent, None)
+        .unwrap();
+    let mut damaged_replay = reader
+        .subscribe_person_records(workspace, PACKAGE, damaged_forwarder, None)
         .unwrap();
     assert!(person_replay.next_page(1).unwrap().events.is_empty());
     assert!(replay.next_page(1).unwrap().events.is_empty());
@@ -1881,6 +1909,10 @@ async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
             .map(|event| event.record_id()),
         Some(healthy_person.record_id()),
         "independent Person history must also promote without redelivery"
+    );
+    assert!(
+        damaged_replay.next_page(1).unwrap().events.is_empty(),
+        "a Person record with a malformed stored forwarder must not publish"
     );
     cluster.finish().await;
 }

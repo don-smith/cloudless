@@ -65,11 +65,21 @@ fn promote(
             break;
         };
         let scope = if let Some(id) = item.person_scope_id {
+            // A damaged stored forwarder prevents this item from being admitted,
+            // not other parked history for the author.
+            let Some(forwarder) = item
+                .received_from_bytes
+                .try_into()
+                .ok()
+                .and_then(|bytes| PublicIdentity::from_bytes(bytes).ok())
+            else {
+                continue;
+            };
             let Ok(session) = person_scope::PersonSession::authorize(
                 Some(projection),
                 workspace,
                 PublicIdentity(state.secret_key.public()),
-                item.received_from,
+                forwarder,
             ) else {
                 parking::remove(&state.connection, item.operation_hash)?;
                 continue;
