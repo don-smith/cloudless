@@ -493,6 +493,13 @@ async fn request_application_ack(
     parse_truncated_suffix(&ack, APPLICATION_ACK)
 }
 
+#[cfg(test)]
+pub(crate) async fn complete_workspace_exchange_for_test(
+    connection: &Connection,
+) -> Result<bool, LogSessionError> {
+    request_application_ack(connection, false, None).await
+}
+
 /// Answers the application acknowledgement and reports this side's own state.
 async fn acknowledge_application(
     connection: &Connection,

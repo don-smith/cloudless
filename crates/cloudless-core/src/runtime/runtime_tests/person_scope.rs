@@ -553,6 +553,22 @@ async fn person_scope_owner_can_forward_a_removed_origin() {
     cluster.stop("origin").await;
     cluster.stop("holder").await;
     cluster.restart_paused("holder").await;
+    cluster.restart_paused("origin").await;
+    assert!(
+        !cluster
+            .members("holder", workspace)
+            .contains(&cluster.identity("origin")),
+        "the serving Runtime reopened with the removal already accepted"
+    );
+    // The old profile has not received that transition. Its ordinary client
+    // reaches the reopened holder; a local refusal would not qualify the holder.
+    assert!(matches!(
+        replicate_person(&cluster, "origin", "holder", workspace, scope).await,
+        Err(crate::synchronization::LogSessionError::Refused(
+            crate::synchronization::Refusal::NotAuthorized
+        ))
+    ));
+    cluster.stop("origin").await;
     link(&cluster, "holder", "fresh", workspace).await;
     let fresh = cluster.node("fresh");
     drop(fresh.subscribe_person_scopes(workspace, PACKAGE).unwrap());
@@ -756,6 +772,274 @@ async fn person_scope_refuses_non_owner_without_disclosing_metadata() {
         [record.record_id()].into()
     );
     cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R09 (ADR 0063).
+#[tokio::test]
+async fn person_scope_is_absent_from_ordinary_workspace_replies() {
+    use crate::synchronization::blobs::{BlobScope, protocol};
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, Write};
+
+    let cluster = SyncCluster::start_paused("workspace-reply-scope", &["holder", "sibling"]).await;
+    let holder = cluster.node("holder");
+    let sibling = cluster.node("sibling");
+    let workspace = holder.create_workspace("Two scope kinds").unwrap().id();
+    link(&cluster, "holder", "sibling", workspace).await;
+    let scope = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    drop(sibling.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    assert!(
+        !catalog_page(&cluster, "sibling", "holder", workspace)
+            .await
+            .unwrap()
+    );
+    replicate_person(&cluster, "sibling", "holder", workspace, scope)
+        .await
+        .unwrap();
+    let private_record = sibling
+        .append_person_record(workspace, PACKAGE, scope, "test", b"Person only")
+        .unwrap();
+    replicate_person(&cluster, "holder", "sibling", workspace, scope)
+        .await
+        .unwrap();
+    assert_eq!(
+        holder
+            .subscribe_person_records(workspace, PACKAGE, scope, None)
+            .unwrap()
+            .next_page(1)
+            .unwrap()
+            .events[0]
+            .record(),
+        &private_record
+    );
+    let private_blob = put_person_fixture(holder, workspace, scope, b"private bytes").await;
+    assert_eq!(
+        holder
+            .read_person_blob(workspace, PACKAGE, scope, private_blob, 0, 64)
+            .await
+            .unwrap(),
+        b"private bytes"
+    );
+
+    let record = holder
+        .append_record(workspace, PACKAGE, "test", b"Workspace only")
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        assert_workspace_record_reply(&cluster, workspace, &record),
+    )
+    .await
+    .expect("ordinary Workspace replies arrive on the wire");
+    sibling
+        .replicate_records_to_address_for_test(
+            workspace,
+            PACKAGE,
+            cluster.address("holder"),
+            holder.public_identity(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cluster.record_ids("sibling", workspace, PACKAGE),
+        [record.record_id()].into()
+    );
+
+    let bytes = b"workspace bytes";
+    let mut input = tempfile::tempfile().unwrap();
+    input.write_all(bytes).unwrap();
+    input.rewind().unwrap();
+    let workspace_blob = holder
+        .put_blob(
+            workspace,
+            PACKAGE,
+            "fixture",
+            input,
+            Sha256::digest(bytes).into(),
+            bytes.len() as u64,
+        )
+        .await
+        .unwrap();
+    let selection = BlobScope::new(workspace, PACKAGE, None);
+    let authority = holder
+        .blob_services
+        .receiver
+        .authority(sibling.public_identity(), &selection)
+        .unwrap();
+    let reply = async |blob| {
+        protocol::workspace_reply_for_test(
+            sibling.network.endpoint(),
+            cluster.address("holder"),
+            selection.clone(),
+            blob,
+            authority.grant,
+        )
+        .await
+        .unwrap()
+    };
+    let (missing, frames) = reply(private_blob).await;
+    assert_eq!(
+        missing,
+        [1],
+        "a Person descriptor is missing in the Workspace namespace"
+    );
+    assert!(
+        frames.is_empty(),
+        "no data frames follow the ordinary missing reply"
+    );
+    let (have, frames) = reply(workspace_blob).await;
+    let mut encoded = Vec::new();
+    holder
+        .blob_services
+        .store
+        .open_encoded(&authority.key, authority.scope, workspace_blob, 0)
+        .unwrap()
+        .read_to_end(&mut encoded)
+        .unwrap();
+    let size = (encoded.len() as u64).to_be_bytes();
+    assert_eq!(have, [&[2][..], &size, &[0; 8], &size].concat());
+    assert_eq!(
+        frames,
+        [
+            &(8 + encoded.len() as u32).to_be_bytes()[..],
+            &[0; 8],
+            &encoded
+        ]
+        .concat()
+    );
+    sibling
+        .retain_blobs(workspace, PACKAGE, "fixture", vec![workspace_blob], true)
+        .await
+        .unwrap();
+    sibling
+        .fetch_blob_session_for_tests(workspace, PACKAGE, holder.public_identity())
+        .await
+        .unwrap();
+    assert_eq!(
+        sibling
+            .read_blob(workspace, PACKAGE, workspace_blob, 0, 64)
+            .await
+            .unwrap(),
+        bytes
+    );
+    cluster.finish().await;
+}
+
+async fn assert_workspace_record_reply(
+    cluster: &SyncCluster,
+    workspace: crate::WorkspaceId,
+    record: &crate::ImmutableRecord,
+) {
+    use crate::synchronization::{
+        frames::{self, FramePhase, FrameReader, LogSyncWire},
+        limits::SessionLimits,
+        network_handler::{LOG_SYNC_ALPN, complete_workspace_exchange_for_test},
+        operation_log_id, protection_control, scope_digest,
+    };
+    use p2panda_sync::protocols::LogSyncMessage;
+    use std::collections::BTreeMap;
+
+    let holder = cluster.node("holder");
+    let sibling = cluster.node("sibling");
+    sibling.assert_explicit_session_allowed_for_test(holder.public_identity());
+    let connection = sibling
+        .network
+        .endpoint()
+        .connect(cluster.address("holder"), LOG_SYNC_ALPN)
+        .await
+        .unwrap();
+    let (mut send, recv) = connection.open_bi().await.unwrap();
+    let limits = SessionLimits::CURRENT;
+    let mut reader = FrameReader::spawn(recv, limits);
+    reader.set_phase(FramePhase::Handshake);
+    let membership_version = *sibling.membership_version(workspace).unwrap().as_bytes();
+    let hello = LogSyncWire::Hello {
+        workspace: *workspace.as_bytes(),
+        package: PACKAGE.into(),
+        membership_version,
+        content_key_id: None,
+    };
+    send.write_all(&frames::encode_frame(&hello, limits).unwrap())
+        .await
+        .unwrap();
+    let LogSyncWire::Welcome {
+        membership_version: observed_version,
+        content_key_id: Some(key_id),
+        protection: Some(bundle),
+    } = reader.next_wire().await.unwrap()
+    else {
+        panic!("expected an ordinary Workspace welcome with its key ID and grant");
+    };
+    assert_eq!(observed_version, membership_version);
+    let digest = scope_digest(PACKAGE, workspace);
+    for bytes in [&bundle.origin, &bundle.grant] {
+        let control = protection_control::decode(bytes).unwrap();
+        assert_eq!(control.workspace, workspace);
+        assert_eq!(control.scope, digest);
+        assert_eq!(control.content_key_id, key_id);
+    }
+    assert_eq!(
+        protection_control::decode(&bundle.grant).unwrap().recipient,
+        sibling.public_identity()
+    );
+
+    reader.set_phase(FramePhase::Session);
+    for frame in [
+        LogSyncWire::Ready { protection: None },
+        LogSyncWire::Message(LogSyncMessage::Have(BTreeMap::new())),
+        LogSyncWire::Message(LogSyncMessage::PreSync {
+            total_operations: 0,
+            total_bytes: 0,
+        }),
+        LogSyncWire::Message(LogSyncMessage::Done),
+    ] {
+        send.write_all(&frames::encode_frame(&frame, limits).unwrap())
+            .await
+            .unwrap();
+    }
+    let LogSyncWire::Message(LogSyncMessage::Have(heights)) = reader.next_wire().await.unwrap()
+    else {
+        panic!("expected ordinary author heights, not a catalog reply");
+    };
+    let author =
+        crate::synchronization::key_bridge::p2panda_verifying_key(holder.public_identity())
+            .unwrap();
+    assert_eq!(
+        heights,
+        BTreeMap::from([(author, BTreeMap::from([(operation_log_id(digest), 0)]))])
+    );
+    let LogSyncWire::Message(LogSyncMessage::PreSync {
+        total_operations: 1,
+        total_bytes,
+    }) = reader.next_wire().await.unwrap()
+    else {
+        panic!("expected one operation in the Workspace reply");
+    };
+    let LogSyncWire::Message(LogSyncMessage::Operation((header, Some(body)))) =
+        reader.next_wire().await.unwrap()
+    else {
+        panic!("expected exactly the Workspace operation body");
+    };
+    assert_eq!(total_bytes as usize, header.len() + body.len());
+    assert!(
+        body == record.sealed_record(),
+        "reply contains the Workspace envelope only"
+    );
+    assert!(matches!(
+        reader.next_wire().await.unwrap(),
+        LogSyncWire::Message(LogSyncMessage::Done)
+    ));
+    assert!(
+        !complete_workspace_exchange_for_test(&connection)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        reader.next_wire().await,
+        Err(frames::FrameError::Closed)
+    ));
+    connection.close(0_u32.into(), b"observed reply");
 }
 
 /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07 (ADR 0063).
@@ -1007,6 +1291,103 @@ async fn person_scope_late_admission_unblocks_catalog_and_parked_history() {
             .0
             .contains(&other)
     );
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07 (ADR 0063).
+#[tokio::test]
+async fn person_scope_parked_history_does_not_promote_from_a_removed_forwarder() {
+    let cluster = SyncCluster::start_paused(
+        "person-parked-forwarder-removal",
+        &["holder", "forwarder", "reader", "late"],
+    )
+    .await;
+    let holder = cluster.node("holder");
+    let reader = cluster.node("reader");
+    let late = cluster.node("late");
+    let workspace = holder.create_workspace("Parked history").unwrap().id();
+    link(&cluster, "holder", "forwarder", workspace).await;
+    link(&cluster, "holder", "reader", workspace).await;
+    let scope = holder
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    assert!(
+        !catalog_page(&cluster, "reader", "holder", workspace)
+            .await
+            .unwrap()
+    );
+    replicate_person(&cluster, "reader", "holder", workspace, scope)
+        .await
+        .unwrap();
+
+    link(&cluster, "holder", "late", workspace).await;
+    cluster
+        .replicate_membership("holder", "forwarder", workspace)
+        .await;
+    for node in ["late", "forwarder"] {
+        drop(
+            cluster
+                .node(node)
+                .subscribe_person_scopes(workspace, PACKAGE)
+                .unwrap(),
+        );
+        assert!(
+            !catalog_page(&cluster, node, "holder", workspace)
+                .await
+                .unwrap()
+        );
+        replicate_person(&cluster, node, "holder", workspace, scope)
+            .await
+            .unwrap();
+    }
+    let delayed = late
+        .append_person_record(workspace, PACKAGE, scope, "test", b"forwarded history")
+        .unwrap();
+    replicate_person(&cluster, "forwarder", "late", workspace, scope)
+        .await
+        .unwrap();
+    assert!(
+        !cluster
+            .members("reader", workspace)
+            .contains(&late.public_identity())
+    );
+    assert_eq!(
+        replicate_person(&cluster, "reader", "forwarder", workspace, scope)
+            .await
+            .unwrap()
+            .outcomes
+            .parked,
+        1
+    );
+    let mut replay = reader
+        .subscribe_person_records(workspace, PACKAGE, scope, None)
+        .unwrap();
+    assert!(replay.next_page(1).unwrap().events.is_empty());
+
+    let forwarder = cluster.identity("forwarder");
+    reader.remove_device(workspace, forwarder).unwrap();
+    assert!(!cluster.members("reader", workspace).contains(&forwarder));
+    // The real membership exchange now admits the author and runs promotion.
+    // The removal of the forwarding peer was already accepted on the reader.
+    cluster
+        .replicate_membership("holder", "reader", workspace)
+        .await;
+    let members = cluster.members("reader", workspace);
+    assert!(members.contains(&late.public_identity()));
+    assert!(!members.contains(&forwarder));
+    assert!(replay.next_page(1).unwrap().events.is_empty());
+
+    // A current holder can still deliver the very same record through the normal path.
+    assert_eq!(
+        replicate_person(&cluster, "reader", "late", workspace, scope)
+            .await
+            .unwrap()
+            .outcomes
+            .applied,
+        1
+    );
+    assert_eq!(replay.next_page(1).unwrap().events[0].record(), &delayed);
     cluster.finish().await;
 }
 

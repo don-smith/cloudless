@@ -34,6 +34,7 @@ pub(crate) const MAX_CANONICAL_DECODED_BYTES: usize = 262_144;
 pub(crate) const MAX_AGENT_CANDIDATES: usize = 1024;
 /// The credit window the contract grants one stream.
 const MAX_STREAM_CREDIT: u64 = INITIAL_STREAM_CREDIT as u64;
+const MAX_LIVE_CAPABILITY_STREAMS: usize = 32;
 /// The largest record page one blocking read may return.
 ///
 /// A page is read against the credit the Package has released, so it can never
@@ -554,14 +555,13 @@ impl GenerationCapabilities {
                         output.setup(),
                     )
                     .await?;
-                let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-                let mut streams = self.streams.lock().await;
-                if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-                    drop(streams);
-                    broker.drop_event_subscription(&subscription).await;
-                    return Err(PackageErrorCode::Overloaded.into());
-                }
-                drop(streams);
+                let receiver = match self.reserve_stream(&stream_id).await {
+                    Ok(receiver) => receiver,
+                    Err(code) => {
+                        broker.drop_event_subscription(&subscription).await;
+                        return Err(code.into());
+                    }
+                };
                 let established = match subscription.check() {
                     Ok(()) => output.ready(&stream_id).await,
                     Err(code) => Err(code),
@@ -590,14 +590,13 @@ impl GenerationCapabilities {
                 return Ok(());
             }
             let query = broker.query_stream(route, object, output.setup()).await?;
-            let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-            let mut streams = self.streams.lock().await;
-            if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-                drop(streams);
-                let _ = query.client.stream_close(&query.id).await;
-                return Err(PackageErrorCode::Overloaded.into());
-            }
-            drop(streams);
+            let receiver = match self.reserve_stream(&stream_id).await {
+                Ok(receiver) => receiver,
+                Err(code) => {
+                    let _ = query.client.stream_close(&query.id).await;
+                    return Err(code.into());
+                }
+            };
             let revoked = query
                 .receiver
                 .revocation()
@@ -642,13 +641,16 @@ impl GenerationCapabilities {
             };
             let core = self.core.clone();
             let package = self.scope.package_identity.as_str().to_owned();
-            let changes = self
-                .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
-                    if catalog {
-                        core.subscribe_person_scopes(core_workspace, &package)
-                            .map(Invalidations::Catalog)
-                            .map_err(person_scope_error)
-                    } else {
+            let (changes, receiver) = if catalog {
+                self.reserve_and_setup_stream(&stream_id, &output, move || {
+                    core.subscribe_person_scopes(core_workspace, &package)
+                        .map(Invalidations::Catalog)
+                        .map_err(person_scope_error)
+                })
+                .await?
+            } else {
+                let changes = self
+                    .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
                         match scope {
                             Some(scope) => {
                                 core.subscribe_person_blob_status(core_workspace, &package, scope)
@@ -657,16 +659,10 @@ impl GenerationCapabilities {
                         }
                         .map(Invalidations::Blob)
                         .map_err(blobs::blob_error)
-                    }
-                })
-                .await?;
-            let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-            let mut streams = self.streams.lock().await;
-            if streams.len() >= 32 || streams.contains_key(&stream_id) {
-                return Err(PackageErrorCode::Overloaded.into());
-            }
-            streams.insert(stream_id.clone(), commands);
-            drop(streams);
+                    })
+                    .await?;
+                (changes, self.reserve_stream(&stream_id).await?)
+            };
             if let Err(code) = output.ready(&stream_id).await {
                 self.streams.lock().await.remove(&stream_id);
                 return Err(code.into());
@@ -695,36 +691,30 @@ impl GenerationCapabilities {
             } else {
                 None
             };
-        let mut opened_person = None;
-        let after_cursor = if grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
+        let records = if grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
             && method == "subscribe"
         {
             let scope = scope_selector(object, grant.minor)?;
             exact_scoped_fields(object, &["grant", "method", "afterCursor"], scope)?;
-            let after = optional_cursor(object.get("afterCursor"))?;
-            if let Some(scope) = scope {
-                let core = self.core.clone();
-                let package = self.scope.package_identity.as_str().to_owned();
-                opened_person = Some(
-                    self.fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
-                        Ok(core.subscribe_person_records(core_workspace, &package, scope, after))
-                    })
-                    .await?,
-                );
-            }
-            Some(after)
+            Some((scope, optional_cursor(object.get("afterCursor"))?))
         } else {
             None
         };
-        if after_epoch.is_none() && after_cursor.is_none() && after_profile_cursor.is_none() {
+        if after_epoch.is_none() && records.is_none() && after_profile_cursor.is_none() {
             return Err(PackageErrorCode::CapabilityRequestInvalid.into());
         }
-        let (commands, command_receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-        let mut streams = self.streams.lock().await;
-        if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-            return Err(PackageErrorCode::Overloaded.into());
-        }
-        drop(streams);
+        let (opened_person, command_receiver) = if let Some((Some(scope), after)) = records {
+            let core = self.core.clone();
+            let package = self.scope.package_identity.as_str().to_owned();
+            let (opened, receiver) = self
+                .reserve_and_setup_stream(&stream_id, &output, move || {
+                    Ok(core.subscribe_person_records(core_workspace, &package, scope, after))
+                })
+                .await?;
+            (Some(opened), receiver)
+        } else {
+            (None, self.reserve_stream(&stream_id).await?)
+        };
         let core = self.core.clone();
         let all_streams = self.streams.clone();
         match grant.descriptor.kind {
@@ -757,7 +747,7 @@ impl GenerationCapabilities {
                 ));
             }
             CapabilityKind::ImmutableRecordLog => {
-                let after_cursor = after_cursor.expect("validated record cursor");
+                let (_, after_cursor) = records.expect("validated record cursor");
                 tokio::spawn(run_record_stream(
                     core,
                     core_workspace,
@@ -785,6 +775,52 @@ impl GenerationCapabilities {
             }
         }
         Ok(())
+    }
+
+    async fn reserve_stream(
+        &self,
+        stream_id: &str,
+    ) -> Result<mpsc::Receiver<StreamCommand>, PackageErrorCode> {
+        let mut streams = self.streams.lock().await;
+        if streams.len() >= MAX_LIVE_CAPABILITY_STREAMS || streams.contains_key(stream_id) {
+            return Err(PackageErrorCode::Overloaded);
+        }
+        let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
+        streams.insert(stream_id.to_owned(), commands);
+        Ok(receiver)
+    }
+
+    /// Catalog and exact-scope record setup may persist demand. Refuse an
+    /// unreserved open before giving it any Core work, not after setup returns.
+    async fn reserve_and_setup_stream<T: Send + 'static>(
+        &self,
+        stream_id: &str,
+        output: &HostStreamSender,
+        work: impl FnOnce() -> Result<T, PackageErrorCode> + Send + 'static,
+    ) -> Result<(T, mpsc::Receiver<StreamCommand>), PackageErrorCode> {
+        let receiver = self.reserve_stream(stream_id).await?;
+        // The process reader can observe a close before this task registers.
+        // In that case release the new slot without joining the Core work queue.
+        if output.opening_closed() {
+            self.streams.lock().await.remove(stream_id);
+            return Err(PackageErrorCode::Cancelled);
+        }
+        let opening = output.clone();
+        let setup = self
+            .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
+                if opening.opening_closed() {
+                    return Err(PackageErrorCode::Cancelled);
+                }
+                work()
+            })
+            .await;
+        match setup {
+            Ok(opened) => Ok((opened, receiver)),
+            Err(code) => {
+                self.streams.lock().await.remove(stream_id);
+                Err(code)
+            }
+        }
     }
 
     /// Routes one already-classified `credit` frame to its stream.
@@ -3719,6 +3755,171 @@ mod tests {
                 Err(PackageErrorCode::CapabilityUnavailable)
             );
         }
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_stream_admission_refuses_before_core_setup() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
+                .await
+                .unwrap(),
+        );
+        let (legacy, _) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let limiter = CoreCallLimiter::with_permits(1);
+        let authority = crate::authority::AuthorityGeneration::default();
+        let bind = |generation, authority| {
+            GenerationCapabilities::bind(
+                core.clone(),
+                legacy.scope.clone(),
+                &[requirement(
+                    "cloudless.synchronization.immutable-record-log",
+                    1,
+                    2,
+                    2,
+                )],
+                generation,
+                limiter.clone(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority,
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap()
+        };
+        let host = bind(1, authority.advance().await.unwrap());
+        let grant = &host.advertised()[0].grant;
+        let ws = host.scope.workspace_id.as_str().parse().unwrap();
+        let scope = core
+            .create_person_scope(ws, host.scope.package_identity.as_str(), &"ab".repeat(16))
+            .unwrap();
+        let catalog = json!({"grant":grant,"method":"subscribe_person_scopes"});
+        let records = json!({"grant":grant,"method":"subscribe","afterCursor":null,"scopeId":scope.to_string()});
+        let open = async |id: &str, payload: &Value| {
+            let (output, events) = HostStreamSender::for_test();
+            host.open_stream(
+                id.into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                payload,
+                output,
+            )
+            .await
+            .map(|()| events)
+            .map_err(|err| err.code)
+        };
+        let event = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let workspace = json!({"grant":grant,"method":"subscribe","afterCursor":null});
+        let mut live = Vec::new();
+        for n in 0..MAX_LIVE_CAPABILITY_STREAMS {
+            let mut stream = open(&format!("p:workspace-{n}"), &workspace).await.unwrap();
+            assert_eq!(event(&mut stream).await["payload"]["kind"], "state");
+            live.push(stream);
+        }
+        // Neither refused open may reach the limiter that owns durable Core setup.
+        // Poll once with its only permit held; no network absence window is needed.
+        let permit = limiter.permits.acquire().await.unwrap();
+        let mut excess_refused = Vec::new();
+        for payload in [&catalog, &records] {
+            let mut opening = std::pin::pin!(open("p:excess", payload));
+            excess_refused.push(
+                poll_fn(|cx| {
+                    Poll::Ready(matches!(
+                        opening.as_mut().poll(cx),
+                        Poll::Ready(Err(PackageErrorCode::Overloaded))
+                    ))
+                })
+                .await,
+            );
+        }
+        assert_eq!(
+            excess_refused,
+            [true, true],
+            "catalog and exact-scope record admission"
+        );
+        host.close_stream("p:workspace-31").await;
+        for payload in [&catalog, &records] {
+            let mut opening = std::pin::pin!(open("p:workspace-0", payload));
+            poll_fn(|cx| {
+                assert!(matches!(
+                    opening.as_mut().poll(cx),
+                    Poll::Ready(Err(PackageErrorCode::Overloaded))
+                ));
+                Poll::Ready(())
+            })
+            .await;
+        }
+        let mut pending = std::pin::pin!(open("p:catalog", &catalog));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let mut excess = std::pin::pin!(open("p:excess", &records));
+        poll_fn(|cx| {
+            assert!(matches!(
+                excess.as_mut().poll(cx),
+                Poll::Ready(Err(PackageErrorCode::Overloaded))
+            ));
+            Poll::Ready(())
+        })
+        .await;
+        drop(permit);
+        let mut catalog_events = pending.await.unwrap();
+        assert_eq!(
+            event(&mut catalog_events).await["payload"]["kind"],
+            "changed"
+        );
+        host.close_stream("p:catalog").await;
+
+        let unknown = json!({"grant":grant,"method":"subscribe","afterCursor":null,"scopeId":"00".repeat(32)});
+        let mut refused = open("p:unavailable", &unknown).await.unwrap();
+        let end = event(&mut refused).await;
+        assert_eq!(end["kind"], "stream_close");
+        assert_eq!(end["code"], "capability_unavailable");
+        let mut record_events = open("p:record", &records).await.unwrap();
+        assert_eq!(event(&mut record_events).await["payload"]["kind"], "state");
+        host.close_stream("p:record").await;
+
+        let replacement = bind(2, authority.advance().await.unwrap());
+        for (id, payload) in [("p:stale-catalog", &catalog), ("p:stale-record", &records)] {
+            assert!(matches!(
+                open(id, payload).await,
+                Err(PackageErrorCode::Cancelled)
+            ));
+        }
+        // Only one slot was free. A refused reservation from either stale open
+        // would mask this refusal as overload, including on a retry of its ID.
+        assert!(matches!(
+            open("p:stale-record", &records).await,
+            Err(PackageErrorCode::Cancelled)
+        ));
+        let new_grant = &replacement.advertised()[0].grant;
+        let (output, mut events) = HostStreamSender::for_test();
+        replacement
+            .open_stream(
+                "p:catalog".into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &json!({"grant":new_grant,"method":"subscribe_person_scopes"}),
+                output,
+            )
+            .await
+            .unwrap();
+        assert_eq!(event(&mut events).await["payload"]["kind"], "changed");
+        replacement.close_stream("p:catalog").await;
+        drop(replacement);
+        core.shutdown().await.unwrap();
     }
 
     // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08

@@ -683,6 +683,51 @@ pub(crate) async fn probe(
     .map_err(crate::diag::fault!(BlobError::Closed))?
 }
 
+/// Captures a small fixture's complete reply to an ordinary Workspace request.
+#[cfg(test)]
+pub(crate) async fn workspace_reply_for_test(
+    endpoint: &iroh::Endpoint,
+    address: iroh_base::EndpointAddr,
+    scope: BlobScope,
+    blob: BlobDescriptor,
+    grant: SessionGrant,
+) -> Result<(Vec<u8>, Vec<u8>), BlobError> {
+    assert!(scope.person.is_none());
+    let request = Request {
+        scope,
+        blob,
+        offset: 0,
+        grant,
+    };
+    timeout(SessionLimits::CURRENT.session_timeout, async {
+        let connection = endpoint
+            .connect(address, ALPN)
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        write_packet(&mut send, &request.encode()).await?;
+        let reply = read_packet(&mut recv, 25).await?;
+        // This fixture can fit in one data packet. Read to EOF so an extra
+        // packet on a missing reply is observable rather than discarded.
+        let frames = recv
+            .read_to_end(4 + SessionLimits::CURRENT.frame_bytes)
+            .await
+            .map_err(crate::diag::fault!(BlobError::Integrity))?;
+        write_packet(&mut send, &[1]).await?;
+        send.finish()
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        send.stopped()
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        Ok((reply, frames))
+    })
+    .await
+    .map_err(crate::diag::fault!(BlobError::Closed))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

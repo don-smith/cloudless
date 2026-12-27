@@ -697,16 +697,18 @@ impl HostStreamSender {
         self.setup.clone()
     }
 
+    pub(crate) fn opening_closed(&self) -> bool {
+        self.opening_closed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Setup and delivery use the same data lane, so values cannot overtake ready.
     pub(crate) async fn ready(&self, id: &str) -> Result<(), PackageErrorCode> {
         let Some(setup) = &self.setup else {
             return Ok(());
         };
         setup.check()?;
-        if self
-            .opening_closed
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.opening_closed() {
             return Err(PackageErrorCode::Cancelled);
         }
         tokio::time::timeout_at(

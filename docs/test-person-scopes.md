@@ -8,7 +8,7 @@ paths, private content or raw command output. The fixture is not bundled or publ
 
 Use Rust 1.99.1 and Node 24.20.0. For M2 the **baseline** is exactly
 `2c37578fa3714c3f158a05397cf96dc86cf74e80` (PR #38); the **candidate** is the exact
-full Phase 4 commit in the Implement checkpoint handed to Verify. For M1 all
+final revision named by Verify, including any corrective commit. For M1 all
 profiles use that candidate. Record `git rev-parse HEAD` in each clean checkout
 before building. Never open a migrated candidate directory with the baseline.
 
@@ -95,23 +95,40 @@ with an uncertain outcome. Omit `scopeId` for a Workspace `append` or `replay`.
 3. Restore Manager. Create a different fixture scope there, discover, and verify
    the list contains only Manager's scope. Use `append` without a selector on
    Manager and `replay` without one on Owner to verify Workspace sharing.
-4. With a surviving holder, remove Sibling in the native Members view. Observe
-   acceptance on the serving profile. Append a different synthetic record and
-   put a different blob in the already known scope. Verify Fresh receives them
-   and Sibling receives nothing new (its Instance may no longer accept requests).
-   This is not an erasure check. The deterministic automated gates cover
-   transport work already staged when removal is accepted.
+4. Before removal, use `discover`, `list`, and `replay` on Sibling to confirm it
+   can see Owner's original sample. Take the descriptor from the replayed record,
+   then use `retain` and `read` to confirm Sibling gets the original blob bytes.
+5. With a surviving holder, remove Sibling in the native Members view. Observe
+   acceptance on the serving profile. **After** acceptance, put a different blob
+   in the same scope, then append a different synthetic record that includes the
+   new blob's descriptor. On Fresh, replay until the new record arrives. Take its
+   descriptor from that record, explicitly `retain` the new blob, and `read` it to
+   confirm the new bytes.
+6. On Sibling, check whether the Instance still accepts requests. Where it does,
+   verify the later record is not replayed. Use the later descriptor from Fresh to
+   try `retain` and `read` on Sibling; the later bytes should not become readable.
+   If the new record or bytes are visible, the check fails. If the Instance or
+   scope refuses requests, record it as unavailable, not as proof that no bytes
+   crossed the wire. These observations do not test erasure or recall;
+   deterministic automated gates check transport admission.
 
 ## M2 — mixed runtime
 
-1. Use separate `ps-baseline` and `ps-candidate` data directories. Link the exact
-   baseline as a sibling of the candidate fixture owner using the native flow.
-   Send one bundled Documents or Conversations update in each direction over
-   the unchanged Workspace route, and read each at the opposite peer.
-2. Restart the candidate on its **own** directory. Observe persisted private
-   fixture data still available on the candidate and a supported sibling. Do not
-   install the 1.2 fixture on baseline. The automated mixed-route capture, not a
-   missing baseline listing, proves that a private dial never falls back.
+1. Use separate `ps-baseline`, `ps-candidate`, and `ps-candidate-sibling` data
+   directories. Run the final candidate revision on both candidate profiles.
+   With `ps-candidate` as fixture owner, link the exact baseline and the supported
+   `ps-candidate-sibling` as devices of that Person using the native flow.
+   Send one bundled Documents or Conversations update in each direction between
+   `ps-candidate` and `ps-baseline`, and read each at the opposite peer.
+2. Install the fixture on the two candidate profiles only. On `ps-candidate`,
+   create a scope, then put and append a synthetic sample with its blob descriptor
+   as above. On `ps-candidate-sibling`, discover the scope without a supplied ID,
+   replay the sample, and use the replayed descriptor to `retain` and `read` the
+   blob. Confirm the same record and bytes on both supported profiles before restart.
+3. Restart `ps-candidate` on its **own** directory. On both supported profiles,
+   list the same scope, replay the same record, and read the same retained bytes.
+   The automated mixed-route capture, not a missing baseline listing, proves
+   that a private dial never falls back.
 
 Native outcomes do not replace hosted `suite (macos-15)`, `suite (ubuntu-24.04)`
 and aggregate `checks` on the integration tree. Loopback tests do not qualify
