@@ -451,9 +451,7 @@ pub fn router() -> Router<BacklogActive> {
         "backlog.epic.create",
         |context: Context<BacklogActive>, request: EpicCreateRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::epic_create(&author.identity, now_ms(), &request.title)
-                .map_err(|failure| domain_error(&failure))?;
-            let epic_id = append_as(&context, &author, record).await?;
+            let epic_id = create_epic(&context, &author, &request).await?;
             Ok(json!({ "epicId": epic_id }))
         },
     )
@@ -461,15 +459,7 @@ pub fn router() -> Router<BacklogActive> {
         "backlog.epic.rename",
         |context: Context<BacklogActive>, request: EpicRenameRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::epic_rename(
-                &author.identity,
-                now_ms(),
-                &request.epic_id,
-                &request.title,
-            )
-            .map_err(|failure| domain_error(&failure))?;
-            existing_epic(&context, &request.epic_id).await?;
-            append_as(&context, &author, record).await?;
+            rename_epic(&context, &author, &request).await?;
             Ok(json!({}))
         },
     )
@@ -477,10 +467,7 @@ pub fn router() -> Router<BacklogActive> {
         "backlog.epic.archive",
         |context: Context<BacklogActive>, request: EpicRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::epic_archive(&author.identity, now_ms(), &request.epic_id)
-                .map_err(|failure| domain_error(&failure))?;
-            existing_epic(&context, &request.epic_id).await?;
-            append_as(&context, &author, record).await?;
+            set_epic_archived(&context, &author, &request, true).await?;
             Ok(json!({}))
         },
     )
@@ -488,10 +475,7 @@ pub fn router() -> Router<BacklogActive> {
         "backlog.epic.restore",
         |context: Context<BacklogActive>, request: EpicRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::epic_restore(&author.identity, now_ms(), &request.epic_id)
-                .map_err(|failure| domain_error(&failure))?;
-            existing_epic(&context, &request.epic_id).await?;
-            append_as(&context, &author, record).await?;
+            set_epic_archived(&context, &author, &request, false).await?;
             Ok(json!({}))
         },
     )
@@ -513,60 +497,28 @@ pub fn router() -> Router<BacklogActive> {
         "backlog.ticket.assign",
         |context: Context<BacklogActive>, request: TicketAssignRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::ticket_assign(
-                &author.identity,
-                now_ms(),
-                &request.ticket_id,
-                request.assignee.as_deref(),
-            )
-            .map_err(|failure| domain_error(&failure))?;
-            let _guard = guarded(&context, &request.ticket_id, &request.base_version).await?;
-            if let Some(assignee) = &request.assignee {
-                check_assignee(&context, assignee).await?;
-            }
-            append_as(&context, &author, record).await?;
-            version_value(&context, &request.ticket_id).await
+            assign_ticket(&context, &author, request).await
         },
     )
     .request(
         "backlog.ticket.move",
         |context: Context<BacklogActive>, request: TicketMoveRequest| async move {
             let author = Author::installation(context.state());
-            let record = DomainRecord::ticket_move(
-                &author.identity,
-                now_ms(),
-                &request.ticket_id,
-                &request.epic_id,
-            )
-            .map_err(|failure| domain_error(&failure))?;
-            let _guard = guarded(&context, &request.ticket_id, &request.base_version).await?;
-            open_epic(&context, &request.epic_id).await?;
-            append_as(&context, &author, record).await?;
-            version_value(&context, &request.ticket_id).await
+            move_ticket(&context, &author, request).await
         },
     )
     .request(
         "backlog.ticket.archive",
         |context: Context<BacklogActive>, request: TicketBaseRequest| async move {
             let author = Author::installation(context.state());
-            let record =
-                DomainRecord::ticket_archive(&author.identity, now_ms(), &request.ticket_id)
-                    .map_err(|failure| domain_error(&failure))?;
-            let _guard = guarded(&context, &request.ticket_id, &request.base_version).await?;
-            append_as(&context, &author, record).await?;
-            version_value(&context, &request.ticket_id).await
+            set_ticket_archived(&context, &author, request, true).await
         },
     )
     .request(
         "backlog.ticket.restore",
         |context: Context<BacklogActive>, request: TicketBaseRequest| async move {
             let author = Author::installation(context.state());
-            let record =
-                DomainRecord::ticket_restore(&author.identity, now_ms(), &request.ticket_id)
-                    .map_err(|failure| domain_error(&failure))?;
-            let _guard = guarded(&context, &request.ticket_id, &request.base_version).await?;
-            append_as(&context, &author, record).await?;
-            version_value(&context, &request.ticket_id).await
+            set_ticket_archived(&context, &author, request, false).await
         },
     )
     .request(
@@ -744,6 +696,72 @@ pub fn router() -> Router<BacklogActive> {
         |context: Context<BacklogActive>, actor: PortActor, request: TicketUpdateRequest| async move {
             let author = ports::authorize_actor(&context, actor)?;
             update_ticket(&context, &author, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "ticket.assign", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: TicketAssignRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            assign_ticket(&context, &author, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "ticket.move", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: TicketMoveRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            move_ticket(&context, &author, request).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "ticket.archive", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: TicketBaseRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            set_ticket_archived(&context, &author, request, true).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "ticket.restore", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: TicketBaseRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            set_ticket_archived(&context, &author, request, false).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "epic.create", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: EpicCreateRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            let epic_id = create_epic(&context, &author, &request).await?;
+            ports::epic_value(&context, &epic_id).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "epic.rename", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: EpicRenameRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            rename_epic(&context, &author, &request).await?;
+            ports::epic_value(&context, &request.epic_id).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "epic.archive", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: EpicRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            set_epic_archived(&context, &author, &request, true).await?;
+            ports::epic_value(&context, &request.epic_id).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "epic.restore", "command",
+        |context: Context<BacklogActive>, actor: PortActor, request: EpicRequest| async move {
+            let author = ports::authorize_actor(&context, actor)?;
+            set_epic_archived(&context, &author, &request, false).await?;
+            ports::epic_value(&context, &request.epic_id).await
+        },
+    )
+    .port_request(
+        ports::CONTRACT, "member.list", "query",
+        |context: Context<BacklogActive>, _actor: PortActor, request: ports::MemberListRequest| async move {
+            ports::members(&context, request).await
         },
     )
     .port_event(
@@ -953,6 +971,99 @@ async fn update_ticket(
     let record =
         DomainRecord::ticket_update(&author.identity, now_ms(), &request.ticket_id, changes)
             .map_err(|failure| domain_error(&failure))?;
+    let _guard = guarded(context, &request.ticket_id, &request.base_version).await?;
+    append_as(context, author, record).await?;
+    version_value(context, &request.ticket_id).await
+}
+
+async fn create_epic(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: &EpicCreateRequest,
+) -> Result<String, BackendError> {
+    let record = DomainRecord::epic_create(&author.identity, now_ms(), &request.title)
+        .map_err(|failure| domain_error(&failure))?;
+    append_as(context, author, record).await
+}
+
+async fn rename_epic(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: &EpicRenameRequest,
+) -> Result<(), BackendError> {
+    let record =
+        DomainRecord::epic_rename(&author.identity, now_ms(), &request.epic_id, &request.title)
+            .map_err(|failure| domain_error(&failure))?;
+    existing_epic(context, &request.epic_id).await?;
+    append_as(context, author, record).await.map(|_| ())
+}
+
+async fn set_epic_archived(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: &EpicRequest,
+    archived: bool,
+) -> Result<(), BackendError> {
+    let record = if archived {
+        DomainRecord::epic_archive(&author.identity, now_ms(), &request.epic_id)
+    } else {
+        DomainRecord::epic_restore(&author.identity, now_ms(), &request.epic_id)
+    }
+    .map_err(|failure| domain_error(&failure))?;
+    existing_epic(context, &request.epic_id).await?;
+    append_as(context, author, record).await.map(|_| ())
+}
+
+async fn assign_ticket(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: TicketAssignRequest,
+) -> Result<JsonValue, BackendError> {
+    let record = DomainRecord::ticket_assign(
+        &author.identity,
+        now_ms(),
+        &request.ticket_id,
+        request.assignee.as_deref(),
+    )
+    .map_err(|failure| domain_error(&failure))?;
+    let _guard = guarded(context, &request.ticket_id, &request.base_version).await?;
+    if let Some(assignee) = &request.assignee {
+        check_assignee(context, assignee).await?;
+    }
+    append_as(context, author, record).await?;
+    version_value(context, &request.ticket_id).await
+}
+
+async fn move_ticket(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: TicketMoveRequest,
+) -> Result<JsonValue, BackendError> {
+    let record = DomainRecord::ticket_move(
+        &author.identity,
+        now_ms(),
+        &request.ticket_id,
+        &request.epic_id,
+    )
+    .map_err(|failure| domain_error(&failure))?;
+    let _guard = guarded(context, &request.ticket_id, &request.base_version).await?;
+    open_epic(context, &request.epic_id).await?;
+    append_as(context, author, record).await?;
+    version_value(context, &request.ticket_id).await
+}
+
+async fn set_ticket_archived(
+    context: &Context<BacklogActive>,
+    author: &Author,
+    request: TicketBaseRequest,
+    archived: bool,
+) -> Result<JsonValue, BackendError> {
+    let record = if archived {
+        DomainRecord::ticket_archive(&author.identity, now_ms(), &request.ticket_id)
+    } else {
+        DomainRecord::ticket_restore(&author.identity, now_ms(), &request.ticket_id)
+    }
+    .map_err(|failure| domain_error(&failure))?;
     let _guard = guarded(context, &request.ticket_id, &request.base_version).await?;
     append_as(context, author, record).await?;
     version_value(context, &request.ticket_id).await

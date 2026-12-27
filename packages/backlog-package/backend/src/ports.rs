@@ -1,16 +1,18 @@
-//! Backlog Port Contract 1.0 (`team.cloudless.backlog`, `ports.json`): another Package, usually
+//! Backlog Port Contract 1.2 (`team.cloudless.backlog`, `ports.json`): another Package, usually
 //! an Agent, lists Epics and Tickets, reads a Ticket, creates one in an existing Epic, changes
 //! its title, body, status or priority against its version, observes changes, and reads the
-//! `runtime.guide`. This is the agent surface.
+//! `runtime.guide`. 1.2 adds what a Person does in the Backlog UI: create, rename, archive and
+//! restore Epics; assign, move, archive and restore Tickets; and list the Workspace members who
+//! can be named as assignees. This is the agent surface.
 //!
 //! Commands are written through the same [`append_as`] path, per-Ticket lock and `baseVersion`
-//! check as the UI's requests. A bound Agent's record names the Agent's signing key as its
-//! author and is appended with its Principal ID, so Core signs it with that key or refuses
-//! (ADR 0030). Epic operations, assign, move, archive and restore are UI requests only: they
-//! are absent from `ports.json`, and the closed request schemas refuse their fields.
+//! check as the UI's requests, through the same functions. A bound Agent's record names the
+//! Agent's signing key as its author and is appended with its Principal ID, so Core signs it
+//! with that key or refuses (ADR 0030).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cloudless_package_sdk::capabilities::principals::{Principal, PrincipalKind};
 use cloudless_package_sdk::ports::PortActor;
 use cloudless_package_sdk::{BackendError, Context, EventSubscription, event_channel};
 use serde::Deserialize;
@@ -19,8 +21,8 @@ use serde_json::{Value as JsonValue, json};
 #[cfg(doc)]
 use super::append_as;
 use super::{
-    Author, BacklogActive, ERROR_DETAILS_LIMIT, UNTITLED, error, invalid, not_found,
-    parse_priority, parse_status, storage_failed,
+    Author, BacklogActive, ERROR_DETAILS_LIMIT, UNTITLED, capability_error, error, invalid,
+    not_found, parse_priority, parse_status, storage_failed,
 };
 use crate::refs;
 
@@ -308,6 +310,135 @@ fn ambiguous_ref(prefix: &str, mut candidates: Vec<JsonValue>, mut more: bool) -
     }
 }
 
+// ---------------------------------------------------------------- epic.*
+
+/// The Epic as `ticket.list` lists it, read after an Epic command has been projected.
+pub(super) async fn epic_value(
+    context: &Context<BacklogActive>,
+    epic_id: &str,
+) -> Result<JsonValue, BackendError> {
+    let state = context.state().clone();
+    let id = epic_id.to_owned();
+    let epic = context
+        .blocking(move |_| {
+            Ok(state
+                .store
+                .epics()
+                .map_err(storage_failed)?
+                .into_iter()
+                .find(|epic| epic.id == id))
+        })
+        .await?
+        .ok_or_else(|| not_found(epic_id))?;
+    Ok(json!({
+        "epicId": epic.id,
+        "title": epic.title.as_deref().unwrap_or(UNTITLED),
+        "archived": epic.archived,
+    }))
+}
+
+// ---------------------------------------------------------------- member.list
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct MemberListRequest {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+fn kind_str(kind: PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::Person => "person",
+        PrincipalKind::Agent => "agent",
+    }
+}
+
+/// A Principal's name as the Backlog UI shows it: its name, with its fingerprint when another
+/// current Principal has the same name, or its kind and fingerprint when it has none.
+fn display_name(principal: &Principal, roster: &[Principal]) -> String {
+    let Some(name) = &principal.name else {
+        let kind = match principal.kind {
+            PrincipalKind::Person => "Person",
+            PrincipalKind::Agent => "Agent",
+        };
+        return format!("{kind} · {}", principal.fingerprint);
+    };
+    let namesakes = roster
+        .iter()
+        .filter(|other| other.name.as_ref() == Some(name))
+        .count();
+    if namesakes > 1 {
+        format!("{name} · {}", principal.fingerprint)
+    } else {
+        name.clone()
+    }
+}
+
+/// One page of the current Workspace Persons and Agents, in Principal ID order.
+///
+/// The cursor is the last Principal ID listed, so a page continues after it even if that
+/// Principal has left since. The roster is at most 1,024 Principals, so at most 16 pages.
+pub(super) async fn members(
+    context: &Context<BacklogActive>,
+    request: MemberListRequest,
+) -> Result<JsonValue, BackendError> {
+    let kind = match request.kind.as_deref() {
+        None => None,
+        Some("person") => Some(PrincipalKind::Person),
+        Some("agent") => Some(PrincipalKind::Agent),
+        Some(_) => return Err(invalid("kind", "invalid")),
+    };
+    let after = request
+        .cursor
+        .map(|cursor| {
+            let valid = cursor.len() == 64
+                && cursor
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+            if valid {
+                Ok(cursor)
+            } else {
+                Err(invalid_cursor())
+            }
+        })
+        .transpose()?;
+    let roster = context
+        .state()
+        .principals
+        .current()
+        .await
+        .map_err(|cause| capability_error("principals", cause))?;
+    let mut listed: Vec<&Principal> = roster
+        .principals
+        .iter()
+        .filter(|principal| kind.is_none_or(|kind| kind == principal.kind))
+        .filter(|principal| {
+            after
+                .as_deref()
+                .is_none_or(|after| principal.principal_id.as_str() > after)
+        })
+        .collect();
+    listed.sort_by(|left, right| left.principal_id.cmp(&right.principal_id));
+    let more = listed.len() > MAX_PAGE;
+    listed.truncate(MAX_PAGE);
+    let mut value = json!({
+        "members": listed
+            .iter()
+            .map(|principal| json!({
+                "principalId": principal.principal_id,
+                "kind": kind_str(principal.kind),
+                "name": display_name(principal, &roster.principals),
+            }))
+            .collect::<Vec<_>>(),
+    });
+    if more && let Some(last) = listed.last() {
+        value["nextCursor"] = json!(last.principal_id);
+    }
+    Ok(value)
+}
+
 // ---------------------------------------------------------------- backlog.changed
 
 /// Live-only and coalescing, as Conversations `messages.changed`: one empty event waits at a
@@ -338,8 +469,8 @@ mod tests {
     use cloudless_package_sdk::testing::Harness;
 
     use super::super::tests::{
-        ALICE, Ledger, Session, agent, agent_key, epic, get, hex, next_snapshot, request, start,
-        ticket,
+        ALICE, Ledger, Session, agent, agent_key, epic, get, hex, next_snapshot, person, request,
+        start, ticket,
     };
     use super::*;
     use crate::domain::{DomainRecord, MAX_BODY, MAX_TITLE, Priority, Status};
@@ -422,26 +553,30 @@ mod tests {
             .to_owned()
     }
 
-    // Verifies: TEAM.SYS.BACKLOG-R09, TEAM.SYS.BACKLOG-R11 — 1.0 stays pinned, ports.json is
-    // the shipped 1.1, and 1.1 only adds `ref`, ticket.get by ref and `cancelled` (ADR 0048).
+    // Verifies: TEAM.SYS.BACKLOG-R09, TEAM.SYS.BACKLOG-R11 — 1.0 stays pinned, 1.1 only adds
+    // `ref`, ticket.get by ref and `cancelled` (ADR 0048), ports.json is the shipped 1.2, and
+    // 1.2 only adds the Epic, assign, move, archive, restore and member Ports.
     #[test]
-    fn port_contract_1_1_is_pinned_additive_and_offers_no_structural_ports() {
+    fn port_contract_1_2_is_pinned_and_additive() {
         use cloudless_package_contract::port_contract::check_additive_minor_documents;
         let fixture =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.0.json")).unwrap();
         let pinned = fixture.project_metadata(CONTRACT, None).unwrap();
         assert_eq!(pinned.sha256, CONTRACT_1_0_SHA256);
-        let shipped =
+        let shipped_1_1 =
             compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.1.json")).unwrap();
+        let shipped =
+            compile_port_contracts(include_bytes!("../tests/fixtures/ports-1.2.json")).unwrap();
         let current = contract();
         assert_eq!(
             current.project_metadata(CONTRACT, None).unwrap().bytes,
             shipped.project_metadata(CONTRACT, None).unwrap().bytes,
-            "ports.json is the shipped 1.1 contract"
+            "ports.json is the shipped 1.2 contract"
         );
+        check_additive_minor_documents(&shipped_1_1, &current, CONTRACT).unwrap();
         // Remove exactly the declared 1.1 additions; every 1.0 shape must then be unchanged.
         let mut normalized: JsonValue =
-            serde_json::from_slice(include_bytes!("../../ports.json")).unwrap();
+            serde_json::from_slice(include_bytes!("../tests/fixtures/ports-1.1.json")).unwrap();
         let defs = normalized["$defs"].as_object_mut().unwrap();
         assert_eq!(
             defs.remove("ref").unwrap(),
@@ -484,7 +619,7 @@ mod tests {
         check_additive_minor_documents(&fixture, &normalized, CONTRACT).unwrap();
         let provided = &current.contracts[0];
         assert_eq!(provided.identity, CONTRACT);
-        assert_eq!((provided.major, provided.minor), (1, 1));
+        assert_eq!((provided.major, provided.minor), (1, 2));
         let ports: BTreeSet<(String, String)> = provided
             .ports
             .iter()
@@ -505,17 +640,21 @@ mod tests {
             ("ticket.get", "query"),
             ("ticket.create", "command"),
             ("ticket.update", "command"),
+            ("ticket.assign", "command"),
+            ("ticket.move", "command"),
+            ("ticket.archive", "command"),
+            ("ticket.restore", "command"),
+            ("epic.create", "command"),
+            ("epic.rename", "command"),
+            ("epic.archive", "command"),
+            ("epic.restore", "command"),
+            ("member.list", "query"),
             ("backlog.changed", "event"),
         ]
         .into_iter()
         .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
         .collect();
         assert_eq!(ports, expected);
-        for (name, _) in &ports {
-            for forbidden in ["epic.", "assign", "move", "archive", "restore"] {
-                assert!(!name.contains(forbidden), "{name} offers {forbidden}");
-            }
-        }
         assert!(current.warnings.is_empty(), "{:?}", current.warnings);
         // The contract and every Port open with a sentence that stands on its own.
         for description in std::iter::once(&provided.description)
@@ -527,8 +666,9 @@ mod tests {
         }
     }
 
-    // Verifies: TEAM.SYS.BACKLOG-R09 — closed schemas refuse an assignee, a new Epic and any
-    // unknown field before dispatch.
+    // Verifies: TEAM.SYS.BACKLOG-R09 — closed schemas keep ticket.update and ticket.create to
+    // their own fields, so an assignee, an Epic or archiving go through their own Ports, and
+    // refuse any unknown field before dispatch.
     #[test]
     fn closed_schemas_refuse_assignee_epic_and_unknown_fields() {
         let contract = contract();
@@ -571,6 +711,80 @@ mod tests {
             json!({ "ticketId": ticket_id, "body": true })
         ));
         assert!(!check("runtime.guide", json!({ "extra": 0 })));
+        for (port, accepted) in [
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": base, "assignee": hex(64, 2) }),
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": base, "assignee": null }),
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": ticket_id, "baseVersion": base, "epicId": hex(64, 2) }),
+            ),
+            (
+                "ticket.archive",
+                json!({ "ticketId": ticket_id, "baseVersion": base }),
+            ),
+            (
+                "ticket.restore",
+                json!({ "ticketId": ticket_id, "baseVersion": base }),
+            ),
+            ("epic.create", json!({ "title": "Launch" })),
+            (
+                "epic.rename",
+                json!({ "epicId": hex(64, 2), "title": "Launch" }),
+            ),
+            ("epic.archive", json!({ "epicId": hex(64, 2) })),
+            ("epic.restore", json!({ "epicId": hex(64, 2) })),
+            ("member.list", json!({})),
+            (
+                "member.list",
+                json!({ "kind": "person", "cursor": hex(64, 2) }),
+            ),
+        ] {
+            assert!(check(port, accepted.clone()), "{port} {accepted}");
+        }
+        for (port, refused) in [
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": base }),
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "assignee": null }),
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": base, "assignee": "Alice" }),
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": ticket_id, "epicId": hex(64, 2) }),
+            ),
+            ("ticket.archive", json!({ "ticketId": ticket_id })),
+            (
+                "ticket.restore",
+                json!({ "ticketId": ticket_id, "baseVersion": base, "status": "done" }),
+            ),
+            ("epic.create", json!({ "title": "" })),
+            (
+                "epic.create",
+                json!({ "title": "Launch", "archived": true }),
+            ),
+            ("epic.rename", json!({ "epicId": hex(64, 2) })),
+            (
+                "epic.archive",
+                json!({ "epicId": hex(64, 2), "author": "forged" }),
+            ),
+            ("epic.restore", json!({})),
+            ("member.list", json!({ "kind": "group" })),
+            ("member.list", json!({ "limit": 10 })),
+        ] {
+            assert!(!check(port, refused.clone()), "{port} {refused}");
+        }
         assert!(
             contract
                 .validate(CONTRACT, "backlog.changed", "event", &json!({}))
@@ -631,8 +845,10 @@ mod tests {
             "`high`, `medium`, `low`".into(),
             "pass its `version` as `baseVersion`".into(),
             "retry once".into(),
-            "You cannot create, rename, archive or restore Epics".into(),
-            "assign, move, archive or restore Tickets".into(),
+            "Agents cannot be assignees".into(),
+            "Epics have no version".into(),
+            "Never automatically retry an uncertain ticket.create or epic.create".into(),
+            format!("at most {MAX_PAGE} per page"),
             "- [ ]".into(),
             format!("at least {} characters", crate::refs::MIN_REF),
             format!("up to {MAX_CANDIDATES} `candidates`"),
@@ -656,6 +872,7 @@ mod tests {
             "backlog.too_large",
             "backlog.invalid_cursor",
             "backlog.ambiguous_ref",
+            "backlog.assignee_invalid",
             "backlog.actor_unauthorized",
             "backlog.unavailable",
             "outcomeUncertain",
@@ -1164,6 +1381,451 @@ mod tests {
         changes.close().await;
         events.close().await;
         session.harness.shutdown().await.unwrap();
+    }
+
+    async fn subscribe_changed(
+        session: &mut Session,
+    ) -> cloudless_package_sdk::testing::HarnessSubscription {
+        session
+            .harness
+            .subscribe(
+                "cloudless.port.event.v1",
+                json!({
+                    "contract": CONTRACT, "major": 1, "minor": 2, "port": "backlog.changed",
+                    "actor": agent_actor(), "request": {},
+                }),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Waits for one `backlog.changed`, then drains any that coalesced behind it.
+    async fn expect_changed(events: &mut cloudless_package_sdk::testing::HarnessSubscription) {
+        let event = tokio::time::timeout(Duration::from_secs(2), events.next_event())
+            .await
+            .expect("backlog.changed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(event["$cloudlessPortValue"], json!({}));
+        while tokio::time::timeout(Duration::from_millis(50), events.next_event())
+            .await
+            .is_ok()
+        {}
+    }
+
+    // Verifies: TEAM.SYS.BACKLOG-R09 — an Agent creates, renames, archives and restores Epics as
+    // itself through the UI's checks, each change is observed, and refusals write nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn agent_creates_renames_archives_and_restores_epics_as_itself() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), &Ledger::default()).await;
+        let mut events = subscribe_changed(&mut session).await;
+        let contract = contract();
+
+        let created = agent_command(&mut session, "epic.create", json!({ "title": "Launch" }))
+            .await
+            .unwrap();
+        assert!(
+            contract
+                .validate(CONTRACT, "epic.create", "response", &created)
+                .is_ok(),
+            "{created}"
+        );
+        let epic_id = created["epicId"].as_str().unwrap().to_owned();
+        assert_eq!(
+            created,
+            json!({ "epicId": epic_id, "title": "Launch", "archived": false })
+        );
+        let call = appends(&session).pop().unwrap();
+        assert_eq!(call["principal"], agent());
+        assert_eq!(appended_author(&call), agent_key());
+        expect_changed(&mut events).await;
+
+        let renamed = agent_command(
+            &mut session,
+            "epic.rename",
+            json!({ "epicId": epic_id, "title": "Launch v2" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed["title"], "Launch v2");
+        assert_eq!(
+            appended_author(appends(&session).last().unwrap()),
+            agent_key()
+        );
+        expect_changed(&mut events).await;
+
+        let archived = agent_command(&mut session, "epic.archive", json!({ "epicId": epic_id }))
+            .await
+            .unwrap();
+        assert!(
+            contract
+                .validate(CONTRACT, "epic.archive", "response", &archived)
+                .is_ok()
+        );
+        assert_eq!(archived["archived"], true);
+        expect_changed(&mut events).await;
+        let hidden = agent_query(&mut session, "ticket.list", json!({})).await;
+        assert_eq!(hidden["epics"], json!([]));
+        let late = agent_command(
+            &mut session,
+            "ticket.create",
+            json!({ "epicId": epic_id, "title": "Late" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(late.code(), "backlog.epic_archived");
+
+        let restored = agent_command(&mut session, "epic.restore", json!({ "epicId": epic_id }))
+            .await
+            .unwrap();
+        assert_eq!(
+            restored,
+            json!({ "epicId": epic_id, "title": "Launch v2", "archived": false })
+        );
+        expect_changed(&mut events).await;
+        let listed = agent_query(&mut session, "ticket.list", json!({})).await;
+        assert_eq!(listed["epics"], json!([restored]));
+
+        let before = appends(&session).len();
+        let unknown = hex(64, 7);
+        for (port, payload, code) in [
+            (
+                "epic.rename",
+                json!({ "epicId": unknown, "title": "Lost" }),
+                "backlog.not_found",
+            ),
+            (
+                "epic.archive",
+                json!({ "epicId": unknown }),
+                "backlog.not_found",
+            ),
+            (
+                "epic.restore",
+                json!({ "epicId": unknown }),
+                "backlog.not_found",
+            ),
+            (
+                "epic.create",
+                json!({ "title": " padded" }),
+                "backlog.invalid",
+            ),
+            (
+                "epic.create",
+                json!({ "title": "x".repeat(MAX_TITLE + 1) }),
+                "backlog.too_large",
+            ),
+            (
+                "epic.rename",
+                json!({ "epicId": epic_id, "title": "x".repeat(MAX_TITLE + 1) }),
+                "backlog.too_large",
+            ),
+        ] {
+            let failure = agent_command(&mut session, port, payload.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code(), code, "{port} {payload}");
+            assert!(!failure.outcome_uncertain(), "{port} {payload}");
+        }
+        let stranger = json!({ "kind": "person", "identity": "stranger" });
+        let forged = port_as(
+            &mut session.harness,
+            "command",
+            "epic.create",
+            stranger,
+            json!({ "title": "Forged" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forged.code(), "backlog.actor_unauthorized");
+        assert_eq!(appends(&session).len(), before);
+
+        // The local Person writes as the Installation.
+        port_as(
+            &mut session.harness,
+            "command",
+            "epic.create",
+            person_actor(),
+            json!({ "title": "Mine" }),
+        )
+        .await
+        .unwrap();
+        let call = appends(&session).pop().unwrap();
+        assert!(call.get("principal").is_none_or(JsonValue::is_null));
+        assert_eq!(appended_author(&call), ALICE);
+        events.close().await;
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.BACKLOG-R09, TEAM.SYS.BACKLOG-R04 — an Agent assigns, moves, archives
+    // and restores a Ticket as itself against its version, as the UI does, and each change is
+    // observed; stale, unknown and archived targets are refused and write nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn agent_assigns_moves_archives_and_restores_tickets_against_the_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), &Ledger::default()).await;
+        let launch = epic(&mut session, "Launch").await;
+        let later = epic(&mut session, "Later").await;
+        let old = epic(&mut session, "Old").await;
+        request(
+            &mut session,
+            "backlog.epic.archive",
+            json!({ "epicId": old }),
+        )
+        .await;
+        let (ticket_id, created) = ticket(&mut session, &launch, "Plan").await;
+        let mut events = subscribe_changed(&mut session).await;
+        let contract = contract();
+
+        let assigned = agent_command(
+            &mut session,
+            "ticket.assign",
+            json!({ "ticketId": ticket_id, "baseVersion": created, "assignee": person() }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            contract
+                .validate(CONTRACT, "ticket.assign", "response", &assigned)
+                .is_ok()
+        );
+        let call = appends(&session).pop().unwrap();
+        assert_eq!(call["principal"], agent());
+        assert_eq!(appended_author(&call), agent_key());
+        expect_changed(&mut events).await;
+        let read = get(&mut session, &ticket_id).await;
+        assert_eq!(read["assignee"], person());
+        assert_eq!(read["version"], assigned["version"]);
+        assert_eq!(read["lastEditor"], agent_key());
+
+        let moved = agent_command(
+            &mut session,
+            "ticket.move",
+            json!({ "ticketId": ticket_id, "baseVersion": assigned["version"], "epicId": later }),
+        )
+        .await
+        .unwrap();
+        expect_changed(&mut events).await;
+        assert_eq!(get(&mut session, &ticket_id).await["epicId"], later);
+
+        let archived = agent_command(
+            &mut session,
+            "ticket.archive",
+            json!({ "ticketId": ticket_id, "baseVersion": moved["version"] }),
+        )
+        .await
+        .unwrap();
+        expect_changed(&mut events).await;
+        assert_eq!(get(&mut session, &ticket_id).await["archived"], true);
+        let listed = agent_query(&mut session, "ticket.list", json!({})).await;
+        assert_eq!(listed["tickets"], json!([]));
+
+        let restored = agent_command(
+            &mut session,
+            "ticket.restore",
+            json!({ "ticketId": ticket_id, "baseVersion": archived["version"] }),
+        )
+        .await
+        .unwrap();
+        expect_changed(&mut events).await;
+        let unassigned = agent_command(
+            &mut session,
+            "ticket.assign",
+            json!({ "ticketId": ticket_id, "baseVersion": restored["version"], "assignee": null }),
+        )
+        .await
+        .unwrap();
+        let read = get(&mut session, &ticket_id).await;
+        assert_eq!(read["archived"], false);
+        assert_eq!(read["assignee"], JsonValue::Null);
+        assert_eq!(read["version"], unassigned["version"]);
+        assert_eq!(read["lastEditor"], agent_key());
+        let current = unassigned["version"].as_str().unwrap().to_owned();
+
+        let before = appends(&session).len();
+        let unknown = hex(64, 7);
+        let cases = [
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": created, "assignee": person() }),
+                "backlog.stale_version",
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": ticket_id, "baseVersion": created, "epicId": launch }),
+                "backlog.stale_version",
+            ),
+            (
+                "ticket.archive",
+                json!({ "ticketId": ticket_id, "baseVersion": created }),
+                "backlog.stale_version",
+            ),
+            (
+                "ticket.restore",
+                json!({ "ticketId": ticket_id, "baseVersion": created }),
+                "backlog.stale_version",
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": current, "assignee": agent() }),
+                "backlog.assignee_invalid",
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": ticket_id, "baseVersion": current, "assignee": unknown }),
+                "backlog.assignee_invalid",
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": ticket_id, "baseVersion": current, "epicId": old }),
+                "backlog.epic_archived",
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": ticket_id, "baseVersion": current, "epicId": unknown }),
+                "backlog.not_found",
+            ),
+            (
+                "ticket.assign",
+                json!({ "ticketId": unknown, "baseVersion": current, "assignee": null }),
+                "backlog.not_found",
+            ),
+            (
+                "ticket.move",
+                json!({ "ticketId": unknown, "baseVersion": current, "epicId": launch }),
+                "backlog.not_found",
+            ),
+            (
+                "ticket.archive",
+                json!({ "ticketId": unknown, "baseVersion": current }),
+                "backlog.not_found",
+            ),
+            (
+                "ticket.restore",
+                json!({ "ticketId": unknown, "baseVersion": current }),
+                "backlog.not_found",
+            ),
+        ];
+        for (port, payload, code) in cases {
+            let failure = agent_command(&mut session, port, payload.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code(), code, "{port} {payload}");
+            assert!(!failure.outcome_uncertain(), "{port} {payload}");
+            if code == "backlog.stale_version" {
+                assert_eq!(failure.details()["ticket"]["version"], json!(current));
+            }
+        }
+        let stranger = json!({ "kind": "person", "identity": "stranger" });
+        let forged = port_as(
+            &mut session.harness,
+            "command",
+            "ticket.archive",
+            stranger,
+            json!({ "ticketId": ticket_id, "baseVersion": current }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forged.code(), "backlog.actor_unauthorized");
+        assert_eq!(appends(&session).len(), before);
+
+        // The local Person writes as the Installation.
+        port_as(
+            &mut session.harness,
+            "command",
+            "ticket.move",
+            person_actor(),
+            json!({ "ticketId": ticket_id, "baseVersion": current, "epicId": launch }),
+        )
+        .await
+        .unwrap();
+        let call = appends(&session).pop().unwrap();
+        assert!(call.get("principal").is_none_or(JsonValue::is_null));
+        assert_eq!(appended_author(&call), ALICE);
+        assert_eq!(get(&mut session, &ticket_id).await["lastEditor"], ALICE);
+        events.close().await;
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.BACKLOG-R09 — member.list lists the current Persons and Agents with
+    // their kind and Backlog name, in principalId order, filters by kind and pages by cursor.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn member_list_lists_persons_and_agents_and_pages() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), &Ledger::default()).await;
+        let all = agent_query(&mut session, "member.list", json!({})).await;
+        assert!(
+            contract()
+                .validate(CONTRACT, "member.list", "response", &all)
+                .is_ok(),
+            "{all}"
+        );
+        assert_eq!(
+            all,
+            json!({ "members": [
+                { "principalId": person(), "kind": "person", "name": "Alice" },
+                { "principalId": agent(), "kind": "agent", "name": "Helper" },
+            ] })
+        );
+        let persons = agent_query(&mut session, "member.list", json!({ "kind": "person" })).await;
+        assert_eq!(persons["members"], json!([all["members"][0]]));
+        let agents = agent_query(&mut session, "member.list", json!({ "kind": "agent" })).await;
+        assert_eq!(agents["members"], json!([all["members"][1]]));
+        let after = agent_query(&mut session, "member.list", json!({ "cursor": person() })).await;
+        assert_eq!(after, json!({ "members": [all["members"][1]] }));
+        for (payload, code) in [
+            (json!({ "cursor": "elsewhere" }), "backlog.invalid_cursor"),
+            (
+                json!({ "cursor": "C".repeat(64) }),
+                "backlog.invalid_cursor",
+            ),
+            (json!({ "kind": "group" }), "backlog.invalid"),
+        ] {
+            let failure = port_as(
+                &mut session.harness,
+                "query",
+                "member.list",
+                agent_actor(),
+                payload.clone(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(failure.code(), code, "{payload}");
+        }
+        session.harness.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn member_names_match_the_backlog_roster_labels() {
+        let principal = |id: u64, kind, name: Option<&str>, fingerprint: &str| Principal {
+            principal_id: hex(64, id),
+            kind,
+            steward_principal_id: None,
+            keys: vec![hex(64, id + 100)],
+            name: name.map(str::to_owned),
+            fingerprint: fingerprint.into(),
+        };
+        let roster = [
+            principal(1, PrincipalKind::Person, Some("Sam"), "111111111111"),
+            principal(2, PrincipalKind::Person, Some("Sam"), "222222222222"),
+            principal(3, PrincipalKind::Person, Some("Ada"), "333333333333"),
+            principal(4, PrincipalKind::Agent, None, "444444444444"),
+            principal(5, PrincipalKind::Person, None, "555555555555"),
+        ];
+        let names: Vec<String> = roster
+            .iter()
+            .map(|principal| display_name(principal, &roster))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Sam · 111111111111",
+                "Sam · 222222222222",
+                "Ada",
+                "Agent · 444444444444",
+                "Person · 555555555555",
+            ]
+        );
     }
 
     #[test]
