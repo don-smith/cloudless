@@ -349,7 +349,7 @@ fn unique_text(bytes: usize) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn real_sdk_consumer_lists_reads_revises_and_observes_documents() {
     let application = harness::StagedApplication::with(&PackageStage::documents());
-    // A 1.0 Consumer keeps working against the 1.4 Provider.
+    // A 1.0 Consumer keeps working against the 1.5 Provider.
     stage_consumer(&application.application_path, 0, 0);
     let root = application.root.path();
     let core = open_core(Addressing::Loopback, &root.join("alice-core")).await;
@@ -368,7 +368,7 @@ async fn real_sdk_consumer_lists_reads_revises_and_observes_documents() {
     let provided = serde_json::to_value(&provider.provided).unwrap();
     assert_eq!(provided[0]["identity"], DOCUMENTS);
     let ports = provided[0]["ports"].as_array().unwrap();
-    assert_eq!(ports.len(), 10);
+    assert_eq!(ports.len(), 22);
     for (name, kind) in [
         ("runtime.guide", "query"),
         ("document.create", "command"),
@@ -380,6 +380,18 @@ async fn real_sdk_consumer_lists_reads_revises_and_observes_documents() {
         ("comment.changes", "query"),
         ("comment.thread", "query"),
         ("comment.add", "command"),
+        ("document.rename", "command"),
+        ("document.move", "command"),
+        ("document.place", "command"),
+        ("document.archive", "command"),
+        ("document.restore", "command"),
+        ("collection.create", "command"),
+        ("collection.rename", "command"),
+        ("collection.archive", "command"),
+        ("collection.restore", "command"),
+        ("comment.list", "query"),
+        ("comment.resolve", "command"),
+        ("comment.reopen", "command"),
     ] {
         assert!(
             ports

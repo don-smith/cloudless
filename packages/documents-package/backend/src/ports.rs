@@ -1,15 +1,18 @@
-//! Documents Port Contract 1.4 (`team.cloudless.documents`, `ports.json`): another Package lists
+//! Documents Port Contract 1.5 (`team.cloudless.documents`, `ports.json`): another Package lists
 //! Documents, reads one as Canonical Markdown with a version token, creates one (1.2) and
 //! revises it against a base version as the Host-derived actor, observes changes, and reads the
 //! `runtime.guide` (1.2). It also reads the Workspace-wide Comment feed and a Comment's thread,
-//! and adds a Comment as the Host-derived actor (1.3). This is the agent surface.
+//! and adds a Comment as the Host-derived actor (1.3). In 1.5 it renames, moves, places,
+//! archives and restores Documents, creates, renames, archives and restores Collections, lists a
+//! Document's Comments, and resolves and reopens Comments, each as the matching UI request does
+//! but signed as the Host-derived actor. This is the agent surface.
 //!
 //! A revise is one Markdown merge from a fresh peer and exactly one `document.edit` record,
 //! through the same validation as an editor session's update. The local Installation Person's
 //! revise takes the editor's write path; a bound Agent's (1.1) is appended with its Principal ID
 //! before the body adopts it (ADR 0030, ADR 0033). A create is one `document.create` record with
 //! an empty body, signed the same way (ADR 0038); a non-root folder adds a placement record
-//! as that same actor (ADR 0043).
+//! as that same actor (ADR 0043). Every 1.5 command is exactly one metadata record.
 
 use std::collections::BTreeSet;
 
@@ -745,6 +748,334 @@ pub(super) async fn comment_add(
             }
         })?;
     Ok(json!({ "commentId": added["id"] }))
+}
+
+// ---------------------------------------------------------------- organize and resolve (1.5)
+
+/// Appends one metadata `record` signed as `signer`, as the matching UI request does for the
+/// local Person.
+///
+/// Refusals before the append are certain, and so is Core's `principal_not_bound`, because
+/// Core commits nothing; any other failure once the append is requested may have committed the
+/// record, so it is uncertain.
+async fn append_signed(
+    context: &Context<DocumentsActive>,
+    signer: &Signer,
+    record: Result<DomainRecord, crate::domain::DomainError>,
+) -> Result<JsonValue, BackendError> {
+    let record = record.map_err(domain_error)?;
+    append_as(context, record, signer.principal.as_deref())
+        .await
+        .map_err(|cause| {
+            if cause.code() == "documents.principal_not_bound" {
+                cause
+            } else {
+                cause.with_outcome_uncertain(true)
+            }
+        })
+}
+
+/// Whether Collection `id` is archived, or `None` when it is unknown here.
+async fn collection_archived(
+    context: &Context<DocumentsActive>,
+    id: &str,
+) -> Result<Option<bool>, BackendError> {
+    let state = context.state().clone();
+    let id = id.to_owned();
+    context
+        .blocking(move |_| {
+            Ok(state
+                .store
+                .collections()
+                .map_err(|_| storage_failed())?
+                .into_iter()
+                .find(|known| known.id == id)
+                .map(|known| known.archived))
+        })
+        .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DocumentRenameRequest {
+    document_id: String,
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DocumentMoveRequest {
+    document_id: String,
+    collection_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DocumentPlaceRequest {
+    document_id: String,
+    folder: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DocumentRequest {
+    document_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CollectionCreateRequest {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CollectionRenameRequest {
+    collection_id: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CollectionRequest {
+    collection_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CommentRequest {
+    comment_id: String,
+}
+
+/// Which state change a Document or Collection command records.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Toggle {
+    Archive,
+    Restore,
+}
+
+/// Renames a Document as one `document.rename` record; its ID is unchanged.
+pub(super) async fn document_rename(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    request: DocumentRenameRequest,
+) -> Result<JsonValue, BackendError> {
+    require_document(context, &request.document_id).await?;
+    append_signed(
+        context,
+        &signer,
+        DomainRecord::document_rename(&signer.identity, &request.document_id, &request.title),
+    )
+    .await?;
+    Ok(json!({}))
+}
+
+/// Moves a Document to another Collection as one `document.move` record. Like the UI, which
+/// offers only Collections that are not archived, an archived destination is refused.
+pub(super) async fn document_move(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    request: DocumentMoveRequest,
+) -> Result<JsonValue, BackendError> {
+    require_document(context, &request.document_id).await?;
+    match collection_archived(context, &request.collection_id).await? {
+        None => return Err(error("documents.unknown_collection", false)),
+        Some(true) => return Err(error("documents.collection_archived", false)),
+        Some(false) => {}
+    }
+    append_signed(
+        context,
+        &signer,
+        DomainRecord::document_move(
+            &signer.identity,
+            &request.document_id,
+            &request.collection_id,
+        ),
+    )
+    .await?;
+    Ok(json!({}))
+}
+
+/// Places a Document in a folder of its Collection as one `document.place` record. An invalid
+/// folder is refused before anything is appended.
+pub(super) async fn document_place(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    request: DocumentPlaceRequest,
+) -> Result<JsonValue, BackendError> {
+    let record = DomainRecord::document_place(
+        &signer.identity,
+        &request.document_id,
+        &request.folder,
+        super::placement_id()?,
+    )
+    .map_err(domain_error)?;
+    require_document(context, &request.document_id).await?;
+    append_signed(context, &signer, Ok(record)).await?;
+    Ok(json!({}))
+}
+
+/// Archives or restores a Document as one record.
+pub(super) async fn document_toggle(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    toggle: Toggle,
+    request: DocumentRequest,
+) -> Result<JsonValue, BackendError> {
+    require_document(context, &request.document_id).await?;
+    let record = match toggle {
+        Toggle::Archive => DomainRecord::document_archive(&signer.identity, &request.document_id),
+        Toggle::Restore => DomainRecord::document_restore(&signer.identity, &request.document_id),
+    };
+    append_signed(context, &signer, record).await?;
+    Ok(json!({}))
+}
+
+/// Creates a Collection as one `collection.create` record and answers with its ID.
+pub(super) async fn collection_create(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    request: CollectionCreateRequest,
+) -> Result<JsonValue, BackendError> {
+    let created = append_signed(
+        context,
+        &signer,
+        DomainRecord::collection_create(&signer.identity, &request.name),
+    )
+    .await?;
+    Ok(json!({ "collectionId": created["id"] }))
+}
+
+/// Renames a Collection as one `collection.rename` record; its ID is unchanged.
+pub(super) async fn collection_rename(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    request: CollectionRenameRequest,
+) -> Result<JsonValue, BackendError> {
+    require_collection(context, &request.collection_id).await?;
+    append_signed(
+        context,
+        &signer,
+        DomainRecord::collection_rename(&signer.identity, &request.collection_id, &request.name),
+    )
+    .await?;
+    Ok(json!({}))
+}
+
+/// Archives or restores a Collection as one record.
+pub(super) async fn collection_toggle(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    toggle: Toggle,
+    request: CollectionRequest,
+) -> Result<JsonValue, BackendError> {
+    require_collection(context, &request.collection_id).await?;
+    let record = match toggle {
+        Toggle::Archive => {
+            DomainRecord::collection_archive(&signer.identity, &request.collection_id)
+        }
+        Toggle::Restore => {
+            DomainRecord::collection_restore(&signer.identity, &request.collection_id)
+        }
+    };
+    append_signed(context, &signer, record).await?;
+    Ok(json!({}))
+}
+
+/// Resolves a Comment, or reopens it when `resolve` is false, as one record.
+pub(super) async fn comment_resolution(
+    context: &Context<DocumentsActive>,
+    signer: Signer,
+    resolve: bool,
+    request: CommentRequest,
+) -> Result<JsonValue, BackendError> {
+    let state = context.state().clone();
+    let comment = request.comment_id.clone();
+    let exists = context
+        .blocking(move |_| {
+            state
+                .store
+                .comment_exists(&comment)
+                .map_err(|_| storage_failed())
+        })
+        .await?;
+    if !exists {
+        return Err(error("documents.unknown_comment", false));
+    }
+    let record = if resolve {
+        DomainRecord::comment_resolve(&signer.identity, &request.comment_id)
+    } else {
+        DomainRecord::comment_reopen(&signer.identity, &request.comment_id)
+    };
+    append_signed(context, &signer, record).await?;
+    Ok(json!({}))
+}
+
+/// The most Comments one `comment.list` page holds, as the UI's Comment page does.
+pub(crate) const MAX_COMMENT_PAGE: usize = 256;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CommentListRequest {
+    document_id: String,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+/// One page of a Document's Comments newest first, with the UI's cursor: the order key and ID
+/// of the last Comment the page passed. A Comment whose text is not open yet is passed but
+/// left out, as `comment.thread` leaves it out.
+pub(super) async fn comment_list(
+    context: &Context<DocumentsActive>,
+    request: CommentListRequest,
+) -> Result<JsonValue, BackendError> {
+    require_document(context, &request.document_id).await?;
+    let state = context.state().clone();
+    let document = request.document_id.clone();
+    let all = context
+        .blocking(move |_| {
+            state
+                .store
+                .comments(&document)
+                .map_err(|_| storage_failed())
+        })
+        .await?;
+    let key = |comment: &CommentView| format!("{}:{}", comment.order_key, comment.id);
+    let end = match &request.cursor {
+        None => all.len(),
+        Some(cursor) => all
+            .iter()
+            .position(|comment| key(comment) == *cursor)
+            .ok_or_else(|| error("documents.invalid_cursor", false))?,
+    };
+    let mut comments: Vec<JsonValue> = Vec::new();
+    let mut remaining = end;
+    let mut next = None;
+    for comment in all[..end].iter().rev() {
+        if let Some(value) = comment_value(comment) {
+            if comments.len() == MAX_COMMENT_PAGE {
+                break;
+            }
+            comments.push(value);
+            // Count the complete response, cursor included; one Comment always fits.
+            if !fits(&json!({ "comments": comments, "nextCursor": key(comment) })) {
+                comments.pop();
+                if comments.is_empty() {
+                    return Err(error("documents.too_large", false));
+                }
+                break;
+            }
+        }
+        remaining -= 1;
+        next = Some(key(comment));
+    }
+    let mut value = json!({ "comments": comments });
+    if remaining > 0
+        && let Some(next) = next
+    {
+        value["nextCursor"] = json!(next);
+    }
+    Ok(value)
 }
 
 async fn comment_head(context: &Context<DocumentsActive>) -> Result<(String, u64), BackendError> {

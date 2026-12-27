@@ -557,3 +557,244 @@ async fn person_ui_names_fall_back_to_fingerprints_for_unnamed_members_and_faile
         f.h.dispose().await.unwrap();
     }
 }
+
+fn agent() -> Value {
+    json!({"kind":"agent","principal":"22".repeat(32),"identity":"33".repeat(32)})
+}
+/// Calls one Port as `actor`, checking request and answer against `ports.json` as the Host does.
+async fn port(
+    f: &mut Fixture,
+    name: &str,
+    actor: &Value,
+    request: Value,
+) -> Result<Value, BackendError> {
+    let contracts = cloudless_package_contract::port_contract::compile_port_contracts(
+        include_bytes!("../../../ports.json"),
+    )
+    .unwrap();
+    let kind = &contracts.contracts[0]
+        .ports
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap()
+        .kind;
+    let operation = match serde_json::to_value(kind).unwrap().as_str().unwrap() {
+        "command" => "cloudless.port.command.v1",
+        _ => "cloudless.port.query.v1",
+    };
+    contracts
+        .validate(crate::CONTRACT, name, "request", &request)
+        .unwrap_or_else(|_| panic!("{name} request must match ports.json"));
+    let answer = f
+        .h
+        .request(operation, json!({"contract":crate::CONTRACT,"major":1,"minor":4,"port":name,"actor":actor,"request":request}))
+        .await?;
+    let value = answer["$cloudlessPortValue"].clone();
+    contracts
+        .validate(crate::CONTRACT, name, "response", &value)
+        .unwrap_or_else(|_| panic!("{name} response must match ports.json: {value}"));
+    Ok(value)
+}
+async fn port_until(f: &mut Fixture, state: &str) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let status = port(
+                f,
+                "snapshot.publication.status",
+                &agent(),
+                json!({"operationId":"aa".repeat(16)}),
+            )
+            .await
+            .unwrap();
+            if status["state"] == state {
+                return status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Port publication reaches expected state")
+}
+
+// A bound Agent shares through snapshot.publish; the Snapshot is the Installation Person's,
+// exact retries keep one operation, and the publication queries see it through to completion.
+#[tokio::test]
+async fn agent_publishes_through_the_port_as_the_installation_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Arc::new(Mutex::new(vec![]));
+    let mut f = start(dir.path(), records.clone(), Arc::default()).await;
+    let request = draft(&mut f).await;
+    let mut changes = f.h.subscribe("snapshots.changed", json!({})).await.unwrap();
+    assert_eq!(
+        port(
+            &mut f,
+            "snapshot.publication.pending",
+            &agent(),
+            json!({"exhibitId":"site"})
+        )
+        .await
+        .unwrap(),
+        json!({"publication":null})
+    );
+    let captured = port(&mut f, "snapshot.publish", &agent(), request.clone())
+        .await
+        .unwrap();
+    assert_eq!(captured["operationId"], "aa".repeat(16));
+    assert_eq!(captured["state"], "captured");
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.next_event())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let retry = port(&mut f, "snapshot.publish", &agent(), request.clone())
+        .await
+        .unwrap();
+    assert_eq!(retry["operationId"], "aa".repeat(16));
+    let mut changed = request.clone();
+    changed["revision"] = json!(2);
+    assert_eq!(
+        port(&mut f, "snapshot.publish", &agent(), changed)
+            .await
+            .unwrap_err()
+            .code(),
+        "exhibits.operation_conflict"
+    );
+    let mut second = request.clone();
+    second["operationId"] = json!("bb".repeat(16));
+    assert_eq!(
+        port(&mut f, "snapshot.publish", &agent(), second)
+            .await
+            .unwrap_err()
+            .code(),
+        "exhibits.publication_pending",
+        "one unresolved share per Exhibit"
+    );
+    let mut stale = request.clone();
+    stale["operationId"] = json!("cc".repeat(16));
+    stale["incarnation"] = json!("dd".repeat(16));
+    stale["exhibitId"] = json!("other");
+    assert!(
+        port(&mut f, "snapshot.publish", &agent(), stale)
+            .await
+            .is_err(),
+        "an unknown Draft is refused"
+    );
+    let pending = port(
+        &mut f,
+        "snapshot.publication.pending",
+        &agent(),
+        json!({"exhibitId":"site"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["publication"]["operationId"], "aa".repeat(16));
+    assert_eq!(
+        port(
+            &mut f,
+            "snapshot.publication.status",
+            &agent(),
+            json!({"operationId":"ee".repeat(16)})
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "exhibits.not_found"
+    );
+    qualify(&f, true).await;
+    port_until(&mut f, "committed").await;
+    let appended = records.lock().unwrap()[0].clone();
+    f.log.stream().send(appended).await;
+    let complete = port_until(&mut f, "complete").await;
+    let append = f
+        .log
+        .recorded_calls()
+        .into_iter()
+        .find(|c| c.method == "append")
+        .unwrap();
+    assert!(
+        append.payload.get("principal").is_none(),
+        "signed by the Installation Person, not the Agent: {:?}",
+        append.payload
+    );
+    let list = port(&mut f, "snapshot.list", &agent(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["snapshots"][0]["snapshotId"], complete["recordId"]);
+    assert_eq!(list["snapshots"][0]["author"], "11".repeat(32));
+    assert_eq!(
+        port(
+            &mut f,
+            "snapshot.publication.pending",
+            &agent(),
+            json!({"exhibitId":"site"})
+        )
+        .await
+        .unwrap(),
+        json!({"publication":null})
+    );
+    assert_eq!(
+        port(
+            &mut f,
+            "snapshot.publication.cancel",
+            &agent(),
+            json!({"operationId":"aa".repeat(16)})
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "exhibits.publication_pending",
+        "completed work cannot be cancelled"
+    );
+    f.h.dispose().await.unwrap();
+}
+
+// Cancel through the Port releases pre-admission work, repeats safely, and a later exact
+// publish retry answers cancelled.
+#[tokio::test]
+async fn agent_cancels_pre_admission_publication_through_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Arc::new(Mutex::new(vec![]));
+    let faults = Arc::new(Mutex::new(Faults {
+        put: true,
+        ..Faults::default()
+    }));
+    let mut f = start(dir.path(), records.clone(), faults).await;
+    let request = draft(&mut f).await;
+    port(&mut f, "snapshot.publish", &agent(), request.clone())
+        .await
+        .unwrap();
+    until(&mut f, "captured", Some("storage_error")).await;
+    let cancel = json!({"operationId":"aa".repeat(16)});
+    for _ in 0..2 {
+        assert_eq!(
+            port(
+                &mut f,
+                "snapshot.publication.cancel",
+                &agent(),
+                cancel.clone()
+            )
+            .await
+            .unwrap()["state"],
+            "cancelled"
+        );
+    }
+    assert_eq!(
+        port(&mut f, "snapshot.publish", &agent(), request)
+            .await
+            .unwrap()["state"],
+        "cancelled"
+    );
+    assert!(records.lock().unwrap().is_empty());
+    assert_eq!(
+        port(
+            &mut f,
+            "snapshot.publication.pending",
+            &agent(),
+            json!({"exhibitId":"site"})
+        )
+        .await
+        .unwrap(),
+        json!({"publication":null})
+    );
+    f.h.dispose().await.unwrap();
+}

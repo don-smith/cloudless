@@ -165,7 +165,7 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
     assert_eq!(contract.contracts.len(), 1);
     let provided = &contract.contracts[0];
     assert_eq!(provided.identity, CONTRACT);
-    assert_eq!((provided.major, provided.minor), (1, 3));
+    assert_eq!((provided.major, provided.minor), (1, 4));
     let mut names: Vec<(String, String)> = provided
         .ports
         .iter()
@@ -192,6 +192,7 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
             ("draft.delete", "command"),
             ("draft.history", "query"),
             ("draft.restore", "command"),
+            ("draft.revision.delete", "command"),
             ("draft.revision.read", "query"),
             ("draft.update", "command"),
             ("exhibit.list", "query"),
@@ -205,6 +206,10 @@ fn the_port_contract_declares_every_port_with_agent_guidance() {
             ("snapshot.archive", "command"),
             ("snapshot.continue", "command"),
             ("snapshot.list", "query"),
+            ("snapshot.publication.cancel", "command"),
+            ("snapshot.publication.pending", "query"),
+            ("snapshot.publication.status", "query"),
+            ("snapshot.publish", "command"),
             ("snapshot.read", "query"),
             ("snapshot.remove", "command"),
             ("snapshot.restore", "command"),
@@ -1163,9 +1168,22 @@ async fn file_write_refuses_oversized_text_and_strangers() {
 fn port_contract_1_3_is_additive_over_1_2() {
     assert_additive(
         include_bytes!("../../tests/fixtures/ports-1.2.json"),
-        include_bytes!("../../../ports.json"),
+        include_bytes!("../../tests/fixtures/ports-1.3.json"),
         (2, 3),
         11,
+        &[],
+    );
+}
+
+// 1.4 keeps every 1.3 Port, kind, schema and description, and adds snapshot.publish, the three
+// publication operations and draft.revision.delete.
+#[test]
+fn port_contract_1_4_is_additive_over_1_3() {
+    assert_additive(
+        include_bytes!("../../tests/fixtures/ports-1.3.json"),
+        include_bytes!("../../../ports.json"),
+        (3, 4),
+        5,
         &[],
     );
 }
@@ -1432,6 +1450,17 @@ async fn snapshot_ports_refuse_wrong_person_actors_before_policy_or_shared_effec
             "snapshot.restore",
             json!({"snapshotId":id,"operationId":op}),
         ),
+        (
+            "snapshot.publish",
+            json!({"exhibitId":"site","incarnation":"c".repeat(32),"revision":1,"operationId":op}),
+        ),
+        ("snapshot.publication.status", json!({"operationId":op})),
+        ("snapshot.publication.pending", json!({"exhibitId":"site"})),
+        ("snapshot.publication.cancel", json!({"operationId":op})),
+        (
+            "draft.revision.delete",
+            json!({"exhibitId":"site","incarnation":"c".repeat(32),"revision":1,"expectedRevision":2,"operationId":op}),
+        ),
     ] {
         assert_eq!(
             s.port(name, &actor, request).await.unwrap_err().code(),
@@ -1444,12 +1473,7 @@ async fn snapshot_ports_refuse_wrong_person_actors_before_policy_or_shared_effec
             .unwrap()
             .is_empty()
     );
-    assert!(
-        !ports().contracts[0]
-            .ports
-            .iter()
-            .any(|p| p.name == "snapshot.publish")
-    );
+    s.harness.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1509,6 +1533,105 @@ async fn ui_revision_delete_closes_only_that_revisions_views_and_keeps_the_draft
         .unwrap();
     assert_eq!(history["head"], 2);
     assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
+    s.harness.shutdown().await.unwrap();
+}
+
+// draft.revision.delete through a Port mirrors the UI request: guarded by incarnation and head,
+// idempotent per operationId and bound to the Host-derived actor.
+#[tokio::test]
+async fn revision_delete_port_mirrors_the_ui_guard_retry_and_actor_rules() {
+    let mut s = start().await;
+    let mut changes = s
+        .harness
+        .subscribe("exhibits.changed", json!({}))
+        .await
+        .unwrap();
+    for text in ["one", "two", "three"] {
+        let file = s
+            .port("file.write", &agent(), json!({"text":text}))
+            .await
+            .unwrap();
+        s.port("draft.update",&agent(),json!({"exhibitId":"history","title":"History","entry":"index.html","files":[{"path":"index.html","sha256":file["sha256"]}]})).await.unwrap();
+    }
+    for _ in 0..3 {
+        changes.next_event().await.unwrap().unwrap();
+    }
+    let history = s
+        .port("draft.history", &agent(), json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    let inc = history["incarnation"].clone();
+    let delete = |revision: u64, expected: u64, op: &str| json!({"exhibitId":"history","incarnation":inc,"revision":revision,"expectedRevision":expected,"operationId":op.repeat(32)});
+    assert_eq!(
+        code(
+            s.port("draft.revision.delete", &agent(), delete(3, 3, "a"))
+                .await
+        ),
+        "exhibits.invalid_request",
+        "the head is the Draft"
+    );
+    let stale = s
+        .port("draft.revision.delete", &agent(), delete(1, 2, "b"))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "exhibits.revision_conflict");
+    assert_eq!(stale.details()["revision"], 3);
+    assert_eq!(
+        code(s.port("draft.revision.delete", &agent(), json!({"exhibitId":"history","incarnation":"c".repeat(32),"revision":1,"expectedRevision":3,"operationId":"d".repeat(32)})).await),
+        "exhibits.incarnation_conflict"
+    );
+    assert_eq!(
+        s.port("draft.revision.delete", &agent(), delete(1, 3, "e"))
+            .await
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    changes.next_event().await.unwrap().unwrap();
+    assert_eq!(
+        s.port("draft.revision.delete", &agent(), delete(1, 3, "e"))
+            .await
+            .unwrap(),
+        json!({"deleted":true}),
+        "an exact retry returns the original answer"
+    );
+    assert_eq!(
+        code(
+            s.port("draft.revision.delete", &person(), delete(1, 3, "e"))
+                .await
+        ),
+        "exhibits.operation_conflict",
+        "the receipt binds the actor"
+    );
+    assert_eq!(
+        s.port("draft.revision.delete", &person(), delete(1, 3, "f"))
+            .await
+            .unwrap(),
+        json!({"deleted":false}),
+        "a fresh deletion of a gone revision deletes nothing"
+    );
+    let history = s
+        .port("draft.history", &agent(), json!({"exhibitId":"history"}))
+        .await
+        .unwrap();
+    assert_eq!(history["head"], 3);
+    let kept: Vec<_> = history["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["revision"].as_u64().unwrap())
+        .collect();
+    assert_eq!(kept, [3, 2]);
+    assert_eq!(
+        code(
+            s.port(
+                "draft.revision.read",
+                &agent(),
+                json!({"exhibitId":"history","incarnation":inc,"revision":1})
+            )
+            .await
+        ),
+        "exhibits.not_found"
+    );
     s.harness.shutdown().await.unwrap();
 }
 
