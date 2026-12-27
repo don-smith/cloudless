@@ -44,19 +44,95 @@ pub enum Block {
     },
     /// Tight or loose spacing is chosen when writing Markdown, never stored.
     Bullet {
-        items: Vec<Vec<Block>>,
+        items: Vec<Item>,
     },
     Ordered {
         order: u32,
-        items: Vec<Vec<Block>>,
+        items: Vec<Item>,
+    },
+    /// A GFM table. The first row is the header row, and `align` holds one entry per header
+    /// cell (an entry past the header row's cells is not stored). Cells
+    /// hold inline content with no hard break. Rows may differ in length, as concurrent edits
+    /// leave them; the writer pads every row to the widest. A table may hold at most
+    /// [`MAX_TABLE_CELLS`] cells when it is imported or grown locally, but a larger one still reads.
+    Table {
+        align: Vec<Option<Align>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+    /// YAML front matter: the text between its `---` delimiters, which the writer adds. The text
+    /// carries no marks. Front matter is only ever the first top-level block.
+    FrontMatter {
+        yaml: String,
     },
     /// Markdown the editor cannot carry, kept as its exact source lines without any container
-    /// prefix. The text carries no marks. Front matter is only ever the first top-level block.
+    /// prefix. The text carries no marks. Import no longer keeps front matter as one, but a tree an
+    /// older build wrote may hold one, and it too is only ever the first top-level block.
     Preserved {
         kind: PreservedKind,
         source: String,
     },
 }
+
+/// One list item: its blocks, and whether it is a GFM task item. `checked` is `None` for an
+/// ordinary item, and `Some(done)` for a task item (`- [ ] ` or `- [x] `). Bullet and ordered
+/// lists may mix task items and ordinary ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Item {
+    pub checked: Option<bool>,
+    pub blocks: Vec<Block>,
+}
+
+impl Item {
+    /// A task item, done or not.
+    pub fn task(done: bool, blocks: Vec<Block>) -> Self {
+        Self {
+            checked: Some(done),
+            blocks,
+        }
+    }
+}
+
+/// An ordinary item holding `blocks`.
+impl From<Vec<Block>> for Item {
+    fn from(blocks: Vec<Block>) -> Self {
+        Self {
+            checked: None,
+            blocks,
+        }
+    }
+}
+
+/// The alignment of a table column, from the GFM delimiter row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "left" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+/// The most cells a table may hold when it is imported, or when a local edit grows it. A larger
+/// table imports as a Preserved Block. Concurrent edits can still grow a table past it, and the
+/// reader accepts that.
+pub const MAX_TABLE_CELLS: usize = 1_000;
 
 /// What a [`Block::Preserved`] holds. Its `kind` attribute is the tree's only record of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,6 +194,8 @@ impl Block {
             Block::Code { .. } => "code_block",
             Block::Bullet { .. } => "bullet_list",
             Block::Ordered { .. } => "ordered_list",
+            Block::Table { .. } => "table",
+            Block::FrontMatter { .. } => "front_matter",
             Block::Preserved { .. } => "preserved_block",
         }
     }
@@ -204,10 +282,12 @@ pub(super) fn block_depth(block: &Block) -> usize {
         Block::Bullet { items } | Block::Ordered { items, .. } => {
             2 + items
                 .iter()
-                .map(|item| blocks_depth(item))
+                .map(|item| blocks_depth(&item.blocks))
                 .max()
                 .unwrap_or(0)
         }
+        // The table, its rows and their cells.
+        Block::Table { .. } => 3,
         _ => 1,
     }
 }
@@ -229,7 +309,8 @@ pub(super) fn check_blocks(blocks: &[Block]) -> Result<(), SchemaViolation> {
 fn check_front_matter(blocks: &[Block], parent: &'static str) -> Result<(), SchemaViolation> {
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Preserved {
+            Block::FrontMatter { .. }
+            | Block::Preserved {
                 kind: PreservedKind::FrontMatter,
                 ..
             } if parent != "doc" || index != 0 => {
@@ -238,7 +319,7 @@ fn check_front_matter(blocks: &[Block], parent: &'static str) -> Result<(), Sche
             Block::Blockquote(children) => check_front_matter(children, "blockquote")?,
             Block::Bullet { items } | Block::Ordered { items, .. } => {
                 for item in items {
-                    check_front_matter(item, "list_item")?;
+                    check_front_matter(&item.blocks, "list_item")?;
                 }
             }
             _ => {}
@@ -269,16 +350,31 @@ fn check_attributes(blocks: &[Block]) -> Result<(), SchemaViolation> {
                     });
                 }
                 for item in items {
-                    check_attributes(item)?;
+                    check_attributes(&item.blocks)?;
                 }
             }
             Block::Bullet { items } => {
                 for item in items {
-                    check_attributes(item)?;
+                    check_attributes(&item.blocks)?;
                 }
             }
             Block::Blockquote(children) => check_attributes(children)?,
-            Block::Paragraph(_) | Block::Rule | Block::Code { .. } | Block::Preserved { .. } => {}
+            Block::Table { rows, .. } => {
+                if rows
+                    .iter()
+                    .flatten()
+                    .any(|cell| cell.contains(&Inline::Break))
+                {
+                    return Err(SchemaViolation::MisplacedContent {
+                        parent: "table_cell",
+                    });
+                }
+            }
+            Block::Paragraph(_)
+            | Block::Rule
+            | Block::Code { .. }
+            | Block::FrontMatter { .. }
+            | Block::Preserved { .. } => {}
         }
     }
     Ok(())
@@ -338,6 +434,14 @@ pub(super) fn insert_block(
     block: &Block,
 ) -> Result<LoroMap, LoroError> {
     let map = list.insert_container(pos, LoroMap::new())?;
+    fill_node(&map, block)?;
+    Ok(map)
+}
+
+/// Makes `map` the node of `block`: its name, then new `attributes` and `children` containers.
+/// On a map that already holds a node, this rewrites that node in place: the new containers
+/// replace the old ones, last writer wins.
+pub(super) fn fill_node(map: &LoroMap, block: &Block) -> Result<(), LoroError> {
     map.insert(NODE_NAME, block.node_name())?;
     let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
     for (key, value) in block_attributes(block) {
@@ -354,7 +458,9 @@ pub(super) fn insert_block(
             }
         }
         Block::Rule => {}
-        Block::Code { text, .. } | Block::Preserved { source: text, .. } => {
+        Block::Code { text, .. }
+        | Block::FrontMatter { yaml: text }
+        | Block::Preserved { source: text, .. } => {
             if !text.is_empty() {
                 let run = children.insert_container(0, LoroText::new())?;
                 run.insert(0, text)?;
@@ -365,20 +471,88 @@ pub(super) fn insert_block(
                 insert_item(&children, index, item)?;
             }
         }
+        Block::Table { align, rows } => {
+            for (index, row) in rows.iter().enumerate() {
+                insert_row(&children, index, index == 0, align, row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Inserts one `table_row`. The header row's cells are `table_header`s that carry `align`.
+pub(super) fn insert_row(
+    list: &LoroList,
+    pos: usize,
+    header: bool,
+    align: &[Option<Align>],
+    cells: &[Vec<Inline>],
+) -> Result<LoroMap, LoroError> {
+    let map = list.insert_container(pos, LoroMap::new())?;
+    map.insert(NODE_NAME, "table_row")?;
+    map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    let children = map.insert_container(CHILDREN, LoroList::new())?;
+    for (index, cell) in cells.iter().enumerate() {
+        let align = if header {
+            Some(align.get(index).copied().flatten())
+        } else {
+            None
+        };
+        insert_cell(&children, index, align, cell)?;
     }
     Ok(map)
 }
 
-pub(super) fn insert_item(
+/// Inserts one cell: a `table_header` when `header` is `Some` (its alignment), else a
+/// `table_cell`. The span attributes are the ones `prosemirror-tables` needs, always 1, written
+/// as the binding writes them.
+pub(super) fn insert_cell(
     list: &LoroList,
     pos: usize,
-    item: &[Block],
+    header: Option<Option<Align>>,
+    content: &[Inline],
 ) -> Result<LoroMap, LoroError> {
     let map = list.insert_container(pos, LoroMap::new())?;
-    map.insert(NODE_NAME, "list_item")?;
-    map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    map.insert(
+        NODE_NAME,
+        if header.is_some() {
+            "table_header"
+        } else {
+            "table_cell"
+        },
+    )?;
+    let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    for (key, value) in cell_attributes(header.flatten()) {
+        attributes.insert(key, value)?;
+    }
     let children = map.insert_container(CHILDREN, LoroList::new())?;
-    for (index, child) in item.iter().enumerate() {
+    insert_inlines(&children, 0, content)?;
+    Ok(map)
+}
+
+/// A cell's attributes as the binding stores them; a null `align` is not stored.
+pub(super) fn cell_attributes(align: Option<Align>) -> Vec<(&'static str, LoroValue)> {
+    let mut out = vec![
+        ("colspan", LoroValue::Double(1.0)),
+        ("rowspan", LoroValue::Double(1.0)),
+    ];
+    if let Some(align) = align {
+        out.push(("align", LoroValue::from(align.as_str())));
+    }
+    out
+}
+
+/// Inserts one `list_item`. A task item stores `checked`; an ordinary one stores no `checked`,
+/// as the binding stores no null attribute.
+pub(super) fn insert_item(list: &LoroList, pos: usize, item: &Item) -> Result<LoroMap, LoroError> {
+    let map = list.insert_container(pos, LoroMap::new())?;
+    map.insert(NODE_NAME, "list_item")?;
+    let attributes = map.insert_container(ATTRIBUTES, LoroMap::new())?;
+    if let Some(done) = item.checked {
+        attributes.insert("checked", done)?;
+    }
+    let children = map.insert_container(CHILDREN, LoroList::new())?;
+    for (index, child) in item.blocks.iter().enumerate() {
         insert_block(&children, index, child)?;
     }
     Ok(map)
@@ -549,7 +723,7 @@ fn node_name(map: &LoroMap) -> Result<String, SchemaViolation> {
     }
 }
 
-fn is_named(map: &LoroMap, name: &str) -> bool {
+pub(super) fn is_named(map: &LoroMap, name: &str) -> bool {
     matches!(map.get(NODE_NAME), Some(ValueOrContainer::Value(LoroValue::String(n))) if n.as_str() == name)
 }
 
@@ -689,6 +863,9 @@ pub(super) fn read_block(
             },
             source: read_plain_text(map, "preserved_block")?,
         },
+        "front_matter" => Block::FrontMatter {
+            yaml: read_plain_text(map, "front_matter")?,
+        },
         "bullet_list" => Block::Bullet {
             items: read_items(map, "bullet_list", depth)?,
         },
@@ -702,11 +879,130 @@ pub(super) fn read_block(
             )?,
             items: read_items(map, "ordered_list", depth)?,
         },
-        "list_item" | "hard_break" | "doc" => {
+        "table" => read_table(map, depth)?,
+        "list_item" | "hard_break" | "doc" | "table_row" | "table_header" | "table_cell" => {
             return Err(SchemaViolation::MisplacedContent { parent });
         }
         other => return Err(SchemaViolation::UnknownNode(other.to_owned())),
     })
+}
+
+/// Every node name the schema defines, for telling misplaced content from unknown nodes.
+const KNOWN_NODES: [&str; 16] = [
+    "doc",
+    "paragraph",
+    "heading",
+    "blockquote",
+    "horizontal_rule",
+    "code_block",
+    "preserved_block",
+    "front_matter",
+    "bullet_list",
+    "ordered_list",
+    "list_item",
+    "hard_break",
+    "table",
+    "table_row",
+    "table_header",
+    "table_cell",
+];
+
+/// The violation for a node map that `parent` does not allow.
+fn misplaced(map: &LoroMap, parent: &'static str) -> SchemaViolation {
+    match node_name(map) {
+        Err(violation) => violation,
+        Ok(name) if KNOWN_NODES.contains(&name.as_str()) => {
+            SchemaViolation::MisplacedContent { parent }
+        }
+        Ok(unknown) => SchemaViolation::UnknownNode(unknown),
+    }
+}
+
+/// Reads a `table` node at `depth`: its rows are one level deeper and their cells two. Ragged
+/// and empty rows, and cells of either kind in any row, are what concurrent edits leave, so they
+/// read. The first row is the header, and its `table_header` cells give the alignment.
+fn read_table(map: &LoroMap, depth: usize) -> Result<Block, SchemaViolation> {
+    let mut align = Vec::new();
+    let mut rows = Vec::new();
+    let Some(list) = child_list(map, "table")? else {
+        return Ok(Block::Table { align, rows });
+    };
+    if depth + 2 > MAX_NESTING {
+        return Err(SchemaViolation::TooDeep);
+    }
+    for entry in list_entries(&list) {
+        let row = match entry {
+            ValueOrContainer::Container(Container::Map(row)) if is_named(&row, "table_row") => row,
+            ValueOrContainer::Container(Container::Map(other)) => {
+                return Err(misplaced(&other, "table"));
+            }
+            _ => return Err(SchemaViolation::MisplacedContent { parent: "table" }),
+        };
+        let mut cells = Vec::new();
+        let Some(cell_list) = child_list(&row, "table_row")? else {
+            rows.push(cells);
+            continue;
+        };
+        for cell in list_entries(&cell_list) {
+            let (cell, node) = match cell {
+                ValueOrContainer::Container(Container::Map(cell))
+                    if is_named(&cell, "table_header") =>
+                {
+                    (cell, "table_header")
+                }
+                ValueOrContainer::Container(Container::Map(cell))
+                    if is_named(&cell, "table_cell") =>
+                {
+                    (cell, "table_cell")
+                }
+                ValueOrContainer::Container(Container::Map(other)) => {
+                    return Err(misplaced(&other, "table_row"));
+                }
+                _ => {
+                    return Err(SchemaViolation::MisplacedContent {
+                        parent: "table_row",
+                    });
+                }
+            };
+            for span in ["colspan", "rowspan"] {
+                integer(attribute(&cell, node, span)?, 1, 1..=1, node, span)?;
+            }
+            if !matches!(
+                attribute(&cell, node, "colwidth")?,
+                None | Some(LoroValue::Null)
+            ) {
+                return Err(SchemaViolation::InvalidAttribute {
+                    node,
+                    attribute: "colwidth",
+                });
+            }
+            let cell_align = if node == "table_header" {
+                match attribute(&cell, node, "align")? {
+                    None | Some(LoroValue::Null) => None,
+                    Some(LoroValue::String(value)) => Some(Align::parse(&value).ok_or(
+                        SchemaViolation::InvalidAttribute {
+                            node,
+                            attribute: "align",
+                        },
+                    )?),
+                    Some(_) => {
+                        return Err(SchemaViolation::InvalidAttribute {
+                            node,
+                            attribute: "align",
+                        });
+                    }
+                }
+            } else {
+                None
+            };
+            if rows.is_empty() {
+                align.push(cell_align);
+            }
+            cells.push(read_inlines(&cell, node, false)?);
+        }
+        rows.push(cells);
+    }
+    Ok(Block::Table { align, rows })
 }
 
 /// Reads the items of a list node at `depth`; its items are one level deeper.
@@ -714,7 +1010,7 @@ pub(super) fn read_items(
     map: &LoroMap,
     node: &'static str,
     depth: usize,
-) -> Result<Vec<Vec<Block>>, SchemaViolation> {
+) -> Result<Vec<Item>, SchemaViolation> {
     let Some(list) = child_list(map, node)? else {
         return Ok(Vec::new());
     };
@@ -727,25 +1023,29 @@ pub(super) fn read_items(
             ValueOrContainer::Container(Container::Map(item)) if is_named(&item, "list_item") => {
                 read_item(&item, depth + 1)
             }
-            ValueOrContainer::Container(Container::Map(other)) => match node_name(&other)?.as_str()
-            {
-                "paragraph" | "heading" | "blockquote" | "horizontal_rule" | "code_block"
-                | "preserved_block" | "bullet_list" | "ordered_list" | "hard_break" | "doc" => {
-                    Err(SchemaViolation::MisplacedContent { parent: node })
-                }
-                unknown => Err(SchemaViolation::UnknownNode(unknown.to_owned())),
-            },
+            ValueOrContainer::Container(Container::Map(other)) => Err(misplaced(&other, node)),
             _ => Err(SchemaViolation::MisplacedContent { parent: node }),
         })
         .collect()
 }
 
-/// Reads one `list_item` node at `depth`.
-pub(super) fn read_item(map: &LoroMap, depth: usize) -> Result<Vec<Block>, SchemaViolation> {
-    match child_list(map, "list_item")? {
-        Some(list) => read_blocks(&list, "list_item", depth + 1),
-        None => Ok(Vec::new()),
-    }
+/// Reads one `list_item` node at `depth`. An absent or null `checked` is an ordinary item.
+pub(super) fn read_item(map: &LoroMap, depth: usize) -> Result<Item, SchemaViolation> {
+    let checked = match attribute(map, "list_item", "checked")? {
+        None | Some(LoroValue::Null) => None,
+        Some(LoroValue::Bool(done)) => Some(done),
+        Some(_) => {
+            return Err(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked",
+            });
+        }
+    };
+    let blocks = match child_list(map, "list_item")? {
+        Some(list) => read_blocks(&list, "list_item", depth + 1)?,
+        None => Vec::new(),
+    };
+    Ok(Item { checked, blocks })
 }
 
 /// The text of a node that holds unmarked text only.
@@ -780,15 +1080,14 @@ fn read_inlines(
     for entry in list_entries(&list) {
         match entry {
             ValueOrContainer::Container(Container::Text(text)) => out.extend(read_runs(&text)?),
-            ValueOrContainer::Container(Container::Map(map)) => match node_name(&map)?.as_str() {
-                "hard_break" if breaks => out.push(Inline::Break),
-                "paragraph" | "heading" | "blockquote" | "horizontal_rule" | "code_block"
-                | "preserved_block" | "bullet_list" | "ordered_list" | "list_item"
-                | "hard_break" | "doc" => {
-                    return Err(SchemaViolation::MisplacedContent { parent: node });
-                }
-                unknown => return Err(SchemaViolation::UnknownNode(unknown.to_owned())),
-            },
+            ValueOrContainer::Container(Container::Map(map))
+                if breaks && is_named(&map, "hard_break") =>
+            {
+                out.push(Inline::Break)
+            }
+            ValueOrContainer::Container(Container::Map(map)) => {
+                return Err(misplaced(&map, node));
+            }
             _ => return Err(SchemaViolation::MisplacedContent { parent: node }),
         }
     }
@@ -908,7 +1207,7 @@ mod tests {
         assert_eq!(read_tree(&doc).unwrap(), Vec::<Block>::new());
 
         let doc = body(&[Block::Bullet {
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         children_of(&first_block(&doc)).delete(0, 1).unwrap();
         assert_eq!(
@@ -920,10 +1219,10 @@ mod tests {
     #[test]
     fn unknown_nodes_and_misplaced_content_are_violations() {
         let doc = body(&[para("x")]);
-        first_block(&doc).insert(NODE_NAME, "table").unwrap();
+        first_block(&doc).insert(NODE_NAME, "spreadsheet").unwrap();
         assert_eq!(
             read_tree(&doc),
-            Err(SchemaViolation::UnknownNode("table".into()))
+            Err(SchemaViolation::UnknownNode("spreadsheet".into()))
         );
 
         let doc = body(&[para("x")]);
@@ -951,7 +1250,7 @@ mod tests {
         );
 
         let doc = body(&[Block::Bullet {
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         insert_block(&children_of(&first_block(&doc)), 0, &para("stray")).unwrap();
         assert_eq!(
@@ -1003,7 +1302,7 @@ mod tests {
         }
         let doc = body(&[Block::Ordered {
             order: 3,
-            items: vec![vec![para("a")]],
+            items: vec![vec![para("a")].into()],
         }]);
         attributes_of(&first_block(&doc))
             .insert("order", "three")
@@ -1022,6 +1321,48 @@ mod tests {
             ),
             Err(WriteError::Schema(SchemaViolation::InvalidAttribute { .. }))
         ));
+    }
+
+    /// Verifies: TEAM.SYS.DOCS-R11. A task item stores `checked` as a boolean; an ordinary item
+    /// stores none, and a null reads as an ordinary item, as the binding writes it.
+    #[test]
+    fn task_items_store_checked_and_ordinary_items_none() {
+        let items = vec![
+            Item::task(false, vec![para("todo")]),
+            Item::task(true, vec![para("done")]),
+            vec![para("plain")].into(),
+        ];
+        let doc = body(&[Block::Bullet {
+            items: items.clone(),
+        }]);
+        assert_eq!(read_tree(&doc).unwrap(), vec![Block::Bullet { items }]);
+        let list = children_of(&first_block(&doc));
+        let item = |index| match list.get(index) {
+            Some(ValueOrContainer::Container(Container::Map(map))) => map,
+            _ => panic!("no item"),
+        };
+        assert!(matches!(
+            attributes_of(&item(1)).get("checked"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        ));
+        assert!(attributes_of(&item(2)).get("checked").is_none());
+
+        attributes_of(&item(0))
+            .insert("checked", LoroValue::Null)
+            .unwrap();
+        let Block::Bullet { items } = &read_tree(&doc).unwrap()[0] else {
+            panic!("not a list");
+        };
+        assert_eq!(items[0].checked, None);
+
+        attributes_of(&item(0)).insert("checked", "yes").unwrap();
+        assert_eq!(
+            read_tree(&doc),
+            Err(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked"
+            })
+        );
     }
 
     #[test]
@@ -1092,10 +1433,13 @@ mod tests {
             preserved(PreservedKind::Table, "| a |\n|---|"),
             Block::Blockquote(vec![preserved(PreservedKind::Html, "<div>\n</div>")]),
             Block::Bullet {
-                items: vec![vec![
-                    Block::Paragraph(Vec::new()),
-                    preserved(PreservedKind::Table, "| b |\n|---|"),
-                ]],
+                items: vec![
+                    vec![
+                        Block::Paragraph(Vec::new()),
+                        preserved(PreservedKind::Table, "| b |\n|---|"),
+                    ]
+                    .into(),
+                ],
             },
         ];
         assert_eq!(read_tree(&body(&blocks)).unwrap(), blocks);
@@ -1148,33 +1492,74 @@ mod tests {
 
     #[test]
     fn front_matter_only_first() {
-        let front = preserved(PreservedKind::FrontMatter, "---\nt: 1\n---");
-        assert!(read_tree(&body(std::slice::from_ref(&front))).is_ok());
-
-        // Second at the top level, in a blockquote, and in a list item.
-        for (blocks, parent) in [
-            (vec![para("x"), front.clone()], "doc"),
-            (vec![Block::Blockquote(vec![front.clone()])], "blockquote"),
-            (
-                vec![Block::Bullet {
-                    items: vec![vec![para("x"), front.clone()]],
-                }],
-                "list_item",
-            ),
+        // The node, and the Preserved Block an older build wrote.
+        for front in [
+            Block::FrontMatter {
+                yaml: "t: 1".into(),
+            },
+            preserved(PreservedKind::FrontMatter, "---\nt: 1\n---"),
         ] {
-            let violation = SchemaViolation::MisplacedContent { parent };
-            assert!(matches!(
-                write_tree(&LoroDoc::new(), &blocks),
-                Err(WriteError::Schema(found)) if found == violation
-            ));
-        }
+            assert!(read_tree(&body(std::slice::from_ref(&front))).is_ok());
 
-        // A peer's tree is held to the same rule.
-        let doc = body(&[para("x")]);
-        insert_block(&body_list(&doc).unwrap(), 1, &front).unwrap();
+            // Second at the top level, in a blockquote, and in a list item.
+            for (blocks, parent) in [
+                (vec![para("x"), front.clone()], "doc"),
+                (vec![front.clone(), front.clone()], "doc"),
+                (vec![Block::Blockquote(vec![front.clone()])], "blockquote"),
+                (
+                    vec![Block::Bullet {
+                        items: vec![vec![para("x"), front.clone()].into()],
+                    }],
+                    "list_item",
+                ),
+            ] {
+                let violation = SchemaViolation::MisplacedContent { parent };
+                assert!(matches!(
+                    write_tree(&LoroDoc::new(), &blocks),
+                    Err(WriteError::Schema(found)) if found == violation
+                ));
+            }
+
+            // A peer's tree is held to the same rule.
+            let doc = body(&[para("x")]);
+            insert_block(&body_list(&doc).unwrap(), 1, &front).unwrap();
+            assert_eq!(
+                read_tree(&doc),
+                Err(SchemaViolation::MisplacedContent { parent: "doc" })
+            );
+        }
+    }
+
+    #[test]
+    fn front_matter_round_trips_through_the_tree_as_plain_text() {
+        let front = Block::FrontMatter {
+            yaml: "title: \"a | b\"\ntags: [x]".into(),
+        };
+        let doc = body(&[front.clone(), para("x")]);
+        assert!(is_named(&first_block(&doc), "front_matter"));
+        assert_eq!(read_tree(&doc).unwrap(), vec![front, para("x")]);
+        // An empty one holds no text run, as the binding writes it.
+        let empty = Block::FrontMatter {
+            yaml: String::new(),
+        };
+        let doc = body(std::slice::from_ref(&empty));
+        assert!(children_of(&first_block(&doc)).is_empty());
+        assert_eq!(read_tree(&doc).unwrap(), vec![empty]);
+        // Marks have no place in it.
+        let doc = body(&[Block::FrontMatter {
+            yaml: "t: 1".into(),
+        }]);
+        let Some(ValueOrContainer::Container(Container::Text(run))) =
+            children_of(&first_block(&doc)).get(0)
+        else {
+            panic!("no text");
+        };
+        configure(&doc);
+        run.mark(0..2, "strong", LoroValue::Map(HashMap::new().into()))
+            .unwrap();
         assert_eq!(
             read_tree(&doc),
-            Err(SchemaViolation::MisplacedContent { parent: "doc" })
+            Err(SchemaViolation::InvalidMark("front_matter".into()))
         );
     }
 

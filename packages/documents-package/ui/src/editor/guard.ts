@@ -45,10 +45,12 @@ export const MEASURE_THRESHOLD_BYTES = EXPORT_BUDGET_BYTES / 2;
  * - `preserved_read_only`: the change would edit the source of a Preserved Block.
  * - `front_matter_first`: the change would leave front matter anywhere but first in the body, which
  *   the Backend refuses as a schema violation, and which would lose the session's local state.
+ * - `table_too_large`: the change would grow a table past {@link MAX_TABLE_CELLS} cells, which the
+ *   Backend refuses.
  */
 export type GuardRefusal =
   | "block_too_large" | "document_too_large" | "step_too_large" | "step_unknown"
-  | "preserved_read_only" | "front_matter_first";
+  | "preserved_read_only" | "front_matter_first" | "table_too_large";
 
 /** What the guard needs from the editor session. */
 export interface GuardHost {
@@ -245,9 +247,14 @@ function stepEditsPreserved(step: Step, before: Node): boolean {
 
 const frontMatterCache = new WeakMap<Node, number>();
 
+/** Whether `node` is front matter: the block, or the Preserved Block an older build kept it as. */
+function isFrontMatter(node: Node): boolean {
+  return node.type.name === "front_matter" || (node.type.name === PRESERVED && node.attrs.kind === "front_matter");
+}
+
 /** How many front matter blocks `node` holds. Persistent nodes are cached, as in {@link textBytes}. */
 function frontMatterBlocks(node: Node): number {
-  if (node.type.name === PRESERVED) return node.attrs.kind === "front_matter" ? 1 : 0;
+  if (isFrontMatter(node)) return 1;
   if (node.isTextblock || node.isLeaf) return 0;
   const cached = frontMatterCache.get(node);
   if (cached !== undefined) return cached;
@@ -261,8 +268,36 @@ function frontMatterBlocks(node: Node): number {
 function frontMatterMisplaced(doc: Node): boolean {
   const total = frontMatterBlocks(doc);
   if (total === 0) return false;
-  const first = doc.child(0);
-  return total > 1 || first.type.name !== PRESERVED || first.attrs.kind !== "front_matter";
+  return total > 1 || !isFrontMatter(doc.child(0));
+}
+
+/** A table holds at most this many cells (rows × widest row) once it is imported or grown locally (the Backend's `MAX_TABLE_CELLS`). */
+export const MAX_TABLE_CELLS = 1_000;
+
+/** The cells a table writes as: every row padded to the widest one. */
+export function tableCells(table: Node): number {
+  let width = 0;
+  table.forEach((row) => { width = Math.max(width, row.childCount); });
+  return table.childCount * width;
+}
+
+const overflowCache = new WeakMap<Node, number>();
+
+/**
+ * How many cells the tables in `node` hold beyond {@link MAX_TABLE_CELLS}, summed over tables.
+ * Persistent nodes are cached, so an edit re-counts only what changed. A local change may never
+ * raise it; one that keeps or lowers it is always allowed, so a table grown past the budget by
+ * concurrent edits stays editable.
+ */
+export function tableOverflow(node: Node): number {
+  if (node.type.name === "table") return Math.max(0, tableCells(node) - MAX_TABLE_CELLS);
+  if (node.isTextblock || node.isLeaf) return 0;
+  const cached = overflowCache.get(node);
+  if (cached !== undefined) return cached;
+  let total = 0;
+  node.forEach((child) => { total += tableOverflow(child); });
+  overflowCache.set(node, total);
+  return total;
 }
 
 /** A paste too large for one export, cut at top-level block boundaries. */
@@ -356,6 +391,8 @@ export function isBindingReplay(tr: Transaction): boolean {
  * - A transaction that edits the source of a Preserved Block is refused, and so is typing over a
  *   selected one. Taking a block whole (delete, move, wrap, replace) applies. The one exception is
  *   front matter, which a transaction may not leave anywhere but first in the body.
+ * - A transaction that grows a table past {@link MAX_TABLE_CELLS} cells (a paste, a new row or
+ *   column) is refused; one that keeps or shrinks a table grown past it concurrently applies.
  * - Before a transaction applies, its growth is estimated ({@link estimateTransactionBytes}), and
  *   measured exactly on a fork when the estimate is above {@link MEASURE_THRESHOLD_BYTES}; when
  *   the pending export would then exceed {@link EXPORT_BUDGET_BYTES}, the session flushes first.
@@ -379,6 +416,10 @@ export function guardPlugin(host: GuardHost, options: GuardOptions = {}): Plugin
       }
       if (frontMatterMisplaced(tr.doc)) {
         host.refused("front_matter_first");
+        return false;
+      }
+      if (tableOverflow(tr.doc) > tableOverflow(state.doc)) {
+        host.refused("table_too_large");
         return false;
       }
       const before = textBytes(state.doc);

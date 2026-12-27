@@ -10,6 +10,7 @@ use crate::body::MAX_TEXT_BYTES;
 use crate::domain::{
     MAX_FOLDER_BYTES, MAX_FOLDER_SEGMENTS, MAX_MARKDOWN, MAX_QUOTE, MAX_TITLE, MAX_UPDATE,
 };
+use crate::markdown::MAX_TABLE_CELLS;
 
 pub(super) fn response() -> JsonValue {
     let markdown = format!(
@@ -53,7 +54,11 @@ Forward migrations preserve bodies and file associations but prevent older build
 
 document.revise takes documentId, baseVersion and markdown. markdown is the whole Document as you want it, revised from the Markdown that document.markdown exported at baseVersion. Read first, change that text, and pass the version you read as baseVersion. Version tokens are opaque: never construct or change one.
 
-Tables, YAML front matter and HTML blocks are kept verbatim: document.markdown returns their source unchanged, and you edit them as Markdown in your revision. Reference definitions do not survive a revision: a link that uses one becomes an inline link, a table keeps its lines and gets a paragraph after it that holds the targets, and a definition that no link uses is dropped. Write inline links such as [text](https://example.com), not reference definitions: a reference can lose its target.
+Tables are structured. document.markdown returns each table in canonical form: a header row such as `| a | b |`, a delimiter row of `---`, `:--`, `:-:` or `--:` for each column (no alignment, left, center or right), then the body rows. A pipe inside a cell is written `\|`, and every row is padded with empty cells to the widest row. Edit a table by changing its rows, cells or delimiter row in your revision. The Provider merges a table cell by cell, so edits that others made to other cells survive. A cell holds one line of text with bold, italic, strikethrough, code and links; there are no merged cells. A table is kept verbatim when it has inline HTML in a cell, a cell beyond the header width, or more than {max_table_cells} cells: document.markdown returns its source unchanged, and you edit it as Markdown.
+
+Task list items are carried: write `- [ ] ` for an open item and `- [x] ` for a done item, in bullet or ordered lists. `[X]` is written as `[x]`, and spaces after the marker are dropped. YAML front matter at the start of the body is returned between `---` lines; edit the YAML between them. Spaces after a delimiter are dropped, blank lines at the start and end of the YAML are dropped, and a YAML line that would close the front matter early gets a leading space. HTML blocks are kept verbatim.
+
+Reference definitions do not survive a revision: a link that uses one becomes an inline link, a table kept verbatim keeps its lines and gets a paragraph after it that holds the targets, and a definition that no link uses is dropped. Write inline links such as [text](https://example.com), not reference definitions: a reference can lose its target.
 
 The Provider merges your revision from its base into the current body. Unchanged blocks are untouched, changed blocks are edited in place, and edits other Members or Agents made since the base survive. The result can therefore differ from your Markdown, so read again before the next revise. changed false means the revision changed nothing and no record was written. normalised true means your Markdown was not Canonical Markdown and was normalised before the merge. The returned version is the one your own revision left the Document at; it may include concurrent edits.
 
@@ -88,6 +93,7 @@ runtime.guide, document.list, document.markdown, comment.changes and comment.thr
         text_kib = MAX_TEXT_BYTES / 1024,
         markdown_kib = MAX_MARKDOWN / 1024,
         quote_kib = MAX_QUOTE / 1024,
+        max_table_cells = MAX_TABLE_CELLS,
     );
     json!({ "markdown": markdown })
 }
@@ -105,5 +111,21 @@ mod internal_link_tests {
         assert!(markdown.contains("/_/about"));
         assert!(markdown.contains("/_/configuration"));
         assert!(markdown.len() < 32768);
+    }
+
+    #[test]
+    fn guide_describes_structured_tables_task_lists_and_front_matter() {
+        let markdown = response()["markdown"].as_str().unwrap().to_owned();
+        assert!(!markdown.contains("Tables, YAML front matter and HTML blocks are kept verbatim"));
+        assert!(markdown.contains("Tables are structured."));
+        assert!(markdown.contains("`| a | b |`"));
+        assert!(markdown.contains("`:--`, `:-:` or `--:`"));
+        assert!(markdown.contains(&format!("more than {MAX_TABLE_CELLS} cells")));
+        assert!(markdown.contains("cell by cell"));
+        assert!(markdown.contains("`- [ ] `"));
+        assert!(markdown.contains("`- [x] `"));
+        assert!(markdown.contains("YAML front matter at the start of the body"));
+        assert!(markdown.contains("HTML blocks are kept verbatim."));
+        assert!(markdown.contains("a table kept verbatim keeps its lines"));
     }
 }

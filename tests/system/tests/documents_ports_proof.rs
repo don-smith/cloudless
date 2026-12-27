@@ -189,14 +189,12 @@ async fn ui(client: &ConversationClient<'_>, operation: &str, payload: Value) ->
 /// open `documents.document.session`, load the snapshot, type `text` at the start or end of the
 /// first text run of top-level block `block` as the session peer, and send that one update
 /// through `documents.document.update`.
-async fn person_types(
-    client: &ConversationClient<'_>,
-    document: &str,
-    block: usize,
-    at_end: bool,
-    text: &str,
-) {
-    use loro::{Container, ValueOrContainer};
+/// Applies one of a shared merge scenario's `concurrentHumanEdits` as the editor makes it, through
+/// an editor session: typing at the start or end of a block's (or a table cell's, or a list
+/// item's leading paragraph's) first text run, adding a table row of body cells, or ticking or
+/// clearing a task item.
+async fn person_edits(client: &ConversationClient<'_>, document: &str, edit: &Value) {
+    use loro::{Container, LoroList, LoroMap, LoroText, ValueOrContainer};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let subscription = UiSubscriptionId::new(format!("editor-session-{sequence}")).unwrap();
@@ -243,22 +241,72 @@ async fn person_types(
     let peer: u64 = begin["sessionPeer"].as_str().unwrap().parse().unwrap();
     doc.set_peer_id(peer).unwrap();
     let before = doc.oplog_vv();
-    let Some(ValueOrContainer::Container(Container::List(blocks))) =
-        doc.get_map("doc").get("children")
-    else {
-        panic!("the body has a children list");
+    let index = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+    let children = |map: &LoroMap| match map.get("children") {
+        Some(ValueOrContainer::Container(Container::List(list))) => list,
+        _ => panic!("the node has children"),
     };
-    let Some(ValueOrContainer::Container(Container::Map(node))) = blocks.get(block) else {
-        panic!("the body has block {block}");
+    let child = |list: &LoroList, at: usize| match list.get(at) {
+        Some(ValueOrContainer::Container(Container::Map(map))) => map,
+        _ => panic!("the list has node {at}"),
     };
-    let Some(ValueOrContainer::Container(Container::List(children))) = node.get("children") else {
-        panic!("block {block} has children");
-    };
-    let Some(ValueOrContainer::Container(Container::Text(run))) = children.get(0) else {
-        panic!("block {block} starts with a text run");
-    };
-    run.insert(if at_end { run.len_unicode() } else { 0 }, text)
-        .unwrap();
+    let block = child(&children(&doc.get_map("doc")), index(&edit["block"]));
+    if let Some(checked) = edit["checked"].as_bool() {
+        let item = child(&children(&block), index(&edit["item"]));
+        match item.get("attributes") {
+            Some(ValueOrContainer::Container(Container::Map(attributes))) => {
+                attributes.insert("checked", checked).unwrap()
+            }
+            _ => panic!("the item has attributes"),
+        }
+    } else if edit["insertRow"].is_null() {
+        let content = match (edit["cell"].as_array(), edit["item"].as_u64()) {
+            (Some(cell), _) => {
+                let row = child(&children(&block), index(&cell[0]));
+                children(&child(&children(&row), index(&cell[1])))
+            }
+            (None, Some(_)) => {
+                let item = child(&children(&block), index(&edit["item"]));
+                children(&child(&children(&item), 0))
+            }
+            (None, None) => children(&block),
+        };
+        // An empty cell has no text run yet; typing creates one, as the binding does.
+        let run = match content.get(0) {
+            Some(ValueOrContainer::Container(Container::Text(run))) => run,
+            None => content.insert_container(0, LoroText::new()).unwrap(),
+            Some(_) => panic!("the block starts with a text run"),
+        };
+        let at = if edit["at"] == "end" {
+            run.len_unicode()
+        } else {
+            0
+        };
+        run.insert(at, edit["text"].as_str().unwrap()).unwrap();
+    } else {
+        let row = children(&block)
+            .insert_container(index(&edit["insertRow"]), LoroMap::new())
+            .unwrap();
+        row.insert("nodeName", "table_row").unwrap();
+        row.insert_container("attributes", LoroMap::new()).unwrap();
+        let cells = row.insert_container("children", LoroList::new()).unwrap();
+        for (at, text) in edit["cells"].as_array().unwrap().iter().enumerate() {
+            let cell = cells.insert_container(at, LoroMap::new()).unwrap();
+            cell.insert("nodeName", "table_cell").unwrap();
+            let attributes = cell.insert_container("attributes", LoroMap::new()).unwrap();
+            attributes.insert("colspan", 1.0).unwrap();
+            attributes.insert("rowspan", 1.0).unwrap();
+            let content = cell.insert_container("children", LoroList::new()).unwrap();
+            let text = text.as_str().unwrap();
+            if !text.is_empty() {
+                content
+                    .insert_container(0, LoroText::new())
+                    .unwrap()
+                    .insert(0, text)
+                    .unwrap();
+            }
+        }
+    }
     doc.commit();
     let update = doc.export(loro::ExportMode::updates(&before)).unwrap();
     let request_id = format!("7e{sequence:030x}");
@@ -505,14 +553,7 @@ async fn real_sdk_consumer_lists_reads_revises_and_observes_documents() {
         assert_eq!(setup["value"]["changed"], true, "{name}: {setup}");
         let initial = setup["value"]["version"].clone();
         for edit in scenario["concurrentHumanEdits"].as_array().unwrap() {
-            person_types(
-                &client,
-                &document,
-                usize::try_from(edit["block"].as_u64().unwrap()).unwrap(),
-                edit["at"] == "end",
-                edit["text"].as_str().unwrap(),
-            )
-            .await;
+            person_edits(&client, &document, edit).await;
         }
         let current = consumer.markdown(&document).await;
         let base = match scenario["base"].as_str().unwrap() {

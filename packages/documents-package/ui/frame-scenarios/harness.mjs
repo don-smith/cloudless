@@ -61,11 +61,14 @@ export class Harness {
     }
   }
 
-  /** Mounts the Documents UI for `view` on `installation` and opens the scenario Document. */
-  async addView(view, installation) {
+  /**
+   * Mounts the Documents UI for `view` on `installation` and opens the scenario Document. `theme`
+   * ("light" or "dark") uses the desktop app's theme values instead of the plain test theme.
+   */
+  async addView(view, installation, { theme = null } = {}) {
     this.views.set(view, installation);
     this.workspace.installation(installation);
-    const mounted = await this.page.evaluate((name) => window.__addView(name), view);
+    const mounted = await this.page.evaluate(([name, chosen]) => window.__addView(name, "Documents", chosen), [view, theme]);
     if (mounted.kind !== "mounted") throw new Error(`${view} did not mount: ${mounted.error}`);
     const frame = this.frame(view);
     await frame.locator(`[data-tree-focus="document:select:${DOCUMENT}"]`).click();

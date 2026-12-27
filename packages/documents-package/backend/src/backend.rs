@@ -983,6 +983,7 @@ async fn open_session(
         None => None,
     };
     reopen_unopened_edits(context, &request.document_id).await?;
+    convert_on_open(context, &request.document_id).await;
     let hub = context.state().hub.clone();
     let document = request.document_id;
     // Subscribe before taking the snapshot: an update in both is imported twice, harmlessly.
@@ -1116,6 +1117,61 @@ async fn open_session(
         }
     });
     Ok(subscription)
+}
+
+/// Converts the Preserved Block tables and front matter, and the literal task items, that an
+/// older build stored in `document`'s body into the structured nodes the editor edits, before a
+/// session takes its snapshot (ADR 0060). It runs on every opening, on any Installation, and
+/// writes only when something converts: one local update from a fresh peer, authored by this
+/// Installation as a folder sync import is, under a fresh request ID. Installations converting
+/// the same body concurrently converge on one node per block, because each rewrites the same node
+/// maps in place; but the node keeps the containers of the Installation whose conversion wins
+/// (Loro's last writer wins on its `attributes` and `children`), so edits made inside that node
+/// on the other Installation before they sync are lost. That is accepted (ADR 0060).
+///
+/// Conversion is best effort. A body that is not editable, a refused write or a failed append
+/// leaves the body as it is (a staged record is still retried by the flusher), the session opens
+/// on it, and the next opening tries again.
+async fn convert_on_open(context: &Context<DocumentsActive>, document: &str) {
+    let state = context.state();
+    let Ok((source, peer)) = state.hub.with_body(document, |body| body.merge_source()) else {
+        return;
+    };
+    let converted = context
+        .blocking(move |_| Ok(crate::body::convert_legacy(&source, peer)))
+        .await;
+    let Ok(Ok(Some(converted))) = converted else {
+        return;
+    };
+    let (Ok(high), Ok(low)) = (getrandom::u64(), getrandom::u64()) else {
+        return;
+    };
+    let request_id = format!("{high:016x}{low:016x}");
+    let Ok(staged) = stage_local_write(
+        &state.log,
+        &state.hub,
+        &state.installation,
+        document,
+        &request_id,
+        LocalWrite::Update {
+            peer,
+            bytes: &converted.update,
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    if staged.changed {
+        let _ = drain_local_writes(
+            &state.log,
+            &state.hub,
+            &state.changes,
+            &state.installation,
+            document,
+        )
+        .await;
+    }
 }
 
 /// Ends a session's registration when its subscription task ends, however it ends.
@@ -5031,7 +5087,10 @@ mod tests {
             session.handles.store.documents().unwrap()[0].folder,
             "Plans/été"
         );
-        assert_eq!(session.handles.store.format_generation().unwrap(), 2);
+        assert_eq!(
+            session.handles.store.format_generation().unwrap(),
+            FORMAT_GENERATION
+        );
         assert_eq!(quarantine_code(&path, 3), None);
         assert_eq!(session.handles.store.record_count().unwrap(), 3);
         session.harness.shutdown().await.unwrap();
@@ -5166,7 +5225,7 @@ mod tests {
             DomainRecord::identified_document_edit("bob", &document, &hex(32, id), &[1; 32], update)
                 .unwrap()
         };
-        let table = "| a |\n|---|\n| 1 |\n";
+        let table = "| a |\n| --- |\n| 1 |\n";
         let records = [
             DomainRecord::collection_create("bob", "Plan").unwrap(),
             DomainRecord::document_create("bob", &hex(64, 1), "Notes", genesis()).unwrap(),
@@ -7047,7 +7106,7 @@ mod tests {
             panic!("the genesis has a children list");
         };
         let node = children.insert_container(0, loro::LoroMap::new()).unwrap();
-        node.insert("nodeName", "table").unwrap();
+        node.insert("nodeName", "spreadsheet").unwrap();
         doc.commit();
         doc.export(loro::ExportMode::updates(&before)).unwrap()
     }
@@ -8205,6 +8264,16 @@ mod tests {
         at_end: bool,
         text: &str,
     ) {
+        person_edits(handles, document, |doc| type_into(doc, block, at_end, text)).await;
+    }
+
+    /// A person's edit, made by `edit` on a replica with a fresh session peer, submitted through
+    /// the local write path.
+    async fn person_edits(
+        handles: &ActivationHandles,
+        document: &str,
+        edit: impl FnOnce(&loro::LoroDoc) -> Vec<u8>,
+    ) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (peer, update) = {
             let bodies = handles.bodies.lock().unwrap();
@@ -8213,7 +8282,7 @@ mod tests {
             let doc = loro::LoroDoc::new();
             doc.import(&body.snapshot()).unwrap();
             doc.set_peer_id(peer).unwrap();
-            (peer, type_into(&doc, block, at_end, text))
+            (peer, edit(&doc))
         };
         let id = format!("7e{:030x}", NEXT.fetch_add(1, Ordering::Relaxed));
         submit(handles, document, &id, &(peer, update))
@@ -8678,14 +8747,7 @@ mod tests {
             assert_eq!(setup["normalised"], false, "{name}: `initial` is canonical");
             let initial = setup["version"].clone();
             for edit in scenario["concurrentHumanEdits"].as_array().unwrap() {
-                person_types(
-                    &session.handles,
-                    &document,
-                    usize::try_from(edit["block"].as_u64().unwrap()).unwrap(),
-                    edit["at"] == "end",
-                    edit["text"].as_str().unwrap(),
-                )
-                .await;
+                person_edits(&session.handles, &document, |doc| scenario_edit(doc, edit)).await;
             }
             let base = match scenario["base"].as_str().unwrap() {
                 "initial" => initial,
@@ -9773,7 +9835,8 @@ mod tests {
     #[tokio::test]
     async fn create_then_markdown_keeps_preserved_blocks_and_cell_edits_merge_in_place() {
         const FRONT_MATTER: &str = "---\ntitle: \"a | b\"\ntags: [x,   y]\n---\n";
-        const TABLE: &str = "|  a  | b |\n|:---|--:|\n| 1   | 2 |\n| \\| | `x` |\n";
+        // Inline HTML keeps the table a Preserved Block, kept byte for byte.
+        const TABLE: &str = "|  a <br> | b |\n|:---|--:|\n| 1   | 2 |\n| \\| | `x` |\n";
         let directory = tempfile::tempdir().unwrap();
         let mut session = start(directory.path(), scripted_log()).await;
         let (collection, _) = ported_document(&mut session).await;
@@ -9829,6 +9892,64 @@ mod tests {
         assert_eq!(
             read["markdown"],
             source.replace("| 1   | 2 |", "| 9   | 8 |").as_str()
+        );
+        session.harness.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R11 — revisions of a structured table made against one version, by a
+    // Person and by an Agent, merge their edits into their own cells of the one table, beside a
+    // column the Agent adds.
+    #[tokio::test]
+    async fn structured_table_cell_edits_from_one_version_merge_into_their_cells() {
+        const TABLE: &str = "| a | b |\n| :-- | --: |\n| 1 | 2 |\n| \\| | `x` |\n";
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let (collection, _) = ported_document(&mut session).await;
+        let created = create_as(&mut session.harness, alice(), &collection, "Plan")
+            .await
+            .unwrap();
+        let document = created["documentId"].as_str().unwrap().to_owned();
+        let source = format!("Prose.\n\n{TABLE}");
+        let first = revise(
+            &mut session.harness,
+            &document,
+            &created["version"],
+            &source,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["changed"], true);
+        assert_eq!(first["normalised"], false);
+
+        let person = source.replace("| 1 | 2 |", "| 9 | 2 |");
+        revise(&mut session.harness, &document, &first["version"], &person)
+            .await
+            .unwrap();
+        let by_agent = source
+            .replace("| a | b |", "| a | b | c |")
+            .replace("| :-- | --: |", "| :-- | --: | :-: |")
+            .replace("| 1 | 2 |", "| 1 | 8 | new |")
+            .replace("| `x` |", "| `x` |  |");
+        let merged = port_as(
+            &mut session.harness,
+            "command",
+            "document.revise",
+            agent(),
+            json!({"documentId":document,"baseVersion":first["version"],"markdown":by_agent}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged["changed"], true);
+        let read = query(
+            &mut session.harness,
+            "document.markdown",
+            json!({"documentId":document}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read["markdown"],
+            "Prose.\n\n| a | b | c |\n| :-- | --: | :-: |\n| 9 | 8 | new |\n| \\| | `x` |  |\n"
         );
         session.harness.shutdown().await.unwrap();
     }
@@ -10190,6 +10311,102 @@ mod tests {
 
     /// What a person typing into `doc` as its peer sends: `text` inserted at the start or end
     /// of the first text run of top-level block `block`, as one update.
+    /// One of a shared merge scenario's `concurrentHumanEdits`, as the editor makes it: typing at
+    /// the start or end of a block's (or a table cell's) first text run, or adding a table row of
+    /// body cells.
+    fn scenario_edit(doc: &loro::LoroDoc, edit: &JsonValue) -> Vec<u8> {
+        use loro::{Container, LoroList, LoroMap, LoroText, ValueOrContainer};
+        let index = |value: &JsonValue| usize::try_from(value.as_u64().unwrap()).unwrap();
+        let children = |map: &LoroMap| match map.get("children") {
+            Some(ValueOrContainer::Container(Container::List(list))) => list,
+            _ => panic!("the node has children"),
+        };
+        let child = |list: &LoroList, at: usize| match list.get(at) {
+            Some(ValueOrContainer::Container(Container::Map(map))) => map,
+            _ => panic!("the list has node {at}"),
+        };
+        let block = index(&edit["block"]);
+        if let Some(item) = edit["item"].as_u64() {
+            // A task item ticked or cleared, or typing in an item's leading paragraph.
+            let before = doc.oplog_vv();
+            let list = child(&children(&doc.get_map("doc")), block);
+            let item = child(&children(&list), usize::try_from(item).unwrap());
+            if let Some(checked) = edit["checked"].as_bool() {
+                match item.get("attributes") {
+                    Some(ValueOrContainer::Container(Container::Map(attributes))) => {
+                        attributes.insert("checked", checked).unwrap()
+                    }
+                    _ => panic!("the item has attributes"),
+                }
+            } else {
+                let paragraph = child(&children(&item), 0);
+                let Some(ValueOrContainer::Container(Container::Text(run))) =
+                    children(&paragraph).get(0)
+                else {
+                    panic!("the item's paragraph starts with a text run");
+                };
+                let at = if edit["at"] == "end" {
+                    run.len_unicode()
+                } else {
+                    0
+                };
+                run.insert(at, edit["text"].as_str().unwrap()).unwrap();
+            }
+            doc.commit();
+            return doc.export(loro::ExportMode::updates(&before)).unwrap();
+        }
+        let Some(cell) = edit["cell"].as_array() else {
+            if edit["insertRow"].is_null() {
+                return type_into(
+                    doc,
+                    block,
+                    edit["at"] == "end",
+                    edit["text"].as_str().unwrap(),
+                );
+            }
+            let before = doc.oplog_vv();
+            let table = child(&children(&doc.get_map("doc")), block);
+            let row = children(&table)
+                .insert_container(index(&edit["insertRow"]), LoroMap::new())
+                .unwrap();
+            row.insert("nodeName", "table_row").unwrap();
+            row.insert_container("attributes", LoroMap::new()).unwrap();
+            let cells = row.insert_container("children", LoroList::new()).unwrap();
+            for (at, text) in edit["cells"].as_array().unwrap().iter().enumerate() {
+                let cell = cells.insert_container(at, LoroMap::new()).unwrap();
+                cell.insert("nodeName", "table_cell").unwrap();
+                let attributes = cell.insert_container("attributes", LoroMap::new()).unwrap();
+                attributes.insert("colspan", 1.0).unwrap();
+                attributes.insert("rowspan", 1.0).unwrap();
+                let content = cell.insert_container("children", LoroList::new()).unwrap();
+                let text = text.as_str().unwrap();
+                if !text.is_empty() {
+                    let run = content.insert_container(0, LoroText::new()).unwrap();
+                    run.insert(0, text).unwrap();
+                }
+            }
+            doc.commit();
+            return doc.export(loro::ExportMode::updates(&before)).unwrap();
+        };
+        let before = doc.oplog_vv();
+        let table = child(&children(&doc.get_map("doc")), block);
+        let row = child(&children(&table), index(&cell[0]));
+        let content = children(&child(&children(&row), index(&cell[1])));
+        let run = match content.get(0) {
+            Some(ValueOrContainer::Container(Container::Text(run))) => run,
+            None => content.insert_container(0, LoroText::new()).unwrap(),
+            Some(_) => panic!("the cell starts with a text run"),
+        };
+        let at = if edit["at"] == "end" {
+            run.len_unicode()
+        } else {
+            0
+        };
+        run.insert(at, edit["text"].as_str().unwrap()).unwrap();
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    }
+
     fn type_into(doc: &loro::LoroDoc, block: usize, at_end: bool, text: &str) -> Vec<u8> {
         use loro::{Container, ValueOrContainer};
         let before = doc.oplog_vv();
@@ -10879,5 +11096,171 @@ mod tests {
                 "no character is lost"
             );
         }
+    }
+
+    /// One node of a body tree as the binding writes it, inserted into `list` at `pos`: its
+    /// `children` list, holding `text` as one run when given.
+    fn tree_node(
+        list: &loro::LoroList,
+        pos: usize,
+        name: &str,
+        attributes: &[(&str, &str)],
+        text: Option<&str>,
+    ) -> loro::LoroList {
+        let node = list.insert_container(pos, loro::LoroMap::new()).unwrap();
+        node.insert("nodeName", name).unwrap();
+        let attribute_map = node
+            .insert_container("attributes", loro::LoroMap::new())
+            .unwrap();
+        for (key, value) in attributes {
+            attribute_map.insert(key, *value).unwrap();
+        }
+        let children = node
+            .insert_container("children", loro::LoroList::new())
+            .unwrap();
+        if let Some(text) = text {
+            children
+                .insert_container(0, loro::LoroText::new())
+                .unwrap()
+                .insert(0, text)
+                .unwrap();
+        }
+        children
+    }
+
+    /// The update an older build wrote for a body holding front matter and a table as Preserved
+    /// Blocks, and a task item as literal text.
+    fn legacy_body_update() -> Vec<u8> {
+        let doc = loro::LoroDoc::new();
+        doc.import(&TEST_GENESIS).unwrap();
+        doc.set_peer_id(0x01d_b111d).unwrap();
+        let before = doc.oplog_vv();
+        let Some(loro::ValueOrContainer::Container(loro::Container::List(children))) =
+            doc.get_map("doc").get("children")
+        else {
+            panic!("the genesis has a children list");
+        };
+        children.delete(0, children.len()).unwrap();
+        let preserved = |pos, kind, source| {
+            tree_node(
+                &children,
+                pos,
+                "preserved_block",
+                &[("kind", kind)],
+                Some(source),
+            );
+        };
+        preserved(0, "front_matter", "---\ntitle: Plan\n---");
+        tree_node(&children, 1, "paragraph", &[], Some("Prose."));
+        preserved(2, "table", "| a | b |\n| --- | --- |\n| 1 | 2 |");
+        preserved(3, "table", "| a <br> | b |\n| --- | --- |\n| 1 | 2 |");
+        let items = tree_node(&children, 4, "bullet_list", &[], None);
+        let item = tree_node(&items, 0, "list_item", &[], None);
+        tree_node(&item, 0, "paragraph", &[], Some("[ ] buy milk"));
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    }
+
+    // Verifies: TEAM.SYS.DOCS-R11/R13 (ADR-0042 re-evaluation, ADR 0060) — a Document an older
+    // build stored with Preserved Block front matter and tables and a literal task item converts
+    // when an editor session opens it: one record, authored by this Installation, before the
+    // session's snapshot, so the session sees the structured nodes. A table the editor still
+    // cannot carry stays preserved, the export is canonical, and the next opening writes nothing.
+    #[tokio::test]
+    async fn opening_a_document_converts_what_an_older_build_preserved_once() {
+        use crate::markdown::{Block, PreservedKind, read_tree};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = start(directory.path(), scripted_log()).await;
+        let document = hex(64, 2);
+        let stream = session.scripted.stream();
+        tokio::time::timeout(Duration::from_secs(2), stream.opened())
+            .await
+            .unwrap();
+        let records = [
+            DomainRecord::collection_create("bob", "Plan").unwrap(),
+            DomainRecord::document_create("bob", &hex(64, 1), "Notes", genesis()).unwrap(),
+            DomainRecord::identified_document_edit(
+                "bob",
+                &document,
+                &hex(32, 0x1e),
+                &[3; 32],
+                legacy_body_update(),
+            )
+            .unwrap(),
+        ];
+        for (index, record) in records.iter().enumerate() {
+            assert!(
+                stream
+                    .send(record_frame(index as u64 + 1, "bob", record))
+                    .await
+            );
+        }
+        assert!(
+            stream
+                .send(json!({"kind":"replay_end","cursor":hex(50, 3),"gapFree":true}))
+                .await
+        );
+        let store = session.handles.store.clone();
+        wait_until(
+            || {
+                store.cursor().unwrap().as_deref() == Some(hex(50, 3).as_str())
+                    && session.handles.qualified.load(Ordering::Acquire)
+            },
+            "replay",
+        )
+        .await;
+        let legacy = session.handles.bodies.lock().unwrap()[&document]
+            .text()
+            .to_owned();
+        assert!(legacy.contains("\\[ \\] buy milk"), "{legacy}");
+        assert!(append_calls(&session).is_empty());
+
+        let opened = UiSession::open(&mut session.harness, &document).await;
+        let blocks = read_tree(&opened.doc).unwrap();
+        assert!(
+            matches!(&blocks[0], Block::FrontMatter { yaml } if yaml == "title: Plan"),
+            "{blocks:?}"
+        );
+        assert!(matches!(blocks[2], Block::Table { .. }), "{blocks:?}");
+        assert!(
+            matches!(
+                blocks[3],
+                Block::Preserved {
+                    kind: PreservedKind::Table,
+                    ..
+                }
+            ),
+            "{blocks:?}"
+        );
+        assert!(
+            matches!(&blocks[4], Block::Bullet { items } if items[0].checked == Some(false)),
+            "{blocks:?}"
+        );
+        let markdown = opened.markdown();
+        assert_eq!(
+            markdown,
+            "---\ntitle: Plan\n---\n\nProse.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\
+             | a <br> | b |\n| --- | --- |\n| 1 | 2 |\n\n- [ ] buy milk\n"
+        );
+        assert_eq!(crate::markdown::canonical(&markdown).unwrap(), markdown);
+        opened.close().await;
+
+        let appended = append_calls(&session);
+        assert_eq!(appended.len(), 1, "one conversion record");
+        let record = appended_record(&appended[0]);
+        assert_eq!(record.kind(), "document.edit");
+        assert_eq!(record.author(), ALICE);
+        assert_eq!(
+            session.handles.bodies.lock().unwrap()[&document].text(),
+            markdown
+        );
+
+        // Converted once: opening again writes nothing.
+        let again = UiSession::open(&mut session.harness, &document).await;
+        assert_eq!(again.markdown(), markdown);
+        again.close().await;
+        assert_eq!(append_calls(&session).len(), 1);
+        session.harness.shutdown().await.unwrap();
     }
 }
