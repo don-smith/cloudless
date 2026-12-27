@@ -85,6 +85,9 @@ fn promote(
                     parking::remove(&state.connection, item.operation_hash)?;
                     continue;
                 }
+                // An invalid genesis cannot admit this record, but it does not
+                // prevent other scopes for this author from being promoted.
+                Err(SynchronizationError::CorruptRecord) => continue,
                 Err(error) => return Err(error),
             };
             match person_scope::author_is_admitted(projection, session.owner, author) {

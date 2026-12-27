@@ -617,19 +617,19 @@ async fn person_scope_catalog_isolates_corrupt_keyed_and_genesis_only_rows() {
     // receiver-side filtering cannot stand in for pre-pagination isolation.
     {
         let state = holder.state.lock().unwrap();
-        let first =
-            crate::synchronization::person_catalog::page(&state.connection, &key, None).unwrap();
-        assert_eq!(
-            (first.entries.len(), first.next),
-            (limit, Some(healthy[limit - 1]))
-        );
-        let last =
-            crate::synchronization::person_catalog::page(&state.connection, &key, first.next)
-                .unwrap();
-        assert_eq!(
-            (last.entries.len(), last.next),
-            (healthy.len() - limit, None)
-        );
+        let page = |after| {
+            let mut scan = crate::synchronization::person_catalog::CatalogScan::new(after, limit);
+            while !scan
+                .scan_batch(&state.connection, &key, |_, genesis| genesis.to_vec())
+                .unwrap()
+                .complete
+            {}
+            scan.finish()
+        };
+        let (first, next) = page(None);
+        assert_eq!((first.len(), next), (limit, Some(healthy[limit - 1])));
+        let (last, next) = page(next);
+        assert_eq!((last.len(), next), (healthy.len() - limit, None));
     }
     assert_eq!(
         holder
@@ -673,6 +673,167 @@ async fn person_scope_catalog_isolates_corrupt_keyed_and_genesis_only_rows() {
             )
             .unwrap(),
         0
+    );
+    cluster.finish().await;
+}
+
+fn damage_catalog_rows(runtime: &crate::CoreRuntime, ids: &[PersonScopeId]) {
+    let state = runtime.state.lock().unwrap();
+    let connection = &state.connection;
+    connection
+        .execute_batch("SAVEPOINT fixture; DROP TRIGGER person_scope_geneses_no_update")
+        .unwrap();
+    for id in ids {
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE person_scope_geneses SET genesis=zeroblob(65) WHERE person_scope_id=?1",
+                    [id.0.as_slice()],
+                )
+                .unwrap(),
+            1,
+        );
+    }
+    connection.execute_batch(
+        "CREATE TRIGGER person_scope_geneses_no_update BEFORE UPDATE ON person_scope_geneses BEGIN
+            SELECT RAISE(ABORT, 'Person scope genesis is immutable');
+         END;
+         RELEASE fixture;",
+    ).unwrap();
+}
+
+/// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08 (ADR 0063).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn person_scope_catalog_bounds_each_wire_scan_and_reaches_healthy_rows() {
+    use crate::synchronization::limits::{
+        PERSON_CATALOG_PAGE_ENTRIES, PERSON_CATALOG_SCAN_ROWS as SCAN_ROWS,
+    };
+    use crate::synchronization::peer_sessions::person_fence_for_test::Boundary;
+    let cluster = SyncCluster::start_paused("bounded-catalog", &["holder", "reader"]).await;
+    let holder = cluster.node("holder");
+    let reader = cluster.node("reader");
+    let workspace = holder.create_workspace("Bounded catalog").unwrap().id();
+    link(&cluster, "holder", "reader", workspace).await;
+    let lookahead = PERSON_CATALOG_PAGE_ENTRIES + SCAN_ROWS * 3;
+    let mut ids: Vec<_> = (0..lookahead + 1 + SCAN_ROWS * 2)
+        .map(|n| {
+            holder
+                .create_person_scope(workspace, PACKAGE, &format!("{n:032x}"))
+                .unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    damage_catalog_rows(holder, &ids[PERSON_CATALOG_PAGE_ENTRIES..lookahead]);
+    damage_catalog_rows(holder, &ids[lookahead + 1..]);
+    let mut healthy = ids[..PERSON_CATALOG_PAGE_ENTRIES].to_vec();
+    healthy.push(ids[lookahead]);
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    let gate = holder
+        .sync_services
+        .sessions
+        .hold_person_boundary_for_test(Boundary::CatalogScan);
+    let observe = async {
+        let held = gate.entered().await;
+        // This catalog request cannot resume until the gate is released. A normal
+        // application mutation can acquire the same lock before that happens.
+        holder
+            .append_record(workspace, PACKAGE, "test", b"between scan batches")
+            .unwrap();
+        held.release().await
+    };
+    let (reply, first_examined) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            catalog_page(&cluster, "reader", "holder", workspace),
+            observe
+        )
+    })
+    .await
+    .expect("catalog scan and interleaving complete");
+    assert_eq!(
+        first_examined,
+        Some(SCAN_ROWS),
+        "first Runtime lock hold must stop at the scan cap"
+    );
+    assert!(reply.unwrap(), "lookahead must pass the corrupt run");
+    assert_eq!(
+        reader.list_person_scopes(workspace, PACKAGE, None).unwrap(),
+        (ids[..PERSON_CATALOG_PAGE_ENTRIES].to_vec(), None)
+    );
+    assert!(
+        !catalog_page(&cluster, "reader", "holder", workspace)
+            .await
+            .unwrap(),
+        "only a fully scanned corrupt tail ends the pass"
+    );
+    assert_eq!(
+        reader.list_person_scopes(workspace, PACKAGE, None).unwrap(),
+        (healthy.clone(), None)
+    );
+    assert_eq!(
+        holder.list_person_scopes(workspace, PACKAGE, None).unwrap(),
+        (healthy, None)
+    );
+
+    let gate = holder
+        .sync_services
+        .sessions
+        .hold_person_boundary_for_test(Boundary::CatalogScan);
+    let revoke = async {
+        let held = gate.entered().await;
+        holder
+            .remove_device(workspace, reader.public_identity())
+            .unwrap();
+        assert!(
+            !cluster
+                .members("holder", workspace)
+                .contains(&reader.public_identity())
+        );
+        held.release().await
+    };
+    let (reply, examined) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            catalog_page(&cluster, "reader", "holder", workspace),
+            revoke
+        )
+    })
+    .await
+    .expect("accepted removal interrupts the scan");
+    assert_eq!(examined, Some(SCAN_ROWS));
+    assert!(
+        reply.is_err(),
+        "a cancelled scan must not report end of catalog"
+    );
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R08 (ADR 0063).
+#[tokio::test]
+async fn person_scope_local_catalog_resumes_after_corruption_at_the_page_edge() {
+    let cluster = SyncCluster::start_paused("local-catalog-edge", &["holder"]).await;
+    let holder = cluster.node("holder");
+    let workspace = holder.create_workspace("Catalog edge").unwrap().id();
+    let limit = crate::synchronization::record_subscription::MAX_PAGE;
+    let mut ids: Vec<_> = (0..limit + 3)
+        .map(|n| {
+            holder
+                .create_person_scope(workspace, PACKAGE, &format!("{n:032x}"))
+                .unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    let damaged = ids.remove(limit - 1);
+    damage_catalog_rows(holder, &[damaged]);
+    let (first, next) = holder.list_person_scopes(workspace, PACKAGE, None).unwrap();
+    let (last, end) = holder
+        .list_person_scopes(workspace, PACKAGE, next)
+        .expect("every issued continuation must be accepted on the next page");
+    assert_eq!(first, ids[..limit]);
+    assert_eq!(next, Some(ids[limit - 1]));
+    assert_eq!(last, ids[limit..]);
+    assert_eq!(end, None);
+    assert_eq!(
+        holder.list_person_scopes(workspace, PACKAGE, Some(damaged)),
+        Err(Error::CorruptRecord)
     );
     cluster.finish().await;
 }
@@ -1541,6 +1702,185 @@ async fn person_scope_late_admission_unblocks_catalog_and_parked_history() {
             .unwrap()
             .0
             .contains(&other)
+    );
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R08 (ADR 0063).
+#[tokio::test]
+async fn person_scope_parked_promotion_continues_past_a_damaged_scope() {
+    use crate::synchronization::{parking, record_scope::RecordScope};
+    let cluster =
+        SyncCluster::start_paused("mixed-parked-scopes", &["holder", "reader", "late"]).await;
+    let holder = cluster.node("holder");
+    let reader = cluster.node("reader");
+    let late = cluster.node("late");
+    let workspace = holder.create_workspace("Mixed parked scopes").unwrap().id();
+    link(&cluster, "holder", "reader", workspace).await;
+    let mut scopes: Vec<_> = (0..4)
+        .map(|n| {
+            holder
+                .create_person_scope(workspace, PACKAGE, &format!("{n:032x}"))
+                .unwrap()
+        })
+        .collect();
+    let private_digest = {
+        let state = holder.state.lock().unwrap();
+        let session = crate::synchronization::person_scope::PersonSession::authorize(
+            state.memberships.get(&workspace),
+            workspace,
+            holder.public_identity(),
+            reader.public_identity(),
+        )
+        .unwrap();
+        let digest = |id| {
+            crate::synchronization::person_scope::resolve_peer_scope(
+                &state.connection,
+                session,
+                PACKAGE,
+                id,
+            )
+            .unwrap()
+            .digest()
+        };
+        scopes.sort_by_cached_key(|&id| digest(id));
+        digest(scopes[0])
+    };
+    let damaged = scopes[0];
+    let independent = scopes[1];
+    let ordinary = (0..4096)
+        .map(|n| format!("{PACKAGE}.ordinary-{n}"))
+        .find(|package| RecordScope::workspace(package, workspace).digest() > private_digest)
+        .expect("choose a Workspace scope that sorts after the damaged Person scope");
+    drop(
+        holder
+            .subscribe_records(workspace, &ordinary, None)
+            .unwrap(),
+    );
+    let replicate_workspace = async |from: &str, to: &str| {
+        cluster
+            .node(from)
+            .replicate_records_to_address_for_test(
+                workspace,
+                &ordinary,
+                cluster.address(to),
+                cluster.identity(to),
+            )
+            .await
+            .unwrap()
+    };
+    let fetch_private = async |node: &str| {
+        drop(
+            cluster
+                .node(node)
+                .subscribe_person_scopes(workspace, PACKAGE)
+                .unwrap(),
+        );
+        assert!(
+            !catalog_page(&cluster, node, "holder", workspace)
+                .await
+                .unwrap()
+        );
+        for id in [damaged, independent] {
+            replicate_person(&cluster, node, "holder", workspace, id)
+                .await
+                .unwrap();
+        }
+    };
+    fetch_private("reader").await;
+    replicate_workspace("reader", "holder").await;
+    link(&cluster, "holder", "late", workspace).await;
+    fetch_private("late").await;
+    replicate_workspace("late", "holder").await;
+    late.append_person_record(workspace, PACKAGE, damaged, "test", b"private parked")
+        .unwrap();
+    let healthy_person = late
+        .append_person_record(
+            workspace,
+            PACKAGE,
+            independent,
+            "test",
+            b"independent Person history",
+        )
+        .unwrap();
+    let healthy = late
+        .append_record(workspace, &ordinary, "test", b"Workspace parked")
+        .unwrap();
+    for id in [damaged, independent] {
+        replicate_person(&cluster, "holder", "late", workspace, id)
+            .await
+            .unwrap();
+    }
+    replicate_workspace("holder", "late").await;
+    assert!(
+        !cluster
+            .members("reader", workspace)
+            .contains(&late.public_identity())
+    );
+    for id in [damaged, independent] {
+        assert_eq!(
+            replicate_person(&cluster, "reader", "holder", workspace, id)
+                .await
+                .unwrap()
+                .outcomes
+                .parked,
+            1
+        );
+    }
+    assert_eq!(
+        replicate_workspace("reader", "holder")
+            .await
+            .outcomes
+            .parked,
+        1
+    );
+    {
+        let state = reader.state.lock().unwrap();
+        let parked =
+            parking::parked_for_author(&state.connection, workspace, late.public_identity())
+                .unwrap();
+        let scopes: Vec<_> = parked.iter().map(|item| item.person_scope_id).collect();
+        assert_eq!(scopes.len(), 3);
+        assert_eq!(scopes[0], Some(damaged));
+        assert!(scopes[1..].contains(&None));
+        assert!(scopes[1..].contains(&Some(independent)));
+    }
+    damage_catalog_rows(reader, &[damaged]);
+    let mut replay = reader
+        .subscribe_records(workspace, &ordinary, None)
+        .unwrap();
+    let mut person_replay = reader
+        .subscribe_person_records(workspace, PACKAGE, independent, None)
+        .unwrap();
+    assert!(person_replay.next_page(1).unwrap().events.is_empty());
+    assert!(replay.next_page(1).unwrap().events.is_empty());
+    cluster
+        .replicate_membership("holder", "reader", workspace)
+        .await;
+    assert!(
+        cluster
+            .members("reader", workspace)
+            .contains(&late.public_identity())
+    );
+    assert_eq!(
+        replay
+            .next_page(1)
+            .unwrap()
+            .events
+            .first()
+            .map(|event| event.record_id()),
+        Some(healthy.record_id()),
+        "admitting the author must promote the healthy Workspace record without redelivery"
+    );
+    assert_eq!(
+        person_replay
+            .next_page(1)
+            .unwrap()
+            .events
+            .first()
+            .map(|event| event.record_id()),
+        Some(healthy_person.record_id()),
+        "independent Person history must also promote without redelivery"
     );
     cluster.finish().await;
 }

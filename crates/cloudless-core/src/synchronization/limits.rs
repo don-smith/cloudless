@@ -8,6 +8,7 @@ use std::time::Duration;
 
 pub(crate) const MAX_PACKAGE_IDENTITY: usize = 256;
 pub(crate) const PERSON_CATALOG_PAGE_ENTRIES: usize = 16;
+pub(crate) const PERSON_CATALOG_SCAN_ROWS: usize = 64;
 pub(crate) const PERSON_CATALOG_PAGE_BYTES: usize = 16 * 1024;
 
 /// How far beyond the highest local causal height a received record's order key

@@ -1426,8 +1426,11 @@ impl GenerationCapabilities {
                     exact_fields(object, &["method"])?;
                     None
                 };
+                // The timeout may drop this waiter while its blocking read owns
+                // a generation lease. Stop that read between catalog batches.
+                let (read_live, _waiter) = tokio::sync::oneshot::channel();
                 self.fenced_core_work(started, move || {
-                    let (scopes, next) = core.list_person_scopes(workspace, &package, after).map_err(person_scope_error)?;
+                    let (scopes, next) = core.list_person_scopes_cancellable(workspace, &package, after, &read_live).map_err(person_scope_error)?;
                     let mut result = json!({"scopes":scopes.iter().map(|scope| json!({"scopeId":scope.to_string()})).collect::<Vec<_>>()});
                     if let Some(next) = next {
                         result["next"] = json!(next.to_string());
@@ -1909,6 +1912,23 @@ enum Invalidations {
 }
 
 impl Invalidations {
+    fn person_removal(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        let (blob, catalog) = match self {
+            Self::Blob(changes) => (changes.person_removal(), None),
+            Self::Catalog(changes) => (None, changes.person_removal()),
+        };
+        if blob.is_none() && catalog.is_none() {
+            return None;
+        }
+        Some(async move {
+            if let Some(blob) = blob {
+                blob.await;
+            } else if let Some(catalog) = catalog {
+                catalog.await;
+            }
+        })
+    }
+
     async fn changed(&mut self) -> bool {
         match self {
             Self::Blob(changes) => changes.changed().await.is_ok(),
@@ -1925,37 +1945,60 @@ async fn run_invalidation_stream(
     streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
     mut cancelled: watch::Receiver<bool>,
 ) {
-    let mut credit = MAX_STREAM_CREDIT;
-    let mut sequence = 0;
-    loop {
-        if *cancelled.borrow()
-            || !drain_commands(&mut commands, &mut credit).await
-            || !await_credit(&mut commands, &mut credit, &mut cancelled).await
-        {
-            break;
-        }
-        sequence += 1;
-        if output
-            .event(&id, sequence, json!({"kind":"changed"}))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        credit -= 1;
-        let changed = loop {
-            tokio::select! {
-                result = changes.changed() => break result,
-                command = commands.recv() => match command {
-                    Some(StreamCommand::Credit(amount))=>credit=credit.saturating_add(amount),
-                    Some(StreamCommand::Close)|None=>break false,
-                },
-                _ = cancelled.changed() => break false,
+    let removal = changes.person_removal();
+    let person = removal.is_some();
+    let pump = async {
+        let mut credit = MAX_STREAM_CREDIT;
+        let mut sequence = 0;
+        let mut pending = true;
+        loop {
+            if *cancelled.borrow() || !drain_commands(&mut commands, &mut credit).await {
+                break;
             }
-        };
-        if !changed {
-            break;
+            // For Person streams keep ordinary changes coalesced in the watcher
+            // until there is credit. Workspace streams keep their existing wait.
+            if !pending && (!person || credit > 0) {
+                tokio::select! {
+                    result = changes.changed() => {
+                        if !result {
+                            break;
+                        }
+                        pending = true;
+                    }
+                    command = commands.recv() => match command {
+                        Some(StreamCommand::Credit(amount)) => credit = credit.saturating_add(amount),
+                        Some(StreamCommand::Close) | None => break,
+                    },
+                    _ = cancelled.changed() => break,
+                }
+                continue;
+            }
+            if !await_credit(&mut commands, &mut credit, &mut cancelled).await {
+                break;
+            }
+            if !pending {
+                continue;
+            }
+            sequence += 1;
+            if output
+                .event(&id, sequence, json!({"kind":"changed"}))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            credit -= 1;
+            pending = false;
         }
+    };
+    if let Some(removal) = removal {
+        tokio::select! {
+            biased;
+            () = removal => {},
+            () = pump => {},
+        }
+    } else {
+        pump.await;
     }
     output.retire(&id).await;
     streams.lock().await.remove(&id);
@@ -4098,6 +4141,183 @@ mod tests {
             "revocation must close both the keyless and the credit-exhausted stream"
         );
         assert!(host.streams.lock().await.is_empty());
+        drop(host);
+        sibling.shutdown().await.unwrap();
+        owner.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_catalog_stream_discards_pending_invalidation_on_local_removal() {
+        assert_invalidation_streams_close_on_local_removal(true).await;
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_blob_stream_discards_pending_invalidation_on_local_removal() {
+        assert_invalidation_streams_close_on_local_removal(false).await;
+    }
+
+    async fn assert_invalidation_streams_close_on_local_removal(catalog: bool) {
+        use std::task::Poll;
+        let owner_dir = tempfile::tempdir().unwrap();
+        let sibling_dir = tempfile::tempdir().unwrap();
+        let owner = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(owner_dir.path()))
+                .await
+                .unwrap(),
+        );
+        let sibling = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(sibling_dir.path()))
+                .await
+                .unwrap(),
+        );
+        owner.pause_sync_scheduler_for_tests(true);
+        sibling.pause_sync_scheduler_for_tests(true);
+        let (legacy, _) = bound_immutable_record(&owner, CoreCallLimiter::new()).await;
+        let workspace = legacy.scope.workspace_id.as_str().parse().unwrap();
+        let offer = owner
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        sibling.link_device(&offer, "Sibling").await.unwrap();
+        let package = legacy.scope.package_identity.as_str();
+        let scope = sibling
+            .create_person_scope(workspace, package, &"ab".repeat(16))
+            .unwrap();
+        let host = GenerationCapabilities::bind(
+            sibling.clone(),
+            CapabilityScope {
+                installation: InstallationPublicIdentity::new(
+                    sibling.public_identity().to_string(),
+                )
+                .unwrap(),
+                ..legacy.scope.clone()
+            },
+            &[],
+            1,
+            CoreCallLimiter::new(),
+            GenerationGuards {
+                append_fence: Arc::new(AppendFence::default()),
+                authority: crate::authority::AuthorityGeneration::default()
+                    .advance()
+                    .await
+                    .unwrap(),
+            },
+            std::sync::Weak::new(),
+        )
+        .unwrap();
+        let open = async |id: &str| {
+            let changes = if catalog {
+                Invalidations::Catalog(sibling.subscribe_person_scopes(workspace, package).unwrap())
+            } else {
+                Invalidations::Blob(
+                    sibling
+                        .subscribe_person_blob_status(workspace, package, scope)
+                        .unwrap(),
+                )
+            };
+            let commands = host.reserve_stream(id).await.unwrap();
+            let (output, events) = HostStreamSender::for_test();
+            (
+                run_invalidation_stream(
+                    changes,
+                    id.into(),
+                    commands,
+                    output,
+                    host.streams.clone(),
+                    host.cancelled.subscribe(),
+                ),
+                events,
+            )
+        };
+        let (exhausted, mut exhausted_output) = open("p:exhausted").await;
+        let (late_credit, mut late_credit_output) = open("p:late-credit").await;
+        let mut exhausted = std::pin::pin!(exhausted);
+        let mut late_credit = std::pin::pin!(late_credit);
+        let invalidate = async |index: u64| {
+            if catalog {
+                sibling
+                    .create_person_scope(workspace, package, &format!("{index:032x}"))
+                    .unwrap();
+            } else {
+                sibling
+                    .retain_person_blobs(workspace, package, scope, "fixture", vec![], false)
+                    .await
+                    .unwrap();
+            }
+        };
+        for index in 0..MAX_STREAM_CREDIT {
+            if index > 0 {
+                invalidate(index).await;
+            }
+            // Poll the actual Host pumps to their next wait after each real Core
+            // change. Do not schedule a task that could race the removal below.
+            tokio::task::yield_now().await;
+            std::future::poll_fn(|cx| {
+                assert!(exhausted.as_mut().poll(cx).is_pending());
+                assert!(late_credit.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            for output in [&mut exhausted_output, &mut late_credit_output] {
+                let event = tokio::time::timeout(Duration::from_secs(2), output.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(event["payload"], json!({"kind":"changed"}));
+                assert_eq!(event["sequence"], (index + 1).to_string());
+            }
+        }
+        invalidate(MAX_STREAM_CREDIT).await;
+        tokio::task::yield_now().await;
+        std::future::poll_fn(|cx| {
+            assert!(exhausted.as_mut().poll(cx).is_pending());
+            assert!(late_credit.as_mut().poll(cx).is_pending());
+            for output in [&mut exhausted_output, &mut late_credit_output] {
+                assert!(std::pin::pin!(output.recv()).poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(host.streams.lock().await.len(), 2);
+        owner
+            .remove_device(workspace, sibling.public_identity())
+            .unwrap();
+        let accepted = owner
+            .export_membership_operations_for_tests(workspace)
+            .iter()
+            .any(|operation| {
+                matches!(
+                    sibling
+                        .apply_membership_operation_for_tests(operation)
+                        .unwrap(),
+                    cloudless_core::MembershipApplyOutcomeForTests::Accepted(_)
+                )
+            });
+        assert!(accepted);
+        assert!(
+            !sibling
+                .installation_members_for_tests(workspace)
+                .contains(&sibling.public_identity())
+        );
+        // Removal and late credit are both ready before the pumps run again.
+        // Neither stream may send the stale invalidation.
+        host.add_credit("p:late-credit", 1).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(&mut exhausted, &mut late_credit);
+        })
+        .await
+        .expect("removal ends both pending streams even without returned credit");
+        assert!(host.streams.lock().await.is_empty());
+        for output in [&mut exhausted_output, &mut late_credit_output] {
+            let terminal = output.recv().await.unwrap();
+            assert_eq!(
+                terminal["kind"], "stream_close",
+                "no stale change before close"
+            );
+            assert!(output.recv().await.is_none());
+        }
         drop(host);
         sibling.shutdown().await.unwrap();
         owner.shutdown().await.unwrap();

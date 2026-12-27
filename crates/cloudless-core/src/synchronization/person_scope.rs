@@ -15,7 +15,7 @@ use crate::{MembershipOperationId, PublicIdentity, WorkspaceId, WorkspacePersonI
 const GENESIS_VERSION: u8 = 1;
 const GENESIS_DOMAIN: &str = "cloudless.person-scope-genesis/v1";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LocalPersonAuthority {
     workspace: WorkspaceId,
     installation: PublicIdentity,

@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 
-use super::limits::PERSON_CATALOG_PAGE_ENTRIES;
+use super::limits::{PERSON_CATALOG_PAGE_ENTRIES, PERSON_CATALOG_SCAN_ROWS};
 use super::person_scope::{self, PersonSession};
 use super::{PersonScopeId, RecordScope, SynchronizationError as Error, fixed, storage_error};
 use crate::diag::fault;
@@ -49,120 +49,110 @@ pub(crate) fn subscribe(connection: &Connection, key: &CatalogKey) -> Result<boo
     ).map(|changed| changed != 0).map_err(fault!(storage_error()))
 }
 
-pub(crate) fn list(
+pub(crate) fn validate_local_after(
     connection: &Connection,
     key: &CatalogKey,
     after: Option<PersonScopeId>,
-) -> Result<(Vec<PersonScopeId>, Option<PersonScopeId>), Error> {
+) -> Result<(), Error> {
     if let Some(id) = after
         && person_scope::load_scope(connection, key.workspace, &key.package, id, Some(key.owner))?
             .is_none()
     {
         return Err(Error::PersonScopeUnavailable);
     }
-    let mut ids = select_ids(connection, key, after, super::record_subscription::MAX_PAGE)?
-        .into_iter()
-        .map(|id| fixed(id).map(PersonScopeId))
-        .collect::<Result<Vec<_>, _>>()?;
-    let next = continuation(&mut ids, super::record_subscription::MAX_PAGE, |id| *id);
-    Ok((ids, next))
+    Ok(())
 }
 
-pub(crate) fn page(
-    connection: &Connection,
-    key: &CatalogKey,
-    after: Option<PersonScopeId>,
-) -> Result<CatalogPage, Error> {
-    let mut statement = connection
-        .prepare(
-            "SELECT person_scope_id, genesis FROM person_scope_geneses
-             WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
-               AND person_scope_id > ?4 ORDER BY person_scope_id",
-        )
-        .map_err(fault!(storage_error()))?;
-    let mut rows = statement
-        .query(params![
-            key.workspace.as_bytes().as_slice(),
-            &key.package,
-            key.owner.as_bytes().as_slice(),
-            after.as_ref().map_or(&[][..], |id| id.0.as_slice()),
-        ])
-        .map_err(fault!(storage_error()))?;
-
-    // Stream in index order, counting only valid bindings toward the wire
-    // limit. Look one valid entry ahead so even a damaged tail cannot create
-    // an empty page with a continuation. No key or journal is needed.
-    let mut entries = Vec::with_capacity(PERSON_CATALOG_PAGE_ENTRIES);
-    let mut last = None;
-    while let Some(row) = rows.next().map_err(fault!(storage_error()))? {
-        let (ValueRef::Blob(id), ValueRef::Blob(genesis)) = (
-            row.get_ref(0).map_err(fault!(storage_error()))?,
-            row.get_ref(1).map_err(fault!(storage_error()))?,
-        ) else {
-            continue;
-        };
-        let Ok(id) = id.try_into().map(PersonScopeId) else {
-            continue;
-        };
-        if person_scope::verify_genesis(genesis, id, key.workspace, &key.package, key.owner)
-            .is_none()
-        {
-            continue;
-        }
-        if entries.len() == PERSON_CATALOG_PAGE_ENTRIES {
-            return Ok(CatalogPage {
-                entries,
-                next: last,
-            });
-        }
-        entries.push(genesis.to_vec());
-        last = Some(id);
-    }
-    Ok(CatalogPage {
-        entries,
-        next: None,
-    })
-}
-
-fn continuation<T>(
-    items: &mut Vec<T>,
+pub(crate) struct CatalogScan<T> {
+    // This cursor is internal: even a corrupt row advances the ordered scan.
+    // Only the last valid result can be exposed as a continuation.
+    after: Vec<u8>,
+    entries: Vec<T>,
+    last_valid: Option<PersonScopeId>,
+    next: Option<PersonScopeId>,
     limit: usize,
-    id: impl FnOnce(&T) -> PersonScopeId,
-) -> Option<PersonScopeId> {
-    if items.len() <= limit {
-        return None;
-    }
-    items.truncate(limit);
-    items.last().map(id)
 }
 
-fn select_ids(
-    connection: &Connection,
-    key: &CatalogKey,
-    after: Option<PersonScopeId>,
-    limit: usize,
-) -> Result<Vec<Vec<u8>>, Error> {
-    let mut statement = connection
-        .prepare(
-            "SELECT person_scope_id FROM person_scope_geneses
-             WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
-               AND person_scope_id > ?4 ORDER BY person_scope_id LIMIT ?5",
-        )
-        .map_err(fault!(storage_error()))?;
-    statement
-        .query_map(
-            params![
+pub(crate) struct CatalogBatch {
+    pub(crate) complete: bool,
+    #[cfg(test)]
+    pub(crate) rows_examined: usize,
+}
+
+impl<T> CatalogScan<T> {
+    pub(crate) fn new(after: Option<PersonScopeId>, limit: usize) -> Self {
+        Self {
+            after: after.map_or_else(Vec::new, |id| id.0.to_vec()),
+            entries: Vec::with_capacity(limit),
+            last_valid: None,
+            next: None,
+            limit,
+        }
+    }
+
+    /// Examines one indexed batch, without keeping a SQLite reader or Runtime
+    /// lock across batches. Only valid bindings count toward the output limit.
+    pub(crate) fn scan_batch(
+        &mut self,
+        connection: &Connection,
+        key: &CatalogKey,
+        entry: impl Fn(PersonScopeId, &[u8]) -> T,
+    ) -> Result<CatalogBatch, Error> {
+        let mut statement = connection
+            .prepare(
+                "SELECT person_scope_id, genesis FROM person_scope_geneses
+                 INDEXED BY person_scope_geneses_catalog
+                 WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
+                   AND person_scope_id > ?4 ORDER BY person_scope_id LIMIT ?5",
+            )
+            .map_err(fault!(storage_error()))?;
+        let mut rows = statement
+            .query(params![
                 key.workspace.as_bytes().as_slice(),
                 &key.package,
                 key.owner.as_bytes().as_slice(),
-                after.as_ref().map_or(&[][..], |id| id.0.as_slice()),
-                limit + 1
-            ],
-            |row| row.get(0),
-        )
-        .map_err(fault!(storage_error()))?
-        .collect::<Result<_, _>>()
-        .map_err(fault!(storage_error()))
+                &self.after,
+                PERSON_CATALOG_SCAN_ROWS,
+            ])
+            .map_err(fault!(storage_error()))?;
+        let mut rows_examined = 0;
+        while let Some(row) = rows.next().map_err(fault!(storage_error()))? {
+            rows_examined += 1;
+            let ValueRef::Blob(id) = row.get_ref(0).map_err(fault!(storage_error()))? else {
+                return Err(Error::CorruptRecord);
+            };
+            self.after.clear();
+            self.after.extend_from_slice(id);
+            let Ok(id) = id.try_into().map(PersonScopeId) else {
+                continue;
+            };
+            let ValueRef::Blob(genesis) = row.get_ref(1).map_err(fault!(storage_error()))? else {
+                continue;
+            };
+            if person_scope::verify_genesis(genesis, id, key.workspace, &key.package, key.owner)
+                .is_none()
+            {
+                continue;
+            }
+            // Look one valid entry ahead, even across a corrupt tail. An
+            // incomplete scan is never mistaken for end-of-catalog.
+            if self.entries.len() == self.limit {
+                self.next = self.last_valid;
+                break;
+            }
+            self.entries.push(entry(id, genesis));
+            self.last_valid = Some(id);
+        }
+        Ok(CatalogBatch {
+            complete: self.next.is_some() || rows_examined < PERSON_CATALOG_SCAN_ROWS,
+            #[cfg(test)]
+            rows_examined,
+        })
+    }
+
+    pub(crate) fn finish(self) -> (Vec<T>, Option<PersonScopeId>) {
+        (self.entries, self.next)
+    }
 }
 
 pub(crate) fn progress(

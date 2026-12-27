@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
-    PersonScopeId, person_catalog::CatalogPage, person_scope::PersonSession,
+    PersonScopeId,
+    person_catalog::{CatalogBatch, CatalogPage, CatalogScan},
+    person_scope::PersonSession,
     record_scope::RecordScope,
 };
 use crate::synchronization::SyncServices;
@@ -12,7 +14,9 @@ use crate::synchronization::frames::{
     FrameError, FrameFailure, FramePhase, FrameReader, FrameSource, LogSyncWire,
     ProtectionBundleWire, encode_frame, write_error,
 };
-use crate::synchronization::limits::{MAX_PACKAGE_IDENTITY, SessionLimits};
+use crate::synchronization::limits::{
+    MAX_PACKAGE_IDENTITY, PERSON_CATALOG_PAGE_ENTRIES, SessionLimits,
+};
 use crate::synchronization::parking::ParkReason;
 use crate::synchronization::peer_sessions::{self, PeerSessions, PersonSendFence, SessionWork};
 use crate::{PublicIdentity, WorkspaceId};
@@ -299,12 +303,12 @@ pub(crate) trait SyncReceiver: Send + Sync {
         Err(Refusal::NotAuthorized)
     }
 
-    fn catalog_page(
+    fn scan_person_catalog(
         &self,
         _session: PersonSession,
         _package: &str,
-        _after: Option<PersonScopeId>,
-    ) -> Result<CatalogPage, Refusal> {
+        _scan: &mut CatalogScan<Vec<u8>>,
+    ) -> Result<CatalogBatch, Refusal> {
         Err(Refusal::NotAuthorized)
     }
 
@@ -1368,12 +1372,12 @@ async fn respond_to_opening(
             let Some(session) = person else {
                 return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
             };
-            let Ok(Ok(page)) = work
-                .receiver_call(receiver, move |receiver| {
-                    receiver.catalog_page(session, &package, after)
-                })
-                .await
-            else {
+            let page = tokio::select! {
+                biased;
+                _ = connection.closed() => return Err(LogSessionError::Cancelled),
+                result = scan_person_catalog(receiver, &work, session, package, after) => result,
+            };
+            let Ok(page) = page else {
                 return Err(refuse_opening(send, limits, connection, Refusal::NotAuthorized).await);
             };
             let fence = PersonSendFence {
@@ -1605,6 +1609,45 @@ pub(crate) async fn outbound_catalog(
         result = exchange => result,
         () = peer_sessions::cancelled(&mut cancellation) => Err(LogSessionError::Cancelled),
         () = peer_sessions::person_workspace_cancelled(local_cancellation) => Err(LogSessionError::Cancelled),
+    }
+}
+
+async fn scan_person_catalog(
+    receiver: &Arc<dyn SyncReceiver>,
+    work: &Arc<SessionWork>,
+    session: PersonSession,
+    package: String,
+    after: Option<PersonScopeId>,
+) -> Result<CatalogPage, Refusal> {
+    let package: Arc<str> = package.into();
+    let mut scan = CatalogScan::new(after, PERSON_CATALOG_PAGE_ENTRIES);
+    loop {
+        let package = Arc::clone(&package);
+        #[cfg(test)]
+        let probe = Arc::clone(work);
+        // One bounded callback per lock hold. The enclosing session can cancel
+        // or time out between callbacks; the next callback rechecks authority.
+        let (batch, resumed) = work
+            .receiver_call(receiver, move |receiver| {
+                let batch = receiver.scan_person_catalog(session, &package, &mut scan)?;
+                #[cfg(test)]
+                if let (_, Some(observation)) = probe.prepare_person_boundary(
+                    Some(super::peer_sessions::person_fence_for_test::Boundary::CatalogScan),
+                    0,
+                    batch.rows_examined,
+                ) {
+                    observation.admitted(Some(batch.rows_examined));
+                }
+                Ok::<_, Refusal>((batch, scan))
+            })
+            .await
+            .unwrap_or(Err(Refusal::Unavailable))?;
+        scan = resumed;
+        if batch.complete {
+            let (entries, next) = scan.finish();
+            return Ok(CatalogPage { entries, next });
+        }
+        tokio::task::yield_now().await;
     }
 }
 

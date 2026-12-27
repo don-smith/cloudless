@@ -4,7 +4,7 @@
 use super::*;
 use crate::synchronization::{
     self as sync,
-    person_catalog::{self, CatalogKey},
+    person_catalog::{self, CatalogKey, CatalogScan},
     person_scope,
     record_scope::RecordScope,
     record_subscription as records,
@@ -302,12 +302,61 @@ impl CoreRuntime {
         package: &str,
         after: Option<PersonScopeId>,
     ) -> Result<(Vec<PersonScopeId>, Option<PersonScopeId>), SynchronizationError> {
-        let state = self.lock_record_state(package)?;
-        person_catalog::list(
-            &state.connection,
-            &self.person_catalog_key(&state, workspace, package)?,
-            after,
-        )
+        self.list_person_scopes_with_waiter(workspace, package, after, None)
+    }
+
+    /// Host adapter: stop scanning when the capability waiter drops the call.
+    #[doc(hidden)]
+    pub fn list_person_scopes_cancellable(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        after: Option<PersonScopeId>,
+        waiter: &tokio::sync::oneshot::Sender<()>,
+    ) -> Result<(Vec<PersonScopeId>, Option<PersonScopeId>), SynchronizationError> {
+        self.list_person_scopes_with_waiter(workspace, package, after, Some(waiter))
+    }
+
+    fn list_person_scopes_with_waiter(
+        &self,
+        workspace: WorkspaceId,
+        package: &str,
+        after: Option<PersonScopeId>,
+        waiter: Option<&tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<(Vec<PersonScopeId>, Option<PersonScopeId>), SynchronizationError> {
+        let cancelled = || waiter.is_some_and(tokio::sync::oneshot::Sender::is_closed);
+        person_scope::validate_package(package)?;
+        let mut scan = CatalogScan::new(after, records::MAX_PAGE);
+        let mut admitted = None;
+        loop {
+            let state = self.lock_record_state(package)?;
+            if cancelled() {
+                return Err(SynchronizationError::RuntimeUnavailable);
+            }
+            let authority = person_scope::LocalPersonAuthority::resolve(
+                state.memberships.get(&workspace),
+                workspace,
+                self.public_identity,
+            )?;
+            let key = CatalogKey::new(workspace, package, authority.owner);
+            match admitted {
+                Some(prior) if prior != authority => {
+                    return Err(SynchronizationError::PersonScopeUnavailable);
+                }
+                Some(_) => {}
+                None => {
+                    person_catalog::validate_local_after(&state.connection, &key, after)?;
+                    admitted = Some(authority);
+                }
+            }
+            let batch = scan.scan_batch(&state.connection, &key, |id, _| id)?;
+            if batch.complete {
+                if cancelled() {
+                    return Err(SynchronizationError::RuntimeUnavailable);
+                }
+                return Ok(scan.finish());
+            }
+        }
     }
 
     /// Declares durable discovery interest and returns a coalesced re-list notification.

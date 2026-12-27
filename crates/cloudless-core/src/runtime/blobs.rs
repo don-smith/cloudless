@@ -17,6 +17,14 @@ pub struct BlobStatusSubscription {
     revoked: Option<tokio::sync::watch::Receiver<u64>>,
 }
 impl BlobStatusSubscription {
+    /// Independently observes removal while the Host cannot deliver changes.
+    #[doc(hidden)]
+    pub fn person_removal(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        self.revoked.clone().map(|revoked| {
+            crate::synchronization::peer_sessions::person_workspace_cancelled(Some(revoked))
+        })
+    }
+
     pub async fn changed(&mut self) -> Result<(), BlobError> {
         use crate::synchronization::peer_sessions::person_workspace_cancelled;
         if let Some(revoked) = &mut self.revoked {

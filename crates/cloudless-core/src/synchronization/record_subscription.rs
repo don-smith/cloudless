@@ -429,6 +429,14 @@ impl RecordSubscriptionChanges {
         }
     }
 
+    /// Independently observes removal while the Host cannot deliver changes.
+    #[doc(hidden)]
+    pub fn person_removal(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        self.revoked
+            .clone()
+            .map(|revoked| super::peer_sessions::person_workspace_cancelled(Some(revoked)))
+    }
+
     /// Waits for a change since creation or the previous completed wait.
     /// Changes that arrive before waiting remain observable. Cancellation is safe.
     /// # Errors

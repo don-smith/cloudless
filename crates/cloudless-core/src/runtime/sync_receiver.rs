@@ -5,7 +5,7 @@ use crate::PersonScopeId;
 use crate::diag::fault;
 use crate::synchronization::{
     self as sync, LogSessionError, Refusal, SyncRejection,
-    person_catalog::{self, CatalogKey, CatalogPage},
+    person_catalog::{self, CatalogBatch, CatalogKey, CatalogPage, CatalogScan},
     person_scope::{self, PersonSession},
     record_scope::RecordScope,
 };
@@ -154,14 +154,17 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         Ok((scope, Arc::new(scoped)))
     }
 
-    fn catalog_page(
+    fn scan_person_catalog(
         &self,
         session: PersonSession,
         package: &str,
-        after: Option<PersonScopeId>,
-    ) -> Result<CatalogPage, Refusal> {
+        scan: &mut CatalogScan<Vec<u8>>,
+    ) -> Result<CatalogBatch, Refusal> {
         let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
         let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
+        if state.poisoned {
+            return Err(Refusal::Unavailable);
+        }
         session
             .recheck(
                 state.memberships.get(&session.workspace),
@@ -169,10 +172,10 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
             )
             .map_err(|_| Refusal::NotAuthorized)?;
         person_scope::validate_package(package).map_err(|_| Refusal::NotAuthorized)?;
-        person_catalog::page(
+        scan.scan_batch(
             &state.connection,
             &CatalogKey::new(session.workspace, package, session.owner),
-            after,
+            |_, genesis| genesis.to_vec(),
         )
         .map_err(fault!(Refusal::Unavailable))
     }

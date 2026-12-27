@@ -436,6 +436,7 @@ pub(crate) mod person_fence_for_test {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Boundary {
         Catalog,
+        CatalogScan,
         Grant,
         Heights,
         Record,
