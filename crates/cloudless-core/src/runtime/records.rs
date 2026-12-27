@@ -424,6 +424,12 @@ impl CoreRuntime {
         let head = records::scope_head(state, digest);
         let initial_high_water = after.is_none().then(|| head.subscribe().borrow().sequence);
         let initial_gap_free = journal.is_some();
+        // Admission and registration share the Runtime lock with accepted removal.
+        let revoked = scope.person.map(|_| {
+            state
+                .peer_sessions
+                .subscribe_person_workspace(scope.workspace)
+        });
         Ok(records::RecordSubscription::new(
             Arc::downgrade(&self.state),
             scope,
@@ -432,6 +438,7 @@ impl CoreRuntime {
             initial_high_water,
             initial_gap_free,
             head,
+            revoked,
             self.public_identity,
             Arc::clone(&self.health),
         ))

@@ -391,7 +391,7 @@ pub struct RecordSubscription {
     scope: RecordScope,
     pub(crate) journal: Option<[u8; 16]>,
     pub(crate) position: i64,
-    pub(crate) head: watch::Receiver<HeadState>,
+    changes: RecordSubscriptionChanges,
     pub(crate) scope_head: Arc<ScopeHead>,
     pub(crate) buffer: VecDeque<RecordEvent>,
     /// Records skipped as quarantined since availability was last read.
@@ -432,7 +432,9 @@ impl RecordSubscriptionChanges {
     /// Waits for a change since creation or the previous completed wait.
     /// Changes that arrive before waiting remain observable. Cancellation is safe.
     /// # Errors
-    /// Returns `RuntimeUnavailable` when the scope notifier closes.
+    /// Returns `RevokedMember` when this Installation accepts its removal from
+    /// the Workspace of a Person subscription, or `RuntimeUnavailable` when
+    /// the scope notifier closes.
     pub async fn changed(&mut self) -> Result<(), SynchronizationError> {
         tokio::select! {
             biased;
@@ -451,7 +453,7 @@ impl RecordSubscription {
     pub fn changes(&self) -> RecordSubscriptionChanges {
         RecordSubscriptionChanges {
             head: self.scope_head.subscribe(),
-            revoked: None,
+            revoked: self.changes.revoked.clone(),
         }
     }
 
@@ -464,6 +466,7 @@ impl RecordSubscription {
         initial_high_water: Option<i64>,
         initial_gap_free: bool,
         scope_head: Arc<ScopeHead>,
+        revoked: Option<watch::Receiver<u64>>,
         local: crate::PublicIdentity,
         health: Arc<SyncHealthRegistry>,
     ) -> Self {
@@ -474,7 +477,7 @@ impl RecordSubscription {
             scope,
             journal,
             position,
-            head,
+            changes: RecordSubscriptionChanges { head, revoked },
             scope_head,
             buffer: VecDeque::new(),
             quarantined_seen: 0,
@@ -492,7 +495,7 @@ impl RecordSubscription {
     /// Blocking: it takes the runtime state lock for exactly one page.
     pub fn next_page(&mut self, limit: usize) -> Result<RecordPage, SynchronizationError> {
         let limit = limit.clamp(1, MAX_PAGE);
-        self.last_seen = *self.head.borrow_and_update();
+        self.last_seen = *self.changes.head.borrow_and_update();
         let runtime = self
             .state
             .upgrade()
@@ -675,13 +678,11 @@ impl RecordSubscription {
     ///
     /// # Errors
     ///
-    /// Returns [`SynchronizationError::RuntimeUnavailable`] once the runtime is
-    /// gone.
+    /// Returns [`SynchronizationError::RevokedMember`] on accepted local removal
+    /// for a Person subscription, or [`SynchronizationError::RuntimeUnavailable`]
+    /// when the scope notifier closes.
     pub async fn changed(&mut self) -> Result<(), SynchronizationError> {
-        self.head
-            .changed()
-            .await
-            .map_err(|_| SynchronizationError::RuntimeUnavailable)
+        self.changes.changed().await
     }
 
     /// What this subscription reports about its scope right now.
@@ -694,7 +695,7 @@ impl RecordSubscription {
     /// gone, and a storage error when the counts cannot be read.
     #[doc(hidden)]
     pub fn availability(&mut self) -> Result<RecordAvailability, SynchronizationError> {
-        self.last_seen = *self.head.borrow_and_update();
+        self.last_seen = *self.changes.head.borrow_and_update();
         let record_quarantined_seen = std::mem::take(&mut self.quarantined_seen) > 0;
         let runtime = self
             .state

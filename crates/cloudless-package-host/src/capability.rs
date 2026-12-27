@@ -2624,6 +2624,7 @@ async fn run_record_stream(
     #[cfg(test)] steps: Option<mpsc::Sender<RecordStreamStep>>,
     #[cfg(feature = "test-hooks")] mut availability_pause: Option<Arc<crate::AuthorityPause>>,
 ) {
+    let person = opened_person.is_some();
     let opened = match opened_person {
         Some(result) => Ok(result),
         None => {
@@ -2675,13 +2676,28 @@ async fn run_record_stream(
     // The first event of every stream is a state event.
     let mut need_state = true;
     let mut refreshed_after_empty = false;
-    loop {
+    'stream: loop {
         if *cancelled.borrow() {
             break;
         }
-        if !drain_commands(&mut commands, &mut credit).await
-            || !await_credit(&mut commands, &mut credit, &mut cancelled).await
-        {
+        let mut live = drain_commands(&mut commands, &mut credit).await;
+        // Person removal ends the stream even when the Package returns no credit.
+        if live {
+            live = loop {
+                tokio::select! {
+                    biased;
+                    changed = changes.changed(), if person && credit == 0 => {
+                        if changed.is_err() {
+                            break 'stream;
+                        }
+                        need_state = true;
+                        refreshed_after_empty = false;
+                    }
+                    ready = await_credit(&mut commands, &mut credit, &mut cancelled) => break ready,
+                }
+            };
+        }
+        if !live {
             output.retire(&stream_id).await;
             streams.lock().await.remove(&stream_id);
             return;
@@ -3920,6 +3936,171 @@ mod tests {
         replacement.close_stream("p:catalog").await;
         drop(replacement);
         core.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_record_streams_close_and_release_slots_on_local_removal() {
+        let owner_dir = tempfile::tempdir().unwrap();
+        let sibling_dir = tempfile::tempdir().unwrap();
+        let owner = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(owner_dir.path()))
+                .await
+                .unwrap(),
+        );
+        let sibling = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(sibling_dir.path()))
+                .await
+                .unwrap(),
+        );
+        owner.pause_sync_scheduler_for_tests(true);
+        sibling.pause_sync_scheduler_for_tests(true);
+        let (legacy, _) = bound_immutable_record(&owner, CoreCallLimiter::new()).await;
+        let workspace = legacy.scope.workspace_id.as_str().parse().unwrap();
+        let offer = owner
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        sibling.link_device(&offer, "Sibling").await.unwrap();
+        let package = legacy.scope.package_identity.as_str();
+        let scope_id = owner
+            .create_person_scope(workspace, package, &"ab".repeat(16))
+            .unwrap()
+            .to_string();
+        {
+            // Seed only the verified owner's real genesis, as after catalog import
+            // and before any record/key session. The Core loopback test covers import.
+            let source = rusqlite::Connection::open(owner_dir.path().join("core.sqlite3")).unwrap();
+            let (id, workspace_bytes, person, genesis): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = source.query_row(
+                "SELECT person_scope_id, workspace_id, owner_person_id, genesis FROM person_scope_geneses WHERE lower(hex(person_scope_id))=?1",
+                [&scope_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).unwrap();
+            let target =
+                rusqlite::Connection::open(sibling_dir.path().join("core.sqlite3")).unwrap();
+            target.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+            target.execute(
+                "INSERT INTO person_scope_geneses (person_scope_id, workspace_id, package_identity, owner_person_id, genesis) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, workspace_bytes, package, person, genesis],
+            ).unwrap();
+        }
+        let keyed_scope = sibling
+            .create_person_scope(workspace, package, &"cd".repeat(16))
+            .unwrap();
+        for index in 0..MAX_STREAM_CREDIT {
+            sibling
+                .append_person_record(
+                    workspace,
+                    package,
+                    keyed_scope,
+                    "test",
+                    &index.to_be_bytes(),
+                )
+                .unwrap();
+        }
+        let host = GenerationCapabilities::bind(
+            sibling.clone(),
+            CapabilityScope {
+                installation: InstallationPublicIdentity::new(
+                    sibling.public_identity().to_string(),
+                )
+                .unwrap(),
+                ..legacy.scope.clone()
+            },
+            &[requirement(
+                "cloudless.synchronization.immutable-record-log",
+                1,
+                2,
+                2,
+            )],
+            1,
+            CoreCallLimiter::new(),
+            GenerationGuards {
+                append_fence: Arc::new(AppendFence::default()),
+                authority: crate::authority::AuthorityGeneration::default()
+                    .advance()
+                    .await
+                    .unwrap(),
+            },
+            std::sync::Weak::new(),
+        )
+        .unwrap();
+        let open = async |id: &str, scope: &str| {
+            let (output, events) = HostStreamSender::for_test();
+            let request = json!({"grant":host.advertised()[0].grant,"method":"subscribe","afterCursor":null,"scopeId":scope});
+            host.open_stream(
+                id.into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &request,
+                output,
+            )
+            .await
+            .unwrap();
+            events
+        };
+        let next = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .ok()
+                .flatten()
+        };
+        let mut keyless = open("p:keyless", &scope_id).await;
+        assert_eq!(
+            next(&mut keyless).await.unwrap()["payload"],
+            json!({"kind":"state","availability":"waiting_for_history_access","pendingRecordCount":"0"})
+        );
+        let mut exhausted = open("p:exhausted", &keyed_scope.to_string()).await;
+        assert_eq!(
+            next(&mut exhausted).await.unwrap()["payload"]["kind"],
+            "state"
+        );
+        for _ in 1..MAX_STREAM_CREDIT {
+            assert_eq!(
+                next(&mut exhausted).await.unwrap()["payload"]["kind"],
+                "record"
+            );
+        }
+        assert_eq!(host.streams.lock().await.len(), 2);
+        owner
+            .remove_device(workspace, sibling.public_identity())
+            .unwrap();
+        let accepted = owner
+            .export_membership_operations_for_tests(workspace)
+            .iter()
+            .any(|operation| {
+                matches!(
+                    sibling
+                        .apply_membership_operation_for_tests(operation)
+                        .unwrap(),
+                    cloudless_core::MembershipApplyOutcomeForTests::Accepted(_)
+                )
+            });
+        assert!(accepted);
+        assert!(
+            !sibling
+                .installation_members_for_tests(workspace)
+                .contains(&sibling.public_identity())
+        );
+        let (keyless_end, exhausted_end) = tokio::join!(next(&mut keyless), next(&mut exhausted));
+        let code = |end: Option<Value>| {
+            end.map(|end| {
+                assert_eq!(end["kind"], "stream_close");
+                end["code"].clone()
+            })
+        };
+        assert_eq!(
+            (code(keyless_end), code(exhausted_end)),
+            (
+                Some(json!("capability_unavailable")),
+                Some(json!("capability_unavailable"))
+            ),
+            "revocation must close both the keyless and the credit-exhausted stream"
+        );
+        assert!(host.streams.lock().await.is_empty());
+        drop(host);
+        sibling.shutdown().await.unwrap();
+        owner.shutdown().await.unwrap();
     }
 
     // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08

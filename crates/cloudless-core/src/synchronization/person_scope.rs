@@ -323,9 +323,6 @@ pub(super) fn verify_genesis(
     package: &str,
     owner: WorkspacePersonId,
 ) -> Option<VerifiedGenesis> {
-    if genesis_id(genesis) != id {
-        return None;
-    }
     let (unsigned, signature) = genesis.split_at_checked(genesis.len().checked_sub(64)?)?;
     let mut reader = ByteReader::new(unsigned);
     if reader.take_u8()? != GENESIS_VERSION {
@@ -343,6 +340,9 @@ pub(super) fn verify_genesis(
     let admission = MembershipOperationId::from_hash(Hash::from_bytes(reader.take_array()?));
     reader.take_array::<32>()?; // fresh randomness
     reader.finish()?;
+    if genesis_id(genesis) != id {
+        return None;
+    }
     crate::identity::verify(
         author.as_public_key(),
         GENESIS_DOMAIN,

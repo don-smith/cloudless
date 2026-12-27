@@ -1,6 +1,6 @@
 //! Durable same-Person discovery, independent of keys and journal presence.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 
 use super::limits::PERSON_CATALOG_PAGE_ENTRIES;
@@ -60,16 +60,10 @@ pub(crate) fn list(
     {
         return Err(Error::PersonScopeUnavailable);
     }
-    let mut ids = select(
-        connection,
-        key,
-        after,
-        super::record_subscription::MAX_PAGE,
-        "person_scope_id",
-    )?
-    .into_iter()
-    .map(|id| fixed(id).map(PersonScopeId))
-    .collect::<Result<Vec<_>, _>>()?;
+    let mut ids = select_ids(connection, key, after, super::record_subscription::MAX_PAGE)?
+        .into_iter()
+        .map(|id| fixed(id).map(PersonScopeId))
+        .collect::<Result<Vec<_>, _>>()?;
     let next = continuation(&mut ids, super::record_subscription::MAX_PAGE, |id| *id);
     Ok((ids, next))
 }
@@ -79,17 +73,55 @@ pub(crate) fn page(
     key: &CatalogKey,
     after: Option<PersonScopeId>,
 ) -> Result<CatalogPage, Error> {
-    let mut entries = select(
-        connection,
-        key,
-        after,
-        PERSON_CATALOG_PAGE_ENTRIES,
-        "genesis",
-    )?;
-    let next = continuation(&mut entries, PERSON_CATALOG_PAGE_ENTRIES, |bytes| {
-        person_scope::genesis_id(bytes)
-    });
-    Ok(CatalogPage { entries, next })
+    let mut statement = connection
+        .prepare(
+            "SELECT person_scope_id, genesis FROM person_scope_geneses
+             WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
+               AND person_scope_id > ?4 ORDER BY person_scope_id",
+        )
+        .map_err(fault!(storage_error()))?;
+    let mut rows = statement
+        .query(params![
+            key.workspace.as_bytes().as_slice(),
+            &key.package,
+            key.owner.as_bytes().as_slice(),
+            after.as_ref().map_or(&[][..], |id| id.0.as_slice()),
+        ])
+        .map_err(fault!(storage_error()))?;
+
+    // Stream in index order, counting only valid bindings toward the wire
+    // limit. Look one valid entry ahead so even a damaged tail cannot create
+    // an empty page with a continuation. No key or journal is needed.
+    let mut entries = Vec::with_capacity(PERSON_CATALOG_PAGE_ENTRIES);
+    let mut last = None;
+    while let Some(row) = rows.next().map_err(fault!(storage_error()))? {
+        let (ValueRef::Blob(id), ValueRef::Blob(genesis)) = (
+            row.get_ref(0).map_err(fault!(storage_error()))?,
+            row.get_ref(1).map_err(fault!(storage_error()))?,
+        ) else {
+            continue;
+        };
+        let Ok(id) = id.try_into().map(PersonScopeId) else {
+            continue;
+        };
+        if person_scope::verify_genesis(genesis, id, key.workspace, &key.package, key.owner)
+            .is_none()
+        {
+            continue;
+        }
+        if entries.len() == PERSON_CATALOG_PAGE_ENTRIES {
+            return Ok(CatalogPage {
+                entries,
+                next: last,
+            });
+        }
+        entries.push(genesis.to_vec());
+        last = Some(id);
+    }
+    Ok(CatalogPage {
+        entries,
+        next: None,
+    })
 }
 
 fn continuation<T>(
@@ -104,19 +136,18 @@ fn continuation<T>(
     items.last().map(id)
 }
 
-fn select(
+fn select_ids(
     connection: &Connection,
     key: &CatalogKey,
     after: Option<PersonScopeId>,
     limit: usize,
-    column: &str,
 ) -> Result<Vec<Vec<u8>>, Error> {
     let mut statement = connection
-        .prepare(&format!(
-            "SELECT {column} FROM person_scope_geneses
-         WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
-           AND person_scope_id > ?4 ORDER BY person_scope_id LIMIT ?5",
-        ))
+        .prepare(
+            "SELECT person_scope_id FROM person_scope_geneses
+             WHERE workspace_id=?1 AND package_identity=?2 AND owner_person_id=?3
+               AND person_scope_id > ?4 ORDER BY person_scope_id LIMIT ?5",
+        )
         .map_err(fault!(storage_error()))?;
     statement
         .query_map(

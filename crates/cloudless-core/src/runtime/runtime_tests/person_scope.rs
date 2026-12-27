@@ -287,6 +287,66 @@ async fn person_scope_local_authority_rejects_other_principals() {
     cluster.finish().await;
 }
 
+/// Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R07 (ADR 0063).
+#[tokio::test]
+async fn person_scope_keyless_record_changes_end_on_local_removal() {
+    let cluster = SyncCluster::start_paused("keyless-record-removal", &["owner", "sibling"]).await;
+    let owner = cluster.node("owner");
+    let workspace = owner.create_workspace("Scopes").unwrap().id();
+    link(&cluster, "owner", "sibling", workspace).await;
+    let scope = owner
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    let sibling = cluster.node("sibling");
+    drop(sibling.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    assert!(
+        !catalog_page(&cluster, "sibling", "owner", workspace)
+            .await
+            .unwrap()
+    );
+    let mut subscription = sibling
+        .subscribe_person_records(workspace, PACKAGE, scope, None)
+        .unwrap();
+    let mut changes = subscription.changes();
+    assert_eq!(subscription.journal, None);
+    assert_eq!(
+        subscription.availability().unwrap().availability,
+        crate::SyncAvailability::WaitingForHistoryAccess
+    );
+    assert!(subscription.next_page(1).unwrap().events.is_empty());
+
+    owner
+        .remove_device(workspace, sibling.public_identity())
+        .unwrap();
+    cluster
+        .replicate_membership("owner", "sibling", workspace)
+        .await;
+    assert!(
+        !cluster
+            .members("sibling", workspace)
+            .contains(&sibling.public_identity())
+    );
+
+    let (direct, independent) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(2), subscription.changed()),
+        tokio::time::timeout(Duration::from_secs(2), changes.changed()),
+    );
+    assert_eq!(
+        (direct.ok(), independent.ok()),
+        (
+            Some(Err(Error::RevokedMember)),
+            Some(Err(Error::RevokedMember))
+        )
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), subscription.changes().changed())
+            .await
+            .unwrap(),
+        Err(Error::RevokedMember)
+    );
+    cluster.finish().await;
+}
+
 /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08 (ADR 0063).
 #[tokio::test]
 async fn person_scope_catalog_and_history_survive_restart() {
@@ -423,6 +483,197 @@ async fn person_scope_catalog_and_history_survive_restart() {
         .unwrap();
     assert_eq!(ids.len(), 18);
     assert!(next.is_none());
+    cluster.finish().await;
+}
+
+/// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08 (ADR 0063).
+#[tokio::test]
+async fn person_scope_catalog_isolates_corrupt_keyed_and_genesis_only_rows() {
+    let mut cluster =
+        SyncCluster::start_paused("catalog-corrupt-genesis", &["holder", "origin", "reader"]).await;
+    let holder = cluster.node("holder");
+    let workspace = holder.create_workspace("Scopes").unwrap().id();
+    link(&cluster, "holder", "origin", workspace).await;
+    link(&cluster, "holder", "reader", workspace).await;
+    let workspace_record = holder
+        .append_record(workspace, PACKAGE, "test", b"ordinary Workspace data")
+        .unwrap();
+    let mut healthy: Vec<_> = (0..19)
+        .map(|n| {
+            holder
+                .create_person_scope(workspace, PACKAGE, &format!("{n:032x}"))
+                .unwrap()
+        })
+        .collect();
+    healthy.sort_unstable();
+    let keyed_id = healthy.remove(0);
+    let origin = cluster.node("origin");
+    let keyless_id = origin
+        .create_person_scope(workspace, PACKAGE, TOKEN)
+        .unwrap();
+    healthy.push(
+        origin
+            .create_person_scope(workspace, PACKAGE, OTHER_TOKEN)
+            .unwrap(),
+    );
+    healthy.sort_unstable();
+    drop(holder.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    assert!(
+        !catalog_page(&cluster, "holder", "origin", workspace)
+            .await
+            .unwrap()
+    );
+    let keyless = holder
+        .subscribe_person_records(workspace, PACKAGE, keyless_id, None)
+        .unwrap();
+    assert_eq!(keyless.journal, None);
+    drop(keyless);
+
+    // Model damaged local storage without changing production constraints or dependent rows.
+    {
+        let state = holder.state.lock().unwrap();
+        let connection = &state.connection;
+        let replace = |id: PersonScopeId, genesis: Vec<u8>| {
+            assert_eq!(
+                connection
+                    .execute(
+                        "UPDATE person_scope_geneses SET genesis=?1 WHERE person_scope_id=?2",
+                        rusqlite::params![genesis, id.0.as_slice()],
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        let sibling_genesis = connection
+            .query_row(
+                "SELECT genesis FROM person_scope_geneses WHERE person_scope_id=?1",
+                [healthy.last().unwrap().0.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        connection
+            .execute_batch("SAVEPOINT fixture; DROP TRIGGER person_scope_geneses_no_update")
+            .unwrap();
+        // A real same-context genesis, but it belongs to another row. Its ID is
+        // ordered after every healthy scope, so sending it first breaks import.
+        replace(keyed_id, sibling_genesis);
+        replace(keyless_id, vec![0; 65]);
+        connection.execute_batch(
+            "CREATE TRIGGER person_scope_geneses_no_update BEFORE UPDATE ON person_scope_geneses BEGIN
+                SELECT RAISE(ABORT, 'Person scope genesis is immutable');
+             END;
+             RELEASE fixture;",
+        ).unwrap();
+    }
+    cluster.stop("origin").await;
+    cluster.stop("holder").await;
+    cluster.restart_paused("holder").await;
+    let reader = cluster.node("reader");
+    drop(reader.subscribe_person_scopes(workspace, PACKAGE).unwrap());
+    let key = catalog_key(reader, workspace);
+    let peer = cluster.identity("holder");
+    let cursor = |runtime: &crate::CoreRuntime| {
+        let state = runtime.state.lock().unwrap();
+        crate::synchronization::person_catalog::progress(&state.connection, &key, peer)
+            .unwrap()
+            .0
+    };
+    let limit = crate::synchronization::limits::PERSON_CATALOG_PAGE_ENTRIES;
+    assert_eq!(
+        catalog_page(&cluster, "reader", "holder", workspace)
+            .await
+            .ok(),
+        Some(true),
+        "a damaged local row must not stall the first page"
+    );
+    assert_eq!(
+        reader
+            .list_person_scopes(workspace, PACKAGE, None)
+            .unwrap()
+            .0,
+        healthy[..limit]
+    );
+    assert_eq!(cursor(reader), Some(healthy[limit - 1]));
+    cluster.stop("reader").await;
+    cluster.restart_paused("reader").await;
+    let reader = cluster.node("reader");
+    assert_eq!(cursor(reader), Some(healthy[limit - 1]));
+    assert!(
+        !catalog_page(&cluster, "reader", "holder", workspace)
+            .await
+            .unwrap()
+    );
+    assert_eq!(cursor(reader), None);
+    assert_eq!(
+        reader
+            .list_person_scopes(workspace, PACKAGE, None)
+            .unwrap()
+            .0,
+        healthy
+    );
+
+    let holder = cluster.node("holder");
+    // Import also validates entries. Check the sender pages themselves so that
+    // receiver-side filtering cannot stand in for pre-pagination isolation.
+    {
+        let state = holder.state.lock().unwrap();
+        let first =
+            crate::synchronization::person_catalog::page(&state.connection, &key, None).unwrap();
+        assert_eq!(
+            (first.entries.len(), first.next),
+            (limit, Some(healthy[limit - 1]))
+        );
+        let last =
+            crate::synchronization::person_catalog::page(&state.connection, &key, first.next)
+                .unwrap();
+        assert_eq!(
+            (last.entries.len(), last.next),
+            (healthy.len() - limit, None)
+        );
+    }
+    assert_eq!(
+        holder
+            .subscribe_records(workspace, PACKAGE, None)
+            .unwrap()
+            .next_page(1)
+            .unwrap()
+            .events[0]
+            .record(),
+        &workspace_record
+    );
+    let foreign_key_violations = || {
+        holder
+            .state
+            .lock()
+            .unwrap()
+            .connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(foreign_key_violations(), 0);
+    for peer in ["origin", "reader"] {
+        holder
+            .remove_device(workspace, cluster.identity(peer))
+            .unwrap();
+    }
+    holder.delete_workspace(workspace).unwrap();
+    assert_eq!(foreign_key_violations(), 0);
+    assert_eq!(
+        holder
+            .state
+            .lock()
+            .unwrap()
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM person_scope_geneses WHERE workspace_id=?1",
+                [workspace.as_bytes().as_slice()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0
+    );
     cluster.finish().await;
 }
 
