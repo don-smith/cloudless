@@ -423,10 +423,136 @@ describe("the rendered editor", () => {
   });
 });
 
+describe("tables in the rendered editor", () => {
+  // Verifies: TEAM.SYS.DOCS-R13 — the docked table toolbar and the insert-table picker.
+  function tableOf(rows: string[][]): Node {
+    return schema.node("table", null, rows.map((cells, row) => schema.node("table_row", null, cells.map((text) =>
+      schema.node(row === 0 ? "table_header" : "table_cell", null, text ? [schema.text(text)] : [])))));
+  }
+
+  async function editorWithTable(): Promise<{ editor: DocumentEditor; view: EditorView; doc: LoroDoc }> {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const doc = genesisPeer(57n);
+    editor.bind(doc, true);
+    await nextTask();
+    const view = editor.editorView!;
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, [
+      schema.node("paragraph", null, [schema.text("intro")]),
+      tableOf([["A", "B"], ["1", "2"]]),
+    ]));
+    return { editor, view, doc };
+  }
+
+  function cellStart(view: EditorView, text: string): number {
+    let found = -1;
+    view.state.doc.descendants((node, pos) => { if (found < 0 && node.isText && node.text === text) found = pos; });
+    return found;
+  }
+
+  it("docks the table toolbar to the table while the caret is in it and the editor is editable", async () => {
+    const { editor, view, doc } = await editorWithTable();
+    const toolbar = editor.element.querySelector<HTMLElement>(".table-toolbar")!;
+    expect(toolbar.getAttribute("role")).toBe("toolbar");
+    expect(toolbar.closest(".ProseMirror")).toBeNull();
+    expect(toolbar.parentElement?.classList.contains("editor-surface")).toBe(true);
+    select(view, 2);
+    expect(toolbar.hidden).toBe(true);
+    select(view, cellStart(view, "A") + 1);
+    expect(toolbar.hidden).toBe(false);
+    const button = (label: string) => toolbar.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const labels = [...toolbar.querySelectorAll("button")].map((element) => element.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "Insert row above", "Insert row below", "Delete row",
+      "Insert column left", "Insert column right", "Delete column",
+      "Align column left", "Align column center", "Align column right",
+      "Delete table",
+    ]);
+    for (const element of toolbar.querySelectorAll("button")) {
+      // One tooltip: the title, which is also the accessible name; the button shows an icon.
+      expect(element.title).toBe(element.getAttribute("aria-label"));
+      expect(element.querySelector("svg")).not.toBeNull();
+      expect(element.textContent).toBe("");
+    }
+    // In the header row: no row above it, and it cannot be deleted alone.
+    expect(button("Insert row above").disabled).toBe(true);
+    expect(button("Delete row").disabled).toBe(true);
+    expect(button("Insert row below").disabled).toBe(false);
+    button("Align column center").click();
+    expect(button("Align column center").getAttribute("aria-pressed")).toBe("true");
+    expect(view.state.doc.child(1).firstChild!.firstChild!.attrs.align).toBe("center");
+    button("Insert row below").click();
+    expect(view.state.doc.child(1).childCount).toBe(3);
+    select(view, cellStart(view, "2") + 1);
+    expect(button("Delete row").disabled).toBe(false);
+    // Read only: no toolbar, and its commands do nothing.
+    editor.bind(doc, false);
+    expect(toolbar.hidden).toBe(true);
+    button("Delete table").click();
+    expect(view.state.doc.child(1).type.name).toBe("table");
+    editor.bind(doc, true);
+    expect(toolbar.hidden).toBe(false);
+    button("Delete table").click();
+    expect(view.state.doc.childCount).toBe(1);
+    expect(toolbar.hidden).toBe(true);
+    editor.destroy();
+    expect(toolbar.isConnected).toBe(false);
+  });
+
+  it("inserts a table of the size chosen in the picker", async () => {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const doc = genesisPeer(58n);
+    editor.bind(doc, true);
+    await nextTask();
+    const view = editor.editorView!;
+    const insert = editor.element.querySelector<HTMLButtonElement>('.editor-toolbar [aria-label="Insert table"]')!;
+    const picker = editor.element.querySelector<HTMLElement>(".table-picker")!;
+    expect(insert.title).toBe("Insert table");
+    expect(insert.querySelector("svg")).not.toBeNull();
+    expect(insert.disabled).toBe(false);
+    expect(picker.hidden).toBe(true);
+    insert.click();
+    expect(picker.hidden).toBe(false);
+    expect(insert.getAttribute("aria-expanded")).toBe("true");
+    const cells = [...picker.querySelectorAll<HTMLButtonElement>(".table-picker-cell")];
+    expect(cells).toHaveLength(64);
+    // Three columns by two rows: the second row, third column.
+    const chosen = cells[8 + 2]!;
+    expect(chosen.getAttribute("aria-label")).toBe("3 by 2 table");
+    chosen.dispatchEvent(new Event("mouseenter"));
+    expect(picker.querySelectorAll(".is-chosen")).toHaveLength(6);
+    expect(picker.querySelector(".table-picker-caption")?.textContent).toMatch(/^3 × 2/);
+    chosen.click();
+    expect(picker.hidden).toBe(true);
+    const table = view.state.doc.firstChild!;
+    expect(table.type.name).toBe("table");
+    expect([table.childCount, table.firstChild!.childCount]).toEqual([2, 3]);
+    // Escape and the X both close it without inserting anything.
+    insert.click();
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(picker.hidden).toBe(true);
+    insert.click();
+    picker.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    expect(picker.hidden).toBe(true);
+    expect(view.state.doc.childCount).toBe(2);
+    // Arrow keys move through the grid.
+    insert.click();
+    cells[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(document.activeElement === cells[1] || editor.element.contains(document.activeElement)).toBe(true);
+    // Read only: the control is disabled and the picker closes.
+    editor.bind(doc, false);
+    expect(insert.disabled).toBe(true);
+    expect(picker.hidden).toBe(true);
+    editor.destroy();
+  });
+});
+
 describe("Preserved Blocks", () => {
-  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/24-preserved-all-kinds.loro");
+  const ALL_KINDS = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/26-preserved-all-kinds.loro");
   const TOOLTIP = "Kept exactly as written. Edit it in a mapped file or ask an agent.";
-  const TABLE = "| a | b |\n|---|---|\n| 1 | 2 |";
+  // A table the editor cannot carry as a structured table: its header holds HTML.
+  const TABLE = "| a <br> | b |\n|---|---|\n| 1 | 2 |";
 
   function preserved(kind: string, source: string): Node {
     return schema.node("preserved_block", { kind }, [schema.text(source)]);
@@ -476,7 +602,7 @@ describe("Preserved Blocks", () => {
       label("Front matter"), label("Table"), label("HTML"), label("Table"), label("HTML"),
     ]);
     expect(frames.map((frame) => frame.querySelector("pre")?.textContent)).toEqual([
-      '---\ntitle: "a | b"\n---', TABLE, '<div class="x">\n</div>', "| c |\n|---|", "<!-- note -->",
+      '---\ntitle: "a | b"\n---', TABLE, '<div class="x">\n</div>', "| <b>c</b> |\n|---|", "<!-- note -->",
     ]);
     for (const frame of frames) {
       expect(frame.getAttribute("role")).toBe("figure");
@@ -606,6 +732,131 @@ describe("Preserved Blocks", () => {
   });
 });
 
+
+describe("Front matter", () => {
+  const FRONT_MATTER = join(import.meta.dirname, "../../../fixtures/body-trees/from-rust/20-corpus-front-matter.loro");
+  const YAML = 'title: "a | b"\ntags: [x]';
+
+  function matter(text: string): Node {
+    return schema.node("front_matter", null, text ? [schema.text(text)] : []);
+  }
+
+  function paragraph(text: string): Node {
+    return schema.node("paragraph", null, text ? [schema.text(text)] : []);
+  }
+
+  /** An editor over `blocks`, bound to Loro with every editor plugin, recording refusals. */
+  async function editing(blocks: Node[]): Promise<{ view: EditorView; refusals: GuardRefusal[]; loro: LoroDoc }> {
+    const loro = genesisPeer(80n);
+    const refusals: GuardRefusal[] = [];
+    const guard: GuardHost = { unsentBytes: () => 0, flush: () => {}, refused: (reason) => { refusals.push(reason); } };
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ schema, doc: initialDocument(loro), plugins: editorPlugins(loro, guard, () => true) }),
+    });
+    views.push(view);
+    await nextTask();
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, blocks));
+    refusals.length = 0;
+    await nextTask();
+    return { view, refusals, loro };
+  }
+
+  /** The text of the stored `front_matter` node, as the Rust core reads it. */
+  function storedYaml(loro: LoroDoc): unknown {
+    const first = (loro.toJSON() as { doc: { children: Array<{ nodeName: string; children: string[] }> } }).doc.children[0]!;
+    return first.nodeName === "front_matter" ? first.children.join("") : null;
+  }
+
+  // Verifies: TEAM.SYS.DOCS-R13 — front matter shows as YAML in a labelled frame, without delimiters.
+  it("renders the Rust-written front matter as YAML under a label that is not part of it", async () => {
+    const editor = new DocumentEditor({ guard: { unsentBytes: () => 0, flush: () => {} }, onCopyMarkdown: () => {}, onComment: () => {} });
+    document.body.append(editor.element);
+    const loro = new LoroDoc();
+    loro.import(new Uint8Array(readFileSync(FRONT_MATTER)));
+    loro.setPeerId(81n);
+    loro.configTextStyle(MARK_EXPAND);
+    editor.bind(loro, true);
+    await nextTask();
+    const frames = [...editor.element.querySelectorAll<HTMLElement>(".ProseMirror .front-matter")];
+    expect(frames).toHaveLength(1);
+    const frame = frames[0]!;
+    expect(frame.parentElement?.firstElementChild).toBe(frame);
+    // The label is the stylesheet's, from `data-label`: it is not text of the block.
+    expect(frame.dataset.label).toBe("Front matter");
+    expect(frame.childElementCount).toBe(1);
+    const source = frame.querySelector("pre")!;
+    expect(source.textContent).toBe('kind: myflow-plan\nstatus: "ready | done"\nupstream:\n  - "scope/a.md"');
+    expect(source.textContent).not.toContain("---");
+    expect(frame.getAttribute("contenteditable")).toBeNull();
+    expect(frame.outerHTML).not.toMatch(/\sstyle=/);
+    expect(editor.element.querySelectorAll(".ProseMirror .preserved-block")).toHaveLength(0);
+    editor.destroy();
+  });
+
+  // Verifies: TEAM.SYS.DOCS-R13 — typing and Enter edit the YAML in place, and the edit reaches Loro.
+  it("takes typing, and Enter inserts a line break inside it", async () => {
+    const { view, refusals, loro } = await editing([matter(YAML), paragraph("after")]);
+    select(view, YAML.length + 1);
+    expect(press(view, "Enter")).toBe(true);
+    type(view, "# owner: - don **x**");
+    expect(view.state.doc.childCount).toBe(2);
+    expect(view.state.doc.child(0).type.name).toBe("front_matter");
+    expect(view.state.doc.child(0).textContent).toBe(`${YAML}\n# owner: - don **x**`);
+    // No input rule, mark or block style applies inside it.
+    expect(view.state.doc.child(0).firstChild?.marks).toEqual([]);
+    for (const command of [editorCommands.paragraph, editorCommands.heading(1), editorCommands.codeBlock, editorCommands.strong, editorCommands.bulletList]) {
+      expect(command(view.state, undefined, view), String(command)).toBe(false);
+    }
+    await nextTask();
+    expect(storedYaml(loro)).toBe(`${YAML}\n# owner: - don **x**`);
+    expect(refusals).toEqual([]);
+  });
+
+  it("Shift-Enter leaves it for a new paragraph below", async () => {
+    const { view, refusals } = await editing([matter(YAML), paragraph("after")]);
+    select(view, 3);
+    expect(press(view, "Shift-Enter")).toBe(true);
+    type(view, "below");
+    expect(blockTypes(view.state.doc)).toEqual(["front_matter", "paragraph", "paragraph"]);
+    expect(view.state.doc.child(0).textContent).toBe(YAML);
+    expect(view.state.doc.child(1).textContent).toBe("below");
+    expect(refusals).toEqual([]);
+  });
+
+  it("Backspace in empty front matter turns it into a paragraph", async () => {
+    const { view, refusals } = await editing([matter(""), paragraph("after")]);
+    select(view, 1);
+    expect(press(view, "Backspace")).toBe(true);
+    expect(blockTypes(view.state.doc)).toEqual(["paragraph", "paragraph"]);
+    // With text in it, Backspace at its start does nothing to it.
+    const { view: full } = await editing([matter("a: 1"), paragraph("after")]);
+    select(full, 1);
+    press(full, "Backspace");
+    expect(full.state.doc.child(0).type.name).toBe("front_matter");
+    expect(full.state.doc.child(0).textContent).toBe("a: 1");
+    expect(refusals).toEqual([]);
+  });
+
+  it("a copy of it pastes as a code block, never as a second front matter", async () => {
+    const { view, refusals } = await editing([matter(YAML), paragraph("after")]);
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+    const { dom } = view.serializeForClipboard(view.state.selection.content());
+    select(view, view.state.doc.content.size - 1);
+    expect(view.pasteHTML(dom.innerHTML)).toBe(true);
+    // A legacy frame of front matter is not a Preserved Block on paste either.
+    view.pasteHTML('<figure class="preserved-block" data-kind="front_matter"><pre>---\na: 1\n---</pre></figure>');
+    let fronts = 0;
+    let preserved = 0;
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "front_matter") fronts += 1;
+      if (node.type.name === "preserved_block") preserved += 1;
+    });
+    expect(fronts).toBe(1);
+    expect(preserved).toBe(0);
+    expect(view.state.doc.textContent).toContain("a: 1");
+    expect(refusals).toEqual([]);
+  });
+});
 
 describe("internal editor links", () => {
   it("accepts exact encoded app destinations and rejects hostile schemes", () => {

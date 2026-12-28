@@ -1,2 +1,2 @@
-- \[ \] task item
-- \[x\] done
+- [ ] task item
+- [x] done

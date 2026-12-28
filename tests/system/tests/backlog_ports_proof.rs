@@ -189,7 +189,7 @@ async fn agent_bound_consumer_lists_reads_creates_and_updates_tickets_as_the_age
     )
     .unwrap();
     assert_eq!(provided[0]["identity"], BACKLOG);
-    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 6);
+    assert_eq!(provided[0]["ports"].as_array().unwrap().len(), 15);
     let mut consumer = Consumer {
         directory: find_file(&private, "port-proof-ready")
             .unwrap()

@@ -1,0 +1,23 @@
+{
+ "type": "doc",
+ "content": [
+  {
+   "type": "front_matter",
+   "content": [
+    {
+     "type": "text",
+     "text": "title: \"a | b\"\ntags: [x, y]\nowner: --- don"
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "prose"
+    }
+   ]
+  }
+ ]
+}

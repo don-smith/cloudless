@@ -3,7 +3,7 @@
 // (`window.__harness`, exposed by the scenario runner). Node delivers events with `__deliver`.
 const frames = new Map();
 
-window.__addView = (view, displayName = "Documents") => new Promise((resolve) => {
+window.__addView = (view, displayName = "Documents", theme = null) => new Promise((resolve) => {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.title = view;
@@ -11,7 +11,7 @@ window.__addView = (view, displayName = "Documents") => new Promise((resolve) =>
   iframe.height = "640";
   iframe.referrerPolicy = "no-referrer";
   frames.set(view, { iframe, displayName, mounted: resolve });
-  iframe.src = `frame.html?view=${encodeURIComponent(view)}`;
+  iframe.src = `frame.html?view=${encodeURIComponent(view)}${theme ? `&theme=${encodeURIComponent(theme)}` : ""}`;
   document.getElementById("frames").append(iframe);
 });
 

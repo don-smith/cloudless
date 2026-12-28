@@ -16,9 +16,10 @@ use loro::{
 
 use super::export::{parse_revision, reimport, serialize};
 use super::schema::{
-    ATTRIBUTES, Block, CHILDREN, Inline, Marks, PreservedKind, SchemaViolation, Segment,
-    block_attributes, body_list, child_list, configure, insert_block, insert_inlines, insert_item,
-    list_entries, mark_values, read_block, read_item, read_runs, read_tree, segments,
+    ATTRIBUTES, Align, Block, CHILDREN, Inline, Item, Marks, NODE_NAME, SchemaViolation, Segment,
+    block_attributes, body_list, child_list, configure, insert_block, insert_cell, insert_inlines,
+    insert_item, insert_row, is_named, list_entries, mark_values, read_block, read_item, read_runs,
+    read_tree, segments,
 };
 
 /// The longest-common-subsequence table is bounded at this many cells (16 MiB of `u32`).
@@ -320,10 +321,10 @@ fn lcs<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
 enum Step<'t> {
     Keep,
     Update(&'t Block),
-    UpdateItem(&'t [Block]),
+    UpdateItem(&'t Item),
     Delete,
     Insert(&'t Block),
-    InsertItem(&'t [Block]),
+    InsertItem(&'t Item),
 }
 
 /// Aligns current entries with targets: matched equality keys, then leftovers of the same
@@ -385,11 +386,17 @@ fn reconcile_blocks(
     // replaced by a revision that shows something.
     let keep_blank =
         !(current_keys.iter().all(Option::is_none) && target_keys.iter().any(Option::is_some));
+    // Empty front matter is not protected: it pairs with the revision's front matter, because
+    // there is only ever one.
     let alignment = align(
         &current_keys,
         &target_keys,
         |c, t| same_kind(&current[c], &target[t]),
-        |c| keep_blank && current_keys[c].is_none(),
+        |c| {
+            keep_blank
+                && current_keys[c].is_none()
+                && !matches!(current[c], Block::FrontMatter { .. })
+        },
     );
     let mut steps: Vec<Step> = alignment
         .into_iter()
@@ -405,17 +412,12 @@ fn reconcile_blocks(
         .collect();
     // New front matter goes before an empty paragraph the revision cannot mention, because
     // front matter is only ever the first block.
-    if let Some(front) = target.first().filter(|block| {
-        matches!(
-            block,
-            Block::Preserved {
-                kind: PreservedKind::FrontMatter,
-                ..
-            }
-        )
-    }) && let Some(index) = steps
-        .iter()
-        .position(|step| matches!(step, Step::Insert(block) if std::ptr::eq(*block, front)))
+    if let Some(front) = target
+        .first()
+        .filter(|block| matches!(block, Block::FrontMatter { .. }))
+        && let Some(index) = steps
+            .iter()
+            .position(|step| matches!(step, Step::Insert(block) if std::ptr::eq(*block, front)))
     {
         let insert = steps.remove(index);
         steps.insert(0, insert);
@@ -426,18 +428,24 @@ fn reconcile_blocks(
 /// Reconciles the items of a list whose items sit at `depth`.
 fn reconcile_items(
     list: &LoroList,
-    target: &[Vec<Block>],
+    target: &[Item],
     depth: usize,
     diff: &mut TextDiff,
 ) -> Result<(), MergeError> {
     let maps = child_maps(list);
-    let current: Vec<Vec<Block>> = maps
+    let current: Vec<Item> = maps
         .iter()
         .map(|map| read_item(map, depth))
         .collect::<Result<_, _>>()?;
-    let key = |item: &Vec<Block>| -> Vec<Block> { item.iter().filter_map(normalize).collect() };
-    let current_keys: Vec<Vec<Block>> = current.iter().map(key).collect();
-    let target_keys: Vec<Vec<Block>> = target.iter().map(key).collect();
+    // A toggled task item is a changed item, paired in place like an edited one.
+    let key = |item: &Item| -> (Option<bool>, Vec<Block>) {
+        (
+            item.checked,
+            item.blocks.iter().filter_map(normalize).collect(),
+        )
+    };
+    let current_keys: Vec<(Option<bool>, Vec<Block>)> = current.iter().map(key).collect();
+    let target_keys: Vec<(Option<bool>, Vec<Block>)> = target.iter().map(key).collect();
     let alignment = align(&current_keys, &target_keys, |_, _| true, |_| false);
     let steps: Vec<Step> = alignment
         .into_iter()
@@ -468,7 +476,8 @@ fn apply_steps(
             }
             Step::UpdateItem(item) => {
                 let map = map_at(list, cursor)?;
-                reconcile_blocks(&children(&map)?, item, depth + 1, diff)?;
+                correct_checked(&map, item.checked)?;
+                reconcile_blocks(&children(&map)?, &item.blocks, depth + 1, diff)?;
                 cursor += 1;
             }
             Step::Delete => list.delete(cursor, 1)?,
@@ -543,7 +552,9 @@ fn update_block(
         Block::Paragraph(content) | Block::Heading { content, .. } => {
             reconcile_inlines(&list, content, diff)
         }
-        Block::Code { text, .. } | Block::Preserved { source: text, .. } => {
+        Block::Code { text, .. }
+        | Block::FrontMatter { yaml: text }
+        | Block::Preserved { source: text, .. } => {
             match list_entries(&list).into_iter().next() {
                 Some(ValueOrContainer::Container(Container::Text(run))) => {
                     update_text(&run, &[(text.clone(), Marks::default())], diff)?
@@ -563,7 +574,261 @@ fn update_block(
         Block::Bullet { items, .. } | Block::Ordered { items, .. } => {
             reconcile_items(&list, items, depth + 1, diff)
         }
+        Block::Table { align, rows } => {
+            let current = read_block(map, "doc", depth)?;
+            reconcile_table(&list, &current, align, rows, diff)
+        }
     }
+}
+
+/// A table's rows as Markdown writes them: every row as wide as the widest, each cell as
+/// Markdown gives it back. Row `r` is the table's row `r`; when Markdown does not give the
+/// table back row for row, its own cells padded stand in.
+fn canonical_rows(table: &Block) -> Vec<Vec<Vec<Inline>>> {
+    let Block::Table { rows, .. } = table else {
+        return Vec::new();
+    };
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    match normalize(table) {
+        Some(Block::Table {
+            rows: canonical, ..
+        }) if canonical.len() == rows.len() && canonical.iter().all(|row| row.len() == width) => {
+            canonical
+        }
+        _ => rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.resize(width, Vec::new());
+                row
+            })
+            .collect(),
+    }
+}
+
+/// Edits the rows of a stored table (`current`, read from `list`) into the target's.
+///
+/// Columns are aligned once, on the header cells' text with leftovers paired by position, and
+/// those column steps are applied to every paired row, so a cell keeps its identity (and any
+/// concurrent edit inside it) while columns come and go around it. Rows are aligned on their
+/// cells in the paired columns; the header row always pairs with the header row. Only a cell
+/// whose Markdown changed is reconciled, as inline content. A cell a ragged body row lacks is
+/// created only when the target gives it content; the header row gets every column.
+fn reconcile_table(
+    list: &LoroList,
+    current: &Block,
+    alignment: &[Option<Align>],
+    rows: &[Vec<Vec<Inline>>],
+    diff: &mut TextDiff,
+) -> Result<(), MergeError> {
+    let have = canonical_rows(current);
+    let want = canonical_rows(&Block::Table {
+        align: alignment.to_vec(),
+        rows: rows.to_vec(),
+    });
+    if have.is_empty() || want.is_empty() {
+        list.clear()?;
+        for (index, row) in rows.iter().enumerate() {
+            insert_row(list, index, index == 0, alignment, row)?;
+        }
+        return Ok(());
+    }
+    let columns = align(&have[0], &want[0], |_, _| true, |_| false);
+    let paired: Vec<(usize, usize)> = columns
+        .iter()
+        .filter_map(|pair| match pair {
+            (Some(c), Some(t)) => Some((*c, *t)),
+            _ => None,
+        })
+        .collect();
+    let row_key = |row: &[Vec<Inline>], side: fn(&(usize, usize)) -> usize| -> Vec<Vec<Inline>> {
+        paired.iter().map(|pair| row[side(pair)].clone()).collect()
+    };
+    let have_keys: Vec<_> = have[1..].iter().map(|row| row_key(row, |p| p.0)).collect();
+    let want_keys: Vec<_> = want[1..].iter().map(|row| row_key(row, |p| p.1)).collect();
+    let row_steps = std::iter::once((Some(0), Some(0))).chain(
+        align(&have_keys, &want_keys, |_, _| true, |_| false)
+            .into_iter()
+            .map(|(c, t)| (c.map(|c| c + 1), t.map(|t| t + 1))),
+    );
+    let mut cursor = 0;
+    for step in row_steps {
+        match step {
+            (Some(c), Some(t)) => {
+                let row = TargetRow {
+                    header: t == 0,
+                    align: alignment,
+                    have: &have[c],
+                    want: &want[t],
+                    content: &rows[t],
+                };
+                reconcile_row(&map_at(list, cursor)?, &columns, &row, diff)?;
+                cursor += 1;
+            }
+            (Some(_), None) => list.delete(cursor, 1)?,
+            (None, Some(t)) => {
+                insert_row(list, cursor, false, alignment, &rows[t])?;
+                cursor += 1;
+            }
+            (None, None) => unreachable!("an alignment pair holds at least one side"),
+        }
+    }
+    Ok(())
+}
+
+/// A row's `children` list, created the first time a cell must go in.
+fn list_of<'l>(map: &LoroMap, list: &'l mut Option<LoroList>) -> Result<&'l LoroList, MergeError> {
+    if list.is_none() {
+        *list = Some(children(map)?);
+    }
+    Ok(list.as_ref().expect("set above"))
+}
+
+/// Gives a paired list item exactly the target's `checked`: set when the target is a task item and
+/// the stored value differs, removed when it is not (the binding stores no null). An unchanged
+/// value is not written, so a concurrent toggle survives a revision that did not toggle.
+fn correct_checked(item: &LoroMap, checked: Option<bool>) -> Result<(), MergeError> {
+    let attributes = attributes(item)?;
+    let stored = match attributes.get("checked") {
+        Some(ValueOrContainer::Value(LoroValue::Null)) | None => None,
+        Some(ValueOrContainer::Value(LoroValue::Bool(done))) => Some(done),
+        Some(_) => {
+            return Err(MergeError::Schema(SchemaViolation::InvalidAttribute {
+                node: "list_item",
+                attribute: "checked",
+            }));
+        }
+    };
+    match checked {
+        Some(done) if stored != Some(done) => attributes.insert("checked", done)?,
+        None if attributes.get("checked").is_some() => attributes.delete("checked")?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Gives a paired cell the node name its row needs, and a header cell exactly the target's
+/// alignment: set when it has one, removed when it has none (the binding stores no null). A body
+/// cell holds no alignment.
+fn correct_cell(cell: &LoroMap, header: Option<Option<Align>>) -> Result<(), MergeError> {
+    let name = if header.is_some() {
+        "table_header"
+    } else {
+        "table_cell"
+    };
+    if !is_named(cell, name) {
+        cell.insert(NODE_NAME, name)?;
+    }
+    let attributes = attributes(cell)?;
+    let stored = match attributes.get("align") {
+        Some(ValueOrContainer::Value(LoroValue::Null)) | None => None,
+        Some(ValueOrContainer::Value(value)) => Some(value),
+        Some(ValueOrContainer::Container(_)) => {
+            return Err(MergeError::Schema(SchemaViolation::InvalidAttribute {
+                node: name,
+                attribute: "align",
+            }));
+        }
+    };
+    match header.flatten() {
+        Some(align) => {
+            let value = LoroValue::from(align.as_str());
+            if stored.as_ref() != Some(&value) {
+                attributes.insert("align", value)?;
+            }
+        }
+        None if stored.is_some() => attributes.delete("align")?,
+        None => {}
+    }
+    Ok(())
+}
+
+/// One target row and the stored row paired with it.
+struct TargetRow<'t> {
+    header: bool,
+    align: &'t [Option<Align>],
+    /// The stored row's cells as Markdown gives them back, padded to the table's width.
+    have: &'t [Vec<Inline>],
+    /// The target row's cells as Markdown gives them back.
+    want: &'t [Vec<Inline>],
+    /// The target row's cells as the revision holds them.
+    content: &'t [Vec<Inline>],
+}
+
+impl TargetRow<'_> {
+    fn content(&self, column: usize) -> &[Inline] {
+        self.content.get(column).map_or(&[], Vec::as_slice)
+    }
+
+    fn want(&self, column: usize) -> &[Inline] {
+        self.want.get(column).map_or(&[], Vec::as_slice)
+    }
+
+    /// What `insert_cell` and `correct_cell` take for the cell at target `column`: `Some` (its
+    /// alignment) in the header row, `None` in a body row.
+    fn header_align(&self, column: usize) -> Option<Option<Align>> {
+        self.header
+            .then(|| self.align.get(column).copied().flatten())
+    }
+}
+
+/// Applies the table's column steps to one stored row (`map`).
+fn reconcile_row(
+    map: &LoroMap,
+    columns: &[(Option<usize>, Option<usize>)],
+    row: &TargetRow,
+    diff: &mut TextDiff,
+) -> Result<(), MergeError> {
+    let mut list = child_list(map, "table_row")?;
+    let mut len = list.as_ref().map_or(0, |list| child_maps(list).len());
+    // `cursor` is the stored position of the next cell. Past `len` a ragged row lacks cells;
+    // `missing` counts those the target leaves empty, created only if a later one is needed.
+    let (mut cursor, mut missing) = (0, 0);
+    for step in columns {
+        match *step {
+            (Some(c), Some(t)) if cursor < len => {
+                let cell = map_at(list_of(map, &mut list)?, cursor)?;
+                correct_cell(&cell, row.header_align(t))?;
+                if row.have.get(c) != row.want.get(t) {
+                    reconcile_inlines(&children(&cell)?, row.content(t), diff)?;
+                }
+                cursor += 1;
+            }
+            (None, Some(t)) if cursor < len => {
+                insert_cell(
+                    list_of(map, &mut list)?,
+                    cursor,
+                    row.header_align(t),
+                    row.content(t),
+                )?;
+                cursor += 1;
+                len += 1;
+            }
+            (_, Some(t)) => {
+                // The header row always gets every column, so the table keeps the target's
+                // width however short its other rows stay.
+                if !row.header && row.want(t).is_empty() {
+                    missing += 1;
+                    continue;
+                }
+                let target = list_of(map, &mut list)?;
+                for _ in 0..std::mem::take(&mut missing) {
+                    insert_cell(target, cursor, None, &[])?;
+                    cursor += 1;
+                }
+                insert_cell(target, cursor, row.header_align(t), row.content(t))?;
+                cursor += 1;
+                len = cursor;
+            }
+            (Some(_), None) if cursor < len => {
+                list_of(map, &mut list)?.delete(cursor, 1)?;
+                len -= 1;
+            }
+            (Some(_), None) => {}
+            (None, None) => unreachable!("an alignment pair holds at least one side"),
+        }
+    }
+    Ok(())
 }
 
 fn reconcile_inlines(

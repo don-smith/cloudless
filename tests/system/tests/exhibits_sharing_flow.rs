@@ -303,7 +303,7 @@ async fn selected_revision_is_private_until_person_ui_share_then_immutable_and_c
         read_content(&hb, token(&remote), "index.html").await.0,
         *fixture.iter().find(|(p, _)| *p == "index.html").unwrap().1
     );
-    // A Person Port consumer has no publication operation, regardless of UI authority.
+    // This 1.3 consumer declares no publication Port, so none is granted, regardless of UI authority.
     let denied = port(&consumer, "snapshot.publish", "command", json!({})).await;
     assert_eq!(denied["ok"], false);
     assert_eq!(denied["code"], "ungranted_port");

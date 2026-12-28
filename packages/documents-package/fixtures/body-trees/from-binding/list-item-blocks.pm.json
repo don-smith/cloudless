@@ -6,6 +6,9 @@
    "content": [
     {
      "type": "list_item",
+     "attrs": {
+      "checked": null
+     },
      "content": [
       {
        "type": "paragraph",

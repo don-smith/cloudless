@@ -287,6 +287,33 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
         },
     )
     .request("snapshot.publication.cancel", publication_cancel)
+    .port_request(
+        CONTRACT,
+        "snapshot.publish",
+        "command",
+        snapshot_publish_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.publication.status",
+        "query",
+        publication_status_port,
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.publication.pending",
+        "query",
+        |c: Context<ExhibitsActive>, a: PortActor, r: OpenRequest| async move {
+            authorize(&c, &a)?;
+            c.state().shared.publication_pending(r.exhibit_id).await
+        },
+    )
+    .port_request(
+        CONTRACT,
+        "snapshot.publication.cancel",
+        "command",
+        publication_cancel_port,
+    )
     .request("snapshot.open", snapshot_open)
     .request("snapshot.status", snapshot_status)
     .request("snapshot.remove", snapshot_remove_ui)
@@ -319,6 +346,12 @@ pub fn router_with_clock(clock: Clock) -> Router<ExhibitsActive> {
     .request("draft.restore", draft_restore_ui)
     .request("draft.delete", draft_delete_ui)
     .request("draft.revision.delete", revision_delete_ui)
+    .port_request(
+        CONTRACT,
+        "draft.revision.delete",
+        "command",
+        revision_delete_port,
+    )
     .request(
         "view.state",
         |c: Context<ExhibitsActive>, r: ViewStateRequest| async move { view_state(&c, r) },
@@ -920,14 +953,27 @@ async fn revision_delete_ui(
     c: Context<ExhibitsActive>,
     r: RevisionDeleteRequest,
 ) -> Result<JsonValue, BackendError> {
+    let author = person(c.state());
+    revision_delete(c, r, author).await
+}
+/// The Port form of `draft.revision.delete`: the receipt binds the Host-derived actor.
+async fn revision_delete_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: RevisionDeleteRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    revision_delete(c, r, actor_author(a)).await
+}
+async fn revision_delete(
+    c: Context<ExhibitsActive>,
+    r: RevisionDeleteRequest,
+    author: Author,
+) -> Result<JsonValue, BackendError> {
     let state = c.state().clone();
     tokio::spawn(async move {
         let _admission = state.draft_views.admit(&r.exhibit_id).await;
         let store = state.store.clone();
-        let author = Author {
-            kind: "person",
-            identity: state.installation.clone(),
-        };
         let request = r.clone();
         let deleted = tokio::task::spawn_blocking(move || {
             store.delete_revision(
@@ -1170,6 +1216,33 @@ async fn publication_cancel(
     tokio::spawn(async move { state.shared.cancel(r, person(&state)).await })
         .await
         .map_err(task_error)?
+}
+/// Port publication always captures as this Installation's Person: Snapshot records require a
+/// Person signer (`SNAPSHOT_FORMAT.md`), so a bound Agent shares on the Person's behalf. The
+/// Port only gates who may ask.
+async fn snapshot_publish_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::PublishRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    snapshot_publish(c, r).await
+}
+async fn publication_status_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    publication_status(c, r).await
+}
+async fn publication_cancel_port(
+    c: Context<ExhibitsActive>,
+    a: PortActor,
+    r: crate::snapshots::OperationRequest,
+) -> Result<JsonValue, BackendError> {
+    authorize(&c, &a)?;
+    publication_cancel(c, r).await
 }
 async fn snapshot_status(
     c: Context<ExhibitsActive>,

@@ -6,6 +6,9 @@
    "content": [
     {
      "type": "list_item",
+     "attrs": {
+      "checked": null
+     },
      "content": [
       {
        "type": "paragraph",
@@ -24,6 +27,9 @@
        "content": [
         {
          "type": "list_item",
+         "attrs": {
+          "checked": null
+         },
          "content": [
           {
            "type": "paragraph",
@@ -39,6 +45,9 @@
            "content": [
             {
              "type": "list_item",
+             "attrs": {
+              "checked": null
+             },
              "content": [
               {
                "type": "paragraph",
@@ -57,6 +66,9 @@
         },
         {
          "type": "list_item",
+         "attrs": {
+          "checked": null
+         },
          "content": [
           {
            "type": "paragraph",
@@ -75,6 +87,9 @@
     },
     {
      "type": "list_item",
+     "attrs": {
+      "checked": null
+     },
      "content": [
       {
        "type": "paragraph",

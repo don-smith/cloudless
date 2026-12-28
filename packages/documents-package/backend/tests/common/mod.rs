@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use cloudless_documents_package::markdown::{
-    Block, Inline, Link, Marks, PreservedKind, write_tree,
+    Align, Block, Inline, Item, Link, Marks, PreservedKind, write_tree,
 };
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroList, LoroMap,
@@ -54,10 +54,22 @@ pub fn plain_text(blocks: &[Block]) -> String {
             }
             Block::Blockquote(children) => out.push_str(&plain_text(children)),
             Block::Rule => {}
-            Block::Code { text, .. } | Block::Preserved { source: text, .. } => out.push_str(text),
+            Block::Code { text, .. }
+            | Block::FrontMatter { yaml: text }
+            | Block::Preserved { source: text, .. } => out.push_str(text),
+            Block::Table { rows, .. } => {
+                for cell in rows.iter().flatten() {
+                    for inline in cell {
+                        if let Inline::Text(text, _) = inline {
+                            out.push_str(text);
+                        }
+                    }
+                    out.push('\n');
+                }
+            }
             Block::Bullet { items, .. } | Block::Ordered { items, .. } => {
                 for item in items {
-                    out.push_str(&plain_text(item));
+                    out.push_str(&plain_text(&item.blocks));
                 }
             }
         }
@@ -129,6 +141,92 @@ pub fn human_types(doc: &LoroDoc, block: usize, at_end: bool, text: &str) {
             run.insert(pos, text).unwrap();
         }
         _ => panic!("block {block} has no text"),
+    }
+    doc.commit();
+}
+
+fn children_of(map: &LoroMap) -> LoroList {
+    match map.get("children") {
+        Some(ValueOrContainer::Container(Container::List(list))) => list,
+        _ => panic!("the node has no children"),
+    }
+}
+
+fn map_in(list: &LoroList, index: usize) -> LoroMap {
+    match list.get(index) {
+        Some(ValueOrContainer::Container(Container::Map(map))) => map,
+        _ => panic!("no node {index}"),
+    }
+}
+
+/// What the binding does when a person types in a table cell: insert into the cell's first text
+/// run, creating it when the cell is empty.
+pub fn human_types_in_cell(
+    doc: &LoroDoc,
+    block: usize,
+    (row, column): (usize, usize),
+    at_end: bool,
+    text: &str,
+) {
+    let row = map_in(&children_of(&block_map(doc, block)), row);
+    let content = children_of(&map_in(&children_of(&row), column));
+    let run = match content.get(0) {
+        Some(ValueOrContainer::Container(Container::Text(run))) => run,
+        None => content.insert_container(0, loro::LoroText::new()).unwrap(),
+        Some(_) => panic!("the cell does not start with a text run"),
+    };
+    let pos = if at_end { run.len_unicode() } else { 0 };
+    run.insert(pos, text).unwrap();
+    doc.commit();
+}
+
+/// What the binding writes when a person adds a table row: a `table_row` of body cells, each
+/// with the span attributes `prosemirror-tables` sets. It may hold fewer cells than the header.
+pub fn human_inserts_row(doc: &LoroDoc, block: usize, at: usize, cells: &[&str]) {
+    let row = children_of(&block_map(doc, block))
+        .insert_container(at, LoroMap::new())
+        .unwrap();
+    row.insert("nodeName", "table_row").unwrap();
+    row.insert_container("attributes", LoroMap::new()).unwrap();
+    let list = row.insert_container("children", LoroList::new()).unwrap();
+    for (index, text) in cells.iter().enumerate() {
+        let cell = list.insert_container(index, LoroMap::new()).unwrap();
+        cell.insert("nodeName", "table_cell").unwrap();
+        let attributes = cell.insert_container("attributes", LoroMap::new()).unwrap();
+        attributes.insert("colspan", 1.0).unwrap();
+        attributes.insert("rowspan", 1.0).unwrap();
+        let content = cell.insert_container("children", LoroList::new()).unwrap();
+        if !text.is_empty() {
+            let run = content.insert_container(0, loro::LoroText::new()).unwrap();
+            run.insert(0, text).unwrap();
+        }
+    }
+    doc.commit();
+}
+
+/// What the editor does when a person ticks or clears a task item's checkbox: set `checked` on
+/// item `item` of the list `block`.
+pub fn human_toggles(doc: &LoroDoc, block: usize, item: usize, checked: bool) {
+    let item = map_in(&children_of(&block_map(doc, block)), item);
+    let attributes = match item.get("attributes") {
+        Some(ValueOrContainer::Container(Container::Map(attributes))) => attributes,
+        _ => panic!("the item has no attributes"),
+    };
+    attributes.insert("checked", checked).unwrap();
+    doc.commit();
+}
+
+/// What the binding does when a person types in a list item: insert into the first text run of
+/// the item's leading paragraph, item `item` of the list `block`.
+pub fn human_types_in_item(doc: &LoroDoc, block: usize, item: usize, at_end: bool, text: &str) {
+    let item = map_in(&children_of(&block_map(doc, block)), item);
+    let paragraph = map_in(&children_of(&item), 0);
+    match children_of(&paragraph).get(0) {
+        Some(ValueOrContainer::Container(Container::Text(run))) => {
+            let pos = if at_end { run.len_unicode() } else { 0 };
+            run.insert(pos, text).unwrap();
+        }
+        _ => panic!("the item's paragraph has no text"),
     }
     doc.commit();
 }
@@ -240,11 +338,63 @@ pub fn leaf(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = 
         1 => ("[a-z]{0,6}", "[a-z =(){};\n`~]{0,40}")
             .prop_map(|(params, text)| Block::Code { params, text }),
         1 => preserved(),
+        1 => table(text),
     ]
 }
 
-/// A GFM table whose cells hold pipes (escaped), dashes, `<` and other Markdown punctuation.
+/// A structured table: one to four columns, one to four rows, cells empty or holding inline
+/// content with no break, any alignments, and a ragged row a fifth of the time (as concurrent
+/// edits leave one).
+pub fn table(text: BoxedStrategy<String>) -> impl Strategy<Value = Block> {
+    let cell = prop_oneof![1 => Just(Vec::new()), 4 => inlines(text, false, false)];
+    let align = prop::option::of(prop::sample::select(vec![
+        Align::Left,
+        Align::Center,
+        Align::Right,
+    ]));
+    (1usize..5, 1usize..5)
+        .prop_flat_map(move |(columns, rows)| {
+            (
+                prop::collection::vec(align.clone(), columns),
+                prop::collection::vec(prop::collection::vec(cell.clone(), columns), rows),
+                prop::option::weighted(0.2, (0..rows, 0..=columns + 1)),
+            )
+        })
+        .prop_map(|(mut align, mut rows, ragged)| {
+            if let Some((row, width)) = ragged {
+                rows[row].resize(width, Vec::new());
+            }
+            // One alignment per header cell, as the tree stores them.
+            align.resize(rows[0].len(), None);
+            Block::Table { align, rows }
+        })
+}
+
+/// A GFM table the editor cannot carry, so it stays a Preserved Block: one header cell holds
+/// inline HTML, or a body row holds a cell past the header's width. Its cells hold pipes
+/// (escaped), dashes, `<` and other Markdown punctuation.
 pub fn table_source() -> impl Strategy<Value = String> {
+    (structured_table_source(), any::<bool>()).prop_map(|(source, html)| {
+        let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+        if html || lines.len() < 3 {
+            let header = &mut lines[0];
+            match header.strip_suffix(" |") {
+                Some(start) => *header = format!("{start} <br> |"),
+                None => header.push_str(" <br>"),
+            }
+        } else {
+            let last = lines.last_mut().expect("a body row");
+            match last.strip_suffix(" |") {
+                Some(start) => *last = format!("{start} | extra |"),
+                None => last.push_str(" | extra"),
+            }
+        }
+        lines.join("\n")
+    })
+}
+
+/// A GFM table whose cells hold pipes (escaped), dashes, `<` and other Markdown punctuation.
+pub fn structured_table_source() -> impl Strategy<Value = String> {
     let cell = "[a-z0-9<>*_~-]{1,6}( \\\\\\|)?";
     (1usize..4)
         .prop_flat_map(move |columns| {
@@ -293,14 +443,32 @@ pub fn html_source() -> impl Strategy<Value = String> {
     ]
 }
 
-/// YAML front matter whose values hold pipes, dashes, `<` and colons.
-pub fn front_matter_source() -> impl Strategy<Value = String> {
+/// Front matter YAML: fields whose values hold pipes, dashes, `<` and colons.
+pub fn front_matter_fields() -> impl Strategy<Value = String> {
     prop::collection::vec(("[a-z]{1,6}", "[a-z0-9|<: -]{0,10}"), 1..4).prop_map(|fields| {
-        let mut out = vec!["---".to_owned()];
-        out.extend(fields.iter().map(|(key, value)| format!("{key}: {value}")));
-        out.push("---".to_owned());
-        out.join("\n")
+        fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     })
+}
+
+/// Front matter YAML as a Member can type it: fields, and now and then a line Markdown cannot
+/// carry as it is (a blank line at an edge, a line that reads as a delimiter, a carriage return),
+/// or nothing at all.
+pub fn front_matter_yaml() -> impl Strategy<Value = String> {
+    let line = prop_oneof![
+        6 => ("[a-z]{1,6}", "[a-z0-9|<: -]{0,10}").prop_map(|(key, value)| format!("{key}: {value}")),
+        1 => prop::sample::select(vec!["", "  ", "---", "--- ", "---\t", " ---", "----", "a: b\r", "- x"])
+            .prop_map(str::to_owned),
+    ];
+    prop::collection::vec(line, 0..5).prop_map(|lines| lines.join("\n"))
+}
+
+/// Front matter as an older build kept it, as a Preserved Block source.
+pub fn front_matter_source() -> impl Strategy<Value = String> {
+    front_matter_fields().prop_map(|yaml| format!("---\n{yaml}\n---"))
 }
 
 /// A Preserved Block that may sit anywhere a code block may.
@@ -322,15 +490,12 @@ pub fn preserved() -> impl Strategy<Value = Block> {
 /// Blocks as [`blocks`] makes them, opening with front matter a quarter of the time.
 pub fn document(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = Vec<Block>> {
     (
-        prop::option::weighted(0.25, front_matter_source()),
+        prop::option::weighted(0.25, front_matter_yaml()),
         blocks(text, spaced),
     )
         .prop_map(|(front, rest)| {
             front
-                .map(|source| Block::Preserved {
-                    kind: PreservedKind::FrontMatter,
-                    source,
-                })
+                .map(|yaml| Block::FrontMatter { yaml })
                 .into_iter()
                 .chain(rest)
                 .collect()
@@ -340,17 +505,20 @@ pub fn document(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Valu
 pub fn blocks(text: BoxedStrategy<String>, spaced: bool) -> impl Strategy<Value = Vec<Block>> {
     let tree = leaf(text.clone(), spaced).prop_recursive(3, 24, 4, move |inner| {
         let para = inlines(text.clone(), true, spaced).prop_map(Block::Paragraph);
-        // Known gap, excluded here: an item whose only written content starts
-        // with a horizontal rule (comrak writes it after a blank line).
-        let item = (para, prop::collection::vec(inner.clone(), 0..2))
-            .prop_map(|(p, rest)| {
-                let mut item = vec![p];
-                item.extend(rest);
-                if matches!(item.as_slice(), [Block::Paragraph(c), Block::Rule, ..] if c.is_empty())
+        // Known gap, excluded here: an ordinary item whose only written content starts
+        // with a horizontal rule (comrak writes it after a blank line). A task item, done
+        // or not, is a quarter of the items, so lists mix task items and ordinary ones.
+        let checked = prop_oneof![3 => Just(None), 1 => any::<bool>().prop_map(Some)];
+        let item = (para, prop::collection::vec(inner.clone(), 0..2), checked)
+            .prop_map(|(p, rest, checked)| {
+                let mut blocks = vec![p];
+                blocks.extend(rest);
+                if checked.is_none()
+                    && matches!(blocks.as_slice(), [Block::Paragraph(c), Block::Rule, ..] if c.is_empty())
                 {
-                    item[0] = Block::Paragraph(vec![Inline::Text("x".into(), Marks::default())]);
+                    blocks[0] = Block::Paragraph(vec![Inline::Text("x".into(), Marks::default())]);
                 }
-                item
+                Item { checked, blocks }
             })
             .boxed();
         prop_oneof![

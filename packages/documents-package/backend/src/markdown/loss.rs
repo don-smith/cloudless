@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::export::{canonical, item_numbers};
+use super::export::{canonical, marker_tokens};
 use super::schema::SchemaViolation;
 
 /// The most tokens [`lost_tokens`] reports.
@@ -23,7 +23,8 @@ pub const MAX_LOST_TOKENS: usize = 8;
 ///   collapsed reference `[label][]`. A resolved reference link loses its label and keeps its
 ///   text and target;
 /// - the number of an ordered list item's marker. Export numbers items from their list's start,
-///   so `1.` `1.` `1.` becomes `1.` `2.` `3.`.
+///   so `1.` `1.` `1.` becomes `1.` `2.` `3.`;
+/// - the `X` of a task item's `[X]` marker, which export writes `[x]`.
 ///
 /// The check is conservative. An entity such as `&copy;` imports as `©`, so it loses the token
 /// `copy`. The error is the one [`canonical`] gives.
@@ -34,7 +35,7 @@ pub fn lost_tokens(markdown: &str) -> Result<Vec<String>, SchemaViolation> {
         label_spans(markdown)
             .into_iter()
             .flat_map(tokens)
-            .chain(item_numbers(markdown)),
+            .chain(marker_tokens(markdown)),
     );
     let mut lost: Vec<String> = Vec::new();
     for token in tokens(markdown) {
@@ -177,6 +178,24 @@ mod tests {
         assert_eq!(
             lost("1. a\n\n[r]: https://x.test/7\n"),
             ["https", "x", "test", "7"]
+        );
+    }
+
+    /// Verifies: TEAM.SYS.DOCS-R11. Task markers are syntax: an ordered task list renumbered by
+    /// export, and `[X]` written `[x]`, lose no text; an `X` in an item's text is text.
+    #[test]
+    fn task_list_markers_lose_no_text() {
+        for case in [
+            "1. [ ] a\n1. [x] b\n1. c\n",
+            "3. [X] a\n9. [ ] b\n",
+            "- [X] done\n  - [ ] nested\n",
+            "> 2) [ ] quoted\n> 2) [x] task\n",
+        ] {
+            assert!(lost(case).is_empty(), "{case}: {:?}", lost(case));
+        }
+        assert_eq!(
+            lost("- [X] X\n\n[r]: https://e.test/X\n"),
+            ["https", "e", "test", "X"]
         );
     }
 
