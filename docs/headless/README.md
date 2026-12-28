@@ -63,7 +63,7 @@ Mac headless runs in the foreground. Stop with Ctrl-C or SIGTERM. No launchd int
 
 ## Join and inspect a Workspace
 
-Obtain a new invitation from a compatible desktop Workspace Manager. Each Installation joins as a separate Workspace Person. Store the opaque invitation in an owned regular file with no group or other permission bits. Do not put bearer values in argv, shell history, logs, or verification notes.
+Obtain a new invitation from a compatible desktop Workspace Manager. With `workspace join`, each Installation joins as a separate Workspace Person. To add a device of an existing Person instead, see [Link as a device of an existing Person](#link-as-a-device-of-an-existing-person). Store the opaque invitation in an owned regular file with no group or other permission bits. Do not put bearer values in argv, shell history, logs, or verification notes.
 
 Set `INVITATION_FILE` to that private file's absolute path. A symlink is refused. Stdin (`--invitation-file -`) is the alternative.
 
@@ -87,6 +87,29 @@ Read the returned IDs. Set `WORKSPACE` to the exact Workspace ID before further 
 Core enforces existing stewardship for Agent rename/removal. Creating an Agent does not configure a harness or bind a Package. The CLI does not create Workspaces or add Manager administration.
 
 A join can commit membership and then fail Host reconciliation. Inspect the returned details and `workspace list`; do not blindly repeat the invitation. An unavailable peer or degraded Package status is not proof of lost membership.
+
+## Link as a device of an existing Person
+
+A working node is a headless Installation that stays on, runs the External Gateway, and does work for one Person. Link it as a device of that Person, not as a separate member. The node then signs its writes as the Person, and it receives Person-scoped Package data, for example Markdown Artifacts private sync.
+
+1. On a desktop device of the Person, open the Workspace settings. Under **Add a device**, select **Copy device pairing invitation**. It expires after 5 minutes, and one Installation can redeem it.
+2. Store the invitation in a private file, as for `workspace join`. Stdin (`--invitation-file -`) is the alternative.
+3. Link the node:
+
+```sh
+"$APP" --data-dir "$DATA" workspace link --label "beast headless" --invitation-file "$INVITATION_FILE"
+"$APP" --data-dir "$DATA" workspace members --workspace "$WORKSPACE"
+```
+
+The result contains the Workspace, the `personId` the node linked to, and the node's own `installation` key. The node's Principal ID is the `personId`. `workspace members` on either device shows one Person, not a new member.
+
+Only a fresh Installation can link. An Installation that already belongs to the Workspace, for example a node that joined as its own Person, is refused. To make such a node a device, stop it and serve a new, empty data directory, then link that. Ask the Manager to remove the old member in desktop. Configuration that belonged to the old data directory, such as External Gateway registration, skill set mappings, and Personal Packages, must be done again.
+
+A link can commit and then fail Host reconciliation, as a join can. The error details have kind `linked` and contain `membershipCommitted`, the Workspace, and `personId`. If the outcome is unknown, inspect `workspace list` before you do anything else. An exact repeat with the same invitation can recover the same link, but do not repeat automatically.
+
+## Run a relay node
+
+A relay node is a headless Installation that stays on only to keep the Workspace available while other devices are offline. It has no External Gateway, no Agent, and no Personal Packages. Join it as a separate member with `workspace join`. Do not link it as a device, because a device receives its Person's private data.
 
 ## Admit and configure a Personal Package
 
