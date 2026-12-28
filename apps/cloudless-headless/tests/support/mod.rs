@@ -142,4 +142,47 @@ pub async fn inviter_with_expiry(
     (app, workspace, invitation)
 }
 
+/// Opens an issuer that created a Workspace and returns a device pairing offer from its Person.
+pub async fn device_inviter(fixture: &Fixture, expired: bool) -> (Application, String, String) {
+    let (app, workspace, offer, _) = device_and_member_inviter(fixture, expired).await;
+    (app, workspace, offer)
+}
+
+/// Like [`device_inviter`], plus an ordinary invitation that joins a separate Person.
+pub async fn device_and_member_inviter(
+    fixture: &Fixture,
+    expired: bool,
+) -> (Application, String, String, String) {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let app = Application::open_with(fixture.config.clone(), |config| async {
+        let core = CoreRuntime::open_loopback_for_tests(config).await?;
+        let workspace = core
+            .create_workspace_with_person_name("Team", "Issuer")
+            .unwrap();
+        let invitation = if expired {
+            core.expired_device_pairing_invitation_for_tests(workspace.id())
+                .unwrap()
+        } else {
+            core.create_device_pairing_invitation(workspace.id())
+                .await
+                .unwrap()
+        };
+        let member = core
+            .create_workspace_invitation(workspace.id())
+            .await
+            .unwrap();
+        send.send((
+            workspace.id().to_string(),
+            invitation.encoded().to_owned(),
+            member.encoded().to_owned(),
+        ))
+        .unwrap();
+        Ok(core)
+    })
+    .await
+    .unwrap();
+    let (workspace, invitation, member) = receive.await.unwrap();
+    (app, workspace, invitation, member)
+}
+
 pub mod packages;

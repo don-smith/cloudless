@@ -1317,6 +1317,41 @@ impl CoreRuntime {
         .map_err(|_| crate::OnboardingError::InvalidInput)
     }
 
+    /// Produces an authentic, already-expired device pairing offer for public onboarding tests.
+    /// It is never stored, so the issuer refuses it as expired exactly like a lapsed offer.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn expired_device_pairing_invitation_for_tests(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<crate::DevicePairingInvitation, crate::OnboardingError> {
+        let now = self.clock.now_unix_ms();
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| crate::OnboardingError::UncertainStorageOutcome)?;
+        let genesis = state
+            .memberships
+            .get(&workspace)
+            .ok_or(crate::OnboardingError::LocalConflict)?
+            .genesis_id();
+        let token = crate::invitation::sign_token_for_kind(
+            &state.secret_key,
+            workspace,
+            now.saturating_sub(120_000),
+            now.saturating_sub(60_000),
+            [7; 32],
+            crate::invitation::InvitationKind::Device,
+        )
+        .map_err(map_invitation_onboarding_error)?;
+        crate::DevicePairingInvitation::from_parts(
+            &token,
+            genesis,
+            self.transport.endpoint_address(),
+        )
+        .map_err(|_| crate::OnboardingError::InvalidInput)
+    }
+
     /// Teaches this loopback Installation how to reach `peer`.
     ///
     /// Both Installations must come from [`Self::open_loopback_for_tests`]; on

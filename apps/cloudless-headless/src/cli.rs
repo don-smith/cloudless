@@ -22,6 +22,7 @@ Usage:
   cloudless-headless --data-dir <private-dir> identity set-name --name <name>
   cloudless-headless --data-dir <private-dir> workspace list
   cloudless-headless --data-dir <private-dir> workspace join --person-name <name> --invitation-file <file|->
+  cloudless-headless --data-dir <private-dir> workspace link --label <device-label> --invitation-file <file|->
   cloudless-headless --data-dir <private-dir> workspace members --workspace <id>
   cloudless-headless --data-dir <private-dir> workspace rename-self --workspace <id> --name <name>
   cloudless-headless --data-dir <private-dir> agent list --workspace <id>
@@ -67,6 +68,10 @@ pub enum OperatorCommand {
     Ready(Operation),
     Join {
         person_name: String,
+        invitation_file: PathBuf,
+    },
+    Link {
+        label: String,
         invitation_file: PathBuf,
     },
     Request {
@@ -130,6 +135,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, C
                 ["workspace", "list"] => OperatorCommand::Ready(Operation::WorkspaceList {}),
                 ["workspace", "join"] => OperatorCommand::Join {
                     person_name: text(value("--person-name")?)?,
+                    invitation_file: value("--invitation-file")?.into(),
+                },
+                ["workspace", "link"] => OperatorCommand::Link {
+                    label: text(value("--label")?)?,
                     invitation_file: value("--invitation-file")?.into(),
                 },
                 ["workspace", "members"] => OperatorCommand::Ready(Operation::WorkspaceMembers {
@@ -230,6 +239,14 @@ fn agent(value: OsString) -> Result<String, ControlError> {
     Ok(value)
 }
 
+/// Reads one private bearer invitation and checks its shape before it reaches the socket.
+fn invitation<T: std::str::FromStr>(file: &std::path::Path) -> Result<String, ControlError> {
+    let bytes = crate::input::read_private(file, crate::input::MAX_INVITATION_BYTES)?;
+    let invitation = std::str::from_utf8(&bytes).map_err(|_| invalid())?.trim();
+    invitation.parse::<T>().map_err(|_| invalid())?;
+    Ok(invitation.to_owned())
+}
+
 impl OperatorCommand {
     fn resolve(self) -> Result<Operation, ControlError> {
         match self {
@@ -237,20 +254,19 @@ impl OperatorCommand {
             Self::Join {
                 person_name,
                 invitation_file,
-            } => {
-                let bytes = crate::input::read_private(
+            } => Ok(Operation::WorkspaceJoin {
+                invitation: invitation::<cloudless_core::WorkspaceInvitation>(&invitation_file)?,
+                person_name,
+            }),
+            Self::Link {
+                label,
+                invitation_file,
+            } => Ok(Operation::WorkspaceLink {
+                invitation: invitation::<cloudless_core::DevicePairingInvitation>(
                     &invitation_file,
-                    crate::input::MAX_INVITATION_BYTES,
-                )?;
-                let invitation = std::str::from_utf8(&bytes).map_err(|_| invalid())?.trim();
-                invitation
-                    .parse::<cloudless_core::WorkspaceInvitation>()
-                    .map_err(|_| invalid())?;
-                Ok(Operation::WorkspaceJoin {
-                    invitation: invitation.to_owned(),
-                    person_name,
-                })
-            }
+                )?,
+                label,
+            }),
             Self::Request {
                 workspace,
                 package,
