@@ -88,6 +88,13 @@ pub(crate) struct QueuedFrame {
     _bytes: OwnedSemaphorePermit,
 }
 
+#[cfg(test)]
+impl QueuedFrame {
+    pub(crate) fn test_value(&self) -> JsonValue {
+        self.frame.as_value()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PriorityWriter {
     control: mpsc::Sender<QueuedFrame>,

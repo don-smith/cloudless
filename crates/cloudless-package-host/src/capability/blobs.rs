@@ -22,6 +22,10 @@ pub(super) fn validate(
                 include_str!("../../../../contracts/package-capabilities/v1/blobs-1.1.schema.json"),
             ),
             (
+                ("blobs", 2),
+                include_str!("../../../../contracts/package-capabilities/v1/blobs-1.2.schema.json"),
+            ),
+            (
                 ("content-views", 1),
                 include_str!(
                     "../../../../contracts/package-capabilities/v1/content-views-1.1.schema.json"
@@ -128,19 +132,6 @@ fn status_value(status: cloudless_core::BlobStatus) -> Value {
     json!({"blob":descriptor_value(status.blob),"state":state,"reason":reason})
 }
 impl GenerationCapabilities {
-    pub(super) async fn blob_work<T: Send + 'static>(
-        &self,
-        started: Arc<AtomicBool>,
-        work: impl FnOnce() -> Result<T, PackageErrorCode> + Send + 'static,
-    ) -> Result<T, PackageErrorCode> {
-        let fence = self.append_fence.clone();
-        self.authority
-            .run(&self.limiter, started, move || {
-                let _running = fence.enter().ok_or(PackageErrorCode::Cancelled)?;
-                work()
-            })
-            .await?
-    }
     pub(super) async fn blobs(
         &self,
         method: &str,
@@ -158,6 +149,7 @@ impl GenerationCapabilities {
             _ => return Err(PackageErrorCode::CapabilityRequestInvalid),
         };
         validate("blobs", minor, definition, object)?;
+        let scope = scope_selector(object, minor)?;
         if let Some(owner) = object.get("owner").and_then(Value::as_str)
             && (owner.len() > 128 || owner.contains('\0'))
         {
@@ -174,7 +166,7 @@ impl GenerationCapabilities {
         let root = self.scope.data_directory.clone();
         let object = object.clone();
         let method = method.to_owned();
-        self.blob_work(started, move || {
+        self.fenced_core_work(started, move || {
             tokio::runtime::Handle::current().block_on(async move {
                 let owner = object.get("owner").and_then(Value::as_str).unwrap_or("");
                 match method.as_str() {
@@ -185,37 +177,52 @@ impl GenerationCapabilities {
                         let expected = descriptor(&json!({
                             "blobId": "0".repeat(64), "sha256": object["sha256"], "size": object["size"],
                         }))?;
-                        core.put_blob(workspace, &package, owner, source, expected.sha256, expected.size)
-                            .await.map(descriptor_value).map_err(blob_error)
+                        match scope {
+                            Some(id) => core.put_person_blob(workspace, &package, id, owner, source, expected.sha256, expected.size).await,
+                            None => core.put_blob(workspace, &package, owner, source, expected.sha256, expected.size).await,
+                        }.map(descriptor_value).map_err(blob_error)
                     }
                     "retain" => {
                         let blobs = object["blobs"].as_array().expect("validated descriptors")
                             .iter().map(descriptor).collect::<Result<Vec<_>, _>>()?;
-                        core.retain_blobs(workspace, &package, owner, blobs,
-                            object["fetch"].as_bool().expect("validated fetch"))
-                            .await.map_err(blob_error)?;
+                        let fetch = object["fetch"].as_bool().expect("validated fetch");
+                        match scope {
+                            Some(id) => core.retain_person_blobs(workspace, &package, id, owner, blobs, fetch).await,
+                            None => core.retain_blobs(workspace, &package, owner, blobs, fetch).await,
+                        }.map_err(blob_error)?;
                         Ok(json!({}))
                     }
                     "release" => {
-                        core.release_blobs(workspace, &package, owner).await.map_err(blob_error)?;
+                        match scope {
+                            Some(id) => core.release_person_blobs(workspace, &package, id, owner).await,
+                            None => core.release_blobs(workspace, &package, owner).await,
+                        }.map_err(blob_error)?;
                         Ok(json!({}))
                     }
                     "prefer_fetch" => {
-                        core.prefer_blob_fetch(workspace, &package, owner).await.map_err(blob_error)?;
+                        match scope {
+                            Some(id) => core.prefer_person_blob_fetch(workspace, &package, id, owner).await,
+                            None => core.prefer_blob_fetch(workspace, &package, owner).await,
+                        }.map_err(blob_error)?;
                         Ok(json!({}))
                     }
                     "status" => {
                         let blobs = object["blobs"].as_array().expect("validated descriptors")
                             .iter().map(descriptor).collect::<Result<Vec<_>, _>>()?;
-                        let statuses = core.blob_status(workspace, &package, blobs).await.map_err(blob_error)?;
+                        let statuses = match scope {
+                            Some(id) => core.person_blob_status(workspace, &package, id, blobs).await,
+                            None => core.blob_status(workspace, &package, blobs).await,
+                        }.map_err(blob_error)?;
                         Ok(json!({"blobs": statuses.into_iter().map(status_value).collect::<Vec<_>>()}))
                     }
                     "read" => {
                         let blob = descriptor(&object["blob"])?;
-                        let bytes = core.read_blob(workspace, &package, blob,
-                            object["offset"].as_u64().expect("validated offset"),
-                            object["maxBytes"].as_u64().expect("validated maxBytes") as usize)
-                            .await.map_err(blob_error)?;
+                        let offset = object["offset"].as_u64().expect("validated offset");
+                        let max = object["maxBytes"].as_u64().expect("validated maxBytes") as usize;
+                        let bytes = match scope {
+                            Some(id) => core.read_person_blob(workspace, &package, id, blob, offset, max).await,
+                            None => core.read_blob(workspace, &package, blob, offset, max).await,
+                        }.map_err(blob_error)?;
                         Ok(json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)}))
                     }
                     _ => Err(PackageErrorCode::CapabilityRequestInvalid),
@@ -223,51 +230,6 @@ impl GenerationCapabilities {
             })
         }).await
     }
-}
-
-pub(super) async fn run_stream(
-    mut changes: cloudless_core::BlobStatusSubscription,
-    id: String,
-    mut commands: mpsc::Receiver<StreamCommand>,
-    output: HostStreamSender,
-    streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
-    mut cancelled: watch::Receiver<bool>,
-) {
-    let mut credit = MAX_STREAM_CREDIT;
-    let mut sequence = 0;
-    loop {
-        if *cancelled.borrow()
-            || !drain_commands(&mut commands, &mut credit).await
-            || !await_credit(&mut commands, &mut credit, &mut cancelled).await
-        {
-            break;
-        }
-        sequence += 1;
-        if output
-            .event(&id, sequence, json!({"kind":"changed"}))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        credit -= 1;
-        let changed = loop {
-            tokio::select! {
-                result = changes.changed() => break result.is_ok(),
-                command = commands.recv() => match command {
-                    Some(StreamCommand::Credit(amount))=>credit=credit.saturating_add(amount),
-                    Some(StreamCommand::Close)|None=>break false,
-                },
-                _ = cancelled.changed() => break false,
-            }
-        };
-        if !changed {
-            break;
-        }
-    }
-    output.retire(&id).await;
-    streams.lock().await.remove(&id);
-    let _ = output.close(&id, "cancelled").await;
 }
 
 #[cfg(test)]

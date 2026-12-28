@@ -8,7 +8,7 @@
 use p2panda_core::Operation;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{SealedRecordV1, SynchronizationError, scope_digest, storage_error};
+use super::{RecordScope, SealedRecordV1, SynchronizationError, fixed, storage_error};
 use crate::{PublicIdentity, WorkspaceId};
 
 /// The bounds parking runs under. Plan phase 4 tunes these in one place.
@@ -58,6 +58,9 @@ pub(crate) enum ParkResult {
 pub(crate) struct ParkedOperation {
     pub(crate) operation_hash: [u8; 32],
     pub(crate) package: String,
+    pub(crate) scope_digest: [u8; 32],
+    pub(crate) person_scope_id: Option<super::PersonScopeId>,
+    pub(crate) received_from_bytes: Vec<u8>,
     pub(crate) operation: Operation<()>,
 }
 
@@ -68,8 +71,7 @@ pub(crate) struct ParkedOperation {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn park(
     conn: &mut Connection,
-    workspace: WorkspaceId,
-    package: &str,
+    resolved: &RecordScope,
     from: PublicIdentity,
     reason: ParkReason,
     operation: &Operation<()>,
@@ -85,8 +87,12 @@ pub(crate) fn park(
         .to_bytes();
     let sealed =
         SealedRecordV1::decode(&payload).map_err(|_| SynchronizationError::InvalidInput)?;
-    let scope = scope_digest(package, workspace);
-    if sealed.scope_digest != scope {
+    let scope = resolved.digest();
+    if sealed.scope_digest != scope
+        || resolved
+            .person
+            .is_some_and(|person| sealed.content_key_id != person.first_key_id)
+    {
         return Err(SynchronizationError::WrongScope);
     }
     let author = super::key_bridge::identity(&operation.header.verifying_key)
@@ -142,8 +148,8 @@ pub(crate) fn park(
         rusqlite::params![
             hash.as_slice(),
             scope.as_slice(),
-            workspace.as_bytes().as_slice(),
-            package,
+            resolved.workspace.as_bytes().as_slice(),
+            &resolved.package,
             author.as_bytes().as_slice(),
             i64::from(operation.header.seq_num),
             reason.tag(),
@@ -180,8 +186,9 @@ pub(crate) fn parked_for_author(
 ) -> Result<Vec<ParkedOperation>, SynchronizationError> {
     load(
         conn,
-        "SELECT operation_hash, package_identity, operation_bytes FROM parked_operations
-         WHERE workspace_id=?1 AND author_public_identity=?2 AND reason='unknown_author'
+        "SELECT p.operation_hash, p.package_identity, p.operation_bytes, s.person_scope_id, p.received_from, p.scope_id
+         FROM parked_operations p LEFT JOIN sync_scopes s USING(scope_id)
+         WHERE p.workspace_id=?1 AND p.author_public_identity=?2 AND reason='unknown_author'
          ORDER BY scope_id, author_sequence",
         rusqlite::params![
             workspace.as_bytes().as_slice(),
@@ -193,15 +200,15 @@ pub(crate) fn parked_for_author(
 /// Everything parked for one scope because its content key had not arrived.
 pub(crate) fn parked_for_scope(
     conn: &Connection,
-    workspace: WorkspaceId,
-    package: &str,
+    scope: &RecordScope,
 ) -> Result<Vec<ParkedOperation>, SynchronizationError> {
     load(
         conn,
-        "SELECT operation_hash, package_identity, operation_bytes FROM parked_operations
-         WHERE scope_id=?1 AND reason='missing_content_key'
+        "SELECT p.operation_hash, p.package_identity, p.operation_bytes, s.person_scope_id, p.received_from, p.scope_id
+         FROM parked_operations p LEFT JOIN sync_scopes s USING(scope_id)
+         WHERE p.scope_id=?1
          ORDER BY author_public_identity, author_sequence",
-        rusqlite::params![scope_digest(package, workspace).as_slice()],
+        rusqlite::params![scope.digest().as_slice()],
     )
 }
 
@@ -217,12 +224,16 @@ fn load(
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
             ))
         })
         .map_err(|_| storage_error())?;
     let mut parked = Vec::new();
     for row in rows {
-        let (hash, package, bytes) = row.map_err(|_| storage_error())?;
+        let (hash, package, bytes, person, received_from_bytes, digest) =
+            row.map_err(|_| storage_error())?;
         let (header, payload) = super::operation_store::decode_operation(&bytes)
             .map_err(|_| SynchronizationError::CorruptRecord)?;
         let operation =
@@ -233,6 +244,9 @@ fn load(
                 .try_into()
                 .map_err(|_| SynchronizationError::CorruptRecord)?,
             package,
+            scope_digest: fixed(digest)?,
+            person_scope_id: person.map(fixed).transpose()?.map(super::PersonScopeId),
+            received_from_bytes,
             operation,
         });
     }
@@ -277,13 +291,12 @@ fn purge_expired_in(
 /// Plan phase 4 reports this as the Package-visible pending record count.
 pub(crate) fn parked_count(
     conn: &Connection,
-    workspace: WorkspaceId,
-    package: &str,
+    scope: &RecordScope,
 ) -> Result<usize, SynchronizationError> {
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM parked_operations WHERE scope_id=?1",
-            [scope_digest(package, workspace).as_slice()],
+            [scope.digest().as_slice()],
             |row| row.get(0),
         )
         .map_err(|_| storage_error())?;
@@ -298,7 +311,7 @@ mod tests {
     use p2panda_core::{Body, Hash, Header, SigningKey};
 
     use super::super::{
-        ContentKey, OrderKey, P2pandaRecordProtection, RecordId, RecordProtection, SignedRecordV1,
+        ContentKey, OrderKey, P2pandaRecordProtection, RecordId, RecordProtection, SignedRecord,
     };
     use super::*;
 
@@ -343,7 +356,7 @@ mod tests {
         }
 
         fn sealed(&self, package: &str, canonical: &[u8], height: u64) -> Vec<u8> {
-            let signed = SignedRecordV1::sign(
+            let signed = SignedRecord::sign(
                 &self.secret,
                 package,
                 self.workspace,
@@ -352,8 +365,8 @@ mod tests {
             )
             .expect("a signed test record");
             let protection = P2pandaRecordProtection {
-                package_identity: package.to_owned(),
-                workspace_id: self.workspace,
+                scope: RecordScope::workspace(package, self.workspace),
+
                 content_key: self.key.clone(),
             };
             let record_id = RecordId::digest(&signed.canonical_bytes());
@@ -419,8 +432,7 @@ mod tests {
         ) -> Result<ParkResult, SynchronizationError> {
             park(
                 &mut self.connection,
-                self.workspace,
-                PACKAGE,
+                &RecordScope::workspace(PACKAGE, self.workspace),
                 Self::peer(peer),
                 reason,
                 operation,
@@ -430,7 +442,11 @@ mod tests {
         }
 
         fn count(&self) -> usize {
-            parked_count(&self.connection, self.workspace, PACKAGE).expect("a parked count")
+            parked_count(
+                &self.connection,
+                &RecordScope::workspace(PACKAGE, self.workspace),
+            )
+            .expect("a parked count")
         }
 
         fn parked_for_author(&self) -> Vec<ParkedOperation> {

@@ -18,8 +18,11 @@ mod operation_store;
 pub(crate) mod p2panda_adapter;
 pub(crate) mod parking;
 pub(crate) mod peer_sessions;
+pub(crate) mod person_catalog;
+pub(crate) mod person_scope;
 pub(crate) mod protection_control;
 pub(crate) mod quarantine;
+pub(crate) mod record_scope;
 pub(crate) mod record_subscription;
 pub(crate) mod scheduler;
 #[cfg(test)]
@@ -31,6 +34,8 @@ pub(crate) use health::{PeerOutcome, SyncHealthRegistry};
 #[cfg(test)]
 pub(crate) use operation_store::log_id as operation_log_id;
 pub(crate) use quarantine::RecoveryReport;
+pub use record_scope::PersonScopeId;
+use record_scope::RecordScope;
 pub use record_subscription::{
     InitialReplayBoundary, RecordAvailability, RecordPage, RecordSubscription,
     RecordSubscriptionChanges, SyncAvailability, SyncWarning,
@@ -120,9 +125,18 @@ const MAX_OPEN_BYTES: usize = 512 * 1024;
 const RECORD_ID_DOMAIN: &[u8] = b"cloudless.immutable-record-id/v1";
 const SCOPE_DOMAIN: &[u8] = b"cloudless.immutable-record-scope/v1";
 const SIGNING_DOMAIN: &str = "cloudless.immutable-record/v1";
-type ScopeState = ([u8; 16], ContentKey, [u8; 32]);
+const PERSON_RECORD_VERSION: u8 = 2;
+const PERSON_RECORD_SIGNING_DOMAIN: &str = "cloudless.person-record/v1";
+type ScopeState = ([u8; 16], ContentKey);
 type StoredRecordFields = (Vec<u8>, Vec<u8>, Vec<u8>, String, Vec<u8>, Vec<u8>);
-type ScopeRecoveryRow = ([u8; 32], String, WorkspaceId, ContentKey, [u8; 32]);
+type ScopeRecoveryRow = (
+    [u8; 32],
+    String,
+    WorkspaceId,
+    ContentKey,
+    [u8; 32],
+    Option<Vec<u8>>,
+);
 type RecordFields<'a> = (
     &'a [u8],
     &'a [u8],
@@ -308,7 +322,8 @@ impl FromStr for Cursor {
 }
 
 #[derive(Clone)]
-struct SignedRecordV1 {
+struct SignedRecord {
+    person_scope_digest: Option<[u8; 32]>,
     package_identity: String,
     workspace_id: WorkspaceId,
     purpose: String,
@@ -317,7 +332,8 @@ struct SignedRecordV1 {
     signature: Signature,
 }
 
-impl SignedRecordV1 {
+impl SignedRecord {
+    #[cfg(test)]
     fn sign(
         secret_key: &SecretKey,
         package_identity: &str,
@@ -325,15 +341,41 @@ impl SignedRecordV1 {
         purpose: &str,
         canonical: &[u8],
     ) -> Result<Self, ValueParseError> {
-        validate_fields(package_identity, purpose, canonical)?;
+        Self::sign_in_scope(
+            secret_key,
+            &RecordScope::workspace(package_identity, workspace_id),
+            purpose,
+            canonical,
+        )
+    }
+
+    fn sign_in_scope(
+        secret_key: &SecretKey,
+        scope: &RecordScope,
+        purpose: &str,
+        canonical: &[u8],
+    ) -> Result<Self, ValueParseError> {
         let author = PublicIdentity::from_bytes(*secret_key.public().as_bytes())
             .map_err(|_| ValueParseError::new("record author"))?;
-        let unsigned = encode_unsigned(package_identity, workspace_id, purpose, canonical, author)?;
-        let signature = crate::identity::sign(secret_key, SIGNING_DOMAIN, &unsigned)
-            .map_err(|_| ValueParseError::new("record signature"))?;
+        let person_scope_digest = scope.signed_digest();
+        let unsigned = encode_unsigned(
+            &scope.package,
+            scope.workspace,
+            purpose,
+            canonical,
+            author,
+            person_scope_digest,
+        )?;
+        let signature = crate::identity::sign(
+            secret_key,
+            record_signing_domain(person_scope_digest),
+            &unsigned,
+        )
+        .map_err(|_| ValueParseError::new("record signature"))?;
         Ok(Self {
-            package_identity: package_identity.to_owned(),
-            workspace_id,
+            person_scope_digest,
+            package_identity: scope.package.clone(),
+            workspace_id: scope.workspace,
             purpose: purpose.to_owned(),
             canonical: canonical.to_vec(),
             author,
@@ -348,6 +390,7 @@ impl SignedRecordV1 {
             &self.purpose,
             &self.canonical,
             self.author,
+            self.person_scope_digest,
         )
         .expect("validated signed record fields")
     }
@@ -364,11 +407,19 @@ impl SignedRecordV1 {
         let unsigned = self.unsigned_bytes();
         crate::identity::verify(
             self.author.as_public_key(),
-            SIGNING_DOMAIN,
+            record_signing_domain(self.person_scope_digest),
             &unsigned,
             &self.signature,
         )
         .map_err(|_| ValueParseError::new("record signature"))
+    }
+}
+
+fn record_signing_domain(person_scope_digest: Option<[u8; 32]>) -> &'static str {
+    if person_scope_digest.is_some() {
+        PERSON_RECORD_SIGNING_DOMAIN
+    } else {
+        SIGNING_DOMAIN
     }
 }
 
@@ -378,6 +429,7 @@ fn encode_unsigned(
     purpose: &str,
     canonical: &[u8],
     author: PublicIdentity,
+    person_scope_digest: Option<[u8; 32]>,
 ) -> Result<Vec<u8>, ValueParseError> {
     validate_fields(package_identity, purpose, canonical)?;
     let package = package_identity.as_bytes();
@@ -385,7 +437,13 @@ fn encode_unsigned(
     let mut bytes = Vec::with_capacity(
         1 + 2 + package.len() + 16 + 2 + purpose.len() + 4 + canonical.len() + 32,
     );
-    bytes.push(VERSION);
+    // The Workspace SignedRecordV1 encoding is unchanged.
+    if let Some(digest) = person_scope_digest {
+        bytes.push(PERSON_RECORD_VERSION);
+        bytes.extend_from_slice(&digest);
+    } else {
+        bytes.push(VERSION);
+    }
     bytes.extend_from_slice(&(package.len() as u16).to_be_bytes());
     bytes.extend_from_slice(package);
     bytes.extend_from_slice(workspace_id.as_bytes());
@@ -412,10 +470,15 @@ fn validate_open_batch(items: &[Vec<u8>]) -> Result<(), ValueParseError> {
     Ok(())
 }
 
-fn validate_fields(package: &str, purpose: &str, canonical: &[u8]) -> Result<(), ValueParseError> {
+fn validate_package(package: &str) -> Result<(), ValueParseError> {
     if package.is_empty() || package.len() > u16::MAX as usize || !package.is_ascii() {
         return Err(ValueParseError::new("package identity"));
     }
+    Ok(())
+}
+
+fn validate_fields(package: &str, purpose: &str, canonical: &[u8]) -> Result<(), ValueParseError> {
+    validate_package(package)?;
     if purpose.is_empty()
         || purpose.len() > MAX_PURPOSE
         || !purpose.is_ascii()
@@ -494,29 +557,20 @@ impl SealedRecordV1 {
 trait RecordProtection {
     fn seal(
         &self,
-        record: &SignedRecordV1,
+        record: &SignedRecord,
         order_key: OrderKey,
     ) -> Result<SealedRecordV1, ValueParseError>;
-    fn open(&self, sealed: &SealedRecordV1) -> Result<SignedRecordV1, ValueParseError>;
+    fn open(&self, sealed: &SealedRecordV1) -> Result<SignedRecord, ValueParseError>;
 }
 
 /// Production adapter uses P2Panda Encryption's XChaCha20-Poly1305 data primitive.
 #[derive(Clone)]
 struct P2pandaRecordProtection {
-    package_identity: String,
-    workspace_id: WorkspaceId,
+    scope: RecordScope,
     content_key: ContentKey,
 }
 
 impl P2pandaRecordProtection {
-    fn scope_digest(&self) -> [u8; 32] {
-        let mut value = Vec::new();
-        value.extend_from_slice(SCOPE_DOMAIN);
-        value.extend_from_slice(self.package_identity.as_bytes());
-        value.extend_from_slice(self.workspace_id.as_bytes());
-        *Hash::digest(value).as_bytes()
-    }
-
     fn key_id(&self) -> [u8; 32] {
         self.content_key.id()
     }
@@ -525,7 +579,7 @@ impl P2pandaRecordProtection {
 impl RecordProtection for P2pandaRecordProtection {
     fn seal(
         &self,
-        record: &SignedRecordV1,
+        record: &SignedRecord,
         order_key: OrderKey,
     ) -> Result<SealedRecordV1, ValueParseError> {
         let record_id = RecordId::digest(&record.canonical_bytes());
@@ -536,7 +590,7 @@ impl RecordProtection for P2pandaRecordProtection {
         // XChaCha20-Poly1305 adds a 16-byte authentication tag. Including the
         // final ciphertext length in the bound prevents truncation/extension.
         let preliminary = SealedRecordV1 {
-            scope_digest: self.scope_digest(),
+            scope_digest: self.scope.digest(),
             record_id,
             order_key,
             content_key_id: self.key_id(),
@@ -560,8 +614,8 @@ impl RecordProtection for P2pandaRecordProtection {
         Ok(sealed)
     }
 
-    fn open(&self, sealed: &SealedRecordV1) -> Result<SignedRecordV1, ValueParseError> {
-        if sealed.scope_digest != self.scope_digest() || sealed.content_key_id != self.key_id() {
+    fn open(&self, sealed: &SealedRecordV1) -> Result<SignedRecord, ValueParseError> {
+        if sealed.scope_digest != self.scope.digest() || sealed.content_key_id != self.key_id() {
             return Err(ValueParseError::new("sealed record scope"));
         }
         let plaintext = p2panda_encryption::crypto::xchacha20::x_aead_decrypt(
@@ -593,8 +647,9 @@ impl RecordProtection for P2pandaRecordProtection {
         }
         // SEC-05: the author signs the package and workspace it wrote for, so a
         // record sealed into another scope never opens there.
-        if parsed.package_identity != self.package_identity
-            || parsed.workspace_id != self.workspace_id
+        if parsed.package_identity != self.scope.package
+            || parsed.workspace_id != self.scope.workspace
+            || parsed.person_scope_digest != self.scope.signed_digest()
         {
             return Err(ValueParseError::new(SCOPE_BINDING));
         }
@@ -616,14 +671,16 @@ fn map_open_error(error: &ValueParseError) -> SynchronizationError {
     }
 }
 
-fn decode_signed(unsigned: &[u8], signature: &[u8]) -> Result<SignedRecordV1, ValueParseError> {
+fn decode_signed(unsigned: &[u8], signature: &[u8]) -> Result<SignedRecord, ValueParseError> {
     if signature.len() != 64 || unsigned.len() < 1 + 2 + 16 + 2 + 4 + 32 {
         return Err(ValueParseError::new("signed record"));
     }
     let mut reader = ByteReader::new(unsigned);
-    if reader.take_u8().ok_or_else(malformed)? != VERSION {
-        return Err(ValueParseError::new("signed record version"));
-    }
+    let person_scope_digest = match reader.take_u8().ok_or_else(malformed)? {
+        VERSION => None,
+        PERSON_RECORD_VERSION => Some(reader.take_array().ok_or_else(malformed)?),
+        _ => return Err(ValueParseError::new("signed record version")),
+    };
     let package_len = u16::from_be_bytes(reader.take_array::<2>().ok_or_else(malformed)?) as usize;
     let package = String::from_utf8(reader.take(package_len).ok_or_else(malformed)?.to_vec())
         .map_err(|_| ValueParseError::new("package identity"))?;
@@ -640,7 +697,8 @@ fn decode_signed(unsigned: &[u8], signature: &[u8]) -> Result<SignedRecordV1, Va
         return Err(ValueParseError::new("signed record"));
     }
     let signature = Signature::from_bytes(signature.try_into().expect("checked signature width"));
-    let record = SignedRecordV1 {
+    let record = SignedRecord {
+        person_scope_digest,
         package_identity: package,
         workspace_id,
         purpose,
@@ -795,6 +853,7 @@ pub enum SynchronizationError {
     PrincipalNotBound,
     InvalidInput,
     WrongScope,
+    PersonScopeUnavailable,
     ContentKeyUnavailable,
     KeyOriginRejected,
     CorruptRecord,
@@ -815,6 +874,7 @@ impl fmt::Display for SynchronizationError {
             }
             Self::InvalidInput => "invalid immutable record input",
             Self::WrongScope => "sealed record belongs to another scope",
+            Self::PersonScopeUnavailable => "the Person scope is unavailable",
             Self::ContentKeyUnavailable => "the package content key has not been received yet",
             Self::KeyOriginRejected => {
                 "protection grant does not trace to the workspace creator's key"
@@ -878,45 +938,76 @@ fn public_signature(value: Vec<u8>) -> Result<PublicSignature, SynchronizationEr
     Ok(PublicSignature::from_bytes(fixed(value)?))
 }
 
-fn ensure_scope(
-    conn: &rusqlite::Transaction<'_>,
-    secret: &SecretKey,
-    package: &str,
-    workspace: WorkspaceId,
-) -> Result<(ScopeState, bool), SynchronizationError> {
-    let digest = scope_digest(package, workspace);
+fn read_keyed_scope(
+    conn: &rusqlite::Connection,
+    scope: &RecordScope,
+) -> Result<Option<ScopeState>, SynchronizationError> {
     let found: Option<(Vec<u8>, Vec<u8>)> = conn
         .query_row(
-            "SELECT journal_id, content_key FROM sync_scopes WHERE scope_id=?1",
-            [digest.as_slice()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            "SELECT journal_id, content_key FROM sync_scopes WHERE scope_id=?1 AND person_scope_id IS ?2",
+            rusqlite::params![scope.digest().as_slice(), scope.person_id_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(fault!(storage_error()))?;
-    if let Some((journal, key)) = found {
-        return Ok((
-            (fixed(journal)?, ContentKey::from_column(key)?, digest),
-            false,
-        ));
+    found
+        .map(|(journal, key)| {
+            let key = ContentKey::from_column(key)?;
+            if scope
+                .person
+                .is_some_and(|person| person.first_key_id != key.id())
+            {
+                return Err(SynchronizationError::CorruptRecord);
+            }
+            Ok((fixed(journal)?, key))
+        })
+        .transpose()
+}
+
+fn insert_keyed_scope(
+    conn: &rusqlite::Transaction<'_>,
+    scope: &RecordScope,
+    journal: [u8; 16],
+    key: &ContentKey,
+    origin: PublicIdentity,
+) -> Result<(), SynchronizationError> {
+    let digest = scope.digest();
+    conn.execute(
+        "INSERT INTO sync_scopes(scope_id,package_identity,workspace_id,journal_id,content_key_id,content_key,person_scope_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        rusqlite::params![digest.as_slice(), &scope.package, scope.workspace.as_bytes().as_slice(), journal.as_slice(), key.id().as_slice(), key.expose().as_slice(), scope.person_id_bytes()],
+    ).map_err(fault!(storage_error()))?;
+    conn.execute(
+        "INSERT INTO protection_state(scope_id,content_key_id,creator_public_identity) VALUES(?1,?2,?3)",
+        rusqlite::params![digest.as_slice(), key.id().as_slice(), origin.as_bytes().as_slice()],
+    ).map_err(fault!(storage_error()))?;
+    conn.execute(
+        "INSERT INTO durable_wakes(scope_id,wake_generation) VALUES(?1,0)",
+        [digest.as_slice()],
+    )
+    .map_err(fault!(storage_error()))?;
+    Ok(())
+}
+
+fn ensure_workspace_scope(
+    conn: &rusqlite::Transaction<'_>,
+    secret: &SecretKey,
+    scope: &RecordScope,
+) -> Result<(ScopeState, bool), SynchronizationError> {
+    debug_assert!(scope.person.is_none());
+    if let Some(existing) = read_keyed_scope(conn, scope)? {
+        return Ok((existing, false));
     }
     let creator = PublicIdentity::from_bytes(*secret.public().as_bytes())
         .map_err(fault!(SynchronizationError::CorruptRecord))?;
     let mut journal = [0_u8; 16];
     getrandom::fill(&mut journal).map_err(fault!(storage_error()))?;
     let key = ContentKey::generate()?;
-    conn.execute("INSERT INTO sync_scopes(scope_id,package_identity,workspace_id,journal_id,content_key_id,content_key) VALUES(?1,?2,?3,?4,?5,?6)", rusqlite::params![digest.as_slice(), package, workspace.as_bytes().as_slice(), journal.as_slice(), key.id().as_slice(), key.expose().as_slice()]).map_err(fault!(storage_error()))?;
-    conn.execute(
-        "INSERT INTO protection_state(scope_id,content_key_id,creator_public_identity) VALUES(?1,?2,?3)",
-        rusqlite::params![digest.as_slice(), key.id().as_slice(), creator.as_bytes().as_slice()],
-    )
-    .map_err(fault!(storage_error()))?;
-    conn.execute(
-        "INSERT INTO durable_wakes(scope_id,wake_generation) VALUES(?1,0)",
-        [digest.as_slice()],
-    )
-    .map_err(fault!(storage_error()))?;
-    let control = protection_control::create(secret, digest, workspace, creator, [0; 32], &key)
-        .map_err(fault!(storage_error()))?;
+    insert_keyed_scope(conn, scope, journal, &key, creator)?;
+    let digest = scope.digest();
+    let control =
+        protection_control::create(secret, digest, scope.workspace, creator, [0; 32], &key)
+            .map_err(fault!(storage_error()))?;
     let parsed = protection_control::decode(&control).map_err(fault!(storage_error()))?;
     protection_control::insert(
         conn,
@@ -926,7 +1017,7 @@ fn ensure_scope(
         &parsed,
         &control,
     )?;
-    Ok(((journal, key, digest), true))
+    Ok(((journal, key), true))
 }
 
 /// Only a current local creator's subscription can initialize an empty scope.
@@ -939,7 +1030,8 @@ pub(crate) fn declare_creator_scope(
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(fault!(storage_error()))?;
-    let (_, created) = ensure_scope(&tx, secret, package, workspace)?;
+    let (_, created) =
+        ensure_workspace_scope(&tx, secret, &RecordScope::workspace(package, workspace))?;
     tx.commit().map_err(fault!(SynchronizationError::Storage(
         StorageError::UncertainOutcome
     )))?;
@@ -953,14 +1045,20 @@ pub(crate) fn declare_member_key_demand(
     workspace: WorkspaceId,
     package: &str,
 ) -> Result<bool, SynchronizationError> {
-    let scope = scope_digest(package, workspace);
+    declare_key_demand(conn, &RecordScope::workspace(package, workspace))
+}
+
+pub(crate) fn declare_key_demand(
+    conn: &rusqlite::Connection,
+    scope: &RecordScope,
+) -> Result<bool, SynchronizationError> {
     let inserted = conn
         .execute(
-            "INSERT INTO sync_scope_key_demands(scope_id, package_identity, workspace_id, demand_generation)
-             SELECT ?1, ?2, ?3, 1
+            "INSERT INTO sync_scope_key_demands(scope_id, package_identity, workspace_id, person_scope_id, demand_generation)
+             SELECT ?1, ?2, ?3, ?4, 1
              WHERE NOT EXISTS (SELECT 1 FROM sync_scopes WHERE scope_id = ?1)
              ON CONFLICT DO NOTHING",
-            rusqlite::params![scope.as_slice(), package, workspace.as_bytes().as_slice()],
+            rusqlite::params![scope.digest().as_slice(), &scope.package, scope.workspace.as_bytes().as_slice(), scope.person_id_bytes()],
         )
         .map_err(fault!(storage_error()))?;
     Ok(inserted != 0)
@@ -974,17 +1072,25 @@ pub(crate) fn export_protection_grant(
     recipient: PublicIdentity,
     admission: [u8; 32],
 ) -> Result<Vec<u8>, SynchronizationError> {
-    let scope = scope_digest(package, workspace);
-    let key = conn
-        .query_row(
-            "SELECT content_key FROM sync_scopes WHERE scope_id=?1",
-            [scope.as_slice()],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .map_err(fault!(storage_error()))?
-        .ok_or(SynchronizationError::WorkspaceNotFound)
-        .and_then(ContentKey::from_column)?;
+    export_protection_grant_in_scope(
+        conn,
+        secret,
+        &RecordScope::workspace(package, workspace),
+        recipient,
+        admission,
+    )
+}
+
+pub(crate) fn export_protection_grant_in_scope(
+    conn: &mut rusqlite::Connection,
+    secret: &SecretKey,
+    resolved: &RecordScope,
+    recipient: PublicIdentity,
+    admission: [u8; 32],
+) -> Result<Vec<u8>, SynchronizationError> {
+    let scope = resolved.digest();
+    let (_, key) =
+        read_keyed_scope(conn, resolved)?.ok_or(SynchronizationError::WorkspaceNotFound)?;
     let author = secret.public();
     let existing = conn
         .query_row(
@@ -1008,8 +1114,15 @@ pub(crate) fn export_protection_grant(
     {
         return Ok(existing);
     }
-    let bytes = protection_control::grant(secret, scope, workspace, recipient, admission, &key)
-        .map_err(storage_or_corrupt)?;
+    let bytes = protection_control::grant(
+        secret,
+        scope,
+        resolved.workspace,
+        recipient,
+        admission,
+        &key,
+    )
+    .map_err(storage_or_corrupt)?;
     let control =
         protection_control::decode(&bytes).map_err(|_| SynchronizationError::CorruptRecord)?;
     let tx = conn
@@ -1070,8 +1183,7 @@ pub(crate) fn forge_cross_scope_operation_for_test(
         .expect("a held content key")
     };
     let signed = P2pandaRecordProtection {
-        package_identity: from_package.to_owned(),
-        workspace_id: workspace,
+        scope: RecordScope::workspace(from_package, workspace),
         content_key: content_key(from_scope),
     }
     .open(&SealedRecordV1::decode(&sealed).expect("a sealed record"))
@@ -1103,8 +1215,7 @@ pub(crate) fn forge_cross_scope_operation_for_test(
         (next, backlink)
     };
     let payload = P2pandaRecordProtection {
-        package_identity: to_package.to_owned(),
-        workspace_id: workspace,
+        scope: RecordScope::workspace(to_package, workspace),
         content_key: content_key(to_scope),
     }
     .seal(
@@ -1145,7 +1256,7 @@ pub(crate) fn forge_order_key_operation_for_test(
     order_key: impl FnOnce(RecordId) -> [u8; 41],
 ) -> Operation<()> {
     let scope = scope_digest(package, workspace);
-    let signed = SignedRecordV1::sign(secret, package, workspace, "message.post", canonical)
+    let signed = SignedRecord::sign(secret, package, workspace, "message.post", canonical)
         .expect("a signable test record");
     let record_id = RecordId::digest(&signed.canonical_bytes());
     let content_key = conn
@@ -1181,8 +1292,7 @@ pub(crate) fn forge_order_key_operation_for_test(
         .ok()
     };
     let payload = P2pandaRecordProtection {
-        package_identity: package.to_owned(),
-        workspace_id: workspace,
+        scope: RecordScope::workspace(package, workspace),
         content_key,
     }
     .seal(&signed, OrderKey(order_key(record_id)))
@@ -1374,8 +1484,7 @@ pub(crate) fn append(
         conn,
         secret,
         secret,
-        workspace,
-        package,
+        &RecordScope::workspace(package, workspace),
         purpose,
         canonical,
         standing,
@@ -1389,8 +1498,7 @@ pub(crate) fn append_with_signer(
     conn: &mut rusqlite::Connection,
     secret: &SecretKey,
     signer: &SecretKey,
-    workspace: WorkspaceId,
-    package: &str,
+    scope: &RecordScope,
     purpose: &str,
     canonical: &[u8],
     standing: MembershipStanding,
@@ -1404,32 +1512,64 @@ pub(crate) fn append_with_signer(
         MembershipStanding::Revoked => return Err(SynchronizationError::RevokedMember),
         MembershipStanding::None => return Err(SynchronizationError::NotCurrentMember),
     }
-    if quarantine::is_scope_quarantined(conn, scope_digest(package, workspace))? {
-        return Err(SynchronizationError::ScopeQuarantined);
-    }
-    let signed = SignedRecordV1::sign(signer, package, workspace, purpose, canonical)
-        .map_err(|_| SynchronizationError::InvalidInput)?;
-    let scope_exists = conn
-        .query_row(
-            "SELECT 1 FROM sync_scopes WHERE scope_id=?1",
-            [scope_digest(package, workspace).as_slice()],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(fault!(storage_error()))?
-        .is_some();
-    if !scope_exists && !is_creator {
-        return Err(SynchronizationError::ContentKeyUnavailable);
-    }
-    let canonical_signed = signed.canonical_bytes();
-    let record_id = RecordId::digest(&canonical_signed);
+    append_in_scope(
+        conn,
+        signer,
+        scope,
+        purpose,
+        canonical,
+        AppendAuthority::WorkspaceCreator(is_creator.then_some(secret)),
+        now_unix_ms,
+    )
+}
+
+pub(crate) enum AppendAuthority<'a> {
+    WorkspaceCreator(Option<&'a SecretKey>),
+    Person(
+        Option<&'a crate::membership::WorkspaceProjection>,
+        PublicIdentity,
+    ),
+}
+
+pub(crate) fn append_in_scope(
+    conn: &mut rusqlite::Connection,
+    signer: &SecretKey,
+    resolved: &RecordScope,
+    purpose: &str,
+    canonical: &[u8],
+    authority: AppendAuthority<'_>,
+    now_unix_ms: i64,
+) -> Result<(ImmutableRecord, i64), SynchronizationError> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(fault!(storage_error()))?;
-    let ((journal, key, scope), _) = ensure_scope(&tx, secret, package, workspace)?;
+    let creator = match authority {
+        AppendAuthority::WorkspaceCreator(creator) if resolved.person.is_none() => creator,
+        AppendAuthority::Person(projection, local)
+            if signer.public().as_bytes() == local.as_bytes() =>
+        {
+            person_scope::LocalPersonAuthority::resolve(projection, resolved.workspace, local)?
+                .admit(resolved)?;
+            None
+        }
+        _ => return Err(SynchronizationError::PersonScopeUnavailable),
+    };
+    let scope = resolved.digest();
+    if quarantine::scope_is_quarantined(&tx, resolved)? {
+        return Err(SynchronizationError::ScopeQuarantined);
+    }
+    let signed = SignedRecord::sign_in_scope(signer, resolved, purpose, canonical)
+        .map_err(|_| SynchronizationError::InvalidInput)?;
+    let (journal, key) = match read_keyed_scope(&tx, resolved)? {
+        Some(existing) => existing,
+        None => {
+            let creator = creator.ok_or(SynchronizationError::ContentKeyUnavailable)?;
+            ensure_workspace_scope(&tx, creator, resolved)?.0
+        }
+    };
+    let record_id = RecordId::digest(&signed.canonical_bytes());
     let protection = P2pandaRecordProtection {
-        package_identity: package.to_owned(),
-        workspace_id: workspace,
+        scope: resolved.clone(),
         content_key: key.clone(),
     };
     let existing: Option<StoredRecordFields> = tx.query_row("SELECT o.record_id,o.order_key,o.author_public_identity,r.purpose,r.signature,r.sealed_record FROM immutable_operations o JOIN immutable_records r ON r.record_id=o.record_id JOIN immutable_idempotency i ON i.record_id=o.record_id WHERE i.scope_id=?1 AND i.record_id=?2", rusqlite::params![scope.as_slice(), record_id.as_bytes().as_slice()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(fault!(storage_error()))?;
@@ -1472,7 +1612,7 @@ pub(crate) fn append_with_signer(
     let signature_bytes = signed.signature.to_bytes();
     let row = journal_sql::AcceptedOperation {
         operation_id: operation_id_bytes.as_slice(),
-        scope: scope.as_slice(),
+        scope: resolved,
         record_id: record_id_bytes.as_slice(),
         order_key: order_bytes.as_slice(),
         author: author_bytes.as_slice(),
@@ -1491,7 +1631,7 @@ pub(crate) fn append_with_signer(
     operation_store::insert(
         &tx,
         signer,
-        scope,
+        resolved,
         operation_id,
         record_id,
         order,
@@ -1527,21 +1667,32 @@ pub(crate) fn open_records(
     envelopes: &[Vec<u8>],
     now_unix_ms: i64,
 ) -> Result<Vec<OpenedRecord>, SynchronizationError> {
+    open_records_in_scope(
+        conn,
+        &RecordScope::workspace(package, workspace),
+        envelopes,
+        now_unix_ms,
+    )
+}
+
+pub(crate) fn open_records_in_scope(
+    conn: &rusqlite::Connection,
+    resolved: &RecordScope,
+    envelopes: &[Vec<u8>],
+    now_unix_ms: i64,
+) -> Result<Vec<OpenedRecord>, SynchronizationError> {
     validate_open_batch(envelopes).map_err(|_| SynchronizationError::InvalidInput)?;
-    let scope = scope_digest(package, workspace);
-    let key: Vec<u8> = conn
-        .query_row(
-            "SELECT content_key FROM sync_scopes WHERE scope_id=?1",
-            [scope.as_slice()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(fault!(storage_error()))?
-        .ok_or(SynchronizationError::WorkspaceNotFound)?;
-    let key = ContentKey::from_column(key)?;
+    let scope = resolved.digest();
+    if resolved.person.is_some() && quarantine::scope_is_quarantined(conn, resolved)? {
+        return Err(SynchronizationError::ScopeQuarantined);
+    }
+    let (_, key) = read_keyed_scope(conn, resolved)?.ok_or(if resolved.person.is_some() {
+        SynchronizationError::ContentKeyUnavailable
+    } else {
+        SynchronizationError::WorkspaceNotFound
+    })?;
     let protector = P2pandaRecordProtection {
-        package_identity: package.to_owned(),
-        workspace_id: workspace,
+        scope: resolved.clone(),
         content_key: key,
     };
     envelopes
@@ -1607,6 +1758,15 @@ fn note_unopenable_record(
 
 /// A row insert that violates a constraint is one peer's conflicting history,
 /// not a local fault; anything else from SQLite is a storage failure.
+pub(crate) fn sealed_record_matches_scope(scope: &RecordScope, payload: &[u8]) -> bool {
+    SealedRecordV1::decode(payload).is_ok_and(|record| {
+        record.scope_digest == scope.digest()
+            && scope
+                .person
+                .is_none_or(|person| record.content_key_id == person.first_key_id)
+    })
+}
+
 fn insert_error(error: rusqlite::Error) -> RemoteInsertError {
     match error {
         rusqlite::Error::SqliteFailure(failure, _)
@@ -1646,10 +1806,25 @@ pub(crate) enum RemoteInsertError {
 /// A caller decides what each refusal means for the session: only
 /// [`RemoteInsertError::Storage`] is fatal, and `MissingScope` means the
 /// operation should be parked until the scope's content key arrives.
+#[cfg(test)]
 pub(crate) fn insert_remote_operation(
     conn: &mut rusqlite::Connection,
     workspace: WorkspaceId,
     package: &str,
+    operation: &Operation<()>,
+    now_unix_ms: i64,
+) -> Result<RemoteInsert, RemoteInsertError> {
+    insert_remote_operation_in_scope(
+        conn,
+        &RecordScope::workspace(package, workspace),
+        operation,
+        now_unix_ms,
+    )
+}
+
+pub(crate) fn insert_remote_operation_in_scope(
+    conn: &mut rusqlite::Connection,
+    resolved: &RecordScope,
     operation: &Operation<()>,
     now_unix_ms: i64,
 ) -> Result<RemoteInsert, RemoteInsertError> {
@@ -1663,10 +1838,16 @@ pub(crate) fn insert_remote_operation(
         .as_ref()
         .ok_or(RemoteInsertError::Invalid)?
         .to_bytes();
-    let scope = scope_digest(package, workspace);
+    let scope = resolved.digest();
     let sealed = SealedRecordV1::decode(&payload).map_err(|_| RemoteInsertError::Invalid)?;
     if sealed.scope_digest != scope {
         return Err(RemoteInsertError::WrongScope);
+    }
+    if resolved
+        .person
+        .is_some_and(|person| sealed.content_key_id != person.first_key_id)
+    {
+        return Err(RemoteInsertError::KeyMismatch);
     }
     let (journal, key, content_key_id): ([u8; 16], ContentKey, [u8; 32]) = conn
         .query_row(
@@ -1692,8 +1873,7 @@ pub(crate) fn insert_remote_operation(
         return Err(RemoteInsertError::KeyMismatch);
     }
     let protector = P2pandaRecordProtection {
-        package_identity: package.to_owned(),
-        workspace_id: workspace,
+        scope: resolved.clone(),
         content_key: key,
     };
     let signed = protector.open(&sealed).map_err(|error| {
@@ -1803,7 +1983,7 @@ pub(crate) fn insert_remote_operation(
     let signature_bytes = signed.signature.to_bytes();
     let row = journal_sql::AcceptedOperation {
         operation_id: operation_id_bytes.as_slice(),
-        scope: scope.as_slice(),
+        scope: resolved,
         record_id: record_id_bytes.as_slice(),
         order_key: order_bytes.as_slice(),
         author: author_bytes.as_slice(),
@@ -1821,7 +2001,7 @@ pub(crate) fn insert_remote_operation(
     journal_sql::insert_operation(&transaction, &row).map_err(insert_error)?;
     operation_store::insert_remote(
         &transaction,
-        scope,
+        resolved,
         cloudless_operation_id,
         record_id,
         sealed.order_key,
@@ -1926,7 +2106,7 @@ pub(crate) fn recover(
     now_unix_ms: i64,
 ) -> Result<RecoveryReport, StorageError> {
     let scopes: Vec<ScopeRecoveryRow> = {
-        let mut stmt = conn.prepare("SELECT scope_id,package_identity,workspace_id,content_key,content_key_id FROM sync_scopes").map_err(fault!(StorageError::Database))?;
+        let mut stmt = conn.prepare("SELECT scope_id,package_identity,workspace_id,content_key,content_key_id,person_scope_id FROM sync_scopes").map_err(fault!(StorageError::Database))?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
@@ -1935,11 +2115,12 @@ pub(crate) fn recover(
                     r.get::<_, Vec<u8>>(2)?,
                     r.get::<_, Vec<u8>>(3)?,
                     r.get::<_, Vec<u8>>(4)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
                 ))
             })
             .map_err(fault!(StorageError::Database))?;
         rows.map(|row| {
-            let (scope, package, workspace, key, id) =
+            let (scope, package, workspace, key, id, person_id) =
                 row.map_err(|_| StorageError::CorruptWorkspace)?;
             Ok((
                 scope
@@ -1953,6 +2134,7 @@ pub(crate) fn recover(
                 ),
                 ContentKey::from_column(key).map_err(|_| StorageError::CorruptWorkspace)?,
                 id.try_into().map_err(|_| StorageError::CorruptWorkspace)?,
+                person_id,
             ))
         })
         .collect::<Result<_, StorageError>>()?
@@ -1961,17 +2143,44 @@ pub(crate) fn recover(
     let mut report = RecoveryReport::default();
     // Scope identity comes first: a scope whose binding or key identity is
     // broken is isolated before anything that reads it runs.
-    let mut sound: Vec<([u8; 32], String, WorkspaceId, ContentKey)> =
-        Vec::with_capacity(scopes.len());
-    for (scope, package, workspace, key, id) in scopes {
+    let mut sound = Vec::with_capacity(scopes.len());
+    for (scope, package, workspace, key, id, person_id) in scopes {
         report.scopes_checked += 1;
         if quarantine::is_scope_quarantined(conn, scope).map_err(fault!(StorageError::Database))? {
             report.scopes_quarantined += 1;
             continue;
         }
-        let fault = if scope_digest(&package, workspace) != scope {
+        let resolved = if let Some(bytes) = person_id {
+            match person_scope::load_scope(
+                conn,
+                workspace,
+                &package,
+                PersonScopeId(fixed(bytes).map_err(fault!(StorageError::CorruptWorkspace))?),
+                None,
+            ) {
+                Ok(scope) => scope,
+                Err(SynchronizationError::CorruptRecord) => None,
+                Err(error) => {
+                    return Err(match error {
+                        SynchronizationError::Storage(error) => error,
+                        _ => StorageError::CorruptWorkspace,
+                    });
+                }
+            }
+        } else {
+            Some(RecordScope::workspace(&package, workspace))
+        };
+        let fault = if resolved
+            .as_ref()
+            .is_none_or(|value| value.digest() != scope)
+        {
             Some(quarantine::ScopeFault::ScopeBinding)
-        } else if key.id() != id {
+        } else if key.id() != id
+            || resolved
+                .as_ref()
+                .and_then(|value| value.person)
+                .is_some_and(|person| person.first_key_id != id)
+        {
             Some(quarantine::ScopeFault::ContentKeyId)
         } else {
             None
@@ -1982,19 +2191,13 @@ pub(crate) fn recover(
             report.scopes_quarantined += 1;
             continue;
         }
-        sound.push((scope, package, workspace, key));
+        if let Some(resolved) = resolved {
+            sound.push((resolved, key));
+        }
     }
     validate_protection_controls(conn, secret)?;
-    for (scope, package, workspace, key) in sound {
-        validate_scope_records(
-            conn,
-            scope,
-            &package,
-            workspace,
-            key,
-            now_unix_ms,
-            &mut report,
-        )?;
+    for (scope, key) in sound {
+        validate_scope_records(conn, scope, key, now_unix_ms, &mut report)?;
     }
     Ok(report)
 }
@@ -2006,13 +2209,12 @@ pub(crate) fn recover(
 /// or open fault isolates that one record and validation continues.
 fn validate_scope_records(
     conn: &mut rusqlite::Connection,
-    scope: [u8; 32],
-    package: &str,
-    workspace: WorkspaceId,
+    resolved: RecordScope,
     key: ContentKey,
     now_unix_ms: i64,
     report: &mut RecoveryReport,
 ) -> Result<(), StorageError> {
+    let scope = resolved.digest();
     let mark: i64 = conn
         .query_row(
             "SELECT validated_through_sequence FROM scope_validation WHERE scope_id=?1",
@@ -2052,8 +2254,7 @@ fn validate_scope_records(
         return Ok(());
     }
     let protector = P2pandaRecordProtection {
-        package_identity: package.to_owned(),
-        workspace_id: workspace,
+        scope: resolved,
         content_key: key,
     };
     let transaction = conn
@@ -2128,8 +2329,8 @@ mod tests {
     fn secret(seed: u8) -> SecretKey {
         SecretKey::from_bytes(&[seed; 32])
     }
-    fn signed() -> SignedRecordV1 {
-        SignedRecordV1::sign(
+    fn signed() -> SignedRecord {
+        SignedRecord::sign(
             &secret(7),
             "cloudless.conversations",
             WorkspaceId::from_bytes([3; 16]),
@@ -2202,7 +2403,7 @@ mod tests {
             assert!(OrderKey::from_str(&"00".repeat(41)).is_err());
             assert!(Cursor::from_str(&"00".repeat(25)).is_err());
             assert!(
-                SignedRecordV1::sign(
+                SignedRecord::sign(
                     &secret(1),
                     "pkg",
                     WorkspaceId::from_bytes([0; 16]),
@@ -2212,7 +2413,7 @@ mod tests {
                 .is_err()
             );
             assert!(
-                SignedRecordV1::sign(
+                SignedRecord::sign(
                     &secret(1),
                     "pkg",
                     WorkspaceId::from_bytes([0; 16]),
@@ -2232,8 +2433,7 @@ mod tests {
         fn p2panda_encryption_round_trip_rejects_tampering_and_wrong_scope() {
             let record = signed();
             let protector = P2pandaRecordProtection {
-                package_identity: record.package_identity.clone(),
-                workspace_id: record.workspace_id,
+                scope: RecordScope::workspace(&record.package_identity, record.workspace_id),
                 content_key: ContentKey::from_column(vec![9; 32]).unwrap(),
             };
             let id = RecordId::digest(&record.canonical_bytes());
@@ -2246,20 +2446,19 @@ mod tests {
             altered.ciphertext[0] ^= 1;
             assert!(protector.open(&altered).is_err());
             let wrong = P2pandaRecordProtection {
-                package_identity: "other.package".into(),
+                scope: RecordScope::workspace("other.package", protector.scope.workspace),
                 ..protector
             };
             assert!(wrong.open(&sealed).is_err());
         }
 
         fn seal_into(
-            record: &SignedRecordV1,
+            record: &SignedRecord,
             package_identity: &str,
             workspace_id: WorkspaceId,
         ) -> (P2pandaRecordProtection, SealedRecordV1) {
             let protector = P2pandaRecordProtection {
-                package_identity: package_identity.to_owned(),
-                workspace_id,
+                scope: RecordScope::workspace(package_identity, workspace_id),
                 content_key: ContentKey::from_column(vec![9; 32]).unwrap(),
             };
             let id = RecordId::digest(&record.canonical_bytes());
@@ -2321,8 +2520,7 @@ mod tests {
         #[test]
         fn concurrent_holders_keep_one_key_id() {
             let first = P2pandaRecordProtection {
-                package_identity: "pkg".into(),
-                workspace_id: WorkspaceId::from_bytes([1; 16]),
+                scope: RecordScope::workspace("pkg", WorkspaceId::from_bytes([1; 16])),
                 content_key: ContentKey::from_column(vec![8; 32]).unwrap(),
             };
             let second = P2pandaRecordProtection {

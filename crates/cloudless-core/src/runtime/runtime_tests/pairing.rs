@@ -18,6 +18,7 @@ async fn pairing_grants_require_the_attachment_and_local_revocation_overrides_a_
         .append_record(workspace, package, "test", b"seed")
         .unwrap();
     let receiver = RuntimeSyncReceiver {
+        person: None,
         state: Arc::downgrade(&issuer.state),
         clock: Arc::clone(&issuer.clock),
         demand: Arc::clone(&issuer.membership_demand),

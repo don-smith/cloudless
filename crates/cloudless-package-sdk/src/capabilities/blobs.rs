@@ -1,7 +1,10 @@
-//! Scoped retained blobs 1.0–1.1. Reads/status are passive; `prefer_fetch`
+//! Scoped retained blobs 1.0–1.2. Reads/status are passive; `prefer_fetch`
 //! explicitly prioritizes an existing owner, never creates it or promises availability.
-use super::{empty, field, grant_for, invalid_request, invalid_response, is_lower_hex};
-use crate::capability::CapabilitySubscription;
+use super::record_log::PersonScopeId;
+use super::{
+    InvalidationSubscription, empty, field, grant_for, invalid_request, invalid_response,
+    is_lower_hex, require_person_scope_minor, scoped_request,
+};
 use crate::{BackendError, CapabilityClient, Initialization, object};
 use base64::Engine as _;
 use cloudless_package_protocol::JsonValue;
@@ -100,6 +103,7 @@ pub struct Blobs {
     client: CapabilityClient,
     grant: String,
     minor: u16,
+    scope: Option<PersonScopeId>,
 }
 impl Blobs {
     pub fn from_initialization(
@@ -110,8 +114,28 @@ impl Blobs {
             grant: grant_for(init, IDENTITY)?,
             minor: init.capability(IDENTITY).expect("grant").minor,
             client,
+            scope: None,
         })
     }
+    /// Selects a Person scope under the 1.2 blob grant. Refusals never retry as Workspace.
+    pub fn person_scope(&self, scope: PersonScopeId) -> Result<PersonBlobs, BackendError> {
+        require_person_scope_minor(self.minor)?;
+        Ok(PersonBlobs(Self {
+            scope: Some(scope),
+            ..self.clone()
+        }))
+    }
+
+    async fn call(&self, method: &str, request: JsonValue) -> Result<JsonValue, BackendError> {
+        self.client
+            .call(
+                &self.grant,
+                method,
+                scoped_request(request, self.scope.as_ref()),
+            )
+            .await
+    }
+
     pub async fn put(
         &self,
         owner: &str,
@@ -128,18 +152,16 @@ impl Blobs {
             return Err(invalid_request());
         }
         let blob = decode_descriptor(
-            self.client
-                .call(
-                    &self.grant,
-                    "put",
-                    object([
-                        ("owner", owner.into()),
-                        ("path", path.into()),
-                        ("sha256", sha256.into()),
-                        ("size", size.into()),
-                    ]),
-                )
-                .await?,
+            self.call(
+                "put",
+                object([
+                    ("owner", owner.into()),
+                    ("path", path.into()),
+                    ("sha256", sha256.into()),
+                    ("size", size.into()),
+                ]),
+            )
+            .await?,
         )?;
         if blob.sha256 != sha256 || blob.size != size {
             return Err(invalid_response());
@@ -156,9 +178,7 @@ impl Blobs {
             return Err(invalid_request());
         }
         ack(self
-            .client
             .call(
-                &self.grant,
                 "retain",
                 object([
                     ("owner", owner.into()),
@@ -173,8 +193,7 @@ impl Blobs {
             return Err(invalid_request());
         }
         ack(self
-            .client
-            .call(&self.grant, "release", object([("owner", owner.into())]))
+            .call("release", object([("owner", owner.into())]))
             .await?)
     }
     /// Requires minor 1; callers reconcile retention policy first. No fallback.
@@ -190,22 +209,12 @@ impl Blobs {
             return Err(invalid_request());
         }
         ack(self
-            .client
-            .call(
-                &self.grant,
-                "prefer_fetch",
-                object([("owner", owner.into())]),
-            )
+            .call("prefer_fetch", object([("owner", owner.into())]))
             .await?)
     }
     pub async fn status(&self, blobs: &[BlobDescriptor]) -> Result<Vec<BlobStatus>, BackendError> {
         let value = self
-            .client
-            .call(
-                &self.grant,
-                "status",
-                object([("blobs", descriptors(blobs, 256)?)]),
-            )
+            .call("status", object([("blobs", descriptors(blobs, 256)?)]))
             .await?;
         if value.as_object().is_none_or(|v| v.len() != 1) {
             return Err(invalid_response());
@@ -232,9 +241,7 @@ impl Blobs {
             return Err(invalid_request());
         }
         let value = self
-            .client
             .call(
-                &self.grant,
                 "read",
                 object([
                     ("blob", descriptor_value(blob)?),
@@ -264,30 +271,60 @@ impl Blobs {
         Ok(BlobSubscription {
             inner: self
                 .client
-                .subscribe(&self.grant, object([("method", "subscribe".into())]))
+                .subscribe(
+                    &self.grant,
+                    scoped_request(
+                        object([("method", "subscribe".into())]),
+                        self.scope.as_ref(),
+                    ),
+                )
                 .await?,
         })
     }
 }
-pub struct BlobSubscription {
-    inner: CapabilitySubscription,
-}
-impl BlobSubscription {
-    pub async fn next(&mut self) -> Option<Result<(), BackendError>> {
-        self.inner.recv().await.map(|result| {
-            result.and_then(|value| {
-                if value.as_object().is_some_and(|v| v.len() == 1)
-                    && value.get("kind").and_then(JsonValue::as_str) == Some("changed")
-                {
-                    Ok(())
-                } else {
-                    Err(invalid_response())
-                }
-            })
-        })
+pub type BlobSubscription = InvalidationSubscription;
+
+/// Retained blob operations bound to an explicit Person scope.
+#[derive(Clone)]
+pub struct PersonBlobs(Blobs);
+
+impl PersonBlobs {
+    pub async fn put(
+        &self,
+        owner: &str,
+        path: &str,
+        sha256: &str,
+        size: u64,
+    ) -> Result<BlobDescriptor, BackendError> {
+        self.0.put(owner, path, sha256, size).await
     }
-    pub async fn close(&mut self) {
-        self.inner.close().await;
+    pub async fn retain(
+        &self,
+        owner: &str,
+        blobs: &[BlobDescriptor],
+        fetch: bool,
+    ) -> Result<(), BackendError> {
+        self.0.retain(owner, blobs, fetch).await
+    }
+    pub async fn release(&self, owner: &str) -> Result<(), BackendError> {
+        self.0.release(owner).await
+    }
+    pub async fn prefer_fetch(&self, owner: &str) -> Result<(), BackendError> {
+        self.0.prefer_fetch(owner).await
+    }
+    pub async fn status(&self, blobs: &[BlobDescriptor]) -> Result<Vec<BlobStatus>, BackendError> {
+        self.0.status(blobs).await
+    }
+    pub async fn read(
+        &self,
+        blob: &BlobDescriptor,
+        offset: u64,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, BackendError> {
+        self.0.read(blob, offset, max_bytes).await
+    }
+    pub async fn subscribe(&self) -> Result<BlobSubscription, BackendError> {
+        self.0.subscribe().await
     }
 }
 

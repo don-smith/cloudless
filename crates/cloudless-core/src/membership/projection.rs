@@ -140,6 +140,33 @@ impl WorkspaceProjection {
         })
     }
 
+    /// Immutable Installation attribution; Agents and conflicted keys have no Person origin.
+    pub(crate) fn historical_installation_group(
+        &self,
+        identity: PublicIdentity,
+    ) -> Option<MembershipOperationId> {
+        if self.conflicted_keys.contains(&identity) || self.agent_keys.contains(&identity) {
+            return None;
+        }
+        self.operations.values().find_map(|op| {
+            let (device, group) = device_admission(op)?;
+            (device == identity).then_some(group)
+        })
+    }
+
+    pub(crate) fn installation_admission_matches(
+        &self,
+        identity: PublicIdentity,
+        group: MembershipOperationId,
+        admission: MembershipOperationId,
+    ) -> Option<bool> {
+        self.operations.get(&admission).map(|op| {
+            device_admission(op) == Some((identity, group))
+                && !self.conflicted_keys.contains(&identity)
+                && !self.agent_keys.contains(&identity)
+        })
+    }
+
     pub(crate) fn person_group_for_id(
         &self,
         person: crate::WorkspacePersonId,

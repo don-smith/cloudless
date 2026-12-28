@@ -17,10 +17,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use futures_util::{Sink, Stream};
+#[cfg(test)]
+use futures_util::Sink;
+use futures_util::Stream;
 use p2panda_sync::protocols::LogSyncMessage;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
+#[cfg(test)]
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::ProtectionBundle;
 use super::limits::{MAX_PROTECTION_CONTROL_BYTES, ReceiveBudget, SessionLimits};
@@ -28,23 +32,29 @@ use super::limits::{MAX_PROTECTION_CONTROL_BYTES, ReceiveBudget, SessionLimits};
 /// Which cap applies to the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FramePhase {
+    Catalog,
     Hello,
     Handshake,
     Session,
+    PersonSession,
 }
 
 impl FramePhase {
     const fn code(self) -> u8 {
         match self {
             Self::Hello => 0,
+            Self::Catalog => 3,
             Self::Handshake => 1,
             Self::Session => 2,
+            Self::PersonSession => 4,
         }
     }
 
     const fn from_code(code: u8) -> Self {
         match code {
             0 => Self::Hello,
+            3 => Self::Catalog,
+            4 => Self::PersonSession,
             1 => Self::Handshake,
             _ => Self::Session,
         }
@@ -53,8 +63,9 @@ impl FramePhase {
     const fn cap(self, limits: &SessionLimits) -> usize {
         match self {
             Self::Hello => limits.hello_bytes,
+            Self::Catalog => super::limits::PERSON_CATALOG_PAGE_BYTES - 4,
             Self::Handshake => limits.handshake_frame_bytes,
-            Self::Session => limits.frame_bytes,
+            Self::Session | Self::PersonSession => limits.frame_bytes,
         }
     }
 }
@@ -160,12 +171,31 @@ pub(crate) enum LogSyncWire {
         reason: u8,
     },
     Message(LogSyncMessage<[u8; 32]>),
+    // Append-only enum: the legacy route's Postcard variant numbers are frozen.
+    PersonHello {
+        workspace: [u8; 16],
+        package: String,
+        scope: super::PersonScopeId,
+        membership_version: [u8; 32],
+        content_key_id: Option<[u8; 32]>,
+    },
+    CatalogHello {
+        workspace: [u8; 16],
+        package: String,
+        after: Option<super::PersonScopeId>,
+    },
+    CatalogPage(super::person_catalog::CatalogPage),
 }
 
 impl LogSyncWire {
-    const fn outbound_cap(&self, limits: &SessionLimits) -> usize {
+    fn outbound_cap(&self, limits: &SessionLimits) -> usize {
         match self {
-            Self::Hello { .. } => limits.hello_bytes,
+            Self::Hello { .. } | Self::PersonHello { .. } | Self::CatalogHello { .. } => {
+                limits.hello_bytes
+            }
+            Self::CatalogPage(_) => limits
+                .handshake_frame_bytes
+                .min(super::limits::PERSON_CATALOG_PAGE_BYTES - 4),
             Self::Welcome { .. } | Self::Ready { .. } | Self::Refused { .. } => {
                 limits.handshake_frame_bytes
             }
@@ -255,6 +285,14 @@ async fn read_frames<R: FrameSource>(
     loop {
         let mut header = [0_u8; 4];
         if reader.read_exact(&mut header).await.is_err() {
+            if FramePhase::from_code(shared.phase.load(Ordering::Acquire))
+                == FramePhase::PersonSession
+            {
+                // LogSync is waiting for Done, and an exhausted stream alone
+                // cannot wake its operation loop. A revoked peer closes mid-frame.
+                record(&shared.failure, &shared.outbound, FrameError::Closed);
+                return None;
+            }
             // The peer ended the stream. Nothing is forwarded for it: the
             // session sees the queue close, as it always has.
             shared
@@ -479,7 +517,7 @@ impl Stream for FrameMessages {
 
 /// Keeps the code a peer stopped this side's stream with, so the session can
 /// name the peer's reason instead of an anonymous write failure.
-fn write_error(error: std::io::Error) -> FrameError {
+pub(crate) fn write_error(error: std::io::Error) -> FrameError {
     if let Some(iroh::endpoint::WriteError::Stopped(code)) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<iroh::endpoint::WriteError>())
@@ -489,10 +527,28 @@ fn write_error(error: std::io::Error) -> FrameError {
     FrameError::Io(error.to_string())
 }
 
-/// A sink that writes frames straight to the transport.
-///
-/// There is no buffer: QUIC stream flow control is the backpressure, so a peer
-/// that stops reading slows this side down instead of growing its memory.
+/// Encodes one bounded, length-prefixed frame before any send admission.
+pub(crate) fn encode_frame(
+    wire: &LogSyncWire,
+    limits: SessionLimits,
+) -> Result<Vec<u8>, FrameError> {
+    let cap = wire.outbound_cap(&limits);
+    let mut frame = postcard::to_extend(wire, vec![0; 4])
+        .map_err(|error| FrameError::Decode(error.to_string()))?;
+    let length = frame.len() - 4;
+    if length == 0 {
+        return Err(FrameError::Empty);
+    }
+    if length > cap {
+        return Err(FrameError::TooLarge { length, cap });
+    }
+    let length = u32::try_from(length).map_err(|_| FrameError::TooLarge { length, cap })?;
+    frame[..4].copy_from_slice(&length.to_be_bytes());
+    Ok(frame)
+}
+
+/// Writes frames straight to the transport; there is no application writer queue.
+#[cfg(test)]
 pub(crate) fn frame_sink<W>(
     writer: W,
     limits: SessionLimits,
@@ -503,27 +559,10 @@ where
     Box::pin(futures_util::sink::unfold(
         (writer, limits),
         |(mut writer, limits), wire: LogSyncWire| async move {
-            let cap = wire.outbound_cap(&limits);
-            let bytes = postcard::to_stdvec(&wire)
-                .map_err(|error| FrameError::Decode(error.to_string()))?;
-            if bytes.is_empty() {
-                return Err(FrameError::Empty);
-            }
-            if bytes.len() > cap {
-                return Err(FrameError::TooLarge {
-                    length: bytes.len(),
-                    cap,
-                });
-            }
-            let length = u32::try_from(bytes.len()).map_err(|_| FrameError::TooLarge {
-                length: bytes.len(),
-                cap,
-            })?;
             writer
-                .write_all(&length.to_be_bytes())
+                .write_all(&encode_frame(&wire, limits)?)
                 .await
                 .map_err(write_error)?;
-            writer.write_all(&bytes).await.map_err(write_error)?;
             Ok((writer, limits))
         },
     ))

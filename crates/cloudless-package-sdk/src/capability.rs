@@ -392,8 +392,9 @@ impl CapabilityClient {
                 JsonValue::Object(Default::default()),
             ));
         }
-        let command =
-            method == "invoke" && input.get("kind").and_then(JsonValue::as_str) == Some("command");
+        let command = method == "create_person_scope"
+            || (method == "invoke"
+                && input.get("kind").and_then(JsonValue::as_str) == Some("command"));
         let id = format!("p:{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -686,5 +687,81 @@ mod tests {
         );
         assert_eq!(peer_rx.recv().await.unwrap().unwrap()["order"], 2);
         assert!(streams.lock().await.contains_key("p:peer"));
+    }
+}
+
+#[cfg(test)]
+mod person_scope_tests {
+    use super::*;
+    use crate::capabilities::{
+        blobs::Blobs,
+        record_log::{PersonScopeId, RecordLog},
+    };
+    use serde_json::json;
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_handles_require_v12_and_never_fall_back() {
+        let (writer, _control, mut outgoing) = PriorityWriter::channels();
+        let pending = Arc::new(Mutex::new(BTreeMap::new()));
+        let client = CapabilityClient::new(
+            Arc::new(writer),
+            pending.clone(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let scope = PersonScopeId::parse("ab".repeat(32)).unwrap();
+        let initialization = |minor| {
+            serde_json::from_value::<crate::Initialization>(json!({
+            "protocol":{"major":1,"minor":1},
+            "package":{"identity":"org.independent.fixture","version":"1.0.0","manifestDigest":"m","backendDigest":"b"},
+            "workspace":{"id":"w","name":"Fixture"},
+            "installation":{"identity":"i","displayName":"Fixture"},
+            "dataDirectory":{"path":"/tmp/fixture","continuityId":"d"}, "processGeneration":"1",
+            "capabilities":[
+                {"identity":"cloudless.synchronization.immutable-record-log", "major":1, "minor":minor, "grant":"Z3JhbnQx"},
+                {"identity":"cloudless.synchronization.blobs", "major":1, "minor":minor, "grant":"Z3JhbnQy"},
+            ],
+        })).unwrap()
+        };
+        let record = |init| RecordLog::from_initialization(init, client.clone()).unwrap();
+        let blobs = |init| Blobs::from_initialization(init, client.clone()).unwrap();
+        let old = initialization(1);
+        assert!(record(&old).person_scope(scope.clone()).is_err());
+        assert!(blobs(&old).person_scope(scope.clone()).is_err());
+        assert!(outgoing.try_recv().is_err());
+        let init = initialization(2);
+        let record = record(&init).person_scope(scope.clone()).unwrap();
+        let blobs = blobs(&init).person_scope(scope.clone()).unwrap();
+        let task = tokio::spawn(async move {
+            assert_eq!(
+                record.append("fixture", b"row").await.unwrap_err().code(),
+                "capability_unavailable"
+            );
+            assert_eq!(
+                blobs.status(&[]).await.unwrap_err().code(),
+                "capability_unavailable"
+            );
+        });
+        for method in ["append", "status"] {
+            let frame = outgoing.recv().await.unwrap();
+            let value = frame.test_value();
+            assert_eq!(value["payload"]["method"], method);
+            assert_eq!(value["payload"]["scopeId"], scope.as_str());
+            pending
+                .lock()
+                .await
+                .remove(value["id"].as_str().unwrap())
+                .unwrap()
+                .sender
+                .send(Err(BackendError::new(
+                    "capability_unavailable",
+                    false,
+                    json!({}),
+                )))
+                .unwrap();
+        }
+        task.await.unwrap();
+        assert!(outgoing.try_recv().is_err());
     }
 }

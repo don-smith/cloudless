@@ -3,6 +3,8 @@ use std::path::Path;
 #[path = "../test-support/test_directory.rs"]
 mod test_directory;
 use test_directory::TestDirectory;
+#[path = "../test-support/schema_26.rs"]
+mod schema_26;
 
 use cloudless_core::{CoreRuntime, CoreRuntimeConfig, MembershipRole, WorkspaceError};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -344,9 +346,10 @@ async fn a_pre_cutover_workspace_reopens_with_the_same_membership_identity_and_d
     runtime.shutdown().await.unwrap();
     drop(runtime);
 
-    // These are the only schema additions since version 23. Ordinary creation's
-    // accepted envelopes, scopes and local data existed before the cutover.
+    // Undo the record-scope migration, then the pairing additions to get v23.
+    // Ordinary creation's accepted envelopes and data existed before the cutover.
     let connection = database(&directory);
+    schema_26::rewind_record_scopes_to_v26(&connection);
     connection
         .execute_batch(
             "DROP TABLE principal_name_membership;

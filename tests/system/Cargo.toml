@@ -105,3 +105,8 @@ tokio = { workspace = true, features = ["net"] }
 [[bin]]
 name = "headless-personal-fixture"
 path = "src/bin/headless_personal_fixture.rs"
+
+# Source-built test-only Personal Package. Never an application resource.
+[[bin]]
+name = "person-scope-fixture"
+path = "src/bin/person_scope_fixture.rs"

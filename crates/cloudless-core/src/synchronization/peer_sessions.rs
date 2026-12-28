@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{Notify, watch};
 
-use crate::PublicIdentity;
+use crate::{PublicIdentity, WorkspaceId};
 
 /// One cancellation generation per peer.
 ///
@@ -19,8 +19,11 @@ use crate::PublicIdentity;
 /// authorization work without racing a revocation committed in between.
 pub(crate) struct PeerSessions {
     peers: Mutex<HashMap<PublicIdentity, watch::Sender<u64>>>,
+    person_workspaces: Mutex<HashMap<WorkspaceId, watch::Sender<u64>>>,
     work: Mutex<WorkState>,
     drained: Notify,
+    #[cfg(test)]
+    person_fence: Mutex<Option<person_fence_for_test::Pending>>,
 }
 
 impl std::fmt::Debug for PeerSessions {
@@ -35,8 +38,11 @@ impl PeerSessions {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             peers: Mutex::new(HashMap::new()),
+            person_workspaces: Mutex::new(HashMap::new()),
             work: Mutex::new(WorkState::default()),
             drained: Notify::new(),
+            #[cfg(test)]
+            person_fence: Mutex::new(None),
         })
     }
 
@@ -121,6 +127,32 @@ impl PeerSessions {
             .or_insert_with(|| watch::channel(0).0)
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
+
+    /// Cancels private sessions if the local Installation loses membership in
+    /// this Workspace. The ordinary peer registry handles remote removals.
+    pub(crate) fn cancel_person_workspace(&self, workspace: WorkspaceId) {
+        let mut workspaces = self
+            .person_workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(sender) = workspaces.remove(&workspace) {
+            sender.send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
+    }
+
+    pub(crate) fn subscribe_person_workspace(
+        &self,
+        workspace: WorkspaceId,
+    ) -> watch::Receiver<u64> {
+        let mut workspaces = self
+            .person_workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        workspaces
+            .entry(workspace)
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe()
+    }
 }
 
 #[derive(Default)]
@@ -191,6 +223,15 @@ pub(crate) async fn cancelled(receiver: &mut watch::Receiver<u64>) {
     // The registry owns the sender for as long as the runtime lives, so a
     // closed channel means only that the registry is gone: never cancel then.
     if receiver.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Only the private routes subscribe to local Workspace revocation.
+pub(crate) async fn person_workspace_cancelled(mut receiver: Option<watch::Receiver<u64>>) {
+    if let Some(receiver) = receiver.as_mut() {
+        let _ = receiver.changed().await;
+    } else {
         std::future::pending::<()>().await;
     }
 }
@@ -302,5 +343,225 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
             .await
             .expect("the parked receiver is woken by the cancel");
+    }
+}
+
+/// Orders each nonblocking QUIC write with accepted membership. In particular,
+/// a partial write admits only its returned prefix. Writability is awaited
+/// after releasing Runtime state; every retry must enter the same fence again.
+#[derive(Clone)]
+pub(crate) struct PersonSendFence {
+    pub(crate) session: super::person_scope::PersonSession,
+    pub(crate) receiver: Arc<dyn super::SyncReceiver>,
+    pub(crate) work: Arc<SessionWork>,
+}
+
+impl PersonSendFence {
+    pub(crate) async fn write_all(
+        &self,
+        mut send: iroh::endpoint::SendStream,
+        bytes: Vec<u8>,
+        #[cfg(test)] boundary: Option<person_fence_for_test::Boundary>,
+    ) -> Result<iroh::endpoint::SendStream, super::frames::FrameError> {
+        use super::frames::FrameError;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct WriteReady(Notify);
+        impl Wake for WriteReady {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+
+        let ready = Arc::new(WriteReady(Notify::new()));
+        let bytes = Arc::new(bytes);
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let session = self.session;
+            let frame = Arc::clone(&bytes);
+            let waker = Waker::from(Arc::clone(&ready));
+            #[cfg(test)]
+            let work_for_test = Arc::clone(&self.work);
+            let (writer, result) = self
+                .work
+                .receiver_call(&self.receiver, move |receiver| {
+                    #[cfg(test)]
+                    let (end, gate) =
+                        work_for_test.prepare_person_boundary(boundary, offset, frame.len());
+                    #[cfg(not(test))]
+                    let end = frame.len();
+                    let mut result = Poll::Pending;
+                    receiver.admit_person_send(session, &mut || {
+                        result = Pin::new(&mut send)
+                            .poll_write(&mut Context::from_waker(&waker), &frame[offset..end]);
+                    })?;
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.admitted(match result {
+                            Poll::Ready(Ok(n)) => Some(n),
+                            _ => None,
+                        });
+                    }
+                    Ok::<_, super::Refusal>((send, result))
+                })
+                .await
+                .map_err(|_| FrameError::Closed)?
+                .map_err(|_| FrameError::Closed)?;
+            send = writer;
+            match result {
+                Poll::Ready(Ok(0)) => return Err(FrameError::Closed),
+                Poll::Ready(Ok(written)) => offset += written,
+                Poll::Ready(Err(iroh::endpoint::WriteError::Stopped(code))) => {
+                    return Err(FrameError::Stopped(code.into_inner()));
+                }
+                Poll::Ready(Err(error)) => return Err(FrameError::Io(error.to_string())),
+                Poll::Pending => ready.0.notified().await,
+            }
+        }
+        Ok(send)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod person_fence_for_test {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    use super::{PeerSessions, SessionWork};
+    use crate::synchronization::frames::LogSyncWire;
+    use p2panda_sync::protocols::LogSyncMessage;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Boundary {
+        Catalog,
+        CatalogScan,
+        Grant,
+        Heights,
+        Record,
+        ApplyRecord,
+        ApplyCatalog,
+        ApplyGrant,
+        KeyId,
+        BlobPossession,
+        BlobContinuation,
+        PublishBlob,
+    }
+
+    impl Boundary {
+        pub(crate) fn of(wire: &LogSyncWire) -> Option<Self> {
+            match wire {
+                LogSyncWire::PersonHello {
+                    content_key_id: Some(_),
+                    ..
+                } => Some(Self::KeyId),
+                LogSyncWire::Welcome { .. }
+                | LogSyncWire::Ready {
+                    protection: Some(_),
+                } => Some(Self::Grant),
+                LogSyncWire::Message(LogSyncMessage::Have(_)) => Some(Self::Heights),
+                LogSyncWire::Message(LogSyncMessage::Operation(_)) => Some(Self::Record),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) struct Pending {
+        boundary: Boundary,
+        prefix: usize,
+        entered: oneshot::Sender<Held>,
+    }
+
+    pub(crate) struct Gate(oneshot::Receiver<Held>);
+
+    impl Gate {
+        pub(crate) async fn entered(self) -> Held {
+            self.0
+                .await
+                .expect("the selected Person boundary was reached")
+        }
+    }
+
+    pub(crate) struct Held {
+        resume: mpsc::Sender<()>,
+        admitted: oneshot::Receiver<Option<usize>>,
+    }
+
+    impl Held {
+        pub(crate) async fn release(self) -> Option<usize> {
+            self.resume.send(()).unwrap();
+            self.admitted.await.unwrap_or(None)
+        }
+    }
+
+    pub(crate) struct Observation(oneshot::Sender<Option<usize>>);
+
+    impl Observation {
+        pub(crate) fn admitted(self, value: Option<usize>) {
+            let _ = self.0.send(value);
+        }
+    }
+
+    impl PeerSessions {
+        pub(crate) fn hold_person_boundary_for_test(&self, boundary: Boundary) -> Gate {
+            self.hold_person_boundary_after_prefix_for_test(boundary, 0)
+        }
+
+        pub(crate) fn hold_person_boundary_after_prefix_for_test(
+            &self,
+            boundary: Boundary,
+            prefix: usize,
+        ) -> Gate {
+            let (entered, gate) = oneshot::channel();
+            assert!(
+                self.person_fence
+                    .lock()
+                    .unwrap()
+                    .replace(Pending {
+                        boundary,
+                        prefix,
+                        entered
+                    })
+                    .is_none()
+            );
+            Gate(gate)
+        }
+    }
+
+    impl SessionWork {
+        pub(crate) fn prepare_person_boundary(
+            &self,
+            boundary: Option<Boundary>,
+            offset: usize,
+            end: usize,
+        ) -> (usize, Option<Observation>) {
+            let mut next = self.sessions.person_fence.lock().unwrap();
+            let Some(pending) = next
+                .as_ref()
+                .filter(|pending| Some(pending.boundary) == boundary)
+            else {
+                return (end, None);
+            };
+            if offset < pending.prefix {
+                assert!(pending.prefix < end);
+                return (pending.prefix, None);
+            }
+            let pending = next.take().unwrap();
+            drop(next);
+            let (resume, wait) = mpsc::channel();
+            let (admitted, observed) = oneshot::channel();
+            pending
+                .entered
+                .send(Held {
+                    resume,
+                    admitted: observed,
+                })
+                .ok()
+                .expect("observer is still waiting");
+            wait.recv_timeout(Duration::from_secs(10))
+                .expect("test releases the Person boundary");
+            (end, Some(Observation(admitted)))
+        }
     }
 }

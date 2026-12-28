@@ -1,13 +1,14 @@
-//! `cloudless/blobs/2`: one authorized encoded-byte range per bounded session.
+//! Workspace and Person blob routes share one bounded encoded-byte range engine.
 //! Possession is never answered before current Installation and key-origin checks.
 use super::*;
 use crate::{
     PublicIdentity, WorkspaceId,
     network::{Network, ProtocolRegistration},
     synchronization::{
-        LogSyncHandler, SessionGrant,
+        LogSyncHandler, SessionGrant, SyncReceiver,
         limits::SessionLimits,
-        peer_sessions::{PeerSessions, SessionWork},
+        peer_sessions::{self, PeerSessions, PersonSendFence, SessionWork},
+        person_scope::PersonSession,
     },
 };
 use iroh::{
@@ -21,24 +22,22 @@ use tokio::time::timeout;
 pub(crate) mod test_peer;
 
 pub(crate) const ALPN: &[u8] = b"cloudless/blobs/2";
+pub(crate) const PERSON_BLOBS_ALPN: &[u8] = b"cloudless/person-blobs/1";
 #[derive(Clone)]
 pub(crate) struct Authority {
+    pub(crate) scope: [u8; 32],
     pub(crate) grant: SessionGrant,
     pub(crate) key: ContentKey,
+    pub(crate) person: Option<(PersonSession, Arc<dyn SyncReceiver>)>,
 }
 pub(crate) trait BlobReceiver: Send + Sync + 'static {
-    fn authority(
-        &self,
-        peer: PublicIdentity,
-        workspace: WorkspaceId,
-        package: &str,
-    ) -> Result<Authority, BlobError>;
+    fn authority(&self, peer: PublicIdentity, scope: &BlobScope) -> Result<Authority, BlobError>;
     fn commit(
         &self,
         peer: PublicIdentity,
-        workspace: WorkspaceId,
-        package: &str,
+        scope: &BlobScope,
         grant: SessionGrant,
+        person: Option<PersonSession>,
         publish: &mut dyn FnMut() -> Result<(), BlobError>,
     ) -> Result<(), BlobError>;
     fn mismatch(&self, workspace: WorkspaceId, peer: PublicIdentity);
@@ -74,30 +73,38 @@ impl BlobServices {
         .map_err(crate::diag::fault!(BlobError::Closed))?
     }
 }
-struct Handler(BlobServices);
+struct Handler(BlobServices, bool);
 impl std::fmt::Debug for Handler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BlobHandler").finish_non_exhaustive()
     }
 }
-pub(crate) fn registration(services: BlobServices) -> ProtocolRegistration {
-    (ALPN.to_vec(), Box::new(Handler(services)))
+pub(crate) fn registrations(services: BlobServices) -> [ProtocolRegistration; 2] {
+    [
+        (ALPN.to_vec(), Box::new(Handler(services.clone(), false))),
+        (
+            PERSON_BLOBS_ALPN.to_vec(),
+            Box::new(Handler(services, true)),
+        ),
+    ]
 }
 
 #[derive(Clone)]
 struct Request {
-    workspace: WorkspaceId,
-    package: String,
+    scope: BlobScope,
     blob: BlobDescriptor,
     offset: u64,
     grant: SessionGrant,
 }
 impl Request {
     fn encode(&self) -> Vec<u8> {
-        let mut b = vec![1];
-        b.extend_from_slice(self.workspace.as_bytes());
-        b.extend_from_slice(&(self.package.len() as u16).to_be_bytes());
-        b.extend_from_slice(self.package.as_bytes());
+        let mut b = vec![if self.scope.person.is_some() { 2 } else { 1 }];
+        b.extend_from_slice(self.scope.workspace.as_bytes());
+        if let Some(person) = self.scope.person {
+            b.extend_from_slice(&person.0);
+        }
+        b.extend_from_slice(&(self.scope.package.len() as u16).to_be_bytes());
+        b.extend_from_slice(self.scope.package.as_bytes());
         b.extend_from_slice(&self.blob.id.0);
         b.extend_from_slice(&self.blob.sha256);
         b.extend_from_slice(&self.blob.size.to_be_bytes());
@@ -106,15 +113,20 @@ impl Request {
         b.extend_from_slice(&self.grant.content_key_id.unwrap_or([0; 32]));
         b
     }
-    fn decode(bytes: &[u8]) -> Result<Self, BlobError> {
-        fn decode(bytes: &[u8]) -> Option<Request> {
+    fn decode(bytes: &[u8], person_route: bool) -> Result<Self, BlobError> {
+        fn decode(bytes: &[u8], person_route: bool) -> Option<Request> {
             let mut r = crate::encoding::ByteReader::new(bytes);
-            if r.take_u8()? != 1 {
+            if r.take_u8()? != if person_route { 2 } else { 1 } {
                 return None;
             }
             let workspace = WorkspaceId::from_bytes(r.take_array()?);
+            let person = if person_route {
+                Some(crate::PersonScopeId(r.take_array()?))
+            } else {
+                None
+            };
             let len = u16::from_be_bytes(r.take_array()?) as usize;
-            if len == 0 || len > 256 {
+            if len == 0 || len > crate::synchronization::limits::MAX_PACKAGE_IDENTITY {
                 return None;
             }
             let package = std::str::from_utf8(r.take(len)?).ok()?.to_owned();
@@ -136,14 +148,17 @@ impl Request {
                 return None;
             }
             Some(Request {
-                workspace,
-                package,
+                scope: BlobScope {
+                    workspace,
+                    package,
+                    person,
+                },
                 blob,
                 offset,
                 grant,
             })
         }
-        decode(bytes).ok_or(BlobError::InvalidInput)
+        decode(bytes, person_route).ok_or(BlobError::InvalidInput)
     }
 }
 fn check(
@@ -151,9 +166,9 @@ fn check(
     peer: PublicIdentity,
     request: &Request,
 ) -> Result<Authority, BlobError> {
-    let authority = receiver.authority(peer, request.workspace, &request.package)?;
+    let authority = receiver.authority(peer, &request.scope)?;
     if authority.grant != request.grant {
-        receiver.mismatch(request.workspace, peer);
+        receiver.mismatch(request.scope.workspace, peer);
         return Err(BlobError::NotAuthorized);
     }
     Ok(authority)
@@ -169,6 +184,40 @@ async fn write_packet(
         .await
         .map_err(crate::diag::fault!(BlobError::Closed))
 }
+fn person_fence(authority: &Authority, work: &Arc<SessionWork>) -> Option<PersonSendFence> {
+    authority
+        .person
+        .as_ref()
+        .map(|(session, receiver)| PersonSendFence {
+            session: *session,
+            receiver: Arc::clone(receiver),
+            work: Arc::clone(work),
+        })
+}
+
+async fn write_disclosure(
+    mut send: iroh::endpoint::SendStream,
+    bytes: &[u8],
+    fence: Option<&PersonSendFence>,
+    #[cfg(test)] boundary: Option<peer_sessions::person_fence_for_test::Boundary>,
+) -> Result<iroh::endpoint::SendStream, BlobError> {
+    if let Some(fence) = fence {
+        let mut packet = (bytes.len() as u32).to_be_bytes().to_vec();
+        packet.extend_from_slice(bytes);
+        return fence
+            .write_all(
+                send,
+                packet,
+                #[cfg(test)]
+                boundary,
+            )
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed));
+    }
+    write_packet(&mut send, bytes).await?;
+    Ok(send)
+}
+
 async fn read_packet(
     recv: &mut iroh::endpoint::RecvStream,
     max: usize,
@@ -219,7 +268,7 @@ impl ProtocolHandler for Handler {
         let mut cancel = self.0.sessions.subscribe(peer);
         let session = timeout(
             self.0.limits.session_timeout,
-            serve(&connection, &self.0, peer, work),
+            serve(&connection, &self.0, self.1, peer, work),
         );
         tokio::select! {result=session=>{if !matches!(result,Ok(Ok(()))) {connection.close(4u8.into(),b"blob session ended");}}, ()=crate::synchronization::peer_sessions::cancelled(&mut cancel)=>{connection.close(5u8.into(),b"not authorized");}}
         Ok(())
@@ -228,10 +277,11 @@ impl ProtocolHandler for Handler {
 async fn serve(
     connection: &Connection,
     services: &BlobServices,
+    person_route: bool,
     peer: PublicIdentity,
     work: Arc<SessionWork>,
 ) -> Result<(), BlobError> {
-    let (mut send, mut recv) = timeout(services.limits.hello_timeout, connection.accept_bi())
+    let (send, mut recv) = timeout(services.limits.hello_timeout, connection.accept_bi())
         .await
         .map_err(crate::diag::fault!(BlobError::Closed))?
         .map_err(crate::diag::fault!(BlobError::Closed))?;
@@ -241,25 +291,71 @@ async fn serve(
     )
     .await
     .map_err(crate::diag::fault!(BlobError::Closed))??;
-    let request = Request::decode(&bytes)?;
-    // No distinction between wrong membership, key, origin and quarantined scope.
+    let request = Request::decode(&bytes, person_route)?;
+    serve_request(send, recv, services, peer, request, work).await
+}
+
+async fn serve_request(
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    services: &BlobServices,
+    peer: PublicIdentity,
+    request: Request,
+    work: Arc<SessionWork>,
+) -> Result<(), BlobError> {
     let requested = request.clone();
-    let source = services
+    let opened = services
         .call(&work, move |receiver, store| {
             let authority = check(receiver, peer, &requested)?;
-            let scope =
-                crate::synchronization::scope_digest(&requested.package, requested.workspace);
-            let source =
-                store.open_encoded(&authority.key, scope, requested.blob, requested.offset)?;
+            let source = store.open_encoded(
+                &authority.key,
+                authority.scope,
+                requested.blob,
+                requested.offset,
+            );
             check(receiver, peer, &requested)?;
-            Ok(source)
+            Ok((authority, source))
         })
         .await;
+    let (fence, source) = match opened {
+        Ok((authority, source)) => (person_fence(&authority, &work), source),
+        Err(error) => (None, Err(error)),
+    };
+    let local_cancel = fence.as_ref().map(|_| {
+        services
+            .sessions
+            .subscribe_person_workspace(request.scope.workspace)
+    });
+    tokio::select! {
+        result = serve_opened((send, recv), services, peer, request, work, fence.as_ref(), source) => result,
+        () = peer_sessions::person_workspace_cancelled(local_cancel) => Err(BlobError::NotAuthorized),
+    }
+}
+
+async fn serve_opened(
+    (mut send, mut recv): (iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+    services: &BlobServices,
+    peer: PublicIdentity,
+    request: Request,
+    work: Arc<SessionWork>,
+    fence: Option<&PersonSendFence>,
+    source: Result<std::fs::File, BlobError>,
+) -> Result<(), BlobError> {
     let mut source = match source {
         Ok(source) => source,
         Err(error) => {
+            // A generic refusal contains no possession signal. Even a missing
+            // response requires the same final transport admission as Have.
             let tag = if error == BlobError::NotPresent { 1 } else { 0 };
-            write_packet(&mut send, &[tag]).await?;
+            send = write_disclosure(
+                send,
+                &[tag],
+                fence,
+                #[cfg(test)]
+                (tag == 1)
+                    .then_some(peer_sessions::person_fence_for_test::Boundary::BlobPossession),
+            )
+            .await?;
             send.finish()
                 .map_err(crate::diag::fault!(BlobError::Closed))?;
             let _ack = read_packet(&mut recv, 1).await?;
@@ -269,7 +365,7 @@ async fn serve(
     #[cfg(any(test, feature = "test-hooks"))]
     {
         let response = *services.response.lock().expect("test response lock");
-        if let Some(response) = response {
+        if let Some(response) = response.filter(|_| request.scope.person.is_none()) {
             return test_peer::respond(
                 &mut send, &mut recv, services, peer, request, source, &work, response,
             )
@@ -282,7 +378,14 @@ async fn serve(
     have.extend_from_slice(&total.to_be_bytes());
     have.extend_from_slice(&request.offset.to_be_bytes());
     have.extend_from_slice(&payload.to_be_bytes());
-    write_packet(&mut send, &have).await?;
+    send = write_disclosure(
+        send,
+        &have,
+        fence,
+        #[cfg(test)]
+        Some(peer_sessions::person_fence_for_test::Boundary::BlobPossession),
+    )
+    .await?;
     let mut offset = request.offset;
     let end = offset + payload;
     while offset < end {
@@ -299,7 +402,15 @@ async fn serve(
         source = result.0;
         let mut frame = offset.to_be_bytes().to_vec();
         frame.extend_from_slice(&result.1);
-        write_packet(&mut send, &frame).await?;
+        send = write_disclosure(
+            send,
+            &frame,
+            fence,
+            #[cfg(test)]
+            (offset != request.offset)
+                .then_some(peer_sessions::person_fence_for_test::Boundary::BlobContinuation),
+        )
+        .await?;
         offset += result.1.len() as u64;
     }
     send.finish()
@@ -315,8 +426,7 @@ async fn serve(
 pub(crate) async fn fetch(
     network: &Network,
     services: &BlobServices,
-    workspace: WorkspaceId,
-    package: String,
+    scope: BlobScope,
     address: iroh_base::EndpointAddr,
     generation: i64,
     peers: Vec<PublicIdentity>,
@@ -327,18 +437,18 @@ pub(crate) async fn fetch(
     timeout(services.limits.session_timeout,network.run_outbound(BlobError::Capacity,move|endpoint,permit|async move{
         let work=services.sessions.begin_outbound_work(peer,permit).ok_or(BlobError::Capacity)?;
         let mut cancel=services.sessions.subscribe(peer);
-        tokio::select!{result=fetch_body(endpoint,&services,workspace,package,address,generation,peers,work)=>result,()=crate::synchronization::peer_sessions::cancelled(&mut cancel)=>Err(BlobError::NotAuthorized)}
+        let local_cancel = scope.person.map(|_| services.sessions.subscribe_person_workspace(scope.workspace));
+        tokio::select! {
+            result=fetch_body(endpoint,&services,scope,address,generation,peers,work)=>result,
+            ()=peer_sessions::cancelled(&mut cancel)=>Err(BlobError::NotAuthorized),
+            ()=peer_sessions::person_workspace_cancelled(local_cancel)=>Err(BlobError::NotAuthorized),
+        }
     })).await.map_err(crate::diag::fault!(BlobError::Closed))?
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one bounded blob peer pass carries its durable generation and admission lease"
-)]
 async fn fetch_body(
     endpoint: iroh::Endpoint,
     services: &BlobServices,
-    workspace: WorkspaceId,
-    package: String,
+    scope: BlobScope,
     address: iroh_base::EndpointAddr,
     generation: i64,
     peers: Vec<PublicIdentity>,
@@ -346,20 +456,22 @@ async fn fetch_body(
 ) -> Result<bool, BlobError> {
     let peer = PublicIdentity::from_bytes(*address.id.as_bytes())
         .map_err(crate::diag::fault!(BlobError::InvalidInput))?;
-    let scoped_package = package.clone();
+    let selection = scope.clone();
     let (authority, download) = services
         .call(&work, move |receiver, store| {
-            let authority = receiver.authority(peer, workspace, &scoped_package)?;
-            let scope = crate::synchronization::scope_digest(&scoped_package, workspace);
-            Ok((authority, store.next_download(scope, peer, generation)?))
+            let authority = receiver.authority(peer, &selection)?;
+            let download = store.next_download(authority.scope, peer, generation)?;
+            Ok((authority, download))
         })
         .await?;
     let Some((download, download_lease)) = download else {
         return Ok(false);
     };
+    let workspace = scope.workspace;
+    let person = authority.person.as_ref().map(|(session, _)| *session);
+    let fence = person_fence(&authority, &work);
     let request = Request {
-        workspace,
-        package,
+        scope,
         blob: download.blob,
         offset: download.offset,
         grant: authority.grant,
@@ -367,22 +479,36 @@ async fn fetch_body(
     let exchange = async {
         let connection = timeout(
             services.limits.connect_timeout,
-            endpoint.connect(address, ALPN),
+            endpoint.connect(
+                address,
+                if person.is_some() {
+                    PERSON_BLOBS_ALPN
+                } else {
+                    ALPN
+                },
+            ),
         )
         .await
         .map_err(crate::diag::fault!(BlobError::Closed))?
         .map_err(|error| {
-            if crate::network::no_common_protocol(&error) {
+            if person.is_none() && crate::network::no_common_protocol(&error) {
                 crate::diag::fault!(BlobError::Closed)(crate::OnboardingError::UpgradeRequired)
             } else {
                 crate::diag::fault!(BlobError::Closed)(error)
             }
         })?;
-        let (mut send, mut recv) = connection
+        let (send, mut recv) = connection
             .open_bi()
             .await
             .map_err(crate::diag::fault!(BlobError::Closed))?;
-        write_packet(&mut send, &request.encode()).await?;
+        let send = write_disclosure(
+            send,
+            &request.encode(),
+            fence.as_ref(),
+            #[cfg(test)]
+            None,
+        )
+        .await?;
         let have = read_packet(&mut recv, 25).await?;
         if have == [0] {
             services.receiver.mismatch(workspace, peer);
@@ -390,9 +516,17 @@ async fn fetch_body(
         }
         if have == [1] {
             eof(&mut recv).await?;
-            write_packet(&mut send, &[1]).await?;
+            let mut send = write_disclosure(
+                send,
+                &[1],
+                fence.as_ref(),
+                #[cfg(test)]
+                None,
+            )
+            .await?;
             send.finish()
                 .map_err(crate::diag::fault!(BlobError::Closed))?;
+            let _ = send.stopped().await;
             return Err(BlobError::NotPresent);
         }
         if have.len() != 25 || have[0] != 2 {
@@ -424,7 +558,14 @@ async fn fetch_body(
                 .call(&work, move |receiver, store| {
                     let _lease = lease;
                     check(receiver, peer, &requested)?;
-                    store.receive_frame(download, offset, &frame[8..])
+                    let mut admit = |change: &mut dyn FnMut() -> Result<(), BlobError>| {
+                        if person.is_some() {
+                            receiver.commit(peer, &requested.scope, requested.grant, person, change)
+                        } else {
+                            change()
+                        }
+                    };
+                    store.receive_frame(download, offset, &frame[8..], &mut admit)
                 })
                 .await?;
             offset += length as u64;
@@ -434,26 +575,53 @@ async fn fetch_body(
         if offset == total {
             let lease = Arc::clone(&download_lease);
             let requested = request.clone();
+            #[cfg(test)]
+            let work_for_test = Arc::clone(&work);
             services
                 .call(&work, move |receiver, store| {
                     let _lease = lease;
                     let authority = check(receiver, peer, &requested)?;
                     store.promote_download(&authority.key, download, |publish| {
-                        receiver.commit(
+                        #[cfg(test)]
+                        let (_, held) = work_for_test.prepare_person_boundary(
+                            person.map(|_| {
+                                peer_sessions::person_fence_for_test::Boundary::PublishBlob
+                            }),
+                            0,
+                            0,
+                        );
+                        let result = receiver.commit(
                             peer,
-                            workspace,
-                            &requested.package,
+                            &requested.scope,
                             requested.grant,
+                            person,
                             publish,
-                        )
+                        );
+                        #[cfg(test)]
+                        if let Some(held) = held {
+                            held.admitted(result.as_ref().ok().map(|_| 1));
+                        }
+                        result
                     })?;
                     store.cleanup_downloads()
                 })
                 .await?;
         }
-        write_packet(&mut send, &[1]).await?;
+        let mut send = write_disclosure(
+            send,
+            &[1],
+            fence.as_ref(),
+            #[cfg(test)]
+            None,
+        )
+        .await?;
         send.finish()
             .map_err(crate::diag::fault!(BlobError::Closed))?;
+        // finish queues FIN; dropping the last connection handle here can
+        // strand the responder after the ACK but before EOF. Keep it alive
+        // until transport acknowledgement or peer close. The range is already
+        // durable, and cancellation and the session deadline still apply.
+        let _ = send.stopped().await;
         Ok(())
     };
     let cancelled = async {
@@ -499,10 +667,11 @@ pub(crate) async fn probe(
     endpoint: &iroh::Endpoint,
     address: iroh_base::EndpointAddr,
     bytes: Vec<u8>,
+    alpn: &[u8],
 ) -> Result<Vec<u8>, BlobError> {
     timeout(std::time::Duration::from_secs(10), async {
         let connection = endpoint
-            .connect(address, ALPN)
+            .connect(address, alpn)
             .await
             .map_err(crate::diag::fault!(BlobError::Closed))?;
         let (mut send, mut recv) = connection
@@ -520,6 +689,51 @@ pub(crate) async fn probe(
     .map_err(crate::diag::fault!(BlobError::Closed))?
 }
 
+/// Captures a small fixture's complete reply to an ordinary Workspace request.
+#[cfg(test)]
+pub(crate) async fn workspace_reply_for_test(
+    endpoint: &iroh::Endpoint,
+    address: iroh_base::EndpointAddr,
+    scope: BlobScope,
+    blob: BlobDescriptor,
+    grant: SessionGrant,
+) -> Result<(Vec<u8>, Vec<u8>), BlobError> {
+    assert!(scope.person.is_none());
+    let request = Request {
+        scope,
+        blob,
+        offset: 0,
+        grant,
+    };
+    timeout(SessionLimits::CURRENT.session_timeout, async {
+        let connection = endpoint
+            .connect(address, ALPN)
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        write_packet(&mut send, &request.encode()).await?;
+        let reply = read_packet(&mut recv, 25).await?;
+        // This fixture can fit in one data packet. Read to EOF so an extra
+        // packet on a missing reply is observable rather than discarded.
+        let frames = recv
+            .read_to_end(4 + SessionLimits::CURRENT.frame_bytes)
+            .await
+            .map_err(crate::diag::fault!(BlobError::Integrity))?;
+        write_packet(&mut send, &[1]).await?;
+        send.finish()
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        send.stopped()
+            .await
+            .map_err(crate::diag::fault!(BlobError::Closed))?;
+        Ok((reply, frames))
+    })
+    .await
+    .map_err(crate::diag::fault!(BlobError::Closed))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,8 +741,7 @@ mod tests {
     #[test]
     fn blob_hello_refuses_truncation_extension_versions_sizes_offsets_and_scope_bounds() {
         let request = Request {
-            workspace: WorkspaceId::from_bytes([1; 16]),
-            package: "dev.test.blobs".into(),
+            scope: BlobScope::new(WorkspaceId::from_bytes([1; 16]), "dev.test.blobs", None),
             blob: BlobDescriptor {
                 id: BlobId([2; 32]),
                 sha256: [3; 32],
@@ -540,32 +753,41 @@ mod tests {
                 content_key_id: Some([5; 32]),
             },
         };
+        let mut private = request.clone();
+        private.scope.person = Some(crate::PersonScopeId([6; 32]));
+        let person_bytes = private.encode();
+        assert!(Request::decode(&person_bytes, true).is_ok());
+        assert!(Request::decode(&person_bytes, false).is_err());
+        for end in 0..person_bytes.len() {
+            assert!(Request::decode(&person_bytes[..end], true).is_err());
+        }
         let bytes = request.encode();
+        assert!(Request::decode(&bytes, true).is_err());
         assert!(bytes.len() <= SessionLimits::CURRENT.hello_bytes);
-        assert!(Request::decode(&bytes).is_ok());
+        assert!(Request::decode(&bytes, false).is_ok());
         for end in 0..bytes.len() {
-            assert!(Request::decode(&bytes[..end]).is_err());
+            assert!(Request::decode(&bytes[..end], false).is_err());
         }
         let mut extended = bytes.clone();
         extended.push(0);
-        assert!(Request::decode(&extended).is_err());
+        assert!(Request::decode(&extended, false).is_err());
         let mut version = bytes.clone();
         version[0] = 2;
-        assert!(Request::decode(&version).is_err());
+        assert!(Request::decode(&version, false).is_err());
         for size in [MAX_PLAIN + 1, u64::MAX] {
             let mut bad = request.clone();
             bad.blob.size = size;
-            assert!(Request::decode(&bad.encode()).is_err());
+            assert!(Request::decode(&bad.encode(), false).is_err());
         }
         for offset in [format::encoded_size(MAX_PLAIN).unwrap() + 1, u64::MAX] {
             let mut bad = request.clone();
             bad.offset = offset;
-            assert!(Request::decode(&bad.encode()).is_err());
+            assert!(Request::decode(&bad.encode(), false).is_err());
         }
         for package in [String::new(), "x".repeat(257), "dev.test.é".into()] {
             let mut bad = request.clone();
-            bad.package = package;
-            assert!(Request::decode(&bad.encode()).is_err());
+            bad.scope.package = package;
+            assert!(Request::decode(&bad.encode(), false).is_err());
         }
     }
 }

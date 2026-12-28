@@ -697,16 +697,18 @@ impl HostStreamSender {
         self.setup.clone()
     }
 
+    pub(crate) fn opening_closed(&self) -> bool {
+        self.opening_closed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Setup and delivery use the same data lane, so values cannot overtake ready.
     pub(crate) async fn ready(&self, id: &str) -> Result<(), PackageErrorCode> {
         let Some(setup) = &self.setup else {
             return Ok(());
         };
         setup.check()?;
-        if self
-            .opening_closed
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.opening_closed() {
             return Err(PackageErrorCode::Cancelled);
         }
         tokio::time::timeout_at(
@@ -1282,15 +1284,15 @@ async fn reader_task<R>(
                         Err(CapabilityFailure {
                             code: PackageErrorCode::DeadlineExceeded,
                             // A state-changing call whose Core work had already
-                            // begun may still commit. `append` is content
-                            // idempotent, so the Package can retry it.
+                            // begun may still commit. Append and exact Person-scope
+                            // creation retries are idempotent.
                             outcome_uncertain: (method == "invoke"
                                 && payload.get("kind").and_then(Value::as_str)
                                     == Some("command"))
                                 // Port work may own a detached task that can dispatch
                                 // *after* this outer timeout. Without a fence, a
                                 // certain timeout would invite a duplicate write.
-                                || (method == "append"
+                                || (matches!(method.as_str(), "append" | "create_person_scope")
                                     && started.load(std::sync::atomic::Ordering::Acquire)),
                             package_error: None,
                         })

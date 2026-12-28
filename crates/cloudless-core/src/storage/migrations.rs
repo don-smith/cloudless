@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::diag::fault;
 use crate::error::StorageError;
 
-const LATEST_SCHEMA_VERSION: i64 = 26;
+const LATEST_SCHEMA_VERSION: i64 = 30;
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_core.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_workspaces_membership.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_invitations.sql");
@@ -34,6 +34,13 @@ const MIGRATION_0024: &str = include_str!("../../migrations/0024_device_pairing.
 const MIGRATION_0025: &str = include_str!("../../migrations/0025_principal_name_membership.sql");
 const MIGRATION_0026: &str = include_str!("../../migrations/0026_device_pairing_redemption.sql");
 
+const MIGRATION_0027: &str = include_str!("../../migrations/0027_person_record_scopes.sql");
+
+const MIGRATION_0028: &str = include_str!("../../migrations/0028_person_scope_catalog.sql");
+
+const MIGRATION_0029: &str = include_str!("../../migrations/0029_person_blob_scopes.sql");
+const MIGRATION_0030: &str = include_str!("../../migrations/0030_blob_owner_lookup.sql");
+
 pub(super) fn apply(connection: &mut Connection) -> Result<(), StorageError> {
     // A batch may rebuild a table that other tables reference (0016 does), and
     // SQLite can only drop such a table while foreign keys are off. The pragma
@@ -42,6 +49,9 @@ pub(super) fn apply(connection: &mut Connection) -> Result<(), StorageError> {
         .pragma_update(None, "foreign_keys", "OFF")
         .map_err(fault!(StorageError::Database))?;
     let result = apply_batches(connection);
+    connection
+        .pragma_update(None, "legacy_alter_table", "OFF")
+        .map_err(fault!(StorageError::Database))?;
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(fault!(StorageError::Database))?;
@@ -188,6 +198,36 @@ fn apply_batches(connection: &mut Connection) -> Result<(), StorageError> {
     if current_version < 26 {
         transaction
             .execute_batch(MIGRATION_0026)
+            .map_err(fault!(StorageError::Migration))?;
+    }
+    if current_version < 27 {
+        transaction
+            .execute_batch(MIGRATION_0027)
+            .map_err(fault!(StorageError::Migration))?;
+    }
+    if current_version < 28 {
+        transaction
+            .execute_batch(MIGRATION_0028)
+            .map_err(fault!(StorageError::Migration))?;
+    }
+    if current_version < 29 {
+        transaction
+            .execute_batch(MIGRATION_0029)
+            .map_err(fault!(StorageError::Migration))?;
+        let has_orphan: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(fault!(StorageError::Migration))?;
+        if has_orphan {
+            return Err(StorageError::Migration);
+        }
+    }
+    if current_version < 30 {
+        transaction
+            .execute_batch(MIGRATION_0030)
             .map_err(fault!(StorageError::Migration))?;
     }
     transaction

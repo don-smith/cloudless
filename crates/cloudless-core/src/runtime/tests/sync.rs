@@ -229,6 +229,7 @@ async fn current_peer_forwards_record_from_historical_member() {
     // Bob's own operation is read while Bob is still a current Member: the
     // gate now refuses a revoked Installation on its own sessions too.
     let bob_receiver = RuntimeSyncReceiver {
+        person: None,
         state: Arc::downgrade(&bob.state),
         clock: Arc::new(SystemClock),
         demand: Arc::clone(&bob.membership_demand),
@@ -285,6 +286,7 @@ async fn current_peer_forwards_record_from_historical_member() {
         .unwrap();
 
     let carol_receiver = RuntimeSyncReceiver {
+        person: None,
         state: Arc::downgrade(&carol.state),
         clock: Arc::new(SystemClock),
         demand: Arc::clone(&carol.membership_demand),
@@ -385,6 +387,7 @@ async fn invalid_remote_sequence_isolated_before_journal_commit() {
         )
     };
     let receiver = RuntimeSyncReceiver {
+        person: None,
         state: Arc::downgrade(&a.state),
         clock: Arc::new(SystemClock),
         demand: Arc::clone(&a.membership_demand),

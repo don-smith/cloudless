@@ -15,8 +15,8 @@ use std::time::Duration;
 // exactly the deadlines the driver waits on.
 use tokio::time::Instant;
 
-use super::limits::SchedulerLimits;
-use crate::{PublicIdentity, WorkspaceId};
+use super::{PersonScopeId, limits::SchedulerLimits, person_catalog::CatalogKey};
+use crate::{PublicIdentity, WorkspaceId, WorkspacePersonId};
 
 /// One unit of synchronization work with one peer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,11 +36,24 @@ pub(crate) enum JobKey {
         workspace: WorkspaceId,
         package: String,
         peer: PublicIdentity,
+        person: Option<(PersonScopeId, WorkspacePersonId)>,
     },
     ScopeKeyDemand {
         scope: [u8; 32],
         workspace: WorkspaceId,
         package: String,
+        peer: PublicIdentity,
+    },
+    PersonRecords {
+        scope: [u8; 32],
+        id: PersonScopeId,
+        workspace: WorkspaceId,
+        package: String,
+        peer: PublicIdentity,
+        demand: bool,
+    },
+    PersonCatalog {
+        catalog: CatalogKey,
         peer: PublicIdentity,
     },
 }
@@ -51,7 +64,9 @@ impl JobKey {
             Self::Membership { peer, .. }
             | Self::Records { peer, .. }
             | Self::ScopeKeyDemand { peer, .. }
-            | Self::Blobs { peer, .. } => *peer,
+            | Self::Blobs { peer, .. }
+            | Self::PersonRecords { peer, .. }
+            | Self::PersonCatalog { peer, .. } => *peer,
         }
     }
 
@@ -60,8 +75,26 @@ impl JobKey {
             Self::Membership { workspace, .. }
             | Self::Records { workspace, .. }
             | Self::ScopeKeyDemand { workspace, .. }
-            | Self::Blobs { workspace, .. } => *workspace,
+            | Self::Blobs { workspace, .. }
+            | Self::PersonRecords { workspace, .. } => *workspace,
+            Self::PersonCatalog { catalog, .. } => catalog.workspace,
         }
+    }
+
+    pub(crate) const fn is_private(&self) -> bool {
+        matches!(
+            self,
+            Self::PersonRecords { .. }
+                | Self::PersonCatalog { .. }
+                | Self::Blobs {
+                    person: Some(_),
+                    ..
+                }
+        )
+    }
+
+    const fn is_catalog(&self) -> bool {
+        matches!(self, Self::PersonCatalog { .. })
     }
 
     const fn is_membership(&self) -> bool {
@@ -74,6 +107,10 @@ impl JobKey {
             "membership"
         } else if matches!(self, Self::Blobs { .. }) {
             "blobs"
+        } else if matches!(self, Self::PersonCatalog { .. }) {
+            "Person catalog"
+        } else if matches!(self, Self::PersonRecords { .. }) {
+            "Person records"
         } else {
             "records"
         }
@@ -142,6 +179,8 @@ struct JobState {
     /// A job the scheduler added itself, which a durable load must not drop
     /// before it has been dispatched.
     forced: bool,
+    optional_failures: u32,
+    optional_retry: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -211,6 +250,14 @@ impl SchedulerCore {
                             dispatched_generation: 0,
                             in_flight: false,
                             forced: false,
+                            optional_failures: self
+                                .jobs
+                                .get(&job.key)
+                                .map_or(0, |job| job.optional_failures),
+                            optional_retry: self
+                                .jobs
+                                .get(&job.key)
+                                .and_then(|job| job.optional_retry),
                         },
                     );
                 }
@@ -223,11 +270,27 @@ impl SchedulerCore {
     /// Adds a membership job that survives the next durable load.
     pub(crate) fn force_membership(&mut self, workspace: WorkspaceId, peer: PublicIdentity) {
         let key = JobKey::Membership { workspace, peer };
+        if self.jobs.len() >= self.limits.max_scheduled_jobs && !self.jobs.contains_key(&key) {
+            // The displaced job remains durable. Membership keeps precedence
+            // without growing a second, uncapped queue of forced jobs.
+            let replaceable = self
+                .jobs
+                .iter()
+                .rev()
+                .find(|(key, job)| !key.is_membership() && !job.in_flight);
+            let Some((replaceable, _)) = replaceable else {
+                return;
+            };
+            let replaceable = replaceable.clone();
+            self.jobs.remove(&replaceable);
+        }
         let entry = self.jobs.entry(key).or_insert(JobState {
             generation: 0,
             dispatched_generation: 0,
             in_flight: false,
             forced: true,
+            optional_failures: 0,
+            optional_retry: None,
         });
         entry.forced = true;
         self.reconcile_peers();
@@ -255,6 +318,14 @@ impl SchedulerCore {
             .is_some_and(|state| state.failures >= self.limits.failing_threshold)
     }
 
+    fn catalog_has_capacity(&self) -> bool {
+        self.jobs
+            .iter()
+            .filter(|(key, job)| key.is_catalog() && job.in_flight)
+            .count()
+            < self.limits.catalog_sessions
+    }
+
     /// The next job to dispatch, if any slot and any peer is eligible.
     ///
     /// At most one session per peer, at most `outbound_sessions` in all, and at
@@ -269,6 +340,7 @@ impl SchedulerCore {
             .iter()
             .filter(|(peer, state)| state.in_flight && self.is_failing(**peer))
             .count();
+        let catalog_has_capacity = self.catalog_has_capacity();
         for index in 0..self.order.len() {
             let peer = self.order[index];
             let Some(state) = self.peers.get(&peer) else {
@@ -280,7 +352,7 @@ impl SchedulerCore {
             if self.is_failing(peer) && failing_in_flight >= self.limits.failing_peer_slots {
                 continue;
             }
-            let Some(key) = self.next_job_for(peer) else {
+            let Some(key) = self.next_job_for(peer, now, catalog_has_capacity) else {
                 continue;
             };
             let generation = {
@@ -303,10 +375,19 @@ impl SchedulerCore {
         None
     }
 
-    fn next_job_for(&self, peer: PublicIdentity) -> Option<JobKey> {
+    fn next_job_for(
+        &self,
+        peer: PublicIdentity,
+        now: Instant,
+        catalog_has_capacity: bool,
+    ) -> Option<JobKey> {
         let mut non_membership: Option<&JobKey> = None;
         for (key, state) in &self.jobs {
-            if key.peer() != peer || state.in_flight {
+            if key.peer() != peer
+                || state.in_flight
+                || (key.is_catalog() && !catalog_has_capacity)
+                || state.optional_retry.is_some_and(|retry| retry > now)
+            {
                 continue;
             }
             if key.is_membership() {
@@ -343,7 +424,14 @@ impl SchedulerCore {
         let mut actions = Vec::new();
         match outcome {
             SessionOutcome::Completed { truncated } => {
-                self.succeed(peer);
+                if key.is_private() {
+                    if let Some(job) = self.jobs.get_mut(key) {
+                        job.optional_failures = 0;
+                        job.optional_retry = None;
+                    }
+                } else {
+                    self.succeed(peer);
+                }
                 actions.push(SchedulerAction::Health {
                     key: key.clone(),
                     outcome: PeerOutcome::Reachable,
@@ -360,7 +448,7 @@ impl SchedulerCore {
                 }
             }
             SessionOutcome::Unreachable => {
-                self.fail(peer, now);
+                self.fail(key, now);
                 actions.push(SchedulerAction::Health {
                     key: key.clone(),
                     outcome: PeerOutcome::Unreachable,
@@ -369,10 +457,10 @@ impl SchedulerCore {
             SessionOutcome::Busy => {
                 // Keep the same bounded backoff without changing reachability
                 // or consuming work that has not been exchanged.
-                self.fail(peer, now);
+                self.fail(key, now);
             }
             SessionOutcome::Failed | SessionOutcome::UpgradeRequired => {
-                self.fail(peer, now);
+                self.fail(key, now);
                 actions.push(SchedulerAction::Health {
                     key: key.clone(),
                     outcome: if outcome == SessionOutcome::UpgradeRequired {
@@ -383,7 +471,7 @@ impl SchedulerCore {
                 });
             }
             SessionOutcome::RefusedNotAuthorized => {
-                self.fail(peer, now);
+                self.fail(key, now);
                 actions.push(SchedulerAction::Health {
                     key: key.clone(),
                     outcome: PeerOutcome::Failed,
@@ -423,28 +511,46 @@ impl SchedulerCore {
         }
     }
 
-    fn fail(&mut self, peer: PublicIdentity, now: Instant) {
+    fn fail(&mut self, key: &JobKey, now: Instant) {
         let limits = self.limits;
         let jitter = self.jitter;
-        if let Some(state) = self.peers.get_mut(&peer) {
-            state.failures = state.failures.saturating_add(1);
-            let shift = state.failures.saturating_sub(1).min(20);
+        let failure = if key.is_private() {
+            // An optional private route cannot delay Workspace work on the same peer.
+            self.jobs
+                .get_mut(key)
+                .map(|job| (&mut job.optional_failures, &mut job.optional_retry))
+        } else {
+            self.peers
+                .get_mut(&key.peer())
+                .map(|peer| (&mut peer.failures, &mut peer.not_before))
+        };
+        if let Some((failures, retry)) = failure {
+            *failures = failures.saturating_add(1);
+            let shift = failures.saturating_sub(1).min(20);
             let delay = limits
                 .retry_base
-                .saturating_mul(1_u32.checked_shl(shift).unwrap_or(u32::MAX))
+                .saturating_mul(1_u32 << shift)
                 .min(limits.retry_cap);
-            state.not_before = Some(now + jitter(delay).min(limits.retry_cap));
+            *retry = Some(now + jitter(delay).min(limits.retry_cap));
         }
     }
 
-    /// When the next peer leaves backoff, if any is waiting.
+    /// The next usable retry, considering both shared and optional-route backoff.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.peers
+        if self.in_flight >= self.limits.outbound_sessions {
+            return None;
+        }
+        let catalog_has_capacity = self.catalog_has_capacity();
+        self.jobs
             .iter()
-            .filter(|(peer, state)| {
-                !state.in_flight && self.jobs.keys().any(|key| key.peer() == **peer)
+            .filter(|(key, job)| !job.in_flight && (!key.is_catalog() || catalog_has_capacity))
+            .filter_map(|(key, job)| {
+                let peer = self.peers.get(&key.peer())?;
+                if peer.in_flight {
+                    return None;
+                }
+                peer.not_before.max(job.optional_retry)
             })
-            .filter_map(|(_, state)| state.not_before)
             .min()
     }
 
@@ -946,6 +1052,148 @@ mod tests {
         assert_eq!(dispatched, 3);
     }
 
+    fn person_catalog(peer: u8, package: &str) -> JobKey {
+        JobKey::PersonCatalog {
+            catalog: CatalogKey::new(
+                workspace(),
+                package,
+                crate::WorkspacePersonId::from_bytes([7; 32]),
+            ),
+            peer: identity(peer),
+        }
+    }
+
+    /// Verifies: TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08 (ADR 0063).
+    #[test]
+    fn person_scope_catalog_saturation_shares_the_record_key_and_blob_budget() {
+        let now = Instant::now();
+        let mut catalogs = core();
+        catalogs.replace_due(
+            (1..=8)
+                .map(|peer| due(person_catalog(peer, "dev.test.catalog"), 1))
+                .collect(),
+            now,
+        );
+        assert!(catalogs.next_dispatch(now).is_some());
+        assert!(
+            catalogs.next_dispatch(now).is_none(),
+            "catalog pages leave slots free while awaiting peers"
+        );
+        let mut core = SchedulerCore::new(
+            SchedulerLimits {
+                max_scheduled_jobs: 8,
+                ..SchedulerLimits::CURRENT
+            },
+            no_jitter,
+        );
+        let blobs = JobKey::Blobs {
+            scope: [8; 32],
+            workspace: workspace(),
+            package: "dev.test.blobs".into(),
+            person: None,
+            peer: identity(8),
+        };
+        let private_blob = JobKey::Blobs {
+            scope: [9; 32],
+            workspace: workspace(),
+            package: "dev.test.blobs".into(),
+            peer: identity(7),
+            person: Some((
+                PersonScopeId([6; 32]),
+                WorkspacePersonId::from_bytes([5; 32]),
+            )),
+        };
+        let due_keys = [
+            person_catalog(1, "catalog.a"),
+            person_catalog(2, "catalog.b"),
+            person_catalog(3, "catalog.c"),
+            membership(1),
+            records(4, "dev.test.records"),
+            demand(5),
+            blobs.clone(),
+            private_blob.clone(),
+            person_catalog(10, "catalog.over-cap"),
+        ];
+        core.replace_due(due_keys.into_iter().map(|key| due(key, 1)).collect(), now);
+        assert_eq!(
+            core.snapshot().iter().map(|peer| peer.jobs).sum::<usize>(),
+            8
+        );
+        let mut running = Vec::new();
+        while let Some(job) = core.next_dispatch(now) {
+            running.push(job.key);
+        }
+        assert_eq!(running.len(), 4);
+        assert!(running.contains(&membership(1)));
+        assert_eq!(
+            running
+                .iter()
+                .filter(|key| matches!(key, JobKey::PersonCatalog { .. }))
+                .count(),
+            1
+        );
+        let mut seen = running.iter().cloned().collect::<BTreeSet<_>>();
+        while !running.is_empty() {
+            for key in running.drain(..) {
+                let _ = core.complete(&key, SessionOutcome::Completed { truncated: false }, now);
+            }
+            while let Some(job) = core.next_dispatch(now) {
+                seen.insert(job.key.clone());
+                running.push(job.key);
+            }
+            assert!(running.len() <= 4);
+            assert!(
+                running
+                    .iter()
+                    .filter(|key| matches!(key, JobKey::PersonCatalog { .. }))
+                    .count()
+                    <= 1
+            );
+        }
+        assert!(seen.contains(&blobs));
+        assert!(seen.contains(&private_blob));
+        assert!(seen.contains(&records(4, "dev.test.records")));
+        assert!(seen.contains(&demand(5)));
+        assert!(seen.contains(&person_catalog(1, "catalog.a")));
+        assert!(!seen.contains(&person_catalog(10, "catalog.over-cap")));
+    }
+
+    /// Verifies: TEAM.SYS.TRANS-R06, TEAM.SYS.TRANS-R07 (ADR 0063).
+    #[test]
+    fn person_scope_optional_failure_keeps_demand_without_delaying_workspace_work() {
+        let now = Instant::now();
+        let mut core = core();
+        let private = person_catalog(1, "dev.test.catalog");
+        let record = records(1, "dev.test.records");
+        core.replace_due(vec![due(private.clone(), 1)], now);
+        assert_eq!(core.next_dispatch(now).unwrap().key, private);
+        let actions = core.complete(&private, SessionOutcome::Unreachable, now);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, SchedulerAction::Consume { .. }))
+        );
+        core.replace_due(
+            vec![
+                due(private.clone(), 1),
+                due(record.clone(), 1),
+                due(membership(1), 1),
+            ],
+            now,
+        );
+        assert_eq!(core.next_dispatch(now).unwrap().key, membership(1));
+        core.complete(
+            &membership(1),
+            SessionOutcome::Completed { truncated: false },
+            now,
+        );
+        assert_eq!(core.next_dispatch(now).unwrap().key, record);
+        core.complete(&record, SessionOutcome::Completed { truncated: false }, now);
+        assert!(core.next_dispatch(now).is_none());
+        let next = core.next_deadline().unwrap();
+        assert_eq!(core.next_dispatch(next).unwrap().key, private);
+    }
+
     #[test]
     fn production_jitter_stays_within_the_ratio_and_the_cap() {
         for _ in 0..64 {
@@ -972,6 +1220,7 @@ mod tests {
             scope: [seed; 32],
             workspace: workspace(),
             package: "dev.test.blobs".into(),
+            person: None,
             peer: identity(seed),
         };
         let mut jobs = (1..=4).map(|seed| due(blob(seed), 1)).collect::<Vec<_>>();

@@ -34,6 +34,7 @@ pub(crate) const MAX_CANONICAL_DECODED_BYTES: usize = 262_144;
 pub(crate) const MAX_AGENT_CANDIDATES: usize = 1024;
 /// The credit window the contract grants one stream.
 const MAX_STREAM_CREDIT: u64 = INITIAL_STREAM_CREDIT as u64;
+const MAX_LIVE_CAPABILITY_STREAMS: usize = 32;
 /// The largest record page one blocking read may return.
 ///
 /// A page is read against the credit the Package has released, so it can never
@@ -554,14 +555,13 @@ impl GenerationCapabilities {
                         output.setup(),
                     )
                     .await?;
-                let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-                let mut streams = self.streams.lock().await;
-                if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-                    drop(streams);
-                    broker.drop_event_subscription(&subscription).await;
-                    return Err(PackageErrorCode::Overloaded.into());
-                }
-                drop(streams);
+                let receiver = match self.reserve_stream(&stream_id).await {
+                    Ok(receiver) => receiver,
+                    Err(code) => {
+                        broker.drop_event_subscription(&subscription).await;
+                        return Err(code.into());
+                    }
+                };
                 let established = match subscription.check() {
                     Ok(()) => output.ready(&stream_id).await,
                     Err(code) => Err(code),
@@ -590,14 +590,13 @@ impl GenerationCapabilities {
                 return Ok(());
             }
             let query = broker.query_stream(route, object, output.setup()).await?;
-            let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-            let mut streams = self.streams.lock().await;
-            if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-                drop(streams);
-                let _ = query.client.stream_close(&query.id).await;
-                return Err(PackageErrorCode::Overloaded.into());
-            }
-            drop(streams);
+            let receiver = match self.reserve_stream(&stream_id).await {
+                Ok(receiver) => receiver,
+                Err(code) => {
+                    let _ = query.client.stream_close(&query.id).await;
+                    return Err(code.into());
+                }
+            };
             let revoked = query
                 .receiver
                 .revocation()
@@ -625,31 +624,50 @@ impl GenerationCapabilities {
         let core_workspace =
             cloudless_core::WorkspaceId::from_str(self.scope.workspace_id.as_str())
                 .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)?;
-        if grant.descriptor.kind == CapabilityKind::Blobs {
-            exact_fields(object, &["grant", "method"])?;
-            if method != "subscribe" {
-                return Err(PackageErrorCode::CapabilityRequestInvalid.into());
-            }
+        let catalog = grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
+            && grant.minor >= 2
+            && method == "subscribe_person_scopes";
+        if grant.descriptor.kind == CapabilityKind::Blobs || catalog {
+            let scope = if catalog {
+                exact_fields(object, &["grant", "method"])?;
+                None
+            } else {
+                if method != "subscribe" {
+                    return Err(PackageErrorCode::CapabilityRequestInvalid.into());
+                }
+                let scope = scope_selector(object, grant.minor)?;
+                exact_scoped_fields(object, &["grant", "method"], scope)?;
+                scope
+            };
             let core = self.core.clone();
             let package = self.scope.package_identity.as_str().to_owned();
-            let changes = self
-                .blob_work(Arc::new(AtomicBool::new(false)), move || {
-                    core.subscribe_blob_status(core_workspace, &package)
-                        .map_err(blobs::blob_error)
+            let (changes, receiver) = if catalog {
+                self.reserve_and_setup_stream(&stream_id, &output, move || {
+                    core.subscribe_person_scopes(core_workspace, &package)
+                        .map(Invalidations::Catalog)
+                        .map_err(person_scope_error)
                 })
-                .await?;
-            let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-            let mut streams = self.streams.lock().await;
-            if streams.len() >= 32 || streams.contains_key(&stream_id) {
-                return Err(PackageErrorCode::Overloaded.into());
-            }
-            streams.insert(stream_id.clone(), commands);
-            drop(streams);
+                .await?
+            } else {
+                let changes = self
+                    .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
+                        match scope {
+                            Some(scope) => {
+                                core.subscribe_person_blob_status(core_workspace, &package, scope)
+                            }
+                            None => core.subscribe_blob_status(core_workspace, &package),
+                        }
+                        .map(Invalidations::Blob)
+                        .map_err(blobs::blob_error)
+                    })
+                    .await?;
+                (changes, self.reserve_stream(&stream_id).await?)
+            };
             if let Err(code) = output.ready(&stream_id).await {
                 self.streams.lock().await.remove(&stream_id);
                 return Err(code.into());
             }
-            tokio::spawn(blobs::run_stream(
+            tokio::spawn(run_invalidation_stream(
                 changes,
                 stream_id,
                 receiver,
@@ -673,23 +691,30 @@ impl GenerationCapabilities {
             } else {
                 None
             };
-        let after_cursor = if grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
+        let records = if grant.descriptor.kind == CapabilityKind::ImmutableRecordLog
             && method == "subscribe"
         {
-            exact_fields(object, &["grant", "method", "afterCursor"])?;
-            Some(optional_cursor(object.get("afterCursor"))?)
+            let scope = scope_selector(object, grant.minor)?;
+            exact_scoped_fields(object, &["grant", "method", "afterCursor"], scope)?;
+            Some((scope, optional_cursor(object.get("afterCursor"))?))
         } else {
             None
         };
-        if after_epoch.is_none() && after_cursor.is_none() && after_profile_cursor.is_none() {
+        if after_epoch.is_none() && records.is_none() && after_profile_cursor.is_none() {
             return Err(PackageErrorCode::CapabilityRequestInvalid.into());
         }
-        let (commands, command_receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
-        let mut streams = self.streams.lock().await;
-        if streams.len() >= 32 || streams.insert(stream_id.clone(), commands).is_some() {
-            return Err(PackageErrorCode::Overloaded.into());
-        }
-        drop(streams);
+        let (opened_person, command_receiver) = if let Some((Some(scope), after)) = records {
+            let core = self.core.clone();
+            let package = self.scope.package_identity.as_str().to_owned();
+            let (opened, receiver) = self
+                .reserve_and_setup_stream(&stream_id, &output, move || {
+                    Ok(core.subscribe_person_records(core_workspace, &package, scope, after))
+                })
+                .await?;
+            (Some(opened), receiver)
+        } else {
+            (None, self.reserve_stream(&stream_id).await?)
+        };
         let core = self.core.clone();
         let all_streams = self.streams.clone();
         match grant.descriptor.kind {
@@ -722,7 +747,7 @@ impl GenerationCapabilities {
                 ));
             }
             CapabilityKind::ImmutableRecordLog => {
-                let after_cursor = after_cursor.expect("validated record cursor");
+                let (_, after_cursor) = records.expect("validated record cursor");
                 tokio::spawn(run_record_stream(
                     core,
                     core_workspace,
@@ -735,6 +760,7 @@ impl GenerationCapabilities {
                     all_streams,
                     self.cancelled.subscribe(),
                     grant.minor,
+                    opened_person,
                     #[cfg(test)]
                     None,
                     #[cfg(feature = "test-hooks")]
@@ -749,6 +775,52 @@ impl GenerationCapabilities {
             }
         }
         Ok(())
+    }
+
+    async fn reserve_stream(
+        &self,
+        stream_id: &str,
+    ) -> Result<mpsc::Receiver<StreamCommand>, PackageErrorCode> {
+        let mut streams = self.streams.lock().await;
+        if streams.len() >= MAX_LIVE_CAPABILITY_STREAMS || streams.contains_key(stream_id) {
+            return Err(PackageErrorCode::Overloaded);
+        }
+        let (commands, receiver) = mpsc::channel(STREAM_COMMAND_QUEUE);
+        streams.insert(stream_id.to_owned(), commands);
+        Ok(receiver)
+    }
+
+    /// Catalog and exact-scope record setup may persist demand. Refuse an
+    /// unreserved open before giving it any Core work, not after setup returns.
+    async fn reserve_and_setup_stream<T: Send + 'static>(
+        &self,
+        stream_id: &str,
+        output: &HostStreamSender,
+        work: impl FnOnce() -> Result<T, PackageErrorCode> + Send + 'static,
+    ) -> Result<(T, mpsc::Receiver<StreamCommand>), PackageErrorCode> {
+        let receiver = self.reserve_stream(stream_id).await?;
+        // The process reader can observe a close before this task registers.
+        // In that case release the new slot without joining the Core work queue.
+        if output.opening_closed() {
+            self.streams.lock().await.remove(stream_id);
+            return Err(PackageErrorCode::Cancelled);
+        }
+        let opening = output.clone();
+        let setup = self
+            .fenced_core_work(Arc::new(AtomicBool::new(false)), move || {
+                if opening.opening_closed() {
+                    return Err(PackageErrorCode::Cancelled);
+                }
+                work()
+            })
+            .await;
+        match setup {
+            Ok(opened) => Ok((opened, receiver)),
+            Err(code) => {
+                self.streams.lock().await.remove(stream_id);
+                Err(code)
+            }
+        }
     }
 
     /// Routes one already-classified `credit` frame to its stream.
@@ -1082,7 +1154,7 @@ impl GenerationCapabilities {
                 let request = crate::content_views::parse_open_blobs(object)?;
                 let views = self.scope.content_views.clone();
                 let core = self.core.clone();
-                self.blob_work(started, move || {
+                self.fenced_core_work(started, move || {
                     let handle = tokio::runtime::Handle::current();
                     handle.block_on(views.open_blobs(owner, core, request))
                 })
@@ -1093,7 +1165,7 @@ impl GenerationCapabilities {
                 let views = Arc::clone(&self.scope.content_views);
                 let root = self.scope.data_directory.clone();
                 // Resolving every source is blocking file work.
-                self.blob_work(started, move || views.open(owner, &root, request))
+                self.fenced_core_work(started, move || views.open(owner, &root, request))
                     .await
             }
             "close" => {
@@ -1309,6 +1381,20 @@ impl GenerationCapabilities {
             .await?
     }
 
+    async fn fenced_core_work<T: Send + 'static>(
+        &self,
+        started: Arc<AtomicBool>,
+        work: impl FnOnce() -> Result<T, PackageErrorCode> + Send + 'static,
+    ) -> Result<T, PackageErrorCode> {
+        let fence = self.append_fence.clone();
+        self.authority
+            .run(&self.limiter, started, move || {
+                let _running = fence.enter().ok_or(PackageErrorCode::Cancelled)?;
+                work()
+            })
+            .await?
+    }
+
     async fn immutable_record(
         &self,
         method: &str,
@@ -1321,13 +1407,43 @@ impl GenerationCapabilities {
         let package = self.scope.package_identity.as_str().to_owned();
         let core = Arc::clone(&self.core);
         match method {
+            "create_person_scope" if minor >= 2 => {
+                exact_fields(object, &["method", "creationToken"])?;
+                let token = string_field(object, "creationToken")?.to_owned();
+                self.fenced_core_work(started, move || {
+                    let scope = core
+                        .create_person_scope(workspace, &package, &token)
+                        .map_err(person_scope_error)?;
+                    Ok(json!({"scopeId":scope.to_string()}))
+                })
+                .await
+            }
+            "list_person_scopes" if minor >= 2 => {
+                let after = if object.contains_key("after") {
+                    exact_fields(object, &["method", "after"])?;
+                    Some(parse_person_scope(string_field(object, "after")?)?)
+                } else {
+                    exact_fields(object, &["method"])?;
+                    None
+                };
+                // The timeout may drop this waiter while its blocking read owns
+                // a generation lease. Stop that read between catalog batches.
+                let (read_live, _waiter) = tokio::sync::oneshot::channel();
+                self.fenced_core_work(started, move || {
+                    let (scopes, next) = core.list_person_scopes_cancellable(workspace, &package, after, &read_live).map_err(person_scope_error)?;
+                    let mut result = json!({"scopes":scopes.iter().map(|scope| json!({"scopeId":scope.to_string()})).collect::<Vec<_>>()});
+                    if let Some(next) = next {
+                        result["next"] = json!(next.to_string());
+                    }
+                    Ok(result)
+                }).await
+            }
             "append" => {
-                if minor == 0 {
-                    exact_fields(object, &["method", "purpose", "canonical"])?;
-                } else if object.contains_key("principal") {
+                let scope = scope_selector(object, minor)?;
+                if minor >= 1 && object.contains_key("principal") && scope.is_none() {
                     exact_fields(object, &["method", "purpose", "canonical", "principal"])?;
                 } else {
-                    exact_fields(object, &["method", "purpose", "canonical"])?;
+                    exact_scoped_fields(object, &["method", "purpose", "canonical"], scope)?;
                 }
                 let principal = object
                     .get("principal")
@@ -1341,26 +1457,37 @@ impl GenerationCapabilities {
                     string_field(object, "canonical")?,
                     MAX_CANONICAL_DECODED_BYTES,
                 )?;
-                self.limiter
-                    .run_append(self.append_fence.clone(), started, move || {
-                        let record = core
+                let append = move || {
+                    let record = match scope {
+                        Some(scope) => core
+                            .append_person_record(workspace, &package, scope, &purpose, &canonical)
+                            .map_err(person_scope_error),
+                        None => core
                             .append_record_as_principal(
                                 workspace, &package, &purpose, &canonical, principal,
                             )
-                            .map_err(sync_error)?;
-                        Ok(json!({
-                            "recordId": record.record_id().to_string(),
-                            "orderKey": record.order_key().to_string(),
-                            "author": record.author().to_string(),
-                            "signature": encode_signature(&record.signature())?,
-                            "sealedRecord": encode_base64(record.sealed_record()),
-                            "durability": record.durability(),
-                        }))
-                    })
-                    .await?
+                            .map_err(sync_error),
+                    }?;
+                    Ok(json!({
+                        "recordId": record.record_id().to_string(),
+                        "orderKey": record.order_key().to_string(),
+                        "author": record.author().to_string(),
+                        "signature": encode_signature(&record.signature())?,
+                        "sealedRecord": encode_base64(record.sealed_record()),
+                        "durability": record.durability(),
+                    }))
+                };
+                if scope.is_some() {
+                    self.fenced_core_work(started, append).await
+                } else {
+                    self.limiter
+                        .run_append(self.append_fence.clone(), started, append)
+                        .await?
+                }
             }
             "open" => {
-                exact_fields(object, &["method", "sealedRecords"])?;
+                let scope = scope_selector(object, minor)?;
+                exact_scoped_fields(object, &["method", "sealedRecords"], scope)?;
                 let values = object
                     .get("sealedRecords")
                     .and_then(Value::as_array)
@@ -1386,47 +1513,56 @@ impl GenerationCapabilities {
                 // Every envelope of one request is opened in one blocking
                 // closure, but still one `open_records` call each, so each
                 // result is classified independently.
-                self.limiter
-                    .run(started, move || {
-                        let mut results = Vec::with_capacity(sealed.len());
-                        for envelope in &sealed {
-                            match core.open_records(
-                                workspace,
-                                &package,
-                                std::slice::from_ref(envelope),
-                            ) {
-                                Ok(records) => {
-                                    let record = records
-                                        .into_iter()
-                                        .next()
-                                        .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
-                                    results.push(json!({
-                                        "status":"ready",
-                                        "recordId":record.record_id().to_string(),
-                                        "orderKey":record.order_key().to_string(),
-                                        "author":record.author().to_string(),
-                                        "purpose":record.purpose(),
-                                        "signature":encode_signature(&record.signature())?,
-                                        "canonical":encode_base64(record.canonical()),
-                                    }));
-                                }
-                                Err(error) => {
-                                    let status = match error {
+                let open = move || {
+                    let mut results = Vec::with_capacity(sealed.len());
+                    for envelope in &sealed {
+                        let input = std::slice::from_ref(envelope);
+                        let opened = match scope {
+                            Some(scope) => {
+                                core.open_person_records(workspace, &package, scope, input)
+                            }
+                            None => core.open_records(workspace, &package, input),
+                        };
+                        match opened {
+                            Ok(records) => {
+                                let record = records
+                                    .into_iter()
+                                    .next()
+                                    .ok_or(PackageErrorCode::CapabilityRequestInvalid)?;
+                                results.push(json!({
+                                    "status":"ready",
+                                    "recordId":record.record_id().to_string(),
+                                    "orderKey":record.order_key().to_string(),
+                                    "author":record.author().to_string(),
+                                    "purpose":record.purpose(),
+                                    "signature":encode_signature(&record.signature())?,
+                                    "canonical":encode_base64(record.canonical()),
+                                }));
+                            }
+                            Err(error) => {
+                                let status = match error {
                                         cloudless_core::SynchronizationError::WrongScope => {
                                             "wrong_scope"
                                         }
                                         cloudless_core::SynchronizationError::CorruptRecord => {
                                             "corrupt"
                                         }
+                                        error if scope.is_some() && !matches!(error, cloudless_core::SynchronizationError::ContentKeyUnavailable) => {
+                                            return Err(person_scope_error(error));
+                                        }
                                         _ => "waiting_for_history_access",
                                     };
-                                    results.push(json!({"status":status}));
-                                }
+                                results.push(json!({"status":status}));
                             }
                         }
-                        Ok(json!({"results":results}))
-                    })
-                    .await?
+                    }
+                    Ok(json!({"results":results}))
+                };
+                if scope.is_some() {
+                    self.fenced_core_work(started, open).await
+                } else {
+                    self.limiter.run(started, open).await?
+                }
             }
             _ => Err(PackageErrorCode::CapabilityRequestInvalid),
         }
@@ -1712,14 +1848,14 @@ impl Registry {
             family: CapabilityFamily::new("cloudless.synchronization.immutable-record-log"),
             major: 1,
             min_minor: 0,
-            max_minor: 1,
+            max_minor: 2,
             kind: CapabilityKind::ImmutableRecordLog,
         });
         registry.register(Descriptor {
             family: CapabilityFamily::new("cloudless.synchronization.blobs"),
             major: 1,
             min_minor: 0,
-            max_minor: 1,
+            max_minor: 2,
             kind: CapabilityKind::Blobs,
         });
         registry
@@ -1770,6 +1906,105 @@ pub(crate) enum StreamCommand {
 
 /// Applies every queued stream command. Returns `false` when the stream must
 /// end.
+enum Invalidations {
+    Blob(cloudless_core::BlobStatusSubscription),
+    Catalog(cloudless_core::RecordSubscriptionChanges),
+}
+
+impl Invalidations {
+    fn person_removal(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        let (blob, catalog) = match self {
+            Self::Blob(changes) => (changes.person_removal(), None),
+            Self::Catalog(changes) => (None, changes.person_removal()),
+        };
+        if blob.is_none() && catalog.is_none() {
+            return None;
+        }
+        Some(async move {
+            if let Some(blob) = blob {
+                blob.await;
+            } else if let Some(catalog) = catalog {
+                catalog.await;
+            }
+        })
+    }
+
+    async fn changed(&mut self) -> bool {
+        match self {
+            Self::Blob(changes) => changes.changed().await.is_ok(),
+            Self::Catalog(changes) => changes.changed().await.is_ok(),
+        }
+    }
+}
+
+async fn run_invalidation_stream(
+    mut changes: Invalidations,
+    id: String,
+    mut commands: mpsc::Receiver<StreamCommand>,
+    output: HostStreamSender,
+    streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
+    mut cancelled: watch::Receiver<bool>,
+) {
+    let removal = changes.person_removal();
+    let person = removal.is_some();
+    let pump = async {
+        let mut credit = MAX_STREAM_CREDIT;
+        let mut sequence = 0;
+        let mut pending = true;
+        loop {
+            if *cancelled.borrow() || !drain_commands(&mut commands, &mut credit).await {
+                break;
+            }
+            // For Person streams keep ordinary changes coalesced in the watcher
+            // until there is credit. Workspace streams keep their existing wait.
+            if !pending && (!person || credit > 0) {
+                tokio::select! {
+                    result = changes.changed() => {
+                        if !result {
+                            break;
+                        }
+                        pending = true;
+                    }
+                    command = commands.recv() => match command {
+                        Some(StreamCommand::Credit(amount)) => credit = credit.saturating_add(amount),
+                        Some(StreamCommand::Close) | None => break,
+                    },
+                    _ = cancelled.changed() => break,
+                }
+                continue;
+            }
+            if !await_credit(&mut commands, &mut credit, &mut cancelled).await {
+                break;
+            }
+            if !pending {
+                continue;
+            }
+            sequence += 1;
+            if output
+                .event(&id, sequence, json!({"kind":"changed"}))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            credit -= 1;
+            pending = false;
+        }
+    };
+    if let Some(removal) = removal {
+        tokio::select! {
+            biased;
+            () = removal => {},
+            () = pump => {},
+        }
+    } else {
+        pump.await;
+    }
+    output.retire(&id).await;
+    streams.lock().await.remove(&id);
+    let _ = output.close(&id, "cancelled").await;
+}
+
 async fn drain_commands(commands: &mut mpsc::Receiver<StreamCommand>, credit: &mut u64) -> bool {
     while let Ok(command) = commands.try_recv() {
         match command {
@@ -2242,6 +2477,49 @@ async fn run_membership_stream(
     let _ = output.close(&stream_id, "capability_unavailable").await;
 }
 
+fn person_scope_error(error: cloudless_core::SynchronizationError) -> PackageErrorCode {
+    match error {
+        cloudless_core::SynchronizationError::PersonScopeUnavailable
+        | cloudless_core::SynchronizationError::WorkspaceNotFound => {
+            PackageErrorCode::CapabilityUnavailable
+        }
+        other => sync_error(other),
+    }
+}
+
+fn parse_person_scope(value: &str) -> Result<cloudless_core::PersonScopeId, PackageErrorCode> {
+    value
+        .parse()
+        .map_err(|_| PackageErrorCode::CapabilityRequestInvalid)
+}
+
+fn scope_selector(
+    object: &Map<String, Value>,
+    minor: u16,
+) -> Result<Option<cloudless_core::PersonScopeId>, PackageErrorCode> {
+    if !object.contains_key("scopeId") {
+        return Ok(None);
+    }
+    if minor < 2 {
+        return Err(PackageErrorCode::CapabilityRequestInvalid);
+    }
+    parse_person_scope(string_field(object, "scopeId")?).map(Some)
+}
+
+fn exact_scoped_fields(
+    object: &Map<String, Value>,
+    expected: &[&str],
+    scope: Option<cloudless_core::PersonScopeId>,
+) -> Result<(), PackageErrorCode> {
+    if object.len() == expected.len() + usize::from(scope.is_some())
+        && expected.iter().all(|name| object.contains_key(*name))
+    {
+        Ok(())
+    } else {
+        Err(PackageErrorCode::CapabilityRequestInvalid)
+    }
+}
+
 fn sync_error(error: cloudless_core::SynchronizationError) -> PackageErrorCode {
     match error {
         cloudless_core::SynchronizationError::NotCurrentMember
@@ -2383,17 +2661,20 @@ async fn run_record_stream(
     streams: Arc<Mutex<BTreeMap<String, mpsc::Sender<StreamCommand>>>>,
     mut cancelled: watch::Receiver<bool>,
     negotiated_minor: u16,
+    opened_person: Option<
+        Result<cloudless_core::RecordSubscription, cloudless_core::SynchronizationError>,
+    >,
     #[cfg(test)] steps: Option<mpsc::Sender<RecordStreamStep>>,
     #[cfg(feature = "test-hooks")] mut availability_pause: Option<Arc<crate::AuthorityPause>>,
 ) {
-    let subscribe_core = core.clone();
-    let subscribe_package = package.clone();
-    let opened = tokio::task::spawn_blocking(move || {
-        let subscription =
-            subscribe_core.subscribe_records(workspace, &subscribe_package, after)?;
-        Ok::<_, cloudless_core::SynchronizationError>(subscription)
-    })
-    .await;
+    let person = opened_person.is_some();
+    let opened = match opened_person {
+        Some(result) => Ok(result),
+        None => {
+            tokio::task::spawn_blocking(move || core.subscribe_records(workspace, &package, after))
+                .await
+        }
+    };
     let mut subscription = match opened {
         Ok(Ok(subscription)) => subscription,
         // A cursor from another journal, or beyond this one, is the Package's
@@ -2438,13 +2719,28 @@ async fn run_record_stream(
     // The first event of every stream is a state event.
     let mut need_state = true;
     let mut refreshed_after_empty = false;
-    loop {
+    'stream: loop {
         if *cancelled.borrow() {
             break;
         }
-        if !drain_commands(&mut commands, &mut credit).await
-            || !await_credit(&mut commands, &mut credit, &mut cancelled).await
-        {
+        let mut live = drain_commands(&mut commands, &mut credit).await;
+        // Person removal ends the stream even when the Package returns no credit.
+        if live {
+            live = loop {
+                tokio::select! {
+                    biased;
+                    changed = changes.changed(), if person && credit == 0 => {
+                        if changed.is_err() {
+                            break 'stream;
+                        }
+                        need_state = true;
+                        refreshed_after_empty = false;
+                    }
+                    ready = await_credit(&mut commands, &mut credit, &mut cancelled) => break ready,
+                }
+            };
+        }
+        if !live {
             output.retire(&stream_id).await;
             streams.lock().await.remove(&stream_id);
             return;
@@ -2801,6 +3097,7 @@ mod tests {
                 streams.clone(),
                 cancellation,
                 0,
+                None,
                 Some(probe),
                 #[cfg(feature = "test-hooks")]
                 None,
@@ -3401,6 +3698,754 @@ mod tests {
                 .unwrap()
                 .1,
             1
+        );
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_calls_use_the_grants_negotiated_minor() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(cloudless_core::CoreRuntimeConfig::new(
+                dir.path(),
+            ))
+            .await
+            .unwrap(),
+        );
+        let (legacy, old_grant) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let create = json!({"method":"create_person_scope", "creationToken":"ab".repeat(16)});
+        let started = || Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            legacy
+                .call_inner(Some(&old_grant), &create, started())
+                .await,
+            Err(PackageErrorCode::CapabilityRequestInvalid)
+        );
+        for minor in [1, 2] {
+            let grants = GenerationCapabilities::bind(
+                core.clone(),
+                legacy.scope.clone(),
+                &[
+                    requirement(
+                        "cloudless.synchronization.immutable-record-log",
+                        1,
+                        minor,
+                        minor,
+                    ),
+                    requirement("cloudless.synchronization.blobs", 1, minor, minor),
+                ],
+                1,
+                CoreCallLimiter::new(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority: crate::authority::AuthorityGeneration::default()
+                        .advance()
+                        .await
+                        .unwrap(),
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap();
+            let grant = |name| {
+                grants
+                    .advertised()
+                    .iter()
+                    .find(|g| g.identity == name)
+                    .unwrap()
+                    .grant
+                    .as_str()
+            };
+            let record = grant("cloudless.synchronization.immutable-record-log");
+            let blobs = grant("cloudless.synchronization.blobs");
+            macro_rules! call {
+                ($grant:expr, $payload:expr) => {
+                    grants.call_inner(Some($grant), $payload, started()).await
+                };
+            }
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"open", "sealedRecords":["eA"], "scopeId":null})
+                ),
+                Err(PackageErrorCode::CapabilityRequestInvalid)
+            );
+            let unknown = "00".repeat(32);
+            let expected = if minor == 1 {
+                PackageErrorCode::CapabilityRequestInvalid
+            } else {
+                PackageErrorCode::CapabilityUnavailable
+            };
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"open", "sealedRecords":["eA"], "scopeId":unknown})
+                ),
+                Err(expected)
+            );
+            assert_eq!(
+                call!(
+                    blobs,
+                    &json!({"method":"status", "blobs":[], "scopeId":unknown})
+                ),
+                Err(expected)
+            );
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"append", "scopeId":unknown, "principal":unknown, "purpose":"probe", "canonical":"eA"})
+                ),
+                Err(PackageErrorCode::CapabilityRequestInvalid)
+            );
+            let made = call!(record, &create);
+            if minor == 1 {
+                assert_eq!(made, Err(PackageErrorCode::CapabilityRequestInvalid));
+                continue;
+            }
+            let scope = made.unwrap()["scopeId"].clone();
+            assert_eq!(
+                call!(record, &json!({"method":"list_person_scopes"})).unwrap(),
+                json!({"scopes":[{"scopeId":scope}]})
+            );
+            assert_eq!(
+                call!(
+                    record,
+                    &json!({"method":"list_person_scopes", "after": unknown})
+                ),
+                Err(PackageErrorCode::CapabilityUnavailable)
+            );
+        }
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_stream_admission_refuses_before_core_setup() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
+                .await
+                .unwrap(),
+        );
+        let (legacy, _) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let limiter = CoreCallLimiter::with_permits(1);
+        let authority = crate::authority::AuthorityGeneration::default();
+        let bind = |generation, authority| {
+            GenerationCapabilities::bind(
+                core.clone(),
+                legacy.scope.clone(),
+                &[requirement(
+                    "cloudless.synchronization.immutable-record-log",
+                    1,
+                    2,
+                    2,
+                )],
+                generation,
+                limiter.clone(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority,
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap()
+        };
+        let host = bind(1, authority.advance().await.unwrap());
+        let grant = &host.advertised()[0].grant;
+        let ws = host.scope.workspace_id.as_str().parse().unwrap();
+        let scope = core
+            .create_person_scope(ws, host.scope.package_identity.as_str(), &"ab".repeat(16))
+            .unwrap();
+        let catalog = json!({"grant":grant,"method":"subscribe_person_scopes"});
+        let records = json!({"grant":grant,"method":"subscribe","afterCursor":null,"scopeId":scope.to_string()});
+        let open = async |id: &str, payload: &Value| {
+            let (output, events) = HostStreamSender::for_test();
+            host.open_stream(
+                id.into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                payload,
+                output,
+            )
+            .await
+            .map(|()| events)
+            .map_err(|err| err.code)
+        };
+        let event = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let workspace = json!({"grant":grant,"method":"subscribe","afterCursor":null});
+        let mut live = Vec::new();
+        for n in 0..MAX_LIVE_CAPABILITY_STREAMS {
+            let mut stream = open(&format!("p:workspace-{n}"), &workspace).await.unwrap();
+            assert_eq!(event(&mut stream).await["payload"]["kind"], "state");
+            live.push(stream);
+        }
+        // Neither refused open may reach the limiter that owns durable Core setup.
+        // Poll once with its only permit held; no network absence window is needed.
+        let permit = limiter.permits.acquire().await.unwrap();
+        let mut excess_refused = Vec::new();
+        for payload in [&catalog, &records] {
+            let mut opening = std::pin::pin!(open("p:excess", payload));
+            excess_refused.push(
+                poll_fn(|cx| {
+                    Poll::Ready(matches!(
+                        opening.as_mut().poll(cx),
+                        Poll::Ready(Err(PackageErrorCode::Overloaded))
+                    ))
+                })
+                .await,
+            );
+        }
+        assert_eq!(
+            excess_refused,
+            [true, true],
+            "catalog and exact-scope record admission"
+        );
+        host.close_stream("p:workspace-31").await;
+        for payload in [&catalog, &records] {
+            let mut opening = std::pin::pin!(open("p:workspace-0", payload));
+            poll_fn(|cx| {
+                assert!(matches!(
+                    opening.as_mut().poll(cx),
+                    Poll::Ready(Err(PackageErrorCode::Overloaded))
+                ));
+                Poll::Ready(())
+            })
+            .await;
+        }
+        let mut pending = std::pin::pin!(open("p:catalog", &catalog));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let mut excess = std::pin::pin!(open("p:excess", &records));
+        poll_fn(|cx| {
+            assert!(matches!(
+                excess.as_mut().poll(cx),
+                Poll::Ready(Err(PackageErrorCode::Overloaded))
+            ));
+            Poll::Ready(())
+        })
+        .await;
+        drop(permit);
+        let mut catalog_events = pending.await.unwrap();
+        assert_eq!(
+            event(&mut catalog_events).await["payload"]["kind"],
+            "changed"
+        );
+        host.close_stream("p:catalog").await;
+
+        let unknown = json!({"grant":grant,"method":"subscribe","afterCursor":null,"scopeId":"00".repeat(32)});
+        let mut refused = open("p:unavailable", &unknown).await.unwrap();
+        let end = event(&mut refused).await;
+        assert_eq!(end["kind"], "stream_close");
+        assert_eq!(end["code"], "capability_unavailable");
+        let mut record_events = open("p:record", &records).await.unwrap();
+        assert_eq!(event(&mut record_events).await["payload"]["kind"], "state");
+        host.close_stream("p:record").await;
+
+        let replacement = bind(2, authority.advance().await.unwrap());
+        for (id, payload) in [("p:stale-catalog", &catalog), ("p:stale-record", &records)] {
+            assert!(matches!(
+                open(id, payload).await,
+                Err(PackageErrorCode::Cancelled)
+            ));
+        }
+        // Only one slot was free. A refused reservation from either stale open
+        // would mask this refusal as overload, including on a retry of its ID.
+        assert!(matches!(
+            open("p:stale-record", &records).await,
+            Err(PackageErrorCode::Cancelled)
+        ));
+        let new_grant = &replacement.advertised()[0].grant;
+        let (output, mut events) = HostStreamSender::for_test();
+        replacement
+            .open_stream(
+                "p:catalog".into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &json!({"grant":new_grant,"method":"subscribe_person_scopes"}),
+                output,
+            )
+            .await
+            .unwrap();
+        assert_eq!(event(&mut events).await["payload"]["kind"], "changed");
+        replacement.close_stream("p:catalog").await;
+        drop(replacement);
+        core.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_record_streams_close_and_release_slots_on_local_removal() {
+        let owner_dir = tempfile::tempdir().unwrap();
+        let sibling_dir = tempfile::tempdir().unwrap();
+        let owner = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(owner_dir.path()))
+                .await
+                .unwrap(),
+        );
+        let sibling = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(sibling_dir.path()))
+                .await
+                .unwrap(),
+        );
+        owner.pause_sync_scheduler_for_tests(true);
+        sibling.pause_sync_scheduler_for_tests(true);
+        let (legacy, _) = bound_immutable_record(&owner, CoreCallLimiter::new()).await;
+        let workspace = legacy.scope.workspace_id.as_str().parse().unwrap();
+        let offer = owner
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        sibling.link_device(&offer, "Sibling").await.unwrap();
+        let package = legacy.scope.package_identity.as_str();
+        let scope_id = owner
+            .create_person_scope(workspace, package, &"ab".repeat(16))
+            .unwrap()
+            .to_string();
+        {
+            // Seed only the verified owner's real genesis, as after catalog import
+            // and before any record/key session. The Core loopback test covers import.
+            let source = rusqlite::Connection::open(owner_dir.path().join("core.sqlite3")).unwrap();
+            let (id, workspace_bytes, person, genesis): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = source.query_row(
+                "SELECT person_scope_id, workspace_id, owner_person_id, genesis FROM person_scope_geneses WHERE lower(hex(person_scope_id))=?1",
+                [&scope_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).unwrap();
+            let target =
+                rusqlite::Connection::open(sibling_dir.path().join("core.sqlite3")).unwrap();
+            target.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+            target.execute(
+                "INSERT INTO person_scope_geneses (person_scope_id, workspace_id, package_identity, owner_person_id, genesis) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, workspace_bytes, package, person, genesis],
+            ).unwrap();
+        }
+        let keyed_scope = sibling
+            .create_person_scope(workspace, package, &"cd".repeat(16))
+            .unwrap();
+        for index in 0..MAX_STREAM_CREDIT {
+            sibling
+                .append_person_record(
+                    workspace,
+                    package,
+                    keyed_scope,
+                    "test",
+                    &index.to_be_bytes(),
+                )
+                .unwrap();
+        }
+        let host = GenerationCapabilities::bind(
+            sibling.clone(),
+            CapabilityScope {
+                installation: InstallationPublicIdentity::new(
+                    sibling.public_identity().to_string(),
+                )
+                .unwrap(),
+                ..legacy.scope.clone()
+            },
+            &[requirement(
+                "cloudless.synchronization.immutable-record-log",
+                1,
+                2,
+                2,
+            )],
+            1,
+            CoreCallLimiter::new(),
+            GenerationGuards {
+                append_fence: Arc::new(AppendFence::default()),
+                authority: crate::authority::AuthorityGeneration::default()
+                    .advance()
+                    .await
+                    .unwrap(),
+            },
+            std::sync::Weak::new(),
+        )
+        .unwrap();
+        let open = async |id: &str, scope: &str| {
+            let (output, events) = HostStreamSender::for_test();
+            let request = json!({"grant":host.advertised()[0].grant,"method":"subscribe","afterCursor":null,"scopeId":scope});
+            host.open_stream(
+                id.into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &request,
+                output,
+            )
+            .await
+            .unwrap();
+            events
+        };
+        let next = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .ok()
+                .flatten()
+        };
+        let mut keyless = open("p:keyless", &scope_id).await;
+        assert_eq!(
+            next(&mut keyless).await.unwrap()["payload"],
+            json!({"kind":"state","availability":"waiting_for_history_access","pendingRecordCount":"0"})
+        );
+        let mut exhausted = open("p:exhausted", &keyed_scope.to_string()).await;
+        assert_eq!(
+            next(&mut exhausted).await.unwrap()["payload"]["kind"],
+            "state"
+        );
+        for _ in 1..MAX_STREAM_CREDIT {
+            assert_eq!(
+                next(&mut exhausted).await.unwrap()["payload"]["kind"],
+                "record"
+            );
+        }
+        assert_eq!(host.streams.lock().await.len(), 2);
+        owner
+            .remove_device(workspace, sibling.public_identity())
+            .unwrap();
+        let accepted = owner
+            .export_membership_operations_for_tests(workspace)
+            .iter()
+            .any(|operation| {
+                matches!(
+                    sibling
+                        .apply_membership_operation_for_tests(operation)
+                        .unwrap(),
+                    cloudless_core::MembershipApplyOutcomeForTests::Accepted(_)
+                )
+            });
+        assert!(accepted);
+        assert!(
+            !sibling
+                .installation_members_for_tests(workspace)
+                .contains(&sibling.public_identity())
+        );
+        let (keyless_end, exhausted_end) = tokio::join!(next(&mut keyless), next(&mut exhausted));
+        let code = |end: Option<Value>| {
+            end.map(|end| {
+                assert_eq!(end["kind"], "stream_close");
+                end["code"].clone()
+            })
+        };
+        assert_eq!(
+            (code(keyless_end), code(exhausted_end)),
+            (
+                Some(json!("capability_unavailable")),
+                Some(json!("capability_unavailable"))
+            ),
+            "revocation must close both the keyless and the credit-exhausted stream"
+        );
+        assert!(host.streams.lock().await.is_empty());
+        drop(host);
+        sibling.shutdown().await.unwrap();
+        owner.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_catalog_stream_discards_pending_invalidation_on_local_removal() {
+        assert_invalidation_streams_close_on_local_removal(true).await;
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.PKG-R25
+    #[tokio::test]
+    async fn person_scope_blob_stream_discards_pending_invalidation_on_local_removal() {
+        assert_invalidation_streams_close_on_local_removal(false).await;
+    }
+
+    async fn assert_invalidation_streams_close_on_local_removal(catalog: bool) {
+        use std::task::Poll;
+        let owner_dir = tempfile::tempdir().unwrap();
+        let sibling_dir = tempfile::tempdir().unwrap();
+        let owner = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(owner_dir.path()))
+                .await
+                .unwrap(),
+        );
+        let sibling = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(sibling_dir.path()))
+                .await
+                .unwrap(),
+        );
+        owner.pause_sync_scheduler_for_tests(true);
+        sibling.pause_sync_scheduler_for_tests(true);
+        let (legacy, _) = bound_immutable_record(&owner, CoreCallLimiter::new()).await;
+        let workspace = legacy.scope.workspace_id.as_str().parse().unwrap();
+        let offer = owner
+            .create_device_pairing_invitation(workspace)
+            .await
+            .unwrap();
+        sibling.link_device(&offer, "Sibling").await.unwrap();
+        let package = legacy.scope.package_identity.as_str();
+        let scope = sibling
+            .create_person_scope(workspace, package, &"ab".repeat(16))
+            .unwrap();
+        let host = GenerationCapabilities::bind(
+            sibling.clone(),
+            CapabilityScope {
+                installation: InstallationPublicIdentity::new(
+                    sibling.public_identity().to_string(),
+                )
+                .unwrap(),
+                ..legacy.scope.clone()
+            },
+            &[],
+            1,
+            CoreCallLimiter::new(),
+            GenerationGuards {
+                append_fence: Arc::new(AppendFence::default()),
+                authority: crate::authority::AuthorityGeneration::default()
+                    .advance()
+                    .await
+                    .unwrap(),
+            },
+            std::sync::Weak::new(),
+        )
+        .unwrap();
+        let open = async |id: &str| {
+            let changes = if catalog {
+                Invalidations::Catalog(sibling.subscribe_person_scopes(workspace, package).unwrap())
+            } else {
+                Invalidations::Blob(
+                    sibling
+                        .subscribe_person_blob_status(workspace, package, scope)
+                        .unwrap(),
+                )
+            };
+            let commands = host.reserve_stream(id).await.unwrap();
+            let (output, events) = HostStreamSender::for_test();
+            (
+                run_invalidation_stream(
+                    changes,
+                    id.into(),
+                    commands,
+                    output,
+                    host.streams.clone(),
+                    host.cancelled.subscribe(),
+                ),
+                events,
+            )
+        };
+        let (exhausted, mut exhausted_output) = open("p:exhausted").await;
+        let (late_credit, mut late_credit_output) = open("p:late-credit").await;
+        let mut exhausted = std::pin::pin!(exhausted);
+        let mut late_credit = std::pin::pin!(late_credit);
+        let invalidate = async |index: u64| {
+            if catalog {
+                sibling
+                    .create_person_scope(workspace, package, &format!("{index:032x}"))
+                    .unwrap();
+            } else {
+                sibling
+                    .retain_person_blobs(workspace, package, scope, "fixture", vec![], false)
+                    .await
+                    .unwrap();
+            }
+        };
+        for index in 0..MAX_STREAM_CREDIT {
+            if index > 0 {
+                invalidate(index).await;
+            }
+            // Poll the actual Host pumps to their next wait after each real Core
+            // change. Do not schedule a task that could race the removal below.
+            tokio::task::yield_now().await;
+            std::future::poll_fn(|cx| {
+                assert!(exhausted.as_mut().poll(cx).is_pending());
+                assert!(late_credit.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            for output in [&mut exhausted_output, &mut late_credit_output] {
+                let event = tokio::time::timeout(Duration::from_secs(2), output.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(event["payload"], json!({"kind":"changed"}));
+                assert_eq!(event["sequence"], (index + 1).to_string());
+            }
+        }
+        invalidate(MAX_STREAM_CREDIT).await;
+        tokio::task::yield_now().await;
+        std::future::poll_fn(|cx| {
+            assert!(exhausted.as_mut().poll(cx).is_pending());
+            assert!(late_credit.as_mut().poll(cx).is_pending());
+            for output in [&mut exhausted_output, &mut late_credit_output] {
+                assert!(std::pin::pin!(output.recv()).poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(host.streams.lock().await.len(), 2);
+        owner
+            .remove_device(workspace, sibling.public_identity())
+            .unwrap();
+        let accepted = owner
+            .export_membership_operations_for_tests(workspace)
+            .iter()
+            .any(|operation| {
+                matches!(
+                    sibling
+                        .apply_membership_operation_for_tests(operation)
+                        .unwrap(),
+                    cloudless_core::MembershipApplyOutcomeForTests::Accepted(_)
+                )
+            });
+        assert!(accepted);
+        assert!(
+            !sibling
+                .installation_members_for_tests(workspace)
+                .contains(&sibling.public_identity())
+        );
+        // Removal and late credit are both ready before the pumps run again.
+        // Neither stream may send the stale invalidation.
+        host.add_credit("p:late-credit", 1).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(&mut exhausted, &mut late_credit);
+        })
+        .await
+        .expect("removal ends both pending streams even without returned credit");
+        assert!(host.streams.lock().await.is_empty());
+        for output in [&mut exhausted_output, &mut late_credit_output] {
+            let terminal = output.recv().await.unwrap();
+            assert_eq!(
+                terminal["kind"], "stream_close",
+                "no stale change before close"
+            );
+            assert!(output.recv().await.is_none());
+        }
+        drop(host);
+        sibling.shutdown().await.unwrap();
+        owner.shutdown().await.unwrap();
+    }
+
+    // Verifies: TEAM.SYS.PKG-R10, TEAM.SYS.TRANS-R07, TEAM.SYS.TRANS-R08
+    #[tokio::test]
+    async fn person_catalog_pages_invalidate_and_stop_at_generation_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreRuntime::open_loopback_for_tests(CoreRuntimeConfig::new(dir.path()))
+                .await
+                .unwrap(),
+        );
+        let (legacy, _) = bound_immutable_record(&core, CoreCallLimiter::new()).await;
+        let authority = crate::authority::AuthorityGeneration::default();
+        let bind = |scope, generation, authority| {
+            GenerationCapabilities::bind(
+                core.clone(),
+                scope,
+                &[requirement(
+                    "cloudless.synchronization.immutable-record-log",
+                    1,
+                    0,
+                    2,
+                )],
+                generation,
+                CoreCallLimiter::new(),
+                GenerationGuards {
+                    append_fence: Arc::new(AppendFence::default()),
+                    authority,
+                },
+                std::sync::Weak::new(),
+            )
+            .unwrap()
+        };
+        let original = bind(legacy.scope.clone(), 1, authority.advance().await.unwrap());
+        assert_eq!(original.advertised()[0].minor, 2);
+        let grant = &original.advertised()[0].grant;
+        let (output, mut events) = HostStreamSender::for_test();
+        original
+            .open_stream(
+                "p:catalog".into(),
+                "capability.stream",
+                MAX_STREAM_CREDIT,
+                &json!({"grant":grant,"method":"subscribe_person_scopes"}),
+                output,
+            )
+            .await
+            .unwrap();
+        let next = async |events: &mut crate::protocol::TestStreamOutput| {
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            next(&mut events).await["payload"],
+            json!({"kind":"changed"})
+        );
+        let started = || Arc::new(AtomicBool::new(false));
+        let create =
+            |n: u8| json!({"method":"create_person_scope","creationToken":format!("{n:032x}")});
+        for n in 0..33 {
+            original
+                .call_inner(Some(grant), &create(n), started())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            next(&mut events).await["payload"],
+            json!({"kind":"changed"})
+        );
+        let first = original
+            .call_inner(
+                Some(grant),
+                &json!({"method":"list_person_scopes"}),
+                started(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["scopes"].as_array().unwrap().len(), 32);
+        let after = json!({"method":"list_person_scopes","after":first["next"]});
+        let last = original
+            .call_inner(Some(grant), &after, started())
+            .await
+            .unwrap();
+        assert_eq!(last["scopes"].as_array().unwrap().len(), 1);
+        assert!(last.get("next").is_none());
+        assert!(
+            !first["scopes"]
+                .as_array()
+                .unwrap()
+                .contains(&last["scopes"][0])
+        );
+
+        let mut different = legacy.scope.clone();
+        different.package_identity = "org.independent.other".parse().unwrap();
+        let other = bind(
+            different,
+            1,
+            crate::authority::AuthorityGeneration::default()
+                .advance()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            other
+                .call_inner(Some(&other.advertised()[0].grant), &after, started())
+                .await,
+            Err(PackageErrorCode::CapabilityUnavailable)
+        );
+
+        original.close_stream("p:catalog").await;
+        let replaced = bind(legacy.scope.clone(), 2, authority.advance().await.unwrap());
+        assert_eq!(
+            original
+                .call_inner(Some(grant), &create(34), started())
+                .await,
+            Err(PackageErrorCode::Cancelled)
+        );
+        let new_grant = &replaced.advertised()[0].grant;
+        assert_eq!(
+            replaced
+                .call_inner(Some(new_grant), &after, started())
+                .await
+                .unwrap(),
+            last
         );
     }
 

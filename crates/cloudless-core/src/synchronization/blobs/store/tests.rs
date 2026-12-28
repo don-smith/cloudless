@@ -46,7 +46,190 @@ fn put(
         input(dir, bytes),
         Sha256::digest(bytes).into(),
         bytes.len() as u64,
+        &mut admit_workspace,
     )
+}
+
+// Verifies: TEAM.SYS.TRANS-R09. A deferred reader upgrading to a writer
+// bypasses SQLite's busy handler. Reserve the write before reading attempts.
+#[test]
+fn large_folder_peer_reconcile_can_wait_for_the_runtime_writer() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (dir, store) = fixture();
+    store
+        .retain(
+            [3; 32],
+            "fetch",
+            &[descriptor(1, 10)],
+            true,
+            &mut admit_workspace,
+        )
+        .unwrap();
+    let other = Connection::open(dir.join(crate::storage::DATABASE_FILE_NAME)).unwrap();
+    let ws: Vec<u8> = other
+        .query_row("SELECT workspace_id FROM blob_scopes", [], |r| r.get(0))
+        .unwrap();
+    let ws = crate::WorkspaceId::from_bytes(ws.try_into().unwrap());
+    store
+        .files
+        .lock()
+        .unwrap()
+        .busy_handler(Some(|_| {
+            BUSY.store(true, Ordering::SeqCst);
+            false // Observe contention deterministically, without waiting in a test.
+        }))
+        .unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; UPDATE blob_wakes SET generation=generation+1")
+        .unwrap();
+    assert_eq!(
+        store.reconcile_peer_pass(ws, None, &[peer(9)]),
+        Err(BlobError::Storage)
+    );
+    other.execute_batch("COMMIT").unwrap();
+    assert!(
+        BUSY.load(Ordering::SeqCst),
+        "read-to-write upgrade bypassed busy handler"
+    );
+    store.reconcile_peer_pass(ws, None, &[peer(9)]).unwrap();
+    drop(other);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09 (large active v29 queue, including an attempted row).
+#[test]
+fn large_folder_upgrade_preserves_demand_and_selects_without_sorting() {
+    let (dir, store) = fixture();
+    let scope = [3u8; 32];
+    let peer = peer(9);
+    let first = descriptor(0, 128);
+    store
+        .retain(scope, "source", &[first], true, &mut admit_workspace)
+        .unwrap();
+    let token: Vec<u8> = {
+        let db = store.files.lock().unwrap();
+        db.execute_batch("DROP INDEX blob_owners_by_blob; DROP INDEX blob_foreground_owners;
+            DROP INDEX blob_download_order; DROP INDEX blob_reserved_bytes; PRAGMA user_version=29;").unwrap();
+        db.execute(
+            "INSERT INTO blob_attempts(scope,id,peer,generation) VALUES(?1,?2,?3,1)",
+            params![
+                scope.as_slice(),
+                first.id.0.as_slice(),
+                peer.as_bytes().as_slice()
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<9669)
+            INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch)
+            SELECT ?1,printf('owner-%d',n),randomblob(32),zeroblob(32),128,1 FROM ids",
+            [scope.as_slice()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO blob_downloads(scope,id,token,size)
+            SELECT scope,id,randomblob(16),size FROM blob_owners WHERE owner!='source'",
+            [],
+        )
+        .unwrap();
+        db.query_row(
+            "SELECT token FROM blob_downloads WHERE id=?1",
+            [first.id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    drop(store);
+    let stored = crate::storage::open(&dir, 0).unwrap();
+    let db = &stored.connection;
+    let queued: usize = db
+        .query_row("SELECT COUNT(*) FROM blob_downloads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 9670);
+    let original: Vec<u8> = db
+        .query_row(
+            "SELECT token FROM blob_downloads WHERE id=?1",
+            [first.id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(token, original);
+    let mut query = db.prepare(BlobStore::BACKGROUND_DOWNLOAD).unwrap();
+    let next: Vec<u8> = query
+        .query_row(
+            params![scope.as_slice(), peer.as_bytes().as_slice(), 1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(next, first.id.0);
+    let steps = query.get_status(rusqlite::StatementStatus::VmStep);
+    assert!(
+        steps < 200,
+        "selecting one queued blob took {steps} SQLite instructions"
+    );
+    drop(query);
+    drop(stored);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09. A batch must not fan out to every historical
+// owner in the same scope. Check actual SQLite work, not machine-specific time.
+#[test]
+fn large_folder_retention_only_reconciles_the_changed_owner() {
+    let (dir, store) = fixture();
+    let scope = [3u8; 32];
+    let pending = descriptor(40, 128);
+    store
+        .retain(scope, "previous", &[pending], true, &mut admit_workspace)
+        .unwrap();
+    {
+        let db = store.files.lock().unwrap();
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<9670)
+            INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch)
+            SELECT ?1,printf('owner-%d',n),randomblob(32),zeroblob(32),128,0 FROM ids",
+            [scope.as_slice()],
+        )
+        .unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND id=?2 AND fetch=1)",
+            )
+            .unwrap();
+        let found: bool = query
+            .query_row(params![scope.as_slice(), [0u8; 32].as_slice()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!found);
+        let steps = query.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(
+            steps < 100,
+            "single blob lookup took {steps} SQLite instructions"
+        );
+        db.execute_batch(
+            "CREATE TEMP TRIGGER no_requeue BEFORE INSERT ON blob_downloads
+            WHEN EXISTS (SELECT 1 FROM blob_owners WHERE owner='previous' AND id=NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'requeued unrelated blob'); END;",
+        )
+        .unwrap();
+    }
+    let next = descriptor(42, 40);
+    store
+        .retain(scope, "new", &[next], true, &mut admit_workspace)
+        .unwrap();
+    store
+        .retain(scope, "new", &[], false, &mut admit_workspace)
+        .unwrap();
+    let db = store.files.lock().unwrap();
+    let left: Vec<u8> = db
+        .query_row("SELECT id FROM blob_downloads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, pending.id.0);
+    drop(db);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -146,7 +329,7 @@ fn promotion_and_collection_recover_at_every_io_database_boundary() {
         let blob = put(&store, &dir, "one", b"gone").unwrap();
         *store.fault.lock().unwrap() = Some(boundary);
         assert_eq!(
-            store.retain([3; 32], "one", &[], false),
+            store.retain([3; 32], "one", &[], false, &mut admit_workspace),
             Err(BlobError::Storage)
         );
         drop(store);
@@ -219,16 +402,20 @@ fn owner_replacement_is_atomic_and_read_leases_exclude_collection() {
     let (dir, store) = fixture();
     let first = put(&store, &dir, "one", b"first").unwrap();
     let second = put(&store, &dir, "two", b"second").unwrap();
-    store.retain([3; 32], "one", &[second], true).unwrap();
+    store
+        .retain([3; 32], "one", &[second], true, &mut admit_workspace)
+        .unwrap();
     assert!(store.read(&key(), [3; 32], first, 0, 1).is_err());
     let mut forged = second;
     forged.size += 1;
     assert_eq!(
-        store.retain([3; 32], "one", &[forged], false),
+        store.retain([3; 32], "one", &[forged], false, &mut admit_workspace),
         Err(BlobError::InvalidInput)
     );
     // The failed replacement rolled back, preserving the previous desired set.
-    store.retain([3; 32], "two", &[], false).unwrap();
+    store
+        .retain([3; 32], "two", &[], false, &mut admit_workspace)
+        .unwrap();
     assert_eq!(
         store.read(&key(), [3; 32], second, 0, 6).unwrap(),
         b"second"
@@ -241,7 +428,9 @@ fn owner_replacement_is_atomic_and_read_leases_exclude_collection() {
     let other = Arc::clone(&store);
     let (done, rx) = std::sync::mpsc::channel();
     let collector = std::thread::spawn(move || {
-        other.retain([3; 32], "one", &[], false).unwrap();
+        other
+            .retain([3; 32], "one", &[], false, &mut admit_workspace)
+            .unwrap();
         done.send(()).unwrap();
     });
     assert!(rx.try_recv().is_err());
@@ -251,7 +440,9 @@ fn owner_replacement_is_atomic_and_read_leases_exclude_collection() {
     rx.recv().unwrap();
     collector.join().unwrap();
     assert!(!store.file_path([3; 32], second.id).exists());
-    store.retain([3; 32], "one", &[], false).unwrap();
+    store
+        .retain([3; 32], "one", &[], false, &mut admit_workspace)
+        .unwrap();
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -267,7 +458,9 @@ fn download_promotion_io_failure_can_retry_without_losing_the_durable_range() {
         sha256: Sha256::digest(bytes).into(),
         size: bytes.len() as u64,
     };
-    store.retain([3; 32], "fetch", &[blob], true).unwrap();
+    store
+        .retain([3; 32], "fetch", &[blob], true, &mut admit_workspace)
+        .unwrap();
     let peer = crate::PublicIdentity::from_bytes(
         *iroh_base::SecretKey::from_bytes(&[9; 32])
             .public()
@@ -275,7 +468,9 @@ fn download_promotion_io_failure_can_retry_without_losing_the_durable_range() {
     )
     .unwrap();
     let (d, lease) = store.next_download([3; 32], peer, 1).unwrap().unwrap();
-    store.receive_frame(d, 0, &encoded).unwrap();
+    store
+        .receive_frame(d, 0, &encoded, &mut admit_workspace)
+        .unwrap();
     *store.fault.lock().unwrap() = Some(Boundary::Rename);
     assert!(matches!(
         store.promote_download(&key(), d, |publish| publish()),
@@ -317,12 +512,26 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
     let foreground = descriptor(11, 1);
     let background = descriptor(12, 1);
     store
-        .retain([3; 32], "background", &[shared, background], true)
+        .retain(
+            [3; 32],
+            "background",
+            &[shared, background],
+            true,
+            &mut admit_workspace,
+        )
         .unwrap();
     store
-        .retain([3; 32], "foreground", &[shared, foreground], false)
+        .retain(
+            [3; 32],
+            "foreground",
+            &[shared, foreground],
+            false,
+            &mut admit_workspace,
+        )
         .unwrap();
-    store.foreground([3; 32], "foreground").unwrap();
+    store
+        .foreground([3; 32], "foreground", &mut admit_workspace)
+        .unwrap();
     let generation = store
         .files
         .lock()
@@ -331,7 +540,9 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
             r.get::<_, i64>(0)
         })
         .unwrap();
-    store.foreground([3; 32], "foreground").unwrap();
+    store
+        .foreground([3; 32], "foreground", &mut admit_workspace)
+        .unwrap();
     assert_eq!(
         store
             .files
@@ -371,7 +582,13 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
     drop(lease);
     // Replacement of one owner cannot demote the shared descriptor needed by another.
     store
-        .retain([3; 32], "background", &[shared, background], true)
+        .retain(
+            [3; 32],
+            "background",
+            &[shared, background],
+            true,
+            &mut admit_workspace,
+        )
         .unwrap();
     assert_eq!(
         store
@@ -386,7 +603,9 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
             .unwrap(),
         1
     );
-    store.retain([3; 32], "foreground", &[], false).unwrap();
+    store
+        .retain([3; 32], "foreground", &[], false, &mut admit_workspace)
+        .unwrap();
     assert!(!store.download_current(first).unwrap() || first.blob == shared);
     assert_eq!(
         store
@@ -398,10 +617,12 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
             .unwrap(),
         2
     );
-    store.retain([3; 32], "background", &[], false).unwrap();
+    store
+        .retain([3; 32], "background", &[], false, &mut admit_workspace)
+        .unwrap();
     assert!(!store.download_current(first).unwrap());
     assert_eq!(
-        store.foreground([3; 32], "foreground"),
+        store.foreground([3; 32], "foreground", &mut admit_workspace),
         Err(BlobError::NotPresent)
     );
     drop(store);
@@ -413,8 +634,12 @@ fn foreground_is_owner_scoped_coalesced_durable_and_alternates_with_background()
 fn download_owner_replacement_fences_late_frames_and_other_owners_keep_demand() {
     let (dir, store) = fixture();
     let blob = descriptor(14, 1);
-    store.retain([3; 32], "one", &[blob], true).unwrap();
-    store.retain([3; 32], "two", &[blob], true).unwrap();
+    store
+        .retain([3; 32], "one", &[blob], true, &mut admit_workspace)
+        .unwrap();
+    store
+        .retain([3; 32], "two", &[blob], true, &mut admit_workspace)
+        .unwrap();
     let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
     assert!(
         matches!(
@@ -423,17 +648,31 @@ fn download_owner_replacement_fences_late_frames_and_other_owners_keep_demand() 
         ),
         "one owned receiver per descriptor even across peers"
     );
-    store.retain([3; 32], "one", &[], false).unwrap();
+    store
+        .retain([3; 32], "one", &[], false, &mut admit_workspace)
+        .unwrap();
     assert!(store.download_current(d).unwrap());
-    store.receive_frame(d, 0, b"p").unwrap();
-    store.retain([3; 32], "two", &[], false).unwrap();
+    store
+        .receive_frame(d, 0, b"p", &mut admit_workspace)
+        .unwrap();
+    store
+        .retain([3; 32], "two", &[], false, &mut admit_workspace)
+        .unwrap();
     assert!(!store.download_current(d).unwrap());
-    assert_eq!(store.receive_frame(d, 1, b"q"), Err(BlobError::Closed));
+    assert_eq!(
+        store.receive_frame(d, 1, b"q", &mut admit_workspace),
+        Err(BlobError::Closed)
+    );
     drop(lease);
-    store.retain([3; 32], "one", &[blob], true).unwrap();
+    store
+        .retain([3; 32], "one", &[blob], true, &mut admit_workspace)
+        .unwrap();
     let (new, lease) = store.next_download([3; 32], peer(9), 2).unwrap().unwrap();
     assert_ne!(new.token, d.token);
-    assert_eq!(store.receive_frame(d, 0, b"p"), Err(BlobError::Closed));
+    assert_eq!(
+        store.receive_frame(d, 0, b"p", &mut admit_workspace),
+        Err(BlobError::Closed)
+    );
     drop(lease);
     drop(store);
     fs::remove_dir_all(dir).unwrap();
@@ -447,14 +686,21 @@ fn partial_reservations_survive_restart_share_the_import_cap_and_never_collect_r
     let blobs = (20..36)
         .map(|seed| descriptor(seed, MAX_PLAIN))
         .collect::<Vec<_>>();
-    store.retain([3; 32], "fetch", &blobs, true).unwrap();
+    store
+        .retain([3; 32], "fetch", &blobs, true, &mut admit_workspace)
+        .unwrap();
     for _ in 0..15 {
         let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
-        store.receive_frame(d, 0, b"p").unwrap();
+        store
+            .receive_frame(d, 0, b"p", &mut admit_workspace)
+            .unwrap();
         drop(lease);
     }
     let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
-    assert_eq!(store.receive_frame(d, 0, b"p"), Err(BlobError::Capacity));
+    assert_eq!(
+        store.receive_frame(d, 0, b"p", &mut admit_workspace),
+        Err(BlobError::Capacity)
+    );
     drop(lease);
     assert_eq!(
         store
@@ -471,7 +717,9 @@ fn partial_reservations_survive_restart_share_the_import_cap_and_never_collect_r
         Some(BlobError::Capacity)
     );
     assert_eq!(store.read(&key(), [3; 32], kept, 0, 4).unwrap(), b"keep");
-    store.retain([3; 32], "fetch", &[], false).unwrap();
+    store
+        .retain([3; 32], "fetch", &[], false, &mut admit_workspace)
+        .unwrap();
     assert!(
         store
             .reserve(format::encoded_size(MAX_PLAIN).unwrap())
@@ -500,11 +748,13 @@ fn download_recovers_every_write_promotion_boundary_and_real_commit_failure() {
             sha256: Sha256::digest(bytes).into(),
             size: bytes.len() as u64,
         };
-        store.retain([3; 32], "fetch", &[blob], true).unwrap();
+        store
+            .retain([3; 32], "fetch", &[blob], true, &mut admit_workspace)
+            .unwrap();
         let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
         *store.fault.lock().unwrap() = Some(boundary);
         let result = store
-            .receive_frame(d, 0, &encoded)
+            .receive_frame(d, 0, &encoded, &mut admit_workspace)
             .and_then(|()| store.promote_download(&key(), d, |publish| publish()));
         assert_eq!(result, Err(BlobError::Storage));
         drop(lease);
@@ -522,7 +772,9 @@ fn download_recovers_every_write_promotion_boundary_and_real_commit_failure() {
             );
             let (d, lease) = store.next_download([3; 32], peer(9), 2).unwrap().unwrap();
             if d.offset == 0 {
-                store.receive_frame(d, 0, &encoded).unwrap();
+                store
+                    .receive_frame(d, 0, &encoded, &mut admit_workspace)
+                    .unwrap();
             }
             store
                 .promote_download(&key(), d, |publish| publish())
@@ -543,9 +795,13 @@ fn download_recovers_every_write_promotion_boundary_and_real_commit_failure() {
         sha256: Sha256::digest(b"commit").into(),
         size: 6,
     };
-    store.retain([3; 32], "fetch", &[blob], true).unwrap();
+    store
+        .retain([3; 32], "fetch", &[blob], true, &mut admit_workspace)
+        .unwrap();
     let (d, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
-    store.receive_frame(d, 0, &encoded).unwrap();
+    store
+        .receive_frame(d, 0, &encoded, &mut admit_workspace)
+        .unwrap();
     store.files.lock().unwrap().execute_batch("CREATE TABLE download_parent(id INTEGER PRIMARY KEY);CREATE TABLE download_child(id INTEGER REFERENCES download_parent(id) DEFERRABLE INITIALLY DEFERRED);CREATE TRIGGER download_bad_commit AFTER INSERT ON blob_files BEGIN INSERT INTO download_child VALUES(1);END;").unwrap();
     assert_eq!(
         store.promote_download(&key(), d, |publish| publish()),
@@ -575,7 +831,9 @@ fn pass_accounting_excludes_observed_unreachable_peers_but_keeps_reachable_alter
 {
     let (dir, store) = fixture();
     let blob = descriptor(41, 1);
-    store.retain([3; 32], "demand", &[blob], true).unwrap();
+    store
+        .retain([3; 32], "demand", &[blob], true, &mut admit_workspace)
+        .unwrap();
     let ws: Vec<u8> = store
         .files
         .lock()
@@ -594,17 +852,21 @@ fn pass_accounting_excludes_observed_unreachable_peers_but_keeps_reachable_alter
         )
         .unwrap();
     drop(lease);
-    store.reconcile_peer_pass(ws, &[peer(9), peer(8)]).unwrap();
+    store
+        .reconcile_peer_pass(ws, None, &[peer(9), peer(8)])
+        .unwrap();
     assert_eq!(
         store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
         BlobState::Queued
     );
-    store.reconcile_peer_pass(ws, &[peer(9)]).unwrap();
+    store.reconcile_peer_pass(ws, None, &[peer(9)]).unwrap();
     assert_eq!(
         store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
         BlobState::Unavailable
     );
-    store.reconcile_peer_pass(ws, &[peer(9), peer(8)]).unwrap();
+    store
+        .reconcile_peer_pass(ws, None, &[peer(9), peer(8)])
+        .unwrap();
     assert_eq!(
         store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0].state,
         BlobState::Queued
@@ -612,12 +874,44 @@ fn pass_accounting_excludes_observed_unreachable_peers_but_keeps_reachable_alter
     store
         .finish_attempt(d, peer(8), 1, &[peer(9), peer(8)], Some(BlobError::Storage))
         .unwrap();
-    store.reconcile_peer_pass(ws, &[]).unwrap();
+    store.reconcile_peer_pass(ws, None, &[]).unwrap();
     let status = store.status(Some(&key()), [3; 32], &[blob]).unwrap()[0];
     assert_eq!(
         (status.state, status.reason),
         (BlobState::Failed, BlobReason::Storage)
     );
     drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.PKG-R25, TEAM.SYS.TRANS-R09 (exact-scope promotion).
+#[test]
+fn person_scope_blob_promotion_refuses_other_scope_envelope_even_with_equal_key() {
+    let (dir, store) = fixture();
+    let payload = b"same expected plaintext";
+    let encoded = format::seal(&key(), [4; 32], [1; 16], payload).unwrap();
+    let blob = BlobDescriptor {
+        id: BlobId(*blake3::hash(&encoded).as_bytes()),
+        sha256: Sha256::digest(payload).into(),
+        size: payload.len() as u64,
+    };
+    store
+        .retain([3; 32], "reader", &[blob], true, &mut admit_workspace)
+        .unwrap();
+    let (download, _lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    store
+        .receive_frame(download, 0, &encoded, &mut admit_workspace)
+        .unwrap();
+    assert_eq!(
+        store.promote_download(&key(), download, |_| panic!(
+            "mismatched scope reached final admission"
+        )),
+        Err(BlobError::Integrity)
+    );
+    assert_eq!(
+        store.read(&key(), [3; 32], blob, 0, 1),
+        Err(BlobError::NotPresent)
+    );
+    assert!(!store.file_path([3; 32], blob.id).exists());
     fs::remove_dir_all(dir).unwrap();
 }

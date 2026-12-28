@@ -1,3 +1,6 @@
+#[path = "../../../../test-support/schema_26.rs"]
+mod schema_26;
+
 use super::*;
 use crate::test_directory::TestDirectory;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -261,6 +264,7 @@ async fn schema_cutover_retires_stored_draft_offers_but_preserves_historical_lin
         .unwrap()
         .0;
     let db = rusqlite::Connection::open(issuer_dir.join("core.sqlite3")).unwrap();
+    schema_26::rewind_record_scopes_to_v26(&db);
     db.execute_batch(&format!(
         "ALTER TABLE device_pairing_offers RENAME TO new_offers;\n{old_offer_table}\n
         INSERT INTO device_pairing_offers SELECT token_id, workspace_id, issuer, person_group,
@@ -273,6 +277,7 @@ async fn schema_cutover_retires_stored_draft_offers_but_preserves_historical_lin
         rusqlite::params![draft.id.as_bytes().as_slice(), draft.expires_at_unix_ms, completed.token.id.as_bytes().as_slice()]).unwrap();
     drop(db);
     let db = rusqlite::Connection::open(joined_dir.join("core.sqlite3")).unwrap();
+    schema_26::rewind_record_scopes_to_v26(&db);
     db.execute_batch(&format!(
         "DROP TABLE device_pairing_offers;\n{old_offer_table}\nPRAGMA user_version=25;"
     ))

@@ -1,20 +1,67 @@
 //! The Core side of every package synchronization session.
 
 use super::*;
+use crate::PersonScopeId;
 use crate::diag::fault;
-use crate::synchronization::SyncRejection;
+use crate::synchronization::{
+    self as sync, LogSessionError, Refusal, SyncRejection,
+    person_catalog::{self, CatalogBatch, CatalogKey, CatalogPage, CatalogScan},
+    person_scope::{self, PersonSession},
+    record_scope::RecordScope,
+};
 
 /// The Core side of every package synchronization session.
 ///
 /// Every method re-checks current membership, so a revocation that lands while
 /// a session is running stops that session serving or accepting anything more.
+#[derive(Clone)]
 pub(crate) struct RuntimeSyncReceiver {
+    pub(crate) person: Option<(PersonSession, RecordScope)>,
     pub(crate) state: Weak<Mutex<RuntimeState>>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) demand: Arc<crate::membership_sync::MembershipDemand>,
     /// Isolating a scope changes what every subscriber of it reports, so the
     /// registry is asked to wake them.
     pub(crate) health: Arc<crate::synchronization::SyncHealthRegistry>,
+}
+
+impl RuntimeSyncReceiver {
+    fn resolved_scope(
+        &self,
+        state: &RuntimeState,
+        workspace: WorkspaceId,
+        package: &str,
+        peer: PublicIdentity,
+    ) -> Result<RecordScope, Refusal> {
+        if state.poisoned {
+            return Err(Refusal::Unavailable);
+        }
+        let projection = state
+            .memberships
+            .get(&workspace)
+            .ok_or(Refusal::NotAuthorized)?;
+        let local = PublicIdentity(state.secret_key.public());
+        if let Some((session, scope)) = &self.person {
+            if workspace != scope.workspace || package != scope.package || peer != session.peer {
+                return Err(Refusal::NotAuthorized);
+            }
+            session
+                .recheck(Some(projection), local)
+                .map_err(|_| Refusal::NotAuthorized)?;
+            if sync::quarantine::is_scope_quarantined(&state.connection, scope.digest())
+                .map_err(fault!(Refusal::Unavailable))?
+            {
+                return Err(Refusal::Unavailable);
+            }
+            Ok(scope.clone())
+        } else if projection.contains_installation_member(local)
+            && projection.contains_installation_member(peer)
+        {
+            Ok(RecordScope::workspace(package, workspace))
+        } else {
+            Err(Refusal::NotAuthorized)
+        }
+    }
 }
 
 impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
@@ -34,18 +81,13 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         if state.poisoned {
             return Err(crate::synchronization::Refusal::Unavailable);
         }
-        let local = PublicIdentity(state.secret_key.public());
-        let projection = state
-            .memberships
-            .get(&workspace)
-            .ok_or(crate::synchronization::Refusal::NotAuthorized)?;
-        if !projection.contains_installation_member(local)
-            || !projection.contains_installation_member(peer)
-        {
-            return Err(crate::synchronization::Refusal::NotAuthorized);
-        }
-        let membership_version = *projection.snapshot().version().as_bytes();
-        let scope = crate::synchronization::scope_digest(package, workspace);
+        let scope = self
+            .resolved_scope(&state, workspace, package, peer)?
+            .digest();
+        let membership_version = *state.memberships[&workspace]
+            .snapshot()
+            .version()
+            .as_bytes();
         // A scope isolated by a local integrity failure serves nothing and
         // accepts nothing, but the Installation stays usable.
         if crate::synchronization::quarantine::is_scope_quarantined(&state.connection, scope)
@@ -69,6 +111,149 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         })
     }
 
+    fn authorize_person(
+        &self,
+        peer: PublicIdentity,
+        workspace: WorkspaceId,
+    ) -> Result<PersonSession, Refusal> {
+        let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
+        let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
+        if state.poisoned {
+            return Err(Refusal::Unavailable);
+        }
+        PersonSession::authorize(
+            state.memberships.get(&workspace),
+            workspace,
+            PublicIdentity(state.secret_key.public()),
+            peer,
+        )
+        .map_err(|_| Refusal::NotAuthorized)
+    }
+
+    fn open_person_records(
+        &self,
+        session: PersonSession,
+        package: &str,
+        id: PersonScopeId,
+    ) -> Result<(RecordScope, Arc<dyn sync::SyncReceiver>), Refusal> {
+        let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
+        let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
+        session
+            .recheck(
+                state.memberships.get(&session.workspace),
+                PublicIdentity(state.secret_key.public()),
+            )
+            .map_err(|_| Refusal::NotAuthorized)?;
+        person_scope::validate_package(package).map_err(|_| Refusal::NotAuthorized)?;
+        let scope = person_scope::resolve_peer_scope(&state.connection, session, package, id)
+            .map_err(|_| Refusal::NotAuthorized)?;
+        let scoped = Self {
+            person: Some((session, scope.clone())),
+            ..self.clone()
+        };
+        Ok((scope, Arc::new(scoped)))
+    }
+
+    fn scan_person_catalog(
+        &self,
+        session: PersonSession,
+        package: &str,
+        scan: &mut CatalogScan<Vec<u8>>,
+    ) -> Result<CatalogBatch, Refusal> {
+        let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
+        let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
+        if state.poisoned {
+            return Err(Refusal::Unavailable);
+        }
+        session
+            .recheck(
+                state.memberships.get(&session.workspace),
+                PublicIdentity(state.secret_key.public()),
+            )
+            .map_err(|_| Refusal::NotAuthorized)?;
+        person_scope::validate_package(package).map_err(|_| Refusal::NotAuthorized)?;
+        scan.scan_batch(
+            &state.connection,
+            &CatalogKey::new(session.workspace, package, session.owner),
+            |_, genesis| genesis.to_vec(),
+        )
+        .map_err(fault!(Refusal::Unavailable))
+    }
+
+    fn import_catalog_page(
+        &self,
+        session: PersonSession,
+        package: &str,
+        generation: i64,
+        after: Option<PersonScopeId>,
+        page: CatalogPage,
+    ) -> Result<bool, LogSessionError> {
+        let state = self.state.upgrade().ok_or(LogSessionError::Cancelled)?;
+        let mut state = state.lock().map_err(fault!(LogSessionError::Cancelled))?;
+        if state.poisoned {
+            return Err(LogSessionError::Cancelled);
+        }
+        let key = CatalogKey::new(session.workspace, package, session.owner);
+        let local = PublicIdentity(state.secret_key.public());
+        let RuntimeState {
+            connection,
+            memberships,
+            ..
+        } = &mut *state;
+        let projection = memberships.get(&session.workspace);
+        session
+            .recheck(projection, local)
+            .map_err(|_| LogSessionError::Cancelled)?;
+        let result = person_catalog::import(
+            connection,
+            projection.ok_or(LogSessionError::Cancelled)?,
+            session,
+            &key,
+            generation,
+            after,
+            page,
+        )
+        .map_err(fault!(LogSessionError::Refused(Refusal::Unavailable)))?;
+        if result.changed {
+            if let Some(head) =
+                sync::record_subscription::lookup_head(&state.record_heads, key.digest())
+            {
+                head.bump_revision();
+            }
+            state.sync_wake.notify_one();
+        }
+        if result.missing_admission {
+            self.demand.note(session.workspace, session.peer);
+            return Err(LogSessionError::Refused(Refusal::NotAuthorized));
+        }
+        Ok(result.more)
+    }
+
+    fn admit_person_send(
+        &self,
+        session: PersonSession,
+        write: &mut dyn FnMut(),
+    ) -> Result<(), Refusal> {
+        let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
+        let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
+        if state.poisoned {
+            return Err(Refusal::Unavailable);
+        }
+        session
+            .recheck(
+                state.memberships.get(&session.workspace),
+                PublicIdentity(state.secret_key.public()),
+            )
+            .map_err(|_| Refusal::NotAuthorized)?;
+        if let Some((_, scope)) = &self.person {
+            super::blob_transfer::accepted_person_blob_key(&state, scope)
+                .map_err(fault!(Refusal::NotAuthorized))?
+                .ok_or(Refusal::NotAuthorized)?;
+        }
+        write();
+        Ok(())
+    }
+
     fn protection_bundle_for(
         &self,
         workspace: WorkspaceId,
@@ -76,9 +261,17 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         recipient: PublicIdentity,
     ) -> Result<Option<crate::synchronization::ProtectionBundle>, SyncRejection> {
         let state = self.state.upgrade().ok_or(SyncRejection::RuntimeGone)?;
-        let mut state = state.lock().map_err(|_| SyncRejection::RuntimeGone)?;
+        let mut state = state.lock().map_err(fault!(SyncRejection::RuntimeGone))?;
         if state.poisoned {
             return Err(SyncRejection::RuntimeGone);
+        }
+        let resolved = self
+            .resolved_scope(&state, workspace, package, recipient)
+            .map_err(|_| SyncRejection::NotMember)?;
+        if let Some((session, _)) = self.person.as_ref() {
+            let secret = state.secret_key.clone();
+            return person_scope::export_grant(&mut state.connection, &secret, &resolved, *session)
+                .map_err(fault!(SyncRejection::Grant));
         }
         let projection = state
             .memberships
@@ -93,7 +286,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         let admission = projection
             .current_installation_admission(recipient)
             .ok_or(SyncRejection::NotMember)?;
-        let scope = crate::synchronization::scope_digest(package, workspace);
+        let scope = resolved.digest();
         let origin: Option<Vec<u8>> = state
             .connection
             .query_row(
@@ -135,9 +328,31 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         bundle: crate::synchronization::ProtectionBundle,
     ) -> Result<usize, SyncRejection> {
         let state = self.state.upgrade().ok_or(SyncRejection::RuntimeGone)?;
-        let mut state = state.lock().map_err(|_| SyncRejection::RuntimeGone)?;
+        let mut state = state.lock().map_err(fault!(SyncRejection::RuntimeGone))?;
         if state.poisoned {
             return Err(SyncRejection::RuntimeGone);
+        }
+        if let Some((session, _)) = &self.person {
+            let resolved = self
+                .resolved_scope(&state, workspace, package, peer)
+                .map_err(|_| SyncRejection::NotMember)?;
+            let RuntimeState {
+                connection,
+                memberships,
+                secret_key,
+                ..
+            } = &mut *state;
+            let projection = memberships
+                .get(&workspace)
+                .ok_or(SyncRejection::NotMember)?;
+            person_scope::import_grant(
+                connection, secret_key, projection, &resolved, *session, &bundle,
+            )
+            .map_err(fault!(SyncRejection::Grant))?;
+            sync::record_subscription::scope_head(&state, resolved.digest()).set_scope_exists();
+            state.sync_wake.notify_one();
+            return replication::promote_record_scope(&mut state, &resolved)
+                .map_err(fault!(SyncRejection::Storage));
         }
         let projection = state
             .memberships
@@ -198,32 +413,33 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
     ) -> Result<crate::synchronization::SessionSeed, crate::synchronization::Refusal> {
         use crate::synchronization::Refusal;
         let state = self.state.upgrade().ok_or(Refusal::Unavailable)?;
-        let state = state.lock().map_err(|_| Refusal::Unavailable)?;
+        let state = state.lock().map_err(fault!(Refusal::Unavailable))?;
         if state.poisoned {
             return Err(Refusal::Unavailable);
         }
-        let local = PublicIdentity(state.secret_key.public());
-        let projection = state
-            .memberships
-            .get(&workspace)
-            .ok_or(Refusal::NotAuthorized)?;
-        if !projection.contains_installation_member(local)
-            || !projection.contains_installation_member(peer)
-        {
-            return Err(Refusal::NotAuthorized);
-        }
-        let scope = crate::synchronization::scope_digest(package, workspace);
+        let resolved = self.resolved_scope(&state, workspace, package, peer)?;
+        let projection = &state.memberships[&workspace];
+        let scope = resolved.digest();
         if crate::synchronization::quarantine::is_scope_quarantined(&state.connection, scope)
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(fault!(Refusal::Unavailable))?
         {
             return Err(Refusal::Unavailable);
         }
-        let mut authors = projection
-            .snapshot()
-            .members()
-            .iter()
-            .map(|member| member.identity())
-            .collect::<std::collections::BTreeSet<_>>();
+        let mut authors = if resolved.person.is_some() {
+            let group = projection
+                .person_group(PublicIdentity(state.secret_key.public()))
+                .ok_or(Refusal::NotAuthorized)?;
+            projection
+                .person_devices(group)
+                .collect::<std::collections::BTreeSet<_>>()
+        } else {
+            projection
+                .snapshot()
+                .members()
+                .iter()
+                .map(|member| member.identity())
+                .collect()
+        };
         let mut heights = std::collections::BTreeMap::new();
         {
             let mut statement = state
@@ -233,19 +449,24 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
                      FROM p2panda_operations WHERE scope_id=?1 AND status='accepted'
                      GROUP BY author_public_identity",
                 )
-                .map_err(|_| Refusal::Unavailable)?;
+                .map_err(fault!(Refusal::Unavailable))?;
             let rows = statement
                 .query_map([scope.as_slice()], |row| {
                     Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
                 })
-                .map_err(|_| Refusal::Unavailable)?;
+                .map_err(fault!(Refusal::Unavailable))?;
             for row in rows {
-                let (author, height) = row.map_err(|_| Refusal::Unavailable)?;
+                let (author, height) = row.map_err(fault!(Refusal::Unavailable))?;
                 let Ok(author) = <[u8; 32]>::try_from(author).map(PublicIdentity::from_bytes)
                 else {
                     continue;
                 };
                 let Ok(author) = author else { continue };
+                if resolved.person.is_some_and(|person| {
+                    person_scope::author_is_admitted(projection, person.owner, author) != Some(true)
+                }) {
+                    continue;
+                }
                 authors.insert(author);
                 let Ok(height) = u32::try_from(height) else {
                     continue;
@@ -261,7 +482,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
                 scope,
                 *author,
             )
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(fault!(Refusal::Unavailable))?;
             if let Some(lowest) = lowest.and_then(|value| u32::try_from(value).ok()) {
                 *height = lowest.saturating_sub(1);
                 if lowest == 0 {
@@ -287,14 +508,17 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         limit: usize,
     ) -> Result<Vec<(u32, usize)>, SyncRejection> {
         let state = self.state.upgrade().ok_or(SyncRejection::RuntimeGone)?;
-        let state = state.lock().map_err(|_| SyncRejection::RuntimeGone)?;
-        if !state.memberships.get(&workspace).is_some_and(|projection| {
-            projection.contains_installation_member(PublicIdentity(state.secret_key.public()))
-                && projection.contains_installation_member(peer)
+        let state = state.lock().map_err(fault!(SyncRejection::RuntimeGone))?;
+        let resolved = self
+            .resolved_scope(&state, workspace, package, peer)
+            .map_err(|_| SyncRejection::NotMember)?;
+        if resolved.person.is_some_and(|person| {
+            person_scope::author_is_admitted(&state.memberships[&workspace], person.owner, author)
+                != Some(true)
         }) {
-            return Err(SyncRejection::NotMember);
+            return Ok(Vec::new());
         }
-        let scope = crate::synchronization::scope_digest(package, workspace);
+        let scope = resolved.digest();
         let mut statement = state
             .connection
             .prepare(
@@ -323,7 +547,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
         for row in rows {
             let (sequence, bytes) = row.map_err(fault!(SyncRejection::Storage))?;
             sizes.push((
-                u32::try_from(sequence).map_err(|_| SyncRejection::Storage)?,
+                u32::try_from(sequence).map_err(fault!(SyncRejection::Storage))?,
                 usize::try_from(bytes).map_err(|_| SyncRejection::Storage)?,
             ));
         }
@@ -343,14 +567,17 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
     {
         use crate::synchronization::RangeLoadError;
         let state = self.state.upgrade().ok_or(RangeLoadError::Unavailable)?;
-        let state = state.lock().map_err(|_| RangeLoadError::Unavailable)?;
-        if !state.memberships.get(&workspace).is_some_and(|projection| {
-            projection.contains_installation_member(PublicIdentity(state.secret_key.public()))
-                && projection.contains_installation_member(peer)
+        let state = state.lock().map_err(fault!(RangeLoadError::Unavailable))?;
+        let resolved = self
+            .resolved_scope(&state, workspace, package, peer)
+            .map_err(|_| RangeLoadError::Unavailable)?;
+        if resolved.person.is_some_and(|person| {
+            person_scope::author_is_admitted(&state.memberships[&workspace], person.owner, author)
+                != Some(true)
         }) {
-            return Err(RangeLoadError::Unavailable);
+            return Ok(Vec::new());
         }
-        let scope = crate::synchronization::scope_digest(package, workspace);
+        let scope = resolved.digest();
         type ProjectionRow = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
         let page: Vec<ProjectionRow> = {
             let mut statement = state
@@ -362,7 +589,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
                        AND author_sequence >= ?3 AND author_sequence <= ?4
                      ORDER BY author_sequence LIMIT ?5",
                 )
-                .map_err(|_| RangeLoadError::Unavailable)?;
+                .map_err(fault!(RangeLoadError::Unavailable))?;
             let mapped = statement
                 .query_map(
                     rusqlite::params![
@@ -381,7 +608,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
                         ))
                     },
                 )
-                .map_err(|_| RangeLoadError::Unavailable)?;
+                .map_err(fault!(RangeLoadError::Unavailable))?;
             mapped
                 .collect::<Result<_, _>>()
                 .map_err(|_| RangeLoadError::Unavailable)?
@@ -395,6 +622,9 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
             let sound = header.as_ref().is_some_and(|header| {
                 header.hash().as_bytes().as_slice() == operation_id
                     && p2panda_core::Hash::digest(&payload).as_bytes().as_slice() == payload_hash
+                    && (resolved.person.is_none()
+                        || (header.verifying_key.as_bytes() == author.as_bytes()
+                            && sync::sealed_record_matches_scope(&resolved, &payload)))
             });
             let Some(header) = header.filter(|_| sound) else {
                 let _ = crate::synchronization::quarantine::quarantine_scope(
@@ -452,19 +682,32 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
     {
         use crate::synchronization::FatalSyncError;
         let state = self.state.upgrade().ok_or(FatalSyncError::Storage)?;
-        let mut state = state.lock().map_err(|_| FatalSyncError::Storage)?;
-        let Some(projection) = state.memberships.get(&workspace) else {
-            return Err(FatalSyncError::PeerRevoked);
+        let mut state = state.lock().map_err(fault!(FatalSyncError::Storage))?;
+        let scope = if self.person.is_some() {
+            self.resolved_scope(&state, workspace, package, peer)
+                .map_err(|_| FatalSyncError::PeerRevoked)?
+        } else {
+            // Keep the existing Workspace receive predicate.
+            if !state
+                .memberships
+                .get(&workspace)
+                .is_some_and(|projection| projection.contains_installation_member(peer))
+            {
+                return Err(FatalSyncError::PeerRevoked);
+            }
+            RecordScope::workspace(package, workspace)
         };
-        if !projection.contains_installation_member(peer) {
-            return Err(FatalSyncError::PeerRevoked);
-        }
         let now = self.clock.now_unix_ms();
         let mut outcomes = Vec::with_capacity(operations.len());
         for operation in operations {
-            outcomes.push(classify_operation(
-                &mut state, peer, workspace, package, &operation, now,
-            )?);
+            let outcome = classify_operation(&mut state, peer, &scope, &operation, now)?;
+            if scope.person.is_some()
+                && outcome
+                    == sync::OperationOutcome::Parked(sync::parking::ParkReason::UnknownAuthor)
+            {
+                self.demand.note(workspace, peer);
+            }
+            outcomes.push(outcome);
         }
         Ok(outcomes)
     }
@@ -474,8 +717,7 @@ impl crate::synchronization::SyncReceiver for RuntimeSyncReceiver {
 fn classify_operation(
     state: &mut RuntimeState,
     peer: PublicIdentity,
-    workspace: WorkspaceId,
-    package: &str,
+    scope: &RecordScope,
     operation: &p2panda_core::Operation<()>,
     now: i64,
 ) -> Result<crate::synchronization::OperationOutcome, crate::synchronization::FatalSyncError> {
@@ -485,49 +727,49 @@ fn classify_operation(
     else {
         return Ok(OperationOutcome::Rejected(RejectReason::Invalid));
     };
-    let known_author = state
+    let projection = state
         .memberships
-        .get(&workspace)
-        .ok_or(FatalSyncError::PeerRevoked)?
-        .has_membership_history(author);
+        .get(&scope.workspace)
+        .ok_or(FatalSyncError::PeerRevoked)?;
+    let known_author = match scope.person {
+        Some(person) => match person_scope::author_is_admitted(projection, person.owner, author) {
+            Some(true) => true,
+            Some(false) => return Ok(OperationOutcome::Rejected(RejectReason::Invalid)),
+            None => false,
+        },
+        None => projection.has_membership_history(author),
+    };
     if !known_author {
         return park_outcome(
             state,
-            workspace,
-            package,
+            scope,
             peer,
-            crate::synchronization::parking::ParkReason::UnknownAuthor,
+            sync::parking::ParkReason::UnknownAuthor,
             operation,
             now,
         );
     }
-    match crate::synchronization::insert_remote_operation(
+    match crate::synchronization::insert_remote_operation_in_scope(
         &mut state.connection,
-        workspace,
-        package,
+        scope,
         operation,
         now,
     ) {
         Ok(crate::synchronization::RemoteInsert::Applied {
             delivery_sequence, ..
         }) => {
-            crate::synchronization::record_subscription::publish_commit(
-                state,
-                workspace,
-                package,
-                delivery_sequence,
-            );
-            if crate::synchronization::is_reserved_record_scope(package) {
-                // Semantic errors are isolated from valid transport and subsequent records.
-                let _ = principal_sync::reconcile(state, workspace);
+            sync::record_subscription::scope_head(state, scope.digest()).publish(delivery_sequence);
+            if scope.person.is_some() {
+                state.sync_wake.notify_one();
+            } else if sync::is_reserved_record_scope(&scope.package) {
+                let _ = principal_sync::reconcile(state, scope.workspace);
             }
             Ok(OperationOutcome::Applied)
         }
         Ok(crate::synchronization::RemoteInsert::Duplicate(_)) => Ok(OperationOutcome::Duplicate),
         Err(crate::synchronization::RemoteInsertError::MissingScope) => park_outcome(
             state,
-            workspace,
-            package,
+            scope,
             peer,
             crate::synchronization::parking::ParkReason::MissingContentKey,
             operation,
@@ -556,8 +798,7 @@ fn classify_operation(
 #[allow(clippy::too_many_arguments)]
 fn park_outcome(
     state: &mut RuntimeState,
-    workspace: WorkspaceId,
-    package: &str,
+    scope: &RecordScope,
     peer: PublicIdentity,
     reason: crate::synchronization::parking::ParkReason,
     operation: &p2panda_core::Operation<()>,
@@ -567,8 +808,7 @@ fn park_outcome(
     use crate::synchronization::{FatalSyncError, OperationOutcome, RejectReason};
     match crate::synchronization::parking::park(
         &mut state.connection,
-        workspace,
-        package,
+        scope,
         peer,
         reason,
         operation,

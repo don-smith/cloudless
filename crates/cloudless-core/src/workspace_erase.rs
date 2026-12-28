@@ -51,10 +51,12 @@ const SCOPE_ROWS: &[&str] = &[
         (SELECT scope_id FROM sync_scope_key_demands WHERE workspace_id = ?1)",
     "DELETE FROM sync_scope_key_demands WHERE workspace_id = ?1",
     "DELETE FROM sync_scopes WHERE workspace_id = ?1",
+    "DELETE FROM person_scope_geneses WHERE workspace_id = ?1",
 ];
 
 /// Rows owned directly by the Workspace, deleted children-first. `?1` is the Workspace.
 const WORKSPACE_ROWS: &[&str] = &[
+    "DELETE FROM person_scope_catalog_interests WHERE workspace_id = ?1",
     "DELETE FROM parked_operations WHERE workspace_id = ?1",
     "DELETE FROM future_membership_dependencies WHERE operation_id IN
         (SELECT operation_id FROM future_membership_operations WHERE workspace_id = ?1)",

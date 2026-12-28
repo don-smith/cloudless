@@ -21,14 +21,20 @@ use crate::synchronization::{
 /// tests; the registration is opaque to `network`.
 pub(crate) fn package_sync_registration(
     services: SyncServices,
-) -> (ProtocolRegistration, Arc<LogSyncHandler>) {
+) -> ([ProtocolRegistration; 2], Arc<LogSyncHandler>) {
     let limits = services.limits;
     let handler = Arc::new(LogSyncHandler::new(services, limits));
     (
-        (
-            crate::synchronization::network_handler::LOG_SYNC_ALPN.to_vec(),
-            Box::new(Arc::clone(&handler)) as Box<dyn iroh::protocol::DynProtocolHandler>,
-        ),
+        [
+            super::network_handler::LOG_SYNC_ALPN,
+            super::network_handler::PERSON_RECORDS_ALPN,
+        ]
+        .map(|alpn| {
+            (
+                alpn.to_vec(),
+                Box::new(Arc::clone(&handler)) as Box<dyn iroh::protocol::DynProtocolHandler>,
+            )
+        }),
         handler,
     )
 }
@@ -65,4 +71,81 @@ pub(crate) async fn send_log_sync(
     )
     .await
     .map_err(|_| LogSessionError::Transport("package sync timed out".to_owned()))?
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_person_records(
+    network: &Network,
+    services: &SyncServices,
+    address: EndpointAddr,
+    workspace: crate::WorkspaceId,
+    package: String,
+    id: super::PersonScopeId,
+    peer: crate::PublicIdentity,
+) -> Result<ExchangeReport, LogSessionError> {
+    run_person_session(
+        network,
+        services,
+        peer,
+        move |endpoint, services, work| async move {
+            super::network_handler::outbound_person_records(
+                &endpoint, address, &services, workspace, package, id, peer, work,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+pub(crate) async fn send_person_catalog(
+    network: &Network,
+    services: &SyncServices,
+    address: EndpointAddr,
+    key: super::person_catalog::CatalogKey,
+    after: Option<super::PersonScopeId>,
+    generation: i64,
+    peer: crate::PublicIdentity,
+) -> Result<bool, LogSessionError> {
+    run_person_session(
+        network,
+        services,
+        peer,
+        move |endpoint, services, work| async move {
+            super::network_handler::outbound_catalog(
+                &endpoint, address, &services, key, after, generation, peer, work,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+async fn run_person_session<T, F, Fut>(
+    network: &Network,
+    services: &SyncServices,
+    peer: crate::PublicIdentity,
+    run: F,
+) -> Result<T, LogSessionError>
+where
+    F: FnOnce(iroh::Endpoint, SyncServices, Arc<super::peer_sessions::SessionWork>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, LogSessionError>>,
+{
+    let services = services.clone();
+    timeout(
+        services.limits.session_timeout,
+        network.run_outbound(
+            LogSessionError::Refused(Refusal::Unavailable),
+            move |endpoint, permit| async move {
+                let work = services
+                    .sessions
+                    .begin_outbound_work(peer, permit)
+                    .ok_or(LogSessionError::PeerBusy)?;
+                run(endpoint, services, work).await
+            },
+        ),
+    )
+    .await
+    .map_err(crate::diag::fault!(LogSessionError::Transport(
+        "Person session timed out".to_owned()
+    )))?
 }

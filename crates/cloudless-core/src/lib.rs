@@ -98,7 +98,7 @@ pub use synchronization::blobs::{
     BlobDescriptor, BlobError, BlobId, BlobReason, BlobState, BlobStatus,
 };
 pub use synchronization::{
-    Cursor, ImmutableRecord, InitialReplayBoundary, OpenedRecord, OrderKey, RecordAvailability,
-    RecordEvent, RecordId, RecordPage, RecordSubscription, RecordSubscriptionChanges,
-    SyncAvailability, SyncWarning, SynchronizationError,
+    Cursor, ImmutableRecord, InitialReplayBoundary, OpenedRecord, OrderKey, PersonScopeId,
+    RecordAvailability, RecordEvent, RecordId, RecordPage, RecordSubscription,
+    RecordSubscriptionChanges, SyncAvailability, SyncWarning, SynchronizationError,
 };

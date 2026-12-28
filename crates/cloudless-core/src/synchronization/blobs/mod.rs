@@ -10,6 +10,41 @@ pub(crate) use store::Boundary;
 #[cfg(test)]
 mod format_tests;
 
+use crate::{PersonScopeId, WorkspaceId};
+
+/// Untrusted selection; local/peer authority resolves it to one exact scope.
+#[derive(Clone)]
+pub(crate) struct BlobScope {
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) package: String,
+    pub(crate) person: Option<PersonScopeId>,
+}
+
+impl BlobScope {
+    pub(crate) fn new(
+        workspace: WorkspaceId,
+        package: &str,
+        person: Option<PersonScopeId>,
+    ) -> Self {
+        Self {
+            workspace,
+            package: package.to_owned(),
+            person,
+        }
+    }
+}
+
+/// Runs only the final metadata mutation while current authority is held.
+pub(crate) type BlobAdmission<'a> =
+    dyn FnMut(&mut dyn FnMut() -> Result<(), BlobError>) -> Result<(), BlobError> + 'a;
+
+#[cfg(test)]
+pub(crate) fn admit_workspace(
+    change: &mut dyn FnMut() -> Result<(), BlobError>,
+) -> Result<(), BlobError> {
+    change()
+}
+
 /// The BLAKE3 identity of a complete sealed envelope, including its header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlobId(pub(crate) [u8; 32]);

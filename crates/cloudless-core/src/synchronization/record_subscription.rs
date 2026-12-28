@@ -18,8 +18,9 @@ use crate::runtime::RuntimeState;
 
 use super::health::{self, AvailabilityInputs, SyncHealthRegistry};
 use super::{
-    ContentKey, Cursor, P2pandaRecordProtection, RecordEvent, RecordProtection, SealedRecordV1,
-    SynchronizationError, fixed, parking, quarantine, record_from_row, scope_digest, storage_error,
+    ContentKey, Cursor, P2pandaRecordProtection, RecordEvent, RecordProtection, RecordScope,
+    SealedRecordV1, SynchronizationError, fixed, parking, quarantine, record_from_row,
+    scope_digest, storage_error,
 };
 
 /// A scope's delivery journal identity and content key.
@@ -387,12 +388,10 @@ pub struct RecordAvailability {
 /// A durable-journal subscription that holds no queue in Core.
 pub struct RecordSubscription {
     pub(crate) state: Weak<Mutex<RuntimeState>>,
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) package: String,
-    pub(crate) scope: [u8; 32],
+    scope: RecordScope,
     pub(crate) journal: Option<[u8; 16]>,
     pub(crate) position: i64,
-    pub(crate) head: watch::Receiver<HeadState>,
+    changes: RecordSubscriptionChanges,
     pub(crate) scope_head: Arc<ScopeHead>,
     pub(crate) buffer: VecDeque<RecordEvent>,
     /// Records skipped as quarantined since availability was last read.
@@ -419,18 +418,39 @@ impl std::fmt::Debug for RecordSubscription {
 #[derive(Debug)]
 pub struct RecordSubscriptionChanges {
     head: watch::Receiver<HeadState>,
+    revoked: Option<watch::Receiver<u64>>,
 }
 
 impl RecordSubscriptionChanges {
+    pub(crate) fn person_catalog(head: &ScopeHead, revoked: watch::Receiver<u64>) -> Self {
+        Self {
+            head: head.subscribe(),
+            revoked: Some(revoked),
+        }
+    }
+
+    /// Independently observes removal while the Host cannot deliver changes.
+    #[doc(hidden)]
+    pub fn person_removal(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        self.revoked
+            .clone()
+            .map(|revoked| super::peer_sessions::person_workspace_cancelled(Some(revoked)))
+    }
+
     /// Waits for a change since creation or the previous completed wait.
     /// Changes that arrive before waiting remain observable. Cancellation is safe.
     /// # Errors
-    /// Returns `RuntimeUnavailable` when the scope notifier closes.
+    /// Returns `RevokedMember` when this Installation accepts its removal from
+    /// the Workspace of a Person subscription, or `RuntimeUnavailable` when
+    /// the scope notifier closes.
     pub async fn changed(&mut self) -> Result<(), SynchronizationError> {
-        self.head
-            .changed()
-            .await
-            .map_err(|_| SynchronizationError::RuntimeUnavailable)
+        tokio::select! {
+            biased;
+            () = super::peer_sessions::person_workspace_cancelled(self.revoked.clone()) => {
+                Err(SynchronizationError::RevokedMember)
+            }
+            result = self.head.changed() => result.map_err(|_| SynchronizationError::RuntimeUnavailable),
+        }
     }
 }
 
@@ -441,20 +461,20 @@ impl RecordSubscription {
     pub fn changes(&self) -> RecordSubscriptionChanges {
         RecordSubscriptionChanges {
             head: self.scope_head.subscribe(),
+            revoked: self.changes.revoked.clone(),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         state: Weak<Mutex<RuntimeState>>,
-        workspace: WorkspaceId,
-        package: String,
-        scope: [u8; 32],
+        scope: RecordScope,
         journal: Option<[u8; 16]>,
         position: i64,
         initial_high_water: Option<i64>,
         initial_gap_free: bool,
         scope_head: Arc<ScopeHead>,
+        revoked: Option<watch::Receiver<u64>>,
         local: crate::PublicIdentity,
         health: Arc<SyncHealthRegistry>,
     ) -> Self {
@@ -462,12 +482,10 @@ impl RecordSubscription {
         let last_seen = *head.borrow();
         Self {
             state,
-            workspace,
-            package,
             scope,
             journal,
             position,
-            head,
+            changes: RecordSubscriptionChanges { head, revoked },
             scope_head,
             buffer: VecDeque::new(),
             quarantined_seen: 0,
@@ -485,7 +503,7 @@ impl RecordSubscription {
     /// Blocking: it takes the runtime state lock for exactly one page.
     pub fn next_page(&mut self, limit: usize) -> Result<RecordPage, SynchronizationError> {
         let limit = limit.clamp(1, MAX_PAGE);
-        self.last_seen = *self.head.borrow_and_update();
+        self.last_seen = *self.changes.head.borrow_and_update();
         let runtime = self
             .state
             .upgrade()
@@ -493,9 +511,8 @@ impl RecordSubscription {
         let state = runtime
             .lock()
             .map_err(|_| SynchronizationError::RuntimeUnavailable)?;
-        if state.poisoned {
-            return Err(SynchronizationError::RuntimeUnavailable);
-        }
+        self.admit_read(&state)?;
+        self.check_person_quarantine(&state)?;
         let now_unix_ms = state.clock.now_unix_ms();
         let Some((journal, content_key)) = self.scope_state(&state)? else {
             return Ok(RecordPage::default());
@@ -509,7 +526,7 @@ impl RecordSubscription {
         if let Some(last) = rows.last().map(|row| row.0) {
             let count: i64 = state.connection.query_row(
                 "SELECT COUNT(*) FROM record_delivery WHERE scope_id=?1 AND delivery_sequence>?2 AND delivery_sequence<=?3",
-                rusqlite::params![self.scope.as_slice(), self.position, last],
+                rusqlite::params![self.scope.digest().as_slice(), self.position, last],
                 |row| row.get(0),
             ).map_err(|_| storage_error())?;
             if usize::try_from(count).ok() != Some(rows.len()) {
@@ -517,8 +534,7 @@ impl RecordSubscription {
             }
         }
         let protection = P2pandaRecordProtection {
-            package_identity: self.package.clone(),
-            workspace_id: self.workspace,
+            scope: self.scope.clone(),
             content_key,
         };
         let mut page = RecordPage::default();
@@ -533,7 +549,7 @@ impl RecordSubscription {
             let Ok(sealed_record) = SealedRecordV1::decode(&sealed) else {
                 quarantine::quarantine_record(
                     &state.connection,
-                    self.scope,
+                    self.scope.digest(),
                     record_id,
                     quarantine::RecordFault::Decode,
                     now_unix_ms,
@@ -544,7 +560,7 @@ impl RecordSubscription {
             let Ok(opened) = protection.open(&sealed_record) else {
                 quarantine::quarantine_record(
                     &state.connection,
-                    self.scope,
+                    self.scope.digest(),
                     record_id,
                     quarantine::RecordFault::Open,
                     now_unix_ms,
@@ -552,7 +568,7 @@ impl RecordSubscription {
                 page.quarantined_skipped += 1;
                 continue;
             };
-            note_decoded(self.scope);
+            note_decoded(self.scope.digest());
             let record = record_from_row((
                 &id,
                 &order,
@@ -571,7 +587,7 @@ impl RecordSubscription {
             });
         }
         if page.quarantined_skipped > 0
-            || quarantine::is_scope_quarantined(&state.connection, self.scope)?
+            || quarantine::scope_is_quarantined(&state.connection, &self.scope)?
         {
             self.initial_gap_free = false;
         }
@@ -607,12 +623,12 @@ impl RecordSubscription {
         &mut self,
         timeout: Duration,
     ) -> Result<Option<RecordEvent>, SynchronizationError> {
-        if let Some(event) = self.buffer.pop_front() {
+        if let Some(event) = self.take_buffered()? {
             return Ok(Some(event));
         }
         let page = self.next_page(MAX_PAGE)?;
         self.buffer.extend(page.events);
-        if let Some(event) = self.buffer.pop_front() {
+        if let Some(event) = self.take_buffered()? {
             return Ok(Some(event));
         }
         if timeout.is_zero() {
@@ -621,7 +637,48 @@ impl RecordSubscription {
         self.scope_head.wait_until_changed(self.last_seen, timeout);
         let page = self.next_page(MAX_PAGE)?;
         self.buffer.extend(page.events);
+        self.take_buffered()
+    }
+
+    fn take_buffered(&mut self) -> Result<Option<RecordEvent>, SynchronizationError> {
+        // A Person page may already have been buffered when removal is accepted.
+        if self.scope.person.is_some() && !self.buffer.is_empty() {
+            let runtime = self
+                .state
+                .upgrade()
+                .ok_or(SynchronizationError::RuntimeUnavailable)?;
+            let state = runtime
+                .lock()
+                .map_err(|_| SynchronizationError::RuntimeUnavailable)?;
+            self.admit_read(&state)?;
+            self.check_person_quarantine(&state)?;
+            return Ok(self.buffer.pop_front());
+        }
         Ok(self.buffer.pop_front())
+    }
+
+    fn check_person_quarantine(&self, state: &RuntimeState) -> Result<(), SynchronizationError> {
+        if self.scope.person.is_some()
+            && quarantine::scope_is_quarantined(&state.connection, &self.scope)?
+        {
+            return Err(SynchronizationError::ScopeQuarantined);
+        }
+        Ok(())
+    }
+
+    fn admit_read(&self, state: &RuntimeState) -> Result<(), SynchronizationError> {
+        if state.poisoned {
+            return Err(SynchronizationError::RuntimeUnavailable);
+        }
+        if self.scope.person.is_some() {
+            super::person_scope::LocalPersonAuthority::resolve(
+                state.memberships.get(&self.scope.workspace),
+                self.scope.workspace,
+                self.local,
+            )?
+            .admit(&self.scope)?;
+        }
+        Ok(())
     }
 
     /// Resolves when the head, scope existence, quarantine, or session health
@@ -629,13 +686,11 @@ impl RecordSubscription {
     ///
     /// # Errors
     ///
-    /// Returns [`SynchronizationError::RuntimeUnavailable`] once the runtime is
-    /// gone.
+    /// Returns [`SynchronizationError::RevokedMember`] on accepted local removal
+    /// for a Person subscription, or [`SynchronizationError::RuntimeUnavailable`]
+    /// when the scope notifier closes.
     pub async fn changed(&mut self) -> Result<(), SynchronizationError> {
-        self.head
-            .changed()
-            .await
-            .map_err(|_| SynchronizationError::RuntimeUnavailable)
+        self.changes.changed().await
     }
 
     /// What this subscription reports about its scope right now.
@@ -648,7 +703,7 @@ impl RecordSubscription {
     /// gone, and a storage error when the counts cannot be read.
     #[doc(hidden)]
     pub fn availability(&mut self) -> Result<RecordAvailability, SynchronizationError> {
-        self.last_seen = *self.head.borrow_and_update();
+        self.last_seen = *self.changes.head.borrow_and_update();
         let record_quarantined_seen = std::mem::take(&mut self.quarantined_seen) > 0;
         let runtime = self
             .state
@@ -657,15 +712,13 @@ impl RecordSubscription {
         let state = runtime
             .lock()
             .map_err(|_| SynchronizationError::RuntimeUnavailable)?;
-        if state.poisoned {
-            return Err(SynchronizationError::RuntimeUnavailable);
-        }
+        self.admit_read(&state)?;
         let connection = &state.connection;
-        let scope_quarantined = quarantine::is_scope_quarantined(connection, self.scope)?;
+        let scope_quarantined = quarantine::scope_is_quarantined(connection, &self.scope)?;
         let scope_exists = connection
             .query_row(
                 "SELECT 1 FROM sync_scopes WHERE scope_id=?1",
-                [self.scope.as_slice()],
+                [self.scope.digest().as_slice()],
                 |_| Ok(true),
             )
             .optional()
@@ -675,22 +728,31 @@ impl RecordSubscription {
             .query_row(
                 "SELECT COUNT(*) FROM record_delivery
                  WHERE scope_id=?1 AND delivery_sequence>?2",
-                rusqlite::params![self.scope.as_slice(), self.position],
+                rusqlite::params![self.scope.digest().as_slice(), self.position],
                 |row| row.get(0),
             )
             .map_err(|_| storage_error())?;
-        let parked = parking::parked_count(connection, self.workspace, &self.package)?;
-        let projection = state.memberships.get(&self.workspace);
+        let parked = parking::parked_count(connection, &self.scope)?;
+        let projection = state.memberships.get(&self.scope.workspace);
         let locally_revoked = projection.is_some_and(|projection| {
             !projection.contains_member(self.local) && projection.has_membership_history(self.local)
         });
         let peers = projection
             .map(|projection| {
-                projection
-                    .installation_members()
-                    .into_iter()
-                    .filter(|member| *member != self.local)
-                    .collect()
+                if self.scope.person.is_some() {
+                    projection
+                        .person_group(self.local)
+                        .into_iter()
+                        .flat_map(|group| projection.person_devices(group))
+                        .filter(|member| *member != self.local)
+                        .collect()
+                } else {
+                    projection
+                        .installation_members()
+                        .into_iter()
+                        .filter(|member| *member != self.local)
+                        .collect()
+                }
             })
             .unwrap_or_default();
         drop(state);
@@ -701,7 +763,7 @@ impl RecordSubscription {
             undelivered: u64::try_from(undelivered).unwrap_or(0),
             parked: parked as u64,
             peers,
-            health: self.health.snapshot(self.scope),
+            health: self.health.snapshot(self.scope.digest()),
             record_quarantined_seen,
         }))
     }
@@ -716,19 +778,7 @@ impl RecordSubscription {
     }
 
     fn scope_state(&self, state: &RuntimeState) -> Result<Option<ScopeKeys>, SynchronizationError> {
-        let found: Option<(Vec<u8>, Vec<u8>)> = state
-            .connection
-            .query_row(
-                "SELECT journal_id, content_key FROM sync_scopes WHERE scope_id=?1",
-                [self.scope.as_slice()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| storage_error())?;
-        match found {
-            Some((journal, key)) => Ok(Some((fixed(journal)?, ContentKey::from_column(key)?))),
-            None => Ok(None),
-        }
+        super::read_keyed_scope(&state.connection, &self.scope)
     }
 
     /// Reads one page of delivery rows, including the quarantined ones.
@@ -758,7 +808,7 @@ impl RecordSubscription {
         let rows = statement
             .query_map(
                 rusqlite::params![
-                    self.scope.as_slice(),
+                    self.scope.digest().as_slice(),
                     self.position,
                     i64::try_from(limit).unwrap_or(i64::from(u32::MAX)),
                     initial_high_water
