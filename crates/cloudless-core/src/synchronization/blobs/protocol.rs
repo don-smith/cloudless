@@ -526,6 +526,7 @@ async fn fetch_body(
             .await?;
             send.finish()
                 .map_err(crate::diag::fault!(BlobError::Closed))?;
+            let _ = send.stopped().await;
             return Err(BlobError::NotPresent);
         }
         if have.len() != 25 || have[0] != 2 {
@@ -616,6 +617,11 @@ async fn fetch_body(
         .await?;
         send.finish()
             .map_err(crate::diag::fault!(BlobError::Closed))?;
+        // finish queues FIN; dropping the last connection handle here can
+        // strand the responder after the ACK but before EOF. Keep it alive
+        // until transport acknowledgement or peer close. The range is already
+        // durable, and cancellation and the session deadline still apply.
+        let _ = send.stopped().await;
         Ok(())
     };
     let cancelled = async {

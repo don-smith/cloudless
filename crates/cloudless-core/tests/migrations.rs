@@ -23,7 +23,19 @@ fn undo_device_pairing(connection: &Connection) {
 /// Tests replaying historical migrations must remove the later ALTER as well
 /// as its tables; merely lowering user_version is not a historical database.
 fn undo_blob_transfer(connection: &Connection) {
-    connection.execute_batch("DROP TRIGGER blob_download_cleanup; DROP TABLE blob_attempts; DROP TABLE blob_downloads; DROP TABLE blob_partial_cleanup; DROP TABLE blob_peer_progress; DROP TABLE blob_wakes; ALTER TABLE blob_owners DROP COLUMN foreground;").unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX blob_foreground_owners;
+             DROP INDEX blob_owners_by_blob;
+             DROP TRIGGER blob_download_cleanup;
+             DROP TABLE blob_attempts;
+             DROP TABLE blob_downloads;
+             DROP TABLE blob_partial_cleanup;
+             DROP TABLE blob_peer_progress;
+             DROP TABLE blob_wakes;
+             ALTER TABLE blob_owners DROP COLUMN foreground;",
+        )
+        .unwrap();
 }
 
 /// Returns a current database to its pre-0020 shape, so a test can rewind `user_version` and
@@ -273,7 +285,7 @@ async fn migration_0016_upgrades_v15_membership_actions_and_preserves_guards() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     let violations: i64 = connection
         .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
             row.get(0)
@@ -500,7 +512,7 @@ async fn migration_0007_adds_authenticated_p2panda_operation_projection() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     for column in [
         "scope_id",
         "log_id",
@@ -575,7 +587,7 @@ async fn ordered_migration_is_idempotent_on_reopen() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     assert_eq!(installation_count, 1);
 
     drop(connection);
@@ -914,7 +926,7 @@ async fn migration_0013_adds_bounded_key_demand_and_upgrades_v12() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     connection
         .execute(
             insert,
@@ -954,7 +966,7 @@ async fn migration_0017_replaces_names_with_principals_from_v16() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        29
+        30
     );
     assert_eq!(
         connection
@@ -1001,7 +1013,7 @@ async fn migration_0018_opens_v17_and_is_idempotent() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     let columns: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('deferred_principal_names')",
@@ -1080,7 +1092,7 @@ async fn migration_0019_rekeys_agent_bindings_by_package_and_preserves_rows() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     let primary_key: Vec<String> = connection
         .prepare(
             "SELECT name FROM pragma_table_info('agent_package_bindings') WHERE pk > 0 ORDER BY pk",
@@ -1177,7 +1189,7 @@ async fn migration_0012_removes_duplicate_content_key_copy() {
             .iter()
             .any(|column| column == "creator_public_identity")
     );
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
 
     drop(connection);
     fs::remove_dir_all(directory).unwrap();
@@ -1279,7 +1291,7 @@ async fn migration_0022_preserves_keyless_owners_and_seeds_only_missing_fetch_de
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        29
+        30
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
@@ -1413,7 +1425,7 @@ async fn migration_0027_preserves_populated_v26_workspace_scopes() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        29
+        30
     );
     let after: Vec<u8> = db
         .query_row(
@@ -1553,7 +1565,7 @@ async fn migration_0027_refuses_orphans_and_rolls_back_to_v26() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        29
+        30
     );
     core.shutdown().await.unwrap();
 }

@@ -133,6 +133,13 @@ impl NetworkSessionRunner {
             .collect())
     }
     async fn reconcile_blob_pass(&self, key: &JobKey, outcome: SessionOutcome) {
+        // Each descriptor updates its own attempt. A continuation hasn't
+        // finished the peer pass: don't revisit the entire queue per file.
+        if matches!(key, JobKey::Blobs { .. })
+            && matches!(outcome, SessionOutcome::Completed { truncated: true })
+        {
+            return;
+        }
         let workspace = key.workspace();
         let private = match key {
             JobKey::Blobs {
@@ -1382,7 +1389,12 @@ fn blob_wakes_page(
     kind: ReloadKind,
     after: Option<&[u8]>,
 ) -> Vec<RecordJobWake> {
-    let tx = match state.connection.unchecked_transaction() {
+    // The blob store writes through a second connection. A deferred reader
+    // upgrading its lock can get SQLITE_BUSY without invoking the busy handler.
+    let tx = match rusqlite::Transaction::new_unchecked(
+        &state.connection,
+        rusqlite::TransactionBehavior::Immediate,
+    ) {
         Ok(tx) => tx,
         Err(error) => {
             crate::diag::record("blobs::load", &error);

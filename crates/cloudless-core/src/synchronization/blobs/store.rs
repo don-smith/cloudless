@@ -360,7 +360,8 @@ impl BlobStore {
                 };
                 if self.load(&key, scope, b).is_ok() {
                     admit(&mut || {
-                        let tx = conn.transaction()?;
+                        let tx = conn
+                            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                         Self::attach(&tx, scope, &owner, b, false)?;
                         tx.commit()?;
                         Ok(())
@@ -446,6 +447,7 @@ impl BlobStore {
     ) -> Result<(), BlobError> {
         validate_owner(owner)?;
         validate_descriptors(blobs, 1000)?;
+        let mut removed = false;
         let mut conn = self.files.lock().map_err(|_| BlobError::Storage)?;
         admit(&mut || {
             let tx = conn.transaction()?;
@@ -454,21 +456,27 @@ impl BlobStore {
                  ON CONFLICT(scope,owner) DO UPDATE SET version=version+1",
                 params![scope.as_slice(), owner],
             )?;
-            tx.execute(
-                "DELETE FROM blob_owners WHERE scope=?1 AND owner=?2",
-                params![scope.as_slice(), owner],
-            )?;
+            let previous = tx
+                .prepare("DELETE FROM blob_owners WHERE scope=?1 AND owner=?2 RETURNING id")?
+                .query_map(params![scope.as_slice(), owner], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+            removed = !previous.is_empty();
             for blob in blobs {
                 Self::attach(&tx, scope, owner, *blob, fetch)?;
             }
-            Self::reconcile_demand(&tx, scope)?;
+            Self::reconcile_demand(&tx, scope, owner, &previous)?;
             tx.commit()?;
             Ok(())
         })?;
         self.changed.notify_waiters();
         self.status_changed(scope);
-        self.cleanup_partials(&conn)?;
-        self.collect_locked(&conn)
+        // Adding a new owner cannot orphan a file or cancel a partial.
+        // Explicit releases also retry cleanup after a failed unlink.
+        if removed || blobs.is_empty() {
+            self.cleanup_partials(&conn)?;
+            self.collect_locked(&conn)?;
+        }
+        Ok(())
     }
     pub(crate) fn read(
         &self,

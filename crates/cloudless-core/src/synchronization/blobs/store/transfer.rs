@@ -30,9 +30,29 @@ impl BlobStore {
         self.root
             .join(format!("{}.part", crate::encoding::hex_encode(&token)))
     }
-    pub(super) fn reconcile_demand(conn: &Connection, scope: [u8; 32]) -> Result<(), BlobError> {
-        conn.execute("DELETE FROM blob_downloads WHERE scope=?1 AND (NOT EXISTS(SELECT 1 FROM blob_owners o WHERE o.scope=blob_downloads.scope AND o.id=blob_downloads.id AND o.fetch=1) OR EXISTS(SELECT 1 FROM blob_files f WHERE f.scope=blob_downloads.scope AND f.id=blob_downloads.id))", [scope.as_slice()])?;
-        conn.execute("INSERT OR IGNORE INTO blob_downloads(scope,id,token,size) SELECT scope,id,randomblob(16),size FROM blob_owners o WHERE scope=?1 AND fetch=1 AND NOT EXISTS(SELECT 1 FROM blob_files f WHERE f.scope=o.scope AND f.id=o.id) GROUP BY scope,id", [scope.as_slice()])?;
+    /// Only this owner's old and new descriptors can have changed. Keep the
+    /// token and durable offset whenever any owner still wants a download.
+    pub(super) fn reconcile_demand(
+        conn: &Connection,
+        scope: [u8; 32],
+        owner: &str,
+        previous: &[Vec<u8>],
+    ) -> Result<(), BlobError> {
+        let mut prune = conn.prepare_cached(
+            "DELETE FROM blob_downloads WHERE scope=?1 AND id=?2 AND (
+                NOT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND id=?2 AND fetch=1)
+                OR EXISTS(SELECT 1 FROM blob_files WHERE scope=?1 AND id=?2))",
+        )?;
+        for id in previous {
+            prune.execute(params![scope.as_slice(), id])?;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO blob_downloads(scope,id,token,size)
+             SELECT scope,id,randomblob(16),size FROM blob_owners o
+             WHERE scope=?1 AND owner=?2 AND fetch=1 AND NOT EXISTS(
+                SELECT 1 FROM blob_files f WHERE f.scope=o.scope AND f.id=o.id)",
+            params![scope.as_slice(), owner],
+        )?;
         conn.execute("INSERT INTO blob_wakes(scope,generation) VALUES(?1,1) ON CONFLICT(scope) DO UPDATE SET generation=generation+1", [scope.as_slice()])?;
         Ok(())
     }
@@ -55,7 +75,7 @@ impl BlobStore {
                 let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND owner=?2)",params![scope.as_slice(),owner],|r|r.get(0))?;
                 return if exists { Ok(()) } else { Err(BlobError::NotPresent) };
             }
-            Self::reconcile_demand(&tx, scope)?;
+            Self::reconcile_demand(&tx, scope, owner, &[])?;
             tx.commit()?;
             changed = true;
             Ok(())
@@ -65,6 +85,16 @@ impl BlobStore {
         }
         Ok(changed)
     }
+    // Keep downloads as the outer loop: scanning the owner index first
+    // requires sorting the entire queue to choose even a single descriptor.
+    pub(super) const BACKGROUND_DOWNLOAD: &str =
+        "SELECT d.id,o.sha256,d.size,d.token,d.offset FROM blob_downloads d
+         CROSS JOIN blob_owners o ON o.scope=d.scope AND o.id=d.id AND o.fetch=1
+         WHERE d.scope=?1 AND NOT EXISTS(
+             SELECT 1 FROM blob_attempts a WHERE a.scope=d.scope AND a.id=d.id
+             AND a.peer=?2 AND a.generation>=?3)
+         ORDER BY d.last_attempt,d.id LIMIT 1";
+
     pub(crate) fn next_download(
         self: &Arc<Self>,
         scope: [u8; 32],
@@ -72,9 +102,36 @@ impl BlobStore {
         generation: i64,
     ) -> Result<Option<(Download, Arc<DownloadLease>)>, BlobError> {
         let conn = self.files.lock().map_err(|_| BlobError::Storage)?;
-        let row = conn.query_row(
-            "SELECT d.id,o.sha256,d.size,d.token,d.offset FROM blob_downloads d JOIN blob_owners o ON o.scope=d.scope AND o.id=d.id AND o.fetch=1 JOIN blob_wakes w ON w.scope=d.scope WHERE d.scope=?1 AND NOT EXISTS(SELECT 1 FROM blob_attempts a WHERE a.scope=d.scope AND a.id=d.id AND a.peer=?2 AND a.generation>=?3) GROUP BY d.id ORDER BY (MAX(o.foreground)=w.foreground_turn) DESC,d.last_attempt,d.id LIMIT 1",
-            params![scope.as_slice(),peer.as_bytes().as_slice(),generation], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,u64>(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,u64>(4)?))).optional()?;
+        let prioritized: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND foreground=1 AND fetch=1)",
+            [scope.as_slice()],
+            |r| r.get(0),
+        )?;
+        let query = if prioritized {
+            "SELECT d.id,o.sha256,d.size,d.token,d.offset FROM blob_downloads d
+             JOIN blob_owners o ON o.scope=d.scope AND o.id=d.id AND o.fetch=1
+             JOIN blob_wakes w ON w.scope=d.scope
+             WHERE d.scope=?1 AND NOT EXISTS(SELECT 1 FROM blob_attempts a
+                WHERE a.scope=d.scope AND a.id=d.id AND a.peer=?2 AND a.generation>=?3)
+             GROUP BY d.id ORDER BY (MAX(o.foreground)=w.foreground_turn) DESC,d.last_attempt,d.id LIMIT 1"
+        } else {
+            Self::BACKGROUND_DOWNLOAD
+        };
+        let row = conn
+            .query_row(
+                query,
+                params![scope.as_slice(), peer.as_bytes().as_slice(), generation],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, u64>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, u64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
         let Some((id, sha, size, token, offset)) = row else {
             return Ok(None);
         };
@@ -111,7 +168,7 @@ impl BlobStore {
             "UPDATE blob_wakes SET foreground_turn=?2 WHERE scope=?1",
             params![scope.as_slice(), !foreground],
         )?;
-        conn.execute("UPDATE blob_downloads SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM blob_downloads),state=CASE WHEN state='failed' THEN state ELSE 'fetching' END WHERE scope=?1 AND id=?2",params![scope.as_slice(),download.blob.id.0.as_slice()])?;
+        conn.execute("UPDATE blob_downloads SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM blob_downloads WHERE scope=?1),state=CASE WHEN state='failed' THEN state ELSE 'fetching' END WHERE scope=?1 AND id=?2",params![scope.as_slice(),download.blob.id.0.as_slice()])?;
         self.status_changed(scope);
         Ok(Some((download, lease)))
     }
@@ -128,7 +185,7 @@ impl BlobStore {
         Ok(!Self::current(&conn, d)? && !Self::indexed(&conn, d.scope, d.blob)?)
     }
     fn account_partials(&self, conn: &Connection) -> Result<(), BlobError> {
-        let reserved: u64 = conn.query_row("SELECT (SELECT COALESCE(SUM(reserved),0) FROM blob_downloads)+(SELECT COALESCE(SUM(reserved),0) FROM blob_partial_cleanup)",[],|r|r.get(0))?;
+        let reserved: u64 = conn.query_row("SELECT (SELECT COALESCE(SUM(reserved),0) FROM blob_downloads WHERE reserved>0)+(SELECT COALESCE(SUM(reserved),0) FROM blob_partial_cleanup)",[],|r|r.get(0))?;
         self.admission
             .lock()
             .map_err(|_| BlobError::Closed)?
@@ -252,7 +309,8 @@ impl BlobStore {
             File::open(&self.root)?.sync_all()?;
             self.checkpoint(Boundary::DirectorySync)?;
             let mut publish = || {
-                let tx = conn.transaction()?;
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 if !Self::current(&tx, d)? {
                     return Err(BlobError::Closed);
                 }
@@ -373,7 +431,8 @@ impl BlobStore {
             if rows.is_empty() {
                 break;
             }
-            let tx = conn.transaction()?;
+            // Reserve the writer before pass_complete reads from blob_attempts.
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut changed_scopes = std::collections::BTreeSet::new();
             for (scope, id, generation) in rows {
                 after = Some((scope.clone(), id.clone()));

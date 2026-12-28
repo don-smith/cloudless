@@ -50,6 +50,188 @@ fn put(
     )
 }
 
+// Verifies: TEAM.SYS.TRANS-R09. A deferred reader upgrading to a writer
+// bypasses SQLite's busy handler. Reserve the write before reading attempts.
+#[test]
+fn large_folder_peer_reconcile_can_wait_for_the_runtime_writer() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (dir, store) = fixture();
+    store
+        .retain(
+            [3; 32],
+            "fetch",
+            &[descriptor(1, 10)],
+            true,
+            &mut admit_workspace,
+        )
+        .unwrap();
+    let other = Connection::open(dir.join(crate::storage::DATABASE_FILE_NAME)).unwrap();
+    let ws: Vec<u8> = other
+        .query_row("SELECT workspace_id FROM blob_scopes", [], |r| r.get(0))
+        .unwrap();
+    let ws = crate::WorkspaceId::from_bytes(ws.try_into().unwrap());
+    store
+        .files
+        .lock()
+        .unwrap()
+        .busy_handler(Some(|_| {
+            BUSY.store(true, Ordering::SeqCst);
+            false // Observe contention deterministically, without waiting in a test.
+        }))
+        .unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; UPDATE blob_wakes SET generation=generation+1")
+        .unwrap();
+    assert_eq!(
+        store.reconcile_peer_pass(ws, None, &[peer(9)]),
+        Err(BlobError::Storage)
+    );
+    other.execute_batch("COMMIT").unwrap();
+    assert!(
+        BUSY.load(Ordering::SeqCst),
+        "read-to-write upgrade bypassed busy handler"
+    );
+    store.reconcile_peer_pass(ws, None, &[peer(9)]).unwrap();
+    drop(other);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09 (large active v29 queue, including an attempted row).
+#[test]
+fn large_folder_upgrade_preserves_demand_and_selects_without_sorting() {
+    let (dir, store) = fixture();
+    let scope = [3u8; 32];
+    let peer = peer(9);
+    let first = descriptor(0, 128);
+    store
+        .retain(scope, "source", &[first], true, &mut admit_workspace)
+        .unwrap();
+    let token: Vec<u8> = {
+        let db = store.files.lock().unwrap();
+        db.execute_batch("DROP INDEX blob_owners_by_blob; DROP INDEX blob_foreground_owners;
+            DROP INDEX blob_download_order; DROP INDEX blob_reserved_bytes; PRAGMA user_version=29;").unwrap();
+        db.execute(
+            "INSERT INTO blob_attempts(scope,id,peer,generation) VALUES(?1,?2,?3,1)",
+            params![
+                scope.as_slice(),
+                first.id.0.as_slice(),
+                peer.as_bytes().as_slice()
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<9669)
+            INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch)
+            SELECT ?1,printf('owner-%d',n),randomblob(32),zeroblob(32),128,1 FROM ids",
+            [scope.as_slice()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO blob_downloads(scope,id,token,size)
+            SELECT scope,id,randomblob(16),size FROM blob_owners WHERE owner!='source'",
+            [],
+        )
+        .unwrap();
+        db.query_row(
+            "SELECT token FROM blob_downloads WHERE id=?1",
+            [first.id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    drop(store);
+    let stored = crate::storage::open(&dir, 0).unwrap();
+    let db = &stored.connection;
+    let queued: usize = db
+        .query_row("SELECT COUNT(*) FROM blob_downloads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 9670);
+    let original: Vec<u8> = db
+        .query_row(
+            "SELECT token FROM blob_downloads WHERE id=?1",
+            [first.id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(token, original);
+    let mut query = db.prepare(BlobStore::BACKGROUND_DOWNLOAD).unwrap();
+    let next: Vec<u8> = query
+        .query_row(
+            params![scope.as_slice(), peer.as_bytes().as_slice(), 1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(next, first.id.0);
+    let steps = query.get_status(rusqlite::StatementStatus::VmStep);
+    assert!(
+        steps < 200,
+        "selecting one queued blob took {steps} SQLite instructions"
+    );
+    drop(query);
+    drop(stored);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Verifies: TEAM.SYS.TRANS-R09. A batch must not fan out to every historical
+// owner in the same scope. Check actual SQLite work, not machine-specific time.
+#[test]
+fn large_folder_retention_only_reconciles_the_changed_owner() {
+    let (dir, store) = fixture();
+    let scope = [3u8; 32];
+    let pending = descriptor(40, 128);
+    store
+        .retain(scope, "previous", &[pending], true, &mut admit_workspace)
+        .unwrap();
+    {
+        let db = store.files.lock().unwrap();
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<9670)
+            INSERT INTO blob_owners(scope,owner,id,sha256,size,fetch)
+            SELECT ?1,printf('owner-%d',n),randomblob(32),zeroblob(32),128,0 FROM ids",
+            [scope.as_slice()],
+        )
+        .unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM blob_owners WHERE scope=?1 AND id=?2 AND fetch=1)",
+            )
+            .unwrap();
+        let found: bool = query
+            .query_row(params![scope.as_slice(), [0u8; 32].as_slice()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!found);
+        let steps = query.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(
+            steps < 100,
+            "single blob lookup took {steps} SQLite instructions"
+        );
+        db.execute_batch(
+            "CREATE TEMP TRIGGER no_requeue BEFORE INSERT ON blob_downloads
+            WHEN EXISTS (SELECT 1 FROM blob_owners WHERE owner='previous' AND id=NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'requeued unrelated blob'); END;",
+        )
+        .unwrap();
+    }
+    let next = descriptor(42, 40);
+    store
+        .retain(scope, "new", &[next], true, &mut admit_workspace)
+        .unwrap();
+    store
+        .retain(scope, "new", &[], false, &mut admit_workspace)
+        .unwrap();
+    let db = store.files.lock().unwrap();
+    let left: Vec<u8> = db
+        .query_row("SELECT id FROM blob_downloads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, pending.id.0);
+    drop(db);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn failed_database_commit_and_interrupted_files_recover_without_partial_presence() {
     let (dir, store) = fixture();
