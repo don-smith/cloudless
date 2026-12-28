@@ -60,6 +60,14 @@ pub enum ErrorDetails {
         workspace: serde_json::Value,
         reconciliation: Box<cloudless_package_host::PackageErrorEnvelope>,
     },
+    Linked {
+        #[serde(rename = "membershipCommitted")]
+        membership_committed: bool,
+        workspace: serde_json::Value,
+        #[serde(rename = "personId")]
+        person_id: String,
+        reconciliation: Box<cloudless_package_host::PackageErrorEnvelope>,
+    },
 }
 
 impl ControlError {

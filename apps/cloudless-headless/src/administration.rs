@@ -2,8 +2,8 @@
 use std::sync::Arc;
 
 use cloudless_core::{
-    CoreRuntime, IdentityError, MembershipError, OnboardingError, PersonNameError, PrincipalKind,
-    StorageError, WorkspaceError, WorkspaceInvitation,
+    CoreRuntime, DevicePairingInvitation, IdentityError, MembershipError, OnboardingError,
+    PersonNameError, PrincipalKind, StorageError, WorkspaceError, WorkspaceInvitation,
 };
 use cloudless_package_host::{
     InstallPersonal, PackageErrorCode, PackageErrorEnvelope, PackageHost, PackageHostCommand,
@@ -128,31 +128,68 @@ pub(crate) async fn dispatch(
             .map_err(|_| uncertain_internal())?
             .map_err(onboarding_error)?;
             let workspace = workspace(&joined.0);
-            match host
-                .execute(PackageHostCommand::ReconcileWorkspaces(
-                    ReconcileWorkspaces {},
-                ))
+            let reconciliation = reconcile(&host, |reconciliation| ErrorDetails::Joined {
+                membership_committed: true,
+                workspace: workspace.clone(),
+                reconciliation,
+            })
+            .await?;
+            Ok(
+                json!({"membershipCommitted":true,"workspace":workspace,"reconciliation":reconciliation}),
+            )
+        }
+        Operation::WorkspaceLink { invitation, label } => {
+            let invitation: DevicePairingInvitation = invitation
+                .parse()
+                .map_err(|_| ControlError::new(ErrorCode::InvalidInput))?;
+            // Core imports the Workspace as the inviting Person; this Installation becomes a
+            // device key of that Person, so its Principal ID is the Person ID.
+            let linked = core
+                .link_device(&invitation, &label)
                 .await
-            {
-                Ok(outcome) => Ok(
-                    json!({"membershipCommitted":true,"workspace":workspace,"reconciliation":outcome}),
-                ),
-                Err(error) => {
-                    let mut failure = host_error(error.clone());
-                    failure.code = ErrorCode::ReconciliationFailed;
-                    failure.details = Some(ErrorDetails::Joined {
-                        membership_committed: true,
-                        workspace,
-                        reconciliation: Box::new(error),
-                    });
-                    Err(failure)
-                }
-            }
+                .map_err(onboarding_error)?;
+            let workspace = workspace(&linked.workspace);
+            let person_id = linked.person_id.to_string();
+            let installation = core.public_identity().to_string();
+            let reconciliation = reconcile(&host, |reconciliation| ErrorDetails::Linked {
+                membership_committed: true,
+                workspace: workspace.clone(),
+                person_id: person_id.clone(),
+                reconciliation,
+            })
+            .await?;
+            Ok(json!({
+                "membershipCommitted": true,
+                "workspace": workspace,
+                "personId": person_id,
+                "installation": installation,
+                "reconciliation": reconciliation,
+            }))
         }
         operation => tokio::task::spawn_blocking(move || core_dispatch(&core, operation))
             .await
             .map_err(|_| uncertain_internal())?,
     }
+}
+
+/// Reconciles Packages after committed membership. A failure is reported with `details`, never
+/// as a reason to replay the membership change.
+async fn reconcile(
+    host: &PackageHost,
+    details: impl FnOnce(Box<PackageErrorEnvelope>) -> ErrorDetails,
+) -> Result<Value, ControlError> {
+    let outcome = host
+        .execute(PackageHostCommand::ReconcileWorkspaces(
+            ReconcileWorkspaces {},
+        ))
+        .await
+        .map_err(|error| {
+            let mut failure = host_error(error.clone());
+            failure.code = ErrorCode::ReconciliationFailed;
+            failure.details = Some(details(Box::new(error)));
+            failure
+        })?;
+    encode(outcome)
 }
 
 fn core_dispatch(core: &CoreRuntime, operation: Operation) -> Result<Value, ControlError> {

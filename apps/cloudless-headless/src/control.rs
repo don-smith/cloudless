@@ -38,6 +38,10 @@ pub enum Operation {
         invitation: String,
         person_name: String,
     },
+    WorkspaceLink {
+        invitation: String,
+        label: String,
+    },
     WorkspaceMembers {
         workspace: String,
     },
@@ -129,6 +133,7 @@ impl Operation {
             Self::IdentitySetName { .. } => "identity_set_name",
             Self::WorkspaceList {} => "workspace_list",
             Self::WorkspaceJoin { .. } => "workspace_join",
+            Self::WorkspaceLink { .. } => "workspace_link",
             Self::WorkspaceMembers { .. } => "workspace_members",
             Self::WorkspaceRenameSelf { .. } => "workspace_rename_self",
             Self::AgentList { .. } => "agent_list",

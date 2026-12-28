@@ -17,6 +17,14 @@ fn explicit_onboarding_commands_parse_without_opening_storage() {
             "--invitation-file",
             "-",
         ],
+        vec![
+            "workspace",
+            "link",
+            "--label",
+            "beast headless",
+            "--invitation-file",
+            "-",
+        ],
         vec!["workspace", "members", "--workspace", &"a".repeat(32)],
         vec![
             "agent",
@@ -45,6 +53,25 @@ fn no_creation_manager_author_override_or_implicit_selection() {
             "Ada",
             "--invitation",
             "CANARY",
+        ],
+        vec!["workspace", "link", "--invitation-file", "-"],
+        vec![
+            "workspace",
+            "link",
+            "--label",
+            "Node",
+            "--invitation",
+            "CANARY",
+        ],
+        vec![
+            "workspace",
+            "link",
+            "--label",
+            "Node",
+            "--person-name",
+            "Ada",
+            "--invitation-file",
+            "-",
         ],
         vec![
             "agent",
@@ -500,4 +527,263 @@ async fn upstream_errors_are_explicit_json_results_not_routine_diagnostic_detail
     assert_eq!(error["details"]["code"], "InvalidDisplayName");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("details"));
     running.stop().await;
+}
+
+async fn eventually(
+    node: &support::Running,
+    operation: Operation,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let value = node.call(operation.clone()).await.unwrap();
+            if ready(&value) {
+                break value;
+            }
+            // poll-interval: wait for replication between the two Installations.
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+// Person-scoped sync to and from a linked device is proven in Core
+// (runtime_tests/person_scope.rs) on this same `link_device` call.
+#[tokio::test]
+async fn link_attaches_a_fresh_installation_as_a_device_of_the_inviting_person() {
+    let issuer_fixture = support::Fixture::new();
+    let (app, workspace, invitation) = support::device_inviter(&issuer_fixture, false).await;
+    let issuer = support::Running::start(app).await;
+    let person = issuer
+        .call(Operation::WorkspaceMembers {
+            workspace: workspace.clone(),
+        })
+        .await
+        .unwrap()[0]["id"]
+        .clone();
+    let fixture = support::Fixture::new();
+    let node = support::Running::start(fixture.open().await).await;
+    let installation = node.call(Operation::IdentityShow {}).await.unwrap()["installation"].clone();
+    let file = fixture.root.path().join("invitation");
+    std::fs::write(&file, &invitation).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let output = node
+        .cli(&[
+            "workspace",
+            "link",
+            "--label",
+            "beast headless",
+            "--invitation-file",
+            file.to_str().unwrap(),
+        ])
+        .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&invitation));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(&invitation));
+    let linked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(linked["membershipCommitted"], true);
+    assert_eq!(linked["workspace"]["id"], workspace);
+    assert_eq!(linked["personId"], person);
+    assert_eq!(linked["installation"], installation);
+
+    // One Person with two devices on both sides, not a new member.
+    for side in [&issuer, &node] {
+        let roster = side
+            .call(Operation::WorkspaceMembers {
+                workspace: workspace.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(roster.as_array().unwrap().len(), 1, "{roster}");
+        assert_eq!(roster[0]["id"], person);
+        assert_eq!(roster[0]["kind"], "person");
+        assert_eq!(roster[0]["role"], "manager");
+    }
+
+    // A write through the headless node is the Person's: its Agent is stewarded by the Person.
+    let agent = node
+        .call(Operation::AgentAdd {
+            workspace: workspace.clone(),
+            name: "Gateway helper".into(),
+        })
+        .await
+        .unwrap()["id"]
+        .clone();
+    let agents = eventually(
+        &issuer,
+        Operation::AgentList {
+            workspace: workspace.clone(),
+        },
+        |rows| rows.as_array().is_some_and(|rows| !rows.is_empty()),
+    )
+    .await;
+    assert_eq!(agents[0]["id"], agent);
+    assert_eq!(agents[0]["steward"], person);
+    node.stop().await;
+    let restarted = support::Running::start(fixture.open().await).await;
+    assert_eq!(
+        restarted.call(Operation::WorkspaceList {}).await.unwrap()[0]["id"],
+        workspace
+    );
+    restarted.stop().await;
+    issuer.stop().await;
+}
+
+#[tokio::test]
+async fn link_refuses_malformed_expired_redeemed_and_member_invitations_without_membership() {
+    let expired_fixture = support::Fixture::new();
+    let (app, _, expired) = support::device_inviter(&expired_fixture, true).await;
+    let expired_issuer = support::Running::start(app).await;
+    let issuer_fixture = support::Fixture::new();
+    let (app, workspace, invitation, member_invitation) =
+        support::device_and_member_inviter(&issuer_fixture, false).await;
+    let issuer = support::Running::start(app).await;
+
+    let first_fixture = support::Fixture::new();
+    let first = support::Running::start(first_fixture.open().await).await;
+    let malformed = first
+        .call(Operation::WorkspaceLink {
+            invitation: "SECRET_INVITATION_CANARY".into(),
+            label: "Node".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(malformed.code, cloudless_headless::ErrorCode::InvalidInput);
+    assert!(!malformed.outcome_uncertain);
+    assert!(!malformed.to_string().contains("SECRET_INVITATION_CANARY"));
+    // An ordinary Workspace invitation is not a device offer.
+    let wrong_kind = first
+        .call(Operation::WorkspaceLink {
+            invitation: member_invitation.clone(),
+            label: "Node".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_kind.code, cloudless_headless::ErrorCode::InvalidInput);
+    let lapsed = first
+        .call(Operation::WorkspaceLink {
+            invitation: expired,
+            label: "Node".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(lapsed.details, Some(cloudless_headless::ErrorDetails::Core { ref code, .. }) if code == "Expired"),
+        "{lapsed}"
+    );
+    assert!(!lapsed.outcome_uncertain);
+    assert_eq!(
+        first.call(Operation::WorkspaceList {}).await.unwrap(),
+        json!([])
+    );
+
+    // A node already joined as its own Person cannot become a device; it needs a fresh data dir.
+    let member_fixture = support::Fixture::new();
+    let member = support::Running::start(member_fixture.open().await).await;
+    member
+        .call(Operation::WorkspaceJoin {
+            invitation: member_invitation,
+            person_name: "beast".into(),
+        })
+        .await
+        .unwrap();
+    let rejoin = member
+        .call(Operation::WorkspaceLink {
+            invitation: invitation.clone(),
+            label: "Again".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(rejoin.details, Some(cloudless_headless::ErrorDetails::Core { ref code, .. }) if code == "AdmissionNoLongerCurrent"),
+        "{rejoin}"
+    );
+    assert!(!rejoin.outcome_uncertain);
+    member.stop().await;
+
+    // The refused attempt did not spend the offer.
+    first
+        .call(Operation::WorkspaceLink {
+            invitation: invitation.clone(),
+            label: "First".into(),
+        })
+        .await
+        .unwrap();
+    let second_fixture = support::Fixture::new();
+    let second = support::Running::start(second_fixture.open().await).await;
+    let redeemed = second
+        .call(Operation::WorkspaceLink {
+            invitation: invitation.clone(),
+            label: "Second".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(redeemed.details, Some(cloudless_headless::ErrorDetails::Core { ref code, .. }) if code == "AlreadyUsed"),
+        "{redeemed}"
+    );
+    assert!(!redeemed.outcome_uncertain);
+    assert_eq!(
+        second.call(Operation::WorkspaceList {}).await.unwrap(),
+        json!([])
+    );
+    let roster = issuer
+        .call(Operation::WorkspaceMembers { workspace })
+        .await
+        .unwrap();
+    // The issuing Person (now with two devices) and the separately joined member only.
+    assert_eq!(roster.as_array().unwrap().len(), 2, "{roster}");
+
+    second.stop().await;
+    first.stop().await;
+    issuer.stop().await;
+    expired_issuer.stop().await;
+}
+
+#[tokio::test]
+async fn committed_link_reports_later_reconciliation_failure_without_replaying_membership() {
+    use support::packages;
+    let issuer_fixture = support::Fixture::new();
+    let (app, workspace, invitation) = support::device_inviter(&issuer_fixture, false).await;
+    let issuer = support::Running::start(app).await;
+    let fixture = support::Fixture::new();
+    let node = support::Running::start(fixture.open().await).await;
+    let directory = packages::stage(&fixture.root.path().join("personal"), packages::PERSONAL);
+    node.call(Operation::PackagesInstall {
+        directory,
+        expected_identity: packages::PERSONAL.parse().unwrap(),
+        accepted_risks: vec!["filesystem".into(), "network".into(), "process".into()],
+    })
+    .await
+    .unwrap();
+    // No Workspace instances exist yet. Refuse their future data directory, not Core storage.
+    let data = fixture.config.data_directory.join("packages/data");
+    std::fs::write(&data, b"not a directory").unwrap();
+    let error = node
+        .call(Operation::WorkspaceLink {
+            invitation,
+            label: "Node".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        cloudless_headless::ErrorCode::ReconciliationFailed
+    );
+    assert!(
+        matches!(error.details, Some(cloudless_headless::ErrorDetails::Linked { membership_committed: true, ref workspace, ref person_id, .. }) if workspace["id"].is_string() && person_id.len() == 64),
+        "{error}"
+    );
+    assert_eq!(
+        node.call(Operation::WorkspaceList {}).await.unwrap()[0]["id"],
+        workspace
+    );
+    std::fs::remove_file(data).unwrap();
+    node.stop().await;
+    issuer.stop().await;
 }
