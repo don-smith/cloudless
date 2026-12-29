@@ -261,11 +261,13 @@ The Linux desktop build produces `target/release/bundle/appimage/Cloudless_<desk
 
 ```sh
 mkdir -p ~/Applications
-version=0.3.0 # Set this to the version you downloaded.
+version=0.3.5 # Set this to the version you downloaded.
 mv "$HOME/Downloads/Cloudless_${version}_amd64.AppImage" ~/Applications/Cloudless.AppImage
 chmod +x ~/Applications/Cloudless.AppImage
 ~/Applications/Cloudless.AppImage
 ```
+
+If Desktop refuses to start the first time, or if you also run the Headless service on this machine, see [Run Cloudless Desktop alongside Headless on Linux](docs/linux-installation-paths.md).
 
 Keep the image there for in-place updates. Extracted binaries and ordinary development builds do not enable managed updates. Linux Package Backends ship with their original hashes, not as distro packages.
 

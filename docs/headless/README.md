@@ -55,7 +55,7 @@ umask 077
 "$APP" serve --data-dir "$DATA"
 ```
 
-Run clients in another terminal with the same `APP` and `DATA` values. Only `serve` initializes an Installation. Clients never create a missing directory or start a daemon. One application owns each data directory. Never share a running profile with desktop or clone an identity to another machine.
+Run clients in another terminal with the same `APP` and `DATA` values. Only `serve` initializes an Installation. Clients never create a missing directory or start a daemon. One application owns each data directory. Never share a running profile with desktop or clone an identity to another machine. To run desktop on the same Linux machine, see [Run Cloudless Desktop alongside Headless on Linux](../linux-installation-paths.md).
 
 The default resource root is the canonical executable's parent, independent of cwd and executable symlinks. For an intentional separate resource installation, only `serve` accepts `--application-root /absolute/resource/root`. Clients cannot override resources.
 
