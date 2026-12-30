@@ -21,6 +21,20 @@ export async function settle(): Promise<void> {
 }
 
 /**
+ * Records the Ticket ID of every card or List row scrolled into view from now on. Each call of the
+ * function it returns gives those since the call before. There is no layout in the tests, so nothing
+ * really scrolls; `vi.restoreAllMocks()` ends the recording.
+ */
+export function scrolledTickets(): () => string[] {
+  const scrolled: string[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    const ticketId = this.closest<HTMLElement>("[data-ticket-id]")?.dataset.ticketId;
+    if (ticketId !== undefined) scrolled.push(ticketId);
+  });
+  return () => scrolled.splice(0);
+}
+
+/**
  * `view`: the view `mounted` switches to once the first snapshot is shown, as a Person would with
  * the view switch. A fresh Backlog opens on the Board.
  */

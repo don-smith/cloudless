@@ -1,7 +1,8 @@
 /**
  * The List view: the filtered Tickets grouped by Epic in the left Panel `list`, and the selected
  * Ticket as the main view. Selecting a Ticket patches the rows in place, so the list keeps its
- * rows, scroll position and focus (TEAM.SYS.BACKLOG-R08). A row only selects its Ticket; Archive
+ * rows, scroll position and focus (TEAM.SYS.BACKLOG-R08). Only opening the List on a Ticket chosen in
+ * another view scrolls, to its row. A row only selects its Ticket; Archive
  * and Restore are in the Ticket pane (TEAM.SYS.BACKLOG-R02).
  */
 import { createPanelLayout } from "@cloudless/package-ui-sdk";
@@ -10,7 +11,7 @@ import type { Epic, TicketSummary } from "./contract.generated";
 import { PRIORITY_LABEL, STATUS_LABEL } from "./controller";
 import type { BacklogController, ControllerState } from "./controller";
 import { TicketDetailView } from "./detail";
-import { button, icon, rebuildKeepingPlace, statusIcon } from "./dom";
+import { button, icon, rebuildKeepingPlace, scrollToTicket, statusIcon } from "./dom";
 import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
@@ -79,6 +80,10 @@ export class ListView implements BacklogView {
     if (this.listChanged(state)) this.renderList(state);
     this.markSelected(state.selectedTicketId);
     this.detail.render();
+    if (this.controller.arrival !== null) {
+      this.controller.arrived();
+      scrollToTicket(this.list.querySelector<HTMLElement>('.ticket-title[aria-current="true"]'));
+    }
   }
 
   dispose(): void {

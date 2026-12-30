@@ -101,8 +101,9 @@ button, input, textarea { font: inherit; }
 .ticket-ref { flex: none; color: var(--cloudless-color-text-muted); font-family: var(--cloudless-font-mono, ui-monospace, monospace); font-size: .75rem; }
 .ticket-meta { flex: none; color: var(--cloudless-color-text-muted); font-size: .75rem; }
 .ticket-meta.priority-high { color: var(--cloudless-color-danger, var(--cloudless-color-text)); }
-/* The selected Ticket. */
-.ticket-title:hover, .ticket-title[aria-current="true"] { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
+.ticket-title:hover { color: var(--cloudless-color-accent); background: var(--cloudless-color-background); }
+/* The selected Ticket's row, tinted like its card (`.backlog-card`). After the hover rule, so the pointer never washes it out. */
+.ticket-title[aria-current="true"] { background: color-mix(in srgb, var(--cloudless-color-accent) 16%, var(--cloudless-color-panel)); box-shadow: inset 3px 0 0 var(--cloudless-color-accent); color: var(--cloudless-color-text); font-weight: 600; }
 .is-archived .epic-title, .is-archived .ticket-title-text { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
 .backlog-empty { padding: .5rem; color: var(--cloudless-color-text-muted); font-size: .85rem; }
 /* Status icons: in rows, and in the Status filter and field. */
@@ -198,7 +199,8 @@ button, input, textarea { font: inherit; }
 /* A card selects no text, so pressing it to drag never starts a selection. */
 .backlog-card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); background: var(--cloudless-color-panel); color: var(--cloudless-color-text); cursor: pointer; font-size: .88rem; -webkit-user-select: none; user-select: none; }
 .backlog-card:hover { border-color: var(--cloudless-color-accent); }
-.backlog-card[aria-current="true"] { border-color: var(--cloudless-color-accent); box-shadow: inset 3px 0 0 var(--cloudless-color-accent); }
+/* The selected Ticket's card, on the Board and in the Ticket view. */
+.backlog-card[aria-current="true"] { border-color: var(--cloudless-color-accent); background: color-mix(in srgb, var(--cloudless-color-accent) 16%, var(--cloudless-color-panel)); box-shadow: inset 3px 0 0 var(--cloudless-color-accent); }
 .backlog-card.is-pending { opacity: .7; cursor: progress; }
 .card-top, .card-meta { display: flex; align-items: center; gap: .35rem; min-width: 0; }
 .card-title { overflow-wrap: anywhere; line-height: 1.35; }

@@ -141,6 +141,14 @@ export function inlineForm(options: {
   return { form, input, submit };
 }
 
+/**
+ * Scrolls a Ticket's card or row just into view, if it is shown: not one the filters leave out
+ * (`null`), nor one in a collapsed column or Panel. The focus stays where it is.
+ */
+export function scrollToTicket(element: HTMLElement | null): void {
+  if (element !== null && element.closest("[hidden]") === null) element.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 /** Rebuilds a list, keeping where it was scrolled to and the focus (by its `data-focus-key`). */
 export function rebuildKeepingPlace(list: HTMLElement, rebuild: () => void): void {
   const root = list.getRootNode() as ShadowRoot | Document;
