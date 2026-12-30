@@ -225,6 +225,30 @@ describe("Board view", () => {
     expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Beta medium not ready");
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — unlinked views keep their own Ticket; linking applies the current one
+  it("keeps the Board's and the List's own Ticket while unlinked, and shares the current one once linked", async () => {
+    const view = await board();
+    await view.select("Alpha high ready");
+    view.labelled("Link views").click();
+    expect(view.q(".ticket-detail-title").textContent).toBe("Alpha high ready");
+    viewButton(view, "List").click();
+    await settle();
+    expect(view.current()).toContain("Alpha high ready");
+    await view.select("Beta medium not ready");
+    viewButton(view, "Board").click();
+    await settle();
+    expect(view.q('.backlog-card[aria-current="true"] .card-title').textContent).toBe("Alpha high ready");
+    expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Alpha high ready");
+    viewButton(view, "List").click();
+    await settle();
+    expect(view.current()).toContain("Beta medium not ready");
+    expect(view.q(".ticket-detail-title").textContent).toBe("Beta medium not ready");
+    view.labelled("Link views").click();
+    viewButton(view, "Board").click();
+    await settle();
+    expect(view.q('.backlog-card[aria-current="true"] .card-title').textContent).toBe("Beta medium not ready");
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R08 — a snapshot patches cards in place, keeping the columns, focus and scroll
   it("keeps the columns, the other cards, scroll and focus when a snapshot moves a card", async () => {
     const view = await board();

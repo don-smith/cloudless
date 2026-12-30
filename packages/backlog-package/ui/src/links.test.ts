@@ -69,6 +69,69 @@ describe("Backlog Ticket links", () => {
     expect(controller.state.selectedTicketId).toBe(ticketId);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08, TEAM.SYS.BACKLOG-R13 — a link opens in the current view only while the views are unlinked
+  it("opens a link in the current view only while the views are unlinked", async () => {
+    const { controller } = setup();
+    controller.selectTicket(otherId);
+    await tick();
+    controller.toggleLinked();
+    controller.setView("list");
+    controller.navigate(target, new AbortController().signal);
+    await tick();
+    expect(controller.currentResource).toEqual({ target, label: "Ticket" });
+    controller.setView("board");
+    expect(controller.state.selectedTicketId).toBe(otherId);
+    await tick();
+    expect(controller.currentResource?.label).toBe("Archived");
+    controller.setView("list");
+    await tick();
+    expect(controller.currentResource).toEqual({ target, label: "Ticket" });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — leaving a view while its link still loads leaves nothing of the link behind
+  it("fences a loading link when the view change also changes the Ticket", async () => {
+    const reads: { id: string; resolve: (ticket: Ticket) => void }[] = [];
+    const fake = createFakePackageClient({ contract: uiContract, requests: { "backlog.ticket.get": (payload) => new Promise<Ticket>((resolve) => {
+      reads.push({ id: (payload as { ticketId: string }).ticketId, resolve });
+    }) } });
+    const { backend } = setup();
+    const linked = await backend.client.request("backlog.ticket.get", { ticketId }) as unknown as Ticket;
+    const own = { ...linked, ticketId: otherId, title: "Own" };
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(fake.client), () => undefined);
+    controller.selectTicket(otherId);
+    controller.toggleLinked();
+    controller.setView("list");
+    const abort = new AbortController();
+    controller.navigate(target, abort.signal);
+    controller.setView("board");
+    // The link's signal no longer matters to what the Board shows.
+    abort.abort();
+    await tick();
+    expect(reads.map((read) => read.id)).toEqual([otherId, ticketId, otherId]);
+    reads[2]!.resolve(own);
+    reads[1]!.resolve(linked);
+    await tick();
+    expect(controller.state.detail?.ticket?.title).toBe("Own");
+    expect(controller.currentResource?.label).toBe("Own");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R13 — an initial link shows in the restored view; the other views restore their own Tickets
+  it.each(["before", "after"])("opens an initial link %s restore in the restored view only", async (when) => {
+    const { controller } = setup();
+    const third = recordId(4);
+    const open = () => controller.navigate(target, new AbortController().signal);
+    if (when === "before") open();
+    controller.restore({
+      view: "list", lanes: "none", selectedTicketId: third, viewSelections: { board: otherId, ticket: third, list: third },
+      filters: { epicId: null, priority: null, assignee: null, status: null, text: "" }, showArchived: false, drafts: {},
+    }, false);
+    if (when === "after") open();
+    await tick();
+    expect(controller.state.view).toBe("list");
+    expect(controller.currentResource).toEqual({ target, label: "Ticket" });
+    expect(controller.rememberedState().state.viewSelections).toEqual({ board: otherId, ticket: third, list: ticketId });
+  });
+
   it("stashes edits, keeps missing selection through refresh, and retries an unchanged target", async () => {
     const { backend, controller } = setup();
     controller.navigate(target, new AbortController().signal);

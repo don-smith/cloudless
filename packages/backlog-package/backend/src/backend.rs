@@ -1969,6 +1969,7 @@ mod tests {
     fn remembered(drafts: JsonValue) -> JsonValue {
         json!({
             "view": "list", "lanes": "none", "selectedTicketId": hex(64, 1),
+            "viewSelections": { "board": hex(64, 2), "list": hex(64, 1) },
             "filters": { "epicId": hex(64, 3), "priority": "high", "assignee": null,
                          "status": null, "text": "" },
             "showArchived": false, "drafts": drafts,
@@ -2010,6 +2011,7 @@ mod tests {
             json!({ other_key: { "title": "Other", "baseVersion": hex(82, 6) } })
         );
         assert_eq!(cleared["filters"], state["filters"]);
+        assert_eq!(cleared["viewSelections"], state["viewSelections"]);
 
         let oversized = remembered(json!({
             hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": hex(82, 1) },

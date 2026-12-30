@@ -40,21 +40,23 @@ button, input, textarea { font: inherit; }
 
 .backlog-icon:disabled { cursor: default; opacity: .5; }
 
-/* The filter row: view switch, find, Epic, Priority, Status, Lanes, Assignee, Clear, then Show archived at the far right. */
+/* The filter row: view switch, find, Epic, Priority, Status, Lanes, Assignee, Link views, Clear, then Show archived at the far right. */
 .backlog-filter-row { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 1.4rem; border-bottom: 1px solid var(--cloudless-color-border); }
-.backlog-filter { display: flex; flex: 0 1 11rem; align-items: center; min-width: 7rem; }
+.backlog-filter { display: flex; flex: 0 1 10.5rem; align-items: center; min-width: 7rem; }
 .backlog-filter > * { flex: 1; min-width: 0; }
-.backlog-find { flex: 1 1 12rem; min-width: 8rem; }
+.backlog-find { flex: 1 1 11.25rem; min-width: 8rem; }
 .backlog-clear { flex: none; margin-inline: .4rem; }
 /*
- * Show archived, and the Ticket pane's Edit Ticket and Archive or Restore Ticket: no border or
- * background on hover; primary-coloured instead, with the focus ring for keyboards. Show archived
- * also takes a heavier stroke.
+ * Link views, Show archived, and the Ticket pane's Edit Ticket and Archive or Restore Ticket: no
+ * border or background on hover; primary-coloured instead, with the focus ring for keyboards. Show
+ * archived also takes a heavier stroke. Link views has a larger icon, in the text color while linked.
  */
 .backlog-page .archived-toggle { margin-left: auto; }
-.backlog-page :is(.archived-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: transparent; background: transparent; }
-.backlog-page :is(.archived-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible) { color: var(--cloudless-color-accent); }
+.backlog-page :is(.archived-toggle, .link-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: transparent; background: transparent; }
+.backlog-page :is(.archived-toggle, .link-toggle, .ticket-edit, .ticket-archive):is(:hover, :focus-visible) { color: var(--cloudless-color-accent); }
 .backlog-page .archived-toggle:hover svg, .backlog-page .archived-toggle:focus-visible svg { stroke-width: 2.6; }
+.backlog-page .link-toggle { padding: .2rem; }
+.backlog-page .link-toggle svg { width: 1.4rem; height: 1.4rem; }
 .backlog-view-switch { display: inline-flex; flex: none; border: 1px solid var(--cloudless-color-border); border-radius: var(--cloudless-radius-control, 6px); overflow: hidden; }
 /* As tall as Find and the dropdowns: the same padding and line height inside a 1px border. */
 .backlog-view-button { border: 0; background: transparent; color: var(--cloudless-color-text-muted); cursor: pointer; padding: .55rem .8rem; }

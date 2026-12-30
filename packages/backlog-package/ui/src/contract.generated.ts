@@ -77,6 +77,11 @@ export type RememberedState = {
   readonly "selectedTicketId"?: RecordId;
   readonly "showArchived": boolean;
   readonly "view": "board" | "ticket" | "list";
+  readonly "viewSelections"?: {
+    readonly "board"?: RecordId;
+    readonly "list"?: RecordId;
+    readonly "ticket"?: RecordId;
+  };
 };
 
 export type Revision = string;

@@ -1,7 +1,8 @@
 import { typedPackageClient } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 import type { BacklogContract, Epic, TicketSummary } from "./contract.generated";
-import { BacklogController, UNDO_UNAVAILABLE, describeError, matchesFind, sortEpics, sortTickets } from "./controller";
+import { BacklogController, UNDO_UNAVAILABLE, VIEWS, describeError, matchesFind, sortEpics, sortTickets } from "./controller";
+import type { ControllerState } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 
 function epic(n: number, title: string, archived = false): Epic {
@@ -213,6 +214,153 @@ describe("BacklogController", () => {
     expect(controller.selectedTicket?.priority).toBe("medium");
     // Creating a Ticket changes no filter.
     expect(controller.state.filters.epicId).toBeNull();
+  });
+
+  describe("linking the views", () => {
+    /** A controller with every announced state, and the IDs of three Tickets. */
+    function linking() {
+      const backlog = createFakeBacklog(seed());
+      const states: ControllerState[] = [];
+      const controller: BacklogController = new BacklogController(typedPackageClient<BacklogContract>(backlog.client),
+        () => states.push(controller.state));
+      controller.applySnapshot(backlog.snapshot());
+      const [first, second, third] = controller.visibleTickets().map((t) => t.ticketId) as [string, string, string];
+      return { backlog, controller, states, first, second, third };
+    }
+
+    /** The Ticket each view shows, visiting every view and coming back. */
+    function shown(controller: BacklogController): (string | null)[] {
+      const { view } = controller.state;
+      const tickets = VIEWS.map((each) => {
+        controller.setView(each);
+        return controller.state.selectedTicketId;
+      });
+      controller.setView(view);
+      return tickets;
+    }
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — linked by default: one Ticket in every view
+    it("starts linked, and a Ticket chosen in one view is selected in all", () => {
+      const { controller, first } = linking();
+      expect(controller.linked).toBe(true);
+      controller.selectTicket(first);
+      expect(shown(controller)).toEqual([first, first, first]);
+      expect(controller.rememberedState().state).not.toHaveProperty("viewSelections");
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — unlinked, each view keeps its own Ticket, read in full on return
+    it("keeps a Ticket per view while unlinked", async () => {
+      const { controller, first, second, third } = linking();
+      controller.selectTicket(first);
+      controller.toggleLinked();
+      controller.setView("ticket");
+      controller.selectTicket(second);
+      controller.setView("list");
+      controller.selectTicket(third);
+      expect(shown(controller)).toEqual([first, second, third]);
+      controller.setView("board");
+      await flush();
+      expect(controller.state.detail).toMatchObject({ ticketId: first, ticket: { ticketId: first } });
+      controller.selectTicket(null);
+      expect(shown(controller)).toEqual([null, second, third]);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — unlinking changes nothing shown; linking applies the current view's Ticket
+    it("starts every view from the current Ticket when unlinked, and applies the current one when linked", async () => {
+      const { controller, first, second } = linking();
+      controller.selectTicket(first);
+      await flush();
+      const before = controller.state;
+      controller.toggleLinked();
+      expect(controller.linked).toBe(false);
+      expect(controller.state).toEqual({ ...before, viewSelections: { board: first, ticket: first, list: first } });
+      expect(shown(controller)).toEqual([first, first, first]);
+      controller.setView("list");
+      controller.selectTicket(second);
+      await flush();
+      const { detail } = controller.state;
+      controller.toggleLinked();
+      expect(controller.linked).toBe(true);
+      expect(controller.state.detail).toBe(detail);
+      expect(shown(controller)).toEqual([second, second, second]);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — no view ever shows another view's Ticket
+    it("changes the view, the Ticket and its detail in one update", async () => {
+      const { controller, states, first, second } = linking();
+      controller.selectTicket(first);
+      controller.toggleLinked();
+      controller.setView("list");
+      controller.selectTicket(second);
+      await flush();
+      states.length = 0;
+      controller.setView("board");
+      expect(states).toHaveLength(1);
+      expect(states[0]).toMatchObject({ view: "board", selectedTicketId: first, detail: { ticketId: first, ticket: null, edit: null } });
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — an answer for the view left behind does not fill the next view's Ticket
+    it("ignores the read of the view left behind, and reads a Ticket shown in both views once", async () => {
+      const { backlog, controller, first, second } = linking();
+      controller.selectTicket(first);
+      controller.toggleLinked();
+      controller.setView("list");
+      controller.selectTicket(second);
+      controller.setView("board");
+      await flush();
+      expect(controller.state.detail?.ticket?.ticketId).toBe(first);
+      const reads = backlog.reads().length;
+      controller.setView("ticket");
+      await flush();
+      expect(controller.state.detail?.ticket?.ticketId).toBe(first);
+      expect(backlog.reads()).toHaveLength(reads);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — a created Ticket is selected in the view it was created in
+    it("selects a created Ticket only in its view, even when listed after the Person changed view", async () => {
+      const { backlog, controller, first } = linking();
+      controller.selectTicket(first);
+      controller.toggleLinked();
+      await controller.createTicket(B, "From the Board");
+      controller.setView("list");
+      await controller.createTicket(B, "From the List");
+      controller.setView("ticket");
+      await flush();
+      const { detail } = controller.state;
+      controller.applySnapshot(backlog.snapshot());
+      const id = (title: string) => backlog.snapshot().tickets.find((t) => t.title === title)!.ticketId;
+      expect(controller.state.selectedTicketId).toBe(first);
+      expect(controller.state.detail).toBe(detail);
+      expect(shown(controller)).toEqual([id("From the Board"), first, id("From the List")]);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — the same when the Ticket is listed before the create is answered
+    it("selects a created Ticket in its view when it is listed before the answer", async () => {
+      const { backlog, controller, first } = linking();
+      controller.selectTicket(first);
+      controller.toggleLinked();
+      const release = backlog.hold();
+      const creating = controller.createTicket(B, "Early");
+      controller.setView("list");
+      backlog.beforeNext("backlog.ticket.create", () => {
+        // The listing arrives while the answer is still on its way.
+        void Promise.resolve().then(() => controller.applySnapshot(backlog.snapshot()));
+      });
+      release();
+      expect(await creating).toBe(true);
+      const created = backlog.snapshot().tickets.find((t) => t.title === "Early")!.ticketId;
+      expect(shown(controller)).toEqual([created, first, first]);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — linked, a created Ticket is selected in every view
+    it("selects a created Ticket in every view while linked", async () => {
+      const { backlog, controller } = linking();
+      await controller.createTicket(B, "New");
+      controller.setView("list");
+      controller.applySnapshot(backlog.snapshot());
+      const created = backlog.snapshot().tickets.find((t) => t.title === "New")!.ticketId;
+      expect(shown(controller)).toEqual([created, created, created]);
+    });
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R05 — an immediate save moves the open edit's base forward
