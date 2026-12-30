@@ -9,7 +9,7 @@ import { mount } from "./index";
 import { MAX_DRAFTS, REMEMBER_DELAY_MS, REMEMBERED_BUDGET, RememberedStateSync, boundState, draftOf, restoreEdit } from "./remembered";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
-import { backlogMounts, settle, tick } from "./test-support/mount-backlog";
+import { backlogMounts, scrolledTickets, settle, tick } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
 
 const ALPHA = recordId(1);
@@ -85,6 +85,7 @@ describe("remembered state across a Package switch", () => {
       filters: { epicId: ALPHA, priority: "high", assignee: null, status: "ready", text: "guide" },
       showArchived: true,
       selectedTicketId: id,
+      shownTickets: { list: id },
       layout: { list: { width: 356, collapsed: false } },
       drafts: { [id]: { body: "Half-written body", baseVersion: old.version } },
     });
@@ -203,6 +204,43 @@ describe("linking across a Package switch", () => {
     expect(restored.state.selectedTicketId).toBeNull();
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R07 — what a view last showed is saved when nothing else changed
+  it("saves that the view showed its Ticket once the listing arrives, when nothing else changed", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    backlog.remembered = emptyState({ selectedTicketId: guide, shownTickets: {} });
+    const view = mounting(backlog);
+    await view.ready;
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered.shownTickets).toEqual({});
+    await backlog.publish();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered.shownTickets).toEqual({ board: guide });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Ticket selected only in another view is remembered too
+  it("saves a created Ticket selected in a view the Person has left", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const changed = vi.fn();
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined,
+      { changed, clear: () => undefined, release: () => undefined });
+    controller.applySnapshot(backlog.snapshot());
+    controller.toggleLinked();
+    await controller.createTicket(ALPHA, "New");
+    controller.setView("list");
+    await settle();
+    changed.mockClear();
+    controller.applySnapshot(backlog.snapshot());
+    expect(controller.rememberedState().state.viewSelections).toEqual({ board: ticketId(backlog, "New") });
+    expect(changed).toHaveBeenCalled();
+    // A listing that changes no selection sends nothing.
+    changed.mockClear();
+    controller.applySnapshot(backlog.snapshot());
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R07 — an unsaved title and body survive view changes
   it.each(["linked", "unlinked"])("keeps an unsaved title and body through view changes while %s", async (how) => {
     const backlog = createFakeBacklog(seed());
@@ -297,6 +335,25 @@ describe("linking across a Package switch", () => {
       expect(controller.linked).toBe(true);
       expect(controller.state).toMatchObject({ view: "list", selectedTicketId: build });
     });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — a link opened before restore is no arrival where it opened, and still arrives in the next view
+    it("brings a linked Ticket into view only in a view it did not open in", () => {
+      const link = (controller: BacklogController, id: string) => controller.navigate({ segments: ["tickets", id] }, new AbortController().signal);
+      const stays = restoring();
+      link(stays.controller, stays.build);
+      stays.controller.restore(stays.linked, false);
+      expect(stays.controller.state).toMatchObject({ view: "board", selectedTicketId: stays.build, arriving: false });
+
+      const moves = restoring();
+      link(moves.controller, moves.build);
+      moves.controller.setView("list");
+      moves.controller.restore({ ...moves.linked, shownTickets: { board: moves.guide, list: moves.build } }, false);
+      expect(moves.controller.state).toMatchObject({ view: "list", selectedTicketId: moves.build, arriving: true });
+      moves.controller.arrived();
+      // The Board showed the link before restore, whatever it is remembered to have shown.
+      moves.controller.setView("board");
+      expect(moves.controller.state).toMatchObject({ selectedTicketId: moves.build, arriving: false });
+    });
   });
 });
 
@@ -376,7 +433,7 @@ describe("changes the Person makes before the remembered state loads", () => {
     expect(puts(backlog)).toHaveLength(1);
     expect(backlog.remembered).toEqual({
       // The Person's view, and the remembered lanes they did not change.
-      view: "list", lanes: "epic", selectedTicketId: guide,
+      view: "list", lanes: "epic", selectedTicketId: guide, shownTickets: { board: guide, list: guide },
       filters: { epicId: BETA, priority: "high", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
       // The Person's Panel wins; other views' remembered Panels are kept.
       layout: { list: { width: 340, collapsed: true }, "board-ticket": { width: 420, collapsed: false } },
@@ -410,6 +467,29 @@ describe("changes the Person makes before the remembered state loads", () => {
     viewButton(view, "List").click();
     await settle();
     expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the column the Ticket view opens by default is not the Person's change
+  it("restores the Ticket view's open column when the Person opened the view before restore", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    backlog.remembered = emptyState({ selectedTicketId: guide, shownTickets: { board: guide, ticket: guide },
+      layout: { "col-done": { width: 320, collapsed: false } } });
+    releases.push(backlog.holdRemembered());
+    const view = mounting(backlog);
+    await tick();
+    viewButton(view, "Ticket").click();
+    expect(view.panel("col-ready").dataset.collapsed).toBe("false");
+    const scrolled = scrolledTickets();
+    releases.shift()!();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.panel("col-done").dataset.collapsed).toBe("false");
+    expect(view.panel("col-ready").dataset.collapsed).toBe("true");
+    expect(scrolled()).toEqual([]);
+    vi.restoreAllMocks();
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R07 — a Board column collapsed before restore stays collapsed; remembered columns are restored

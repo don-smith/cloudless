@@ -361,6 +361,19 @@ describe("BacklogController", () => {
       const created = backlog.snapshot().tickets.find((t) => t.title === "New")!.ticketId;
       expect(shown(controller)).toEqual([created, created, created]);
     });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — linked, the newest created Ticket is the one selected
+    it("selects the newest of several Tickets created in different views while linked", async () => {
+      const { backlog, controller } = linking();
+      await controller.createTicket(B, "One");
+      controller.setView("list");
+      await controller.createTicket(B, "Two");
+      controller.setView("board");
+      await controller.createTicket(B, "Three");
+      controller.applySnapshot(backlog.snapshot());
+      const newest = backlog.snapshot().tickets.find((t) => t.title === "Three")!.ticketId;
+      expect(shown(controller)).toEqual([newest, newest, newest]);
+    });
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R05 — an immediate save moves the open edit's base forward

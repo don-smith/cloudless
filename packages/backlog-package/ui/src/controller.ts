@@ -226,6 +226,11 @@ const EMPTY: Snapshot = { availability: "catching_up", warnings: [], epics: [], 
 
 const titleCollator = new Intl.Collator(undefined, { sensitivity: "accent" });
 
+/** `tickets` without the views that have none, as remembered. */
+function withTicket(tickets: Partial<ViewSelections>): Partial<Record<View, string>> {
+  return Object.fromEntries(Object.entries(tickets).filter(([, ticketId]) => ticketId !== null));
+}
+
 function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -359,7 +364,7 @@ export class BacklogController {
   /** The view a link opened in before restore settled, until another Ticket is chosen. */
   private linkOpenedIn: View | null = null;
   /** The Ticket each view showed when it was last left, or before the Package switch; none if not known. */
-  private lastShown: Partial<Record<View, string | null>> = {};
+  private lastShown: Partial<ViewSelections> = {};
   /** Drafts the Person saved or cancelled before restore settled; their remembered copies stay gone. */
   private readonly forgotten = new Set<string>();
 
@@ -391,9 +396,9 @@ export class BacklogController {
     const pick = <K extends keyof Filters>(key: K, part: RememberedPart): Filters[K] => untouched(part) ? remembered[key] : filters[key];
     const view = untouched("view") ? state.view : this._state.view;
     const selection = this.restoredSelection(state, view, restoreSelection);
-    // Linked, only the view that was shown is known to have shown the Ticket.
-    this.lastShown = state.viewSelections === undefined ? { [state.view]: state.selectedTicketId ?? null }
-      : Object.fromEntries(VIEWS.map((each) => [each, state.viewSelections?.[each] ?? null]));
+    // A state that does not say what each view showed still had its Ticket in the view that was open.
+    // A Ticket shown before restore is newer than what is remembered.
+    this.lastShown = { ...(state.shownTickets ?? { [state.view]: state.selectedTicketId ?? null }), ...withTicket(this.lastShown) };
     const { selectedTicketId } = this._state;
     this.showTicket({
       view,
@@ -497,7 +502,9 @@ export class BacklogController {
       ...(selectedTicketId === null ? {} : { selectedTicketId }),
       // Present, even when empty, means unlinked.
       ...(viewSelections === null ? {}
-        : { viewSelections: Object.fromEntries(Object.entries(viewSelections).filter(([, ticketId]) => ticketId !== null)) }),
+        : { viewSelections: withTicket(viewSelections) }),
+      // Present, even when empty: without it, the open view counts as having shown its Ticket.
+      shownTickets: withTicket(this.shownTickets),
       ...(layout === null ? {} : { layout }),
       drafts,
     };
@@ -639,12 +646,20 @@ export class BacklogController {
    * not the one it last showed.
    */
   setView(view: View): void {
-    const { view: current, viewSelections, selectedTicketId, arriving } = this._state;
+    const { view: current, viewSelections, selectedTicketId } = this._state;
     if (view === current) return;
-    // A view left before its Ticket was listed has not brought it into view, so it arrives again.
-    if (!arriving) this.lastShown[current] = selectedTicketId;
+    this.lastShown = this.shownTickets;
     const ticketId = viewSelections === null ? selectedTicketId : viewSelections[view];
     this.showTicket({ view, selectedTicketId: ticketId, arriving: this.arrivesAt(view, ticketId) });
+  }
+
+  /**
+   * The Ticket each view last showed. The current view shows its own, unless it is still arriving at
+   * it: left before the Ticket is listed, the view arrives again next time.
+   */
+  private get shownTickets(): Partial<ViewSelections> {
+    const { view, selectedTicketId, arriving } = this._state;
+    return arriving ? this.lastShown : { ...this.lastShown, [view]: selectedTicketId };
   }
 
   /** Whether opening `view` on a Ticket is an arrival: the view last showed another, or none. */
@@ -1341,7 +1356,9 @@ export class BacklogController {
     }
     this._state = after;
     let remembered = before.detail?.edit !== after.detail?.edit || before.selectedTicketId !== after.selectedTicketId
-      || before.viewSelections !== after.viewSelections;
+      || before.viewSelections !== after.viewSelections
+      // Ending an arrival changes what the view last showed (`shownTickets`), even when nothing else changes.
+      || before.arriving !== after.arriving;
     for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
       if (!changed(before, after)) continue;
       remembered = true;

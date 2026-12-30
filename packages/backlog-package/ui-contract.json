@@ -551,6 +551,21 @@
             }
           }
         },
+        "shownTickets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "$ref": "#/$defs/recordId"
+            },
+            "ticket": {
+              "$ref": "#/$defs/recordId"
+            },
+            "list": {
+              "$ref": "#/$defs/recordId"
+            }
+          }
+        },
         "layout": {
           "$ref": "#/$defs/panelLayout"
         },

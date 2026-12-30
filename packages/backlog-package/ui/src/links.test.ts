@@ -116,7 +116,9 @@ describe("Backlog Ticket links", () => {
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R13 — an initial link shows in the restored view; the other views restore their own Tickets
-  it.each(["before", "after"])("opens an initial link %s restore in the restored view only", async (when) => {
+  it.each([
+    { when: "before", initial: true }, { when: "after", initial: true }, { when: "before", initial: false },
+  ])("opens a link $when restore in the restored view only (initial: $initial)", async ({ when, initial }) => {
     const { controller } = setup();
     const third = recordId(4);
     const open = () => controller.navigate(target, new AbortController().signal);
@@ -124,7 +126,9 @@ describe("Backlog Ticket links", () => {
     controller.restore({
       view: "list", lanes: "none", selectedTicketId: third, viewSelections: { board: otherId, ticket: third, list: third },
       filters: { epicId: null, priority: null, assignee: null, status: null, text: "" }, showArchived: false, drafts: {},
-    }, false);
+    }, !initial);
+    // The restored view waits for the link, and does not show its own Ticket first.
+    expect(controller.state.selectedTicketId).toBe(when === "after" ? null : ticketId);
     if (when === "after") open();
     await tick();
     expect(controller.state.view).toBe("list");

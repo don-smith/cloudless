@@ -1970,6 +1970,7 @@ mod tests {
         json!({
             "view": "list", "lanes": "none", "selectedTicketId": hex(64, 1),
             "viewSelections": { "board": hex(64, 2), "list": hex(64, 1) },
+            "shownTickets": { "ticket": hex(64, 2), "list": hex(64, 1) },
             "filters": { "epicId": hex(64, 3), "priority": "high", "assignee": null,
                          "status": null, "text": "" },
             "showArchived": false, "drafts": drafts,
@@ -2012,6 +2013,7 @@ mod tests {
         );
         assert_eq!(cleared["filters"], state["filters"]);
         assert_eq!(cleared["viewSelections"], state["viewSelections"]);
+        assert_eq!(cleared["shownTickets"], state["shownTickets"]);
 
         let oversized = remembered(json!({
             hex(64, 1): { "body": "x".repeat(65_536), "baseVersion": hex(82, 1) },
