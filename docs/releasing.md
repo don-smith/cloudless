@@ -45,7 +45,7 @@ Publish uses one cross-version concurrency group, `cloudless-stable-publication`
 
 The full suite runs once, on the pull request. Main and the release do not run it again: they check that the exact tree already passed.
 
-- During development, run focused checks for the change, or `npm run check:fast` (formatting, source guards, lint, typechecks, release-tool tests and UI workspace tests; it does not compile or test Rust). Run `npm run check` for the full suite. See Checks in the README.
+- During development, run focused checks for the change (`AGENTS.md` lists them), or `npm run check:fast` (formatting, source guards, lint, typechecks, release-tool tests and UI workspace tests; it does not compile or test Rust). Run `npm run check` for the full suite. See Checks in the README.
 - **Pull requests** run `npm run check` on `macos-15` and `ubuntu-24.04` (the `suite (macos-15)` and `suite (ubuntu-24.04)` jobs), checked out at the PR head commit. The `checks` job always runs after them and passes only when both legs pass. Branch protection requires `checks`. A new push to the PR cancels the run in progress.
 - **Pushes to `ci/<name>`** run the same `suite` legs and `checks`. Use this to prove an exact commit that has no PR run, then delete the branch. This is not a publication route.
 - **Pushes to `main`** run no tests. `proof-audit` runs `node scripts/release/cli.mjs proof` for the pushed commit, and `cache-warm` builds the Rust dependencies into the cache on both OSes. Each `main` push gets its own run, so `proof-audit` runs for every commit; only `cache-warm` waits for the previous push's warm.

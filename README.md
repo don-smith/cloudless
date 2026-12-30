@@ -208,6 +208,14 @@ npm run check:fast
 
 It installs locked npm dependencies, builds the UI SDK, checks Rust formatting, runs the source guards (including `scripts/check-test-sleeps.mjs`), lint, typechecks, the release-tool tests and the UI workspace tests. It does not compile or test Rust.
 
+The load tests of record synchronization are not part of either command, or of CI. Run them when you change how synchronization schedules, bounds or stores sessions:
+
+```sh
+npm run check:load
+```
+
+`AGENTS.md` lists which checks to run for which change.
+
 CI runs `npm run check` unchanged on every pull request, on `macos-15` and `ubuntu-24.04`. The required `checks` job passes only when both legs pass. Pushes to `main` and release tags do not run the tests again; a release checks that its tree already passed (see [Validation cadence](docs/releasing.md#validation-cadence)). To ask whether a commit's tree has that passing run:
 
 ```sh

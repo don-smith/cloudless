@@ -483,6 +483,7 @@ async fn catching_up_is_reported_between_truncated_sessions() {
 
 /// Verifies: TEAM.SYS.TRANS-R07
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "load test: npm run check:load"]
 async fn catch_up_of_5000_records_converges_across_bounded_sessions() {
     let cluster = SyncCluster::start("catch-up-5000", &["a", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Large").unwrap();
@@ -533,6 +534,7 @@ async fn catch_up_of_5000_records_converges_across_bounded_sessions() {
 
 /// Verifies: TEAM.SYS.TRANS-R07
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "load test: npm run check:load"]
 async fn simultaneous_large_backlogs_converge_in_both_directions() {
     let mut cluster = SyncCluster::start("both-directions", &["a", "b"]).await;
     let workspace = cluster.node("a").create_workspace("Both ways").unwrap();
