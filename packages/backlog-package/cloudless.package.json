@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "identity": "team.cloudless.backlog",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "presentation": {
     "displayName": "Backlog",
     "description": "Epics and Tickets for a Workspace: plan work, track status and priority, and assign Tickets to Workspace Persons.",
