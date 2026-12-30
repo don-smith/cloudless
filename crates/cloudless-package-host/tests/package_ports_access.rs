@@ -1682,11 +1682,13 @@ async fn cancelled_storage_waiter_retains_gate_and_generation_until_actual_work_
         } else {
             None
         };
+        // Every call shares this limit. Only the paused writes may reach it: a call
+        // that waits behind one still has to finish its own write on a slow disk.
         let host = PackageHost::open(
             fixture
                 .config
                 .clone()
-                .with_capability_call_timeout_for_tests(Duration::from_millis(200)),
+                .with_capability_call_timeout_for_tests(Duration::from_secs(2)),
             fixture.core.clone(),
         )
         .await

@@ -59,12 +59,21 @@ Read `docs/package-author-guide.md` before you create a Package.
 
 ## Checks
 
-```sh
-npm run check:fast   # quick: formatting, source guards, lint, typechecks and UI tests; no Rust compile
-npm run check        # the full suite, as CI runs it on macOS and Linux
-```
+Run the checks for what you changed. Do not run the full suite locally for a change inside one Package: CI runs it on every pull request, on macOS and Linux.
 
-Run the full suite before you push Rust or TypeScript changes.
+| You changed | Run before you push |
+|---|---|
+| One Package's UI | That UI workspace's `test`, `typecheck` and `lint`, such as `npm --workspace @cloudless/backlog-package-ui run test` |
+| One Package's Backend | `cargo test -p <crate> --locked`, and clippy with `-p <crate>` |
+| A Package's contract, Ports or manifest | Both of the above, then `npm run build:<package>` and `npm run validate:packages` |
+| One crate in `crates/`, or an application | That crate's or application's tests, and those of the crates that use what you changed |
+| Something many parts share, such as an SDK, the process protocol, the root manifests, the toolchain or CI | `npm run check:fast` and the tests nearest the change; the pull request runs the full suite, `npm run check` |
+| How record synchronization schedules, bounds or stores sessions | Also `npm run check:load` |
+
+- `npm run check:fast` covers formatting, source guards, lint, typechecks and every UI workspace's tests, without compiling Rust.
+- `npm run check:load` runs the load tests. They are marked `#[ignore = "load test: …"]`, so neither `npm run check` nor CI runs them. Mark a test this way when it measures volume or throughput, and keep a small test of the same behavior in the normal run.
+- After a review fix, repeat only the checks that the fix affects.
+- Keep `TMPDIR` on a memory-backed filesystem when you run Rust tests. The Core Runtime tests write constantly: on a disk they can take ten times as long and time out.
 
 ## Branches and delivery
 
