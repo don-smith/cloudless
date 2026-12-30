@@ -14,6 +14,7 @@
     "dev:instance": "node scripts/dev-profile.mjs instance",
     "check:fast": "npm ci && npm --workspace @cloudless/package-ui-sdk run build && cargo fmt --all --check && node scripts/check-exact-pins.mjs && node scripts/check-core-module-graph.mjs && node scripts/check-error-context.mjs && node scripts/check-test-sleeps.mjs && node scripts/check-protocol-bounds.mjs && node scripts/check-loopback-tests.mjs && node scripts/check-headless-dependencies.mjs && npm run lint && npm run typecheck && node --test scripts/release/*.test.mjs && npm test --workspaces",
     "check": "npm ci && npm run build && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --locked && npm run lint && npm run typecheck && npm test",
+    "check:load": "cargo test -p cloudless-core --lib --locked -- --ignored sync_bounds",
     "build": "npm --workspace @cloudless/package-ui-sdk run build && npm run build:application-packages && npm --workspace cloudless-desktop run build",
     "build:app": "node scripts/build-application.mjs",
     "verify:headless": "node scripts/verify-headless.mjs",

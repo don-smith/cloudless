@@ -75,3 +75,17 @@ opt-level = 3
 # integrity check or extending operator observation deadlines.
 [profile.dev.package."sha2@0.11.0"]
 opt-level = 3
+
+# Blobs are encrypted and hashed whole, up to 16 MiB. Unoptimized, that made
+# the two blob test binaries take two minutes each instead of twenty seconds.
+[profile.dev.package.p2panda-encryption]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package."chacha20@0.9.1"]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
