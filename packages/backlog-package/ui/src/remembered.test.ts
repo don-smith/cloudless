@@ -9,7 +9,7 @@ import { mount } from "./index";
 import { MAX_DRAFTS, REMEMBER_DELAY_MS, REMEMBERED_BUDGET, RememberedStateSync, boundState, draftOf, restoreEdit } from "./remembered";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
-import { backlogMounts, settle, tick } from "./test-support/mount-backlog";
+import { backlogMounts, scrolledTickets, settle, tick } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
 
 const ALPHA = recordId(1);
@@ -85,6 +85,7 @@ describe("remembered state across a Package switch", () => {
       filters: { epicId: ALPHA, priority: "high", assignee: null, status: "ready", text: "guide" },
       showArchived: true,
       selectedTicketId: id,
+      shownTickets: { list: id },
       layout: { list: { width: 356, collapsed: false } },
       drafts: { [id]: { body: "Half-written body", baseVersion: old.version } },
     });
@@ -154,6 +155,205 @@ describe("remembered state across a Package switch", () => {
     expect(view.area()).toBeNull();
     await view.select("Write the guide");
     expect(view.area().value).toBe("Guide draft");
+  });
+});
+
+describe("linking across a Package switch", () => {
+  // Verifies: TEAM.SYS.BACKLOG-R07 — linking and each view's Ticket survive a Package switch
+  it("restores unlinked views, each with its own Ticket", async () => {
+    const backlog = createFakeBacklog(seed());
+    const first = await mounted(backlog);
+    await first.select("Write the guide");
+    first.labelled("Link views").click();
+    viewButton(first, "List").click();
+    await settle();
+    await first.select("Beta work");
+    await first.unmount();
+    const guide = ticketId(backlog, "Write the guide");
+    const beta = ticketId(backlog, "Beta work");
+    expect(backlog.remembered).toMatchObject({
+      view: "list", selectedTicketId: beta, viewSelections: { board: guide, ticket: guide, list: beta },
+    });
+
+    const second = await mounted(backlog);
+    expect(second.labelled("Link views").getAttribute("aria-pressed")).toBe("false");
+    expect(second.current()).toContain("Beta work");
+    viewButton(second, "Board").click();
+    await settle();
+    expect(second.current()).toContain("Write the guide");
+    second.labelled("Link views").click();
+    await second.unmount();
+    // Without the field, the views are linked.
+    expect(backlog.remembered).not.toHaveProperty("viewSelections");
+    const third = await mounted(backlog);
+    expect(third.labelled("Link views").getAttribute("aria-pressed")).toBe("true");
+    viewButton(third, "List").click();
+    await settle();
+    expect(third.current()).toContain("Write the guide");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — unlinked with nothing selected is still remembered as unlinked
+  it("remembers unlinked views with no Ticket selected", () => {
+    const backlog = createFakeBacklog(seed());
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+    controller.toggleLinked();
+    expect(controller.rememberedState().state.viewSelections).toEqual({});
+    const restored = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+    restored.restore(controller.rememberedState().state);
+    expect(restored.linked).toBe(false);
+    expect(restored.state.selectedTicketId).toBeNull();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — what a view last showed is saved when nothing else changed
+  it("saves that the view showed its Ticket once the listing arrives, when nothing else changed", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    backlog.remembered = emptyState({ selectedTicketId: guide, shownTickets: {} });
+    const view = mounting(backlog);
+    await view.ready;
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered.shownTickets).toEqual({});
+    await backlog.publish();
+    await vi.advanceTimersByTimeAsync(REMEMBER_DELAY_MS);
+    expect(backlog.remembered.shownTickets).toEqual({ board: guide });
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Ticket selected only in another view is remembered too
+  it("saves a created Ticket selected in a view the Person has left", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const changed = vi.fn();
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined,
+      { changed, clear: () => undefined, release: () => undefined });
+    controller.applySnapshot(backlog.snapshot());
+    controller.toggleLinked();
+    await controller.createTicket(ALPHA, "New");
+    controller.setView("list");
+    await settle();
+    changed.mockClear();
+    controller.applySnapshot(backlog.snapshot());
+    expect(controller.rememberedState().state.viewSelections).toEqual({ board: ticketId(backlog, "New") });
+    expect(changed).toHaveBeenCalled();
+    // A listing that changes no selection sends nothing.
+    changed.mockClear();
+    controller.applySnapshot(backlog.snapshot());
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — an unsaved title and body survive view changes
+  it.each(["linked", "unlinked"])("keeps an unsaved title and body through view changes while %s", async (how) => {
+    const backlog = createFakeBacklog(seed());
+    const view = await mounted(backlog);
+    await view.select("Write the guide");
+    if (how === "unlinked") {
+      view.labelled("Link views").click();
+      viewButton(view, "List").click();
+      await settle();
+      await view.select("Fix the build");
+      viewButton(view, "Board").click();
+      await settle();
+    }
+    view.detailButton("Edit Ticket")!.click();
+    view.type(view.q<HTMLInputElement>(".ticket-title-input"), "Unsaved title");
+    view.type(view.area(), "Unsaved body");
+    for (const name of ["List", "Ticket", "Board"]) {
+      viewButton(view, name).click();
+      await settle();
+      if (how === "unlinked" && name === "List") {
+        expect(view.area()).toBeNull();
+        continue;
+      }
+      expect(view.q<HTMLInputElement>(".ticket-title-input").value).toBe("Unsaved title");
+      expect(view.area().value).toBe("Unsaved body");
+    }
+    viewButton(view, "List").click();
+    await view.unmount();
+    expect(backlog.remembered!.drafts[ticketId(backlog, "Write the guide")]).toMatchObject({ title: "Unsaved title", body: "Unsaved body" });
+  });
+
+  describe("changed before the remembered state loads", () => {
+    function restoring() {
+      const backlog = createFakeBacklog(seed());
+      const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => undefined);
+      controller.applySnapshot(backlog.snapshot());
+      const [guide, build, beta] = ["Write the guide", "Fix the build", "Beta work"].map((title) => ticketId(backlog, title)) as [string, string, string];
+      const unlinked = emptyState({ selectedTicketId: guide, viewSelections: { board: guide, ticket: build, list: beta } });
+      const linked = emptyState({ selectedTicketId: guide });
+      const selections = () => controller.rememberedState().state.viewSelections;
+      return { controller, guide, build, beta, unlinked, linked, selections };
+    }
+
+    // Verifies: TEAM.SYS.BACKLOG-R07 — a view changed before restore shows its own remembered Ticket
+    it("shows the remembered Ticket of the view the Person chose", () => {
+      const { controller, beta, unlinked } = restoring();
+      controller.setView("list");
+      controller.restore(unlinked);
+      expect(controller.state).toMatchObject({ view: "list", selectedTicketId: beta, detail: { ticketId: beta } });
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R07 — a Ticket chosen before restore wins in its view; the others restore
+    it("keeps the Ticket chosen in one view and restores the others", () => {
+      const { controller, build, beta, unlinked, selections } = restoring();
+      controller.selectTicket(build);
+      controller.restore({ ...unlinked, view: "list" });
+      expect(controller.state).toMatchObject({ view: "list", selectedTicketId: beta });
+      expect(selections()).toEqual({ board: build, ticket: build, list: beta });
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R07 — linking changed before restore wins
+    it("keeps the views linked or unlinked as the Person set them", () => {
+      const unlinks = restoring();
+      unlinks.controller.toggleLinked();
+      unlinks.controller.restore(unlinks.linked);
+      const { guide } = unlinks;
+      expect(unlinks.selections()).toEqual({ board: guide, ticket: guide, list: guide });
+
+      const links = restoring();
+      links.controller.toggleLinked();
+      links.controller.toggleLinked();
+      links.controller.restore({ ...links.unlinked, view: "list" });
+      expect(links.controller.linked).toBe(true);
+      expect(links.controller.state.selectedTicketId).toBe(links.beta);
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R07 — unlinking after a choice gives every view that Ticket, whatever was remembered
+    it("keeps the chosen Ticket in every view when the Person then unlinked them", () => {
+      const { controller, beta, unlinked, selections } = restoring();
+      controller.selectTicket(beta);
+      controller.toggleLinked();
+      controller.restore(unlinked);
+      expect(selections()).toEqual({ board: beta, ticket: beta, list: beta });
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R07 — a Ticket chosen while linked still wins over a linked remembered one
+    it("keeps a Ticket chosen before a linked state restores, in every view", () => {
+      const { controller, build, linked } = restoring();
+      controller.selectTicket(build);
+      controller.setView("list");
+      controller.restore(linked);
+      expect(controller.linked).toBe(true);
+      expect(controller.state).toMatchObject({ view: "list", selectedTicketId: build });
+    });
+
+    // Verifies: TEAM.SYS.BACKLOG-R08 — a link opened before restore is no arrival where it opened, and still arrives in the next view
+    it("brings a linked Ticket into view only in a view it did not open in", () => {
+      const link = (controller: BacklogController, id: string) => controller.navigate({ segments: ["tickets", id] }, new AbortController().signal);
+      const stays = restoring();
+      link(stays.controller, stays.build);
+      stays.controller.restore(stays.linked, false);
+      expect(stays.controller.state).toMatchObject({ view: "board", selectedTicketId: stays.build, arriving: false });
+
+      const moves = restoring();
+      link(moves.controller, moves.build);
+      moves.controller.setView("list");
+      moves.controller.restore({ ...moves.linked, shownTickets: { board: moves.guide, list: moves.build } }, false);
+      expect(moves.controller.state).toMatchObject({ view: "list", selectedTicketId: moves.build, arriving: true });
+      moves.controller.arrived();
+      // The Board showed the link before restore, whatever it is remembered to have shown.
+      moves.controller.setView("board");
+      expect(moves.controller.state).toMatchObject({ selectedTicketId: moves.build, arriving: false });
+    });
   });
 });
 
@@ -233,7 +433,7 @@ describe("changes the Person makes before the remembered state loads", () => {
     expect(puts(backlog)).toHaveLength(1);
     expect(backlog.remembered).toEqual({
       // The Person's view, and the remembered lanes they did not change.
-      view: "list", lanes: "epic", selectedTicketId: guide,
+      view: "list", lanes: "epic", selectedTicketId: guide, shownTickets: { board: guide, list: guide },
       filters: { epicId: BETA, priority: "high", assignee: "unassigned", status: "ready", text: "" }, showArchived: true,
       // The Person's Panel wins; other views' remembered Panels are kept.
       layout: { list: { width: 340, collapsed: true }, "board-ticket": { width: 420, collapsed: false } },
@@ -267,6 +467,29 @@ describe("changes the Person makes before the remembered state loads", () => {
     viewButton(view, "List").click();
     await settle();
     expect(view.panel("list").style.getPropertyValue("--cloudless-panel-width")).toBe("300px");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the column the Ticket view opens by default is not the Person's change
+  it("restores the Ticket view's open column when the Person opened the view before restore", async () => {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const guide = ticketId(backlog, "Write the guide");
+    backlog.remembered = emptyState({ selectedTicketId: guide, shownTickets: { board: guide, ticket: guide },
+      layout: { "col-done": { width: 320, collapsed: false } } });
+    releases.push(backlog.holdRemembered());
+    const view = mounting(backlog);
+    await tick();
+    viewButton(view, "Ticket").click();
+    expect(view.panel("col-ready").dataset.collapsed).toBe("false");
+    const scrolled = scrolledTickets();
+    releases.shift()!();
+    await view.ready;
+    await backlog.publish();
+    await settle();
+    expect(view.panel("col-done").dataset.collapsed).toBe("false");
+    expect(view.panel("col-ready").dataset.collapsed).toBe("true");
+    expect(scrolled()).toEqual([]);
+    vi.restoreAllMocks();
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R07 — a Board column collapsed before restore stays collapsed; remembered columns are restored

@@ -7,9 +7,10 @@ import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
-import { backlogMounts, settle } from "./test-support/mount-backlog";
+import { backlogMounts, scrolledTickets, settle } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
 import { TicketView } from "./ticket-view";
+import { BacklogPage } from "./view";
 
 const ALPHA = recordId(1);
 const COLUMNS = ["col-not-ready", "col-ready", "col-in-progress", "col-done", "col-cancelled"];
@@ -51,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 
@@ -234,6 +236,302 @@ describe("Ticket view", () => {
     expect(count(removed, "click")).toBe(count(added, "click"));
     await view.unmount();
     expect(layouts.every((layout) => layout.disconnected)).toBe(true);
+  });
+});
+
+describe("arriving at a Ticket chosen in another view", () => {
+  const show = async (view: MountedBacklog, label: string) => {
+    viewButton(view, label).click();
+    await settle();
+  };
+  const rememberedOpen = (backlog: FakeBacklog) => COLUMNS.filter((id) => backlog.remembered?.layout?.[id]?.collapsed === false);
+  const idOf = (backlog: FakeBacklog, title: string) => [...backlog.tickets.values()].find((ticket) => ticket.title === title)!.ticketId;
+  /** Gives every element this width, as a frame would; there is no layout in the tests. */
+  const frame = (width: number) => vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Ticket's column opens on arrival, and TEAM.SYS.BACKLOG-R07 — it is remembered
+  it.each(["linked", "unlinked", "linked again"])("opens the Ticket's column over the one left open, and remembers it, while %s", async (how) => {
+    const view = await ticketView();
+    strip(view, "col-not-ready").click();
+    await show(view, "Board");
+    if (how === "linked again") view.labelled("Link views").click();
+    await view.select("Started");
+    // Unlinking gives the Ticket view this Ticket too, which it has not shown.
+    if (how !== "linked") view.labelled("Link views").click();
+    expect(view.labelled("Link views").getAttribute("aria-pressed")).toBe(String(how !== "unlinked"));
+    const scrolled = scrolledTickets();
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-in-progress"]);
+    expect(scrolled()).toEqual([idOf(view.backlog, "Started")]);
+    // Opening a view leaves the focus where the Person had it.
+    expect(view.panel("col-in-progress").contains(view.root.activeElement)).toBe(false);
+    await view.unmount();
+    expect(rememberedOpen(view.backlog)).toEqual(["col-in-progress"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — coming back to an unchanged Ticket leaves the open column and the scroll alone
+  it("leaves the open column alone on a return to the same Ticket, even when its status changed meanwhile", async () => {
+    const view = await ticketView();
+    await view.select("High ready");
+    strip(view, "col-done").click();
+    await show(view, "List");
+    const scrolled = scrolledTickets();
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+    await show(view, "Board");
+    scrolled();
+    view.backlog.remoteChange(idOf(view.backlog, "High ready"), { status: "in_progress" });
+    await view.backlog.publish();
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — unlinked, a view returns to its own Ticket, so nothing arrives
+  it("leaves the open column alone when an unlinked view returns to its own Ticket", async () => {
+    const view = await ticketView();
+    await view.select("High ready");
+    view.labelled("Link views").click();
+    strip(view, "col-done").click();
+    await show(view, "Board");
+    await view.select("Started");
+    await show(view, "Ticket");
+    expect(view.q(".ticket-detail-title").textContent).toBe("High ready");
+    expect(open(view)).toEqual(["col-done"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — choosing a Ticket within the view, or no Ticket, opens no column and scrolls nothing
+  it("does not move for a Ticket chosen within the view, or for none", async () => {
+    const view = await ticketView();
+    const scrolled = scrolledTickets();
+    await view.select("Started");
+    await view.backlog.publish();
+    await settle();
+    expect(open(view)).toEqual(["col-ready"]);
+    expect(scrolled()).toEqual([]);
+    await show(view, "Board");
+    scrolled();
+    // Ready was open only by default, and is still the column the Person left open.
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-ready"]);
+    expect(scrolled()).toEqual([]);
+
+    const none = await ticketView();
+    strip(none, "col-done").click();
+    await show(none, "Board");
+    await show(none, "Ticket");
+    expect(open(none)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — filters stay: a hidden Ticket's column opens, with no card to scroll to
+  it("opens the column of a Ticket the filters hide, and keeps the filters", async () => {
+    const view = await ticketView();
+    await show(view, "Board");
+    await view.select("Finished");
+    view.type(view.labelled<HTMLInputElement>("Find Tickets"), "ready");
+    const scrolled = scrolledTickets();
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-done"]);
+    expect(titles(view, "col-done")).toEqual([]);
+    expect(view.labelled<HTMLInputElement>("Find Tickets").value).toBe("ready");
+    // Clearing the filter later shows the card without moving to it.
+    view.type(view.labelled<HTMLInputElement>("Find Tickets"), "");
+    expect(titles(view, "col-done")).toEqual(["Finished"]);
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — in a narrow frame the column stays collapsed, so it never covers the Ticket
+  it("keeps every column collapsed in a narrow frame, and opens the Ticket's once the frame is wide", async () => {
+    const view = await ticketView();
+    await show(view, "Board");
+    await view.select("Finished");
+    const width = frame(600);
+    const scrolled = scrolledTickets();
+    await show(view, "Ticket");
+    expect(open(view)).toEqual([]);
+    expect(scrolled()).toEqual([]);
+    // The Panels learn the frame's width after the view first renders.
+    StubResizeObserver.instances.at(-1)!.resize(600);
+    await view.backlog.publish();
+    await settle();
+    expect(open(view)).toEqual([]);
+    // Coming back finds it as it was left: collapsed, or open once the Person opened one.
+    await show(view, "Board");
+    await show(view, "Ticket");
+    expect(open(view)).toEqual([]);
+    StubResizeObserver.instances.at(-1)!.resize(600);
+    strip(view, "col-ready").click();
+    await show(view, "Board");
+    await show(view, "Ticket");
+    expect(open(view)).toEqual(["col-ready"]);
+    await show(view, "Board");
+    await view.select("Started");
+    await show(view, "Ticket");
+    expect(open(view)).toEqual([]);
+    // A Ticket chosen here collapses the column too, and a return does not cover it again.
+    strip(view, "col-in-progress").click();
+    await view.select("Started");
+    expect(open(view)).toEqual(["col-in-progress"]);
+    strip(view, "col-ready").click();
+    await view.select("High ready");
+    expect(open(view)).toEqual([]);
+    await show(view, "Board");
+    await show(view, "Ticket");
+    expect(open(view)).toEqual([]);
+    width.mockReturnValue(1200);
+    await view.backlog.publish();
+    await settle();
+    expect(open(view)).toEqual(["col-ready"]);
+    // The wide frame's column is what a Package switch brings back.
+    await view.unmount();
+    expect(rememberedOpen(view.backlog)).toEqual(["col-ready"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a Package switch back to the same view and Ticket keeps the remembered column
+  it.each(["linked", "unlinked"])("keeps the remembered column and does not scroll after a Package switch, while %s", async (how) => {
+    const first = await ticketView();
+    await first.select("High ready");
+    if (how === "unlinked") first.labelled("Link views").click();
+    strip(first, "col-done").click();
+    // Unlinked, every view restores its own Ticket, so the Ticket view need not be the one shown.
+    if (how === "unlinked") await show(first, "Board");
+    await first.unmount();
+    const scrolled = scrolledTickets();
+    const again = await ticketView(first.backlog);
+    expect(again.q(".ticket-detail-title").textContent).toBe("High ready");
+    expect(open(again)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+    await again.unmount();
+    expect(rememberedOpen(again.backlog)).toEqual(["col-done"]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — the column left open survives a Package switch made from another view
+  it("keeps the column left open when the Package switch was made from the Board", async () => {
+    const first = await ticketView();
+    await first.select("High ready");
+    strip(first, "col-done").click();
+    await show(first, "Board");
+    await first.unmount();
+    const scrolled = scrolledTickets();
+    // Mounts on the Board, then opens the Ticket view.
+    const again = await ticketView(first.backlog);
+    expect(again.q(".ticket-detail-title").textContent).toBe("High ready");
+    expect(open(again)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a Ticket the view never showed still arrives after a Package switch, once
+  it.each(["linked", "unlinked"])("opens the column of a Ticket the view had not shown before a Package switch, while %s", async (how) => {
+    const first = await ticketView();
+    strip(first, "col-not-ready").click();
+    await show(first, "Board");
+    await first.select("Started");
+    if (how === "unlinked") first.labelled("Link views").click();
+    await first.unmount();
+    const scrolled = scrolledTickets();
+    const again = await ticketView(first.backlog);
+    expect(open(again)).toEqual(["col-in-progress"]);
+    expect(scrolled()).toEqual([idOf(again.backlog, "Started")]);
+    strip(again, "col-done").click();
+    await show(again, "Board");
+    await show(again, "Ticket");
+    expect(open(again)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R07 — a state that does not say what each view showed keeps the open view's column
+  it.each(["linked", "unlinked"])("does not arrive in the view that was open when the state has no shown Tickets, while %s", async (how) => {
+    const first = await ticketView();
+    await first.select("High ready");
+    if (how === "unlinked") first.labelled("Link views").click();
+    strip(first, "col-done").click();
+    await first.unmount();
+    const { shownTickets, ...without } = first.backlog.remembered!;
+    expect(shownTickets).toEqual({ ticket: idOf(first.backlog, "High ready") });
+    first.backlog.remembered = without;
+    const scrolled = scrolledTickets();
+    const again = await ticketView(first.backlog);
+    expect(open(again)).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([]);
+  });
+});
+
+describe("a Ticket not listed yet when the view opens", () => {
+  function opened() {
+    vi.useFakeTimers();
+    const backlog = createFakeBacklog(seed());
+    const root = document.createElement("div");
+    document.body.append(root);
+    let page: BacklogPage | null = null;
+    let depth = 0;
+    let deepest = 0;
+    const controller = new BacklogController(typedPackageClient<BacklogContract>(backlog.client), () => {
+      deepest = Math.max(deepest, ++depth);
+      page?.render();
+      depth--;
+    });
+    page = new BacklogPage(root, controller, "Backlog");
+    page.render();
+    const finished = [...backlog.tickets.values()].find((ticket) => ticket.title === "Finished")!.ticketId;
+    controller.navigate({ segments: ["tickets", finished] }, new AbortController().signal);
+    controller.setView("ticket");
+    const close = () => {
+      controller.dispose();
+      page?.dispose();
+    };
+    const openColumns = () => [...root.querySelectorAll<HTMLElement>('.cloudless-panel-side[data-collapsed="false"]')].map((side) => side.dataset.panelId);
+    return { backlog, controller, root, finished, openColumns, close, deepest: () => deepest };
+  }
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the column opens and scrolls once the Ticket is listed, once only
+  it("opens its column when the listing arrives, in one render", async () => {
+    const { backlog, controller, finished, openColumns, close, deepest } = opened();
+    const scrolled = scrolledTickets();
+    expect(openColumns()).toEqual(["col-ready"]);
+    controller.applySnapshot(backlog.snapshot());
+    expect(openColumns()).toEqual(["col-done"]);
+    expect(controller.state.layout?.["col-done"]?.collapsed).toBe(false);
+    controller.applySnapshot(backlog.snapshot());
+    await settle();
+    expect(scrolled()).toEqual([finished]);
+    // Saving the layout never renders the page inside its own render.
+    expect(deepest()).toBe(1);
+    close();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — what the Person does before the listing arrives wins
+  it("leaves the column the Person opened meanwhile", () => {
+    const { backlog, controller, root, openColumns, close } = opened();
+    root.querySelector<HTMLButtonElement>('[data-panel-id="col-cancelled"] .cloudless-panel-strip')!.click();
+    controller.applySnapshot(backlog.snapshot());
+    expect(openColumns()).toEqual(["col-cancelled"]);
+    close();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a view left before its Ticket was listed still has to arrive at it
+  it("opens the column and scrolls on the next visit when the view was left before the listing arrived", () => {
+    const { backlog, controller, finished, openColumns, close } = opened();
+    controller.setView("list");
+    controller.applySnapshot(backlog.snapshot());
+    const scrolled = scrolledTickets();
+    controller.setView("ticket");
+    expect(openColumns()).toEqual(["col-done"]);
+    expect(scrolled()).toEqual([finished]);
+    close();
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — a Ticket opened in the view itself is no arrival, even when another was awaited
+  it("leaves the columns alone when a link opens another Ticket meanwhile", () => {
+    const { backlog, controller, openColumns, close } = opened();
+    const started = [...backlog.tickets.values()].find((ticket) => ticket.title === "Started")!.ticketId;
+    const scrolled = scrolledTickets();
+    controller.navigate({ segments: ["tickets", started] }, new AbortController().signal);
+    controller.applySnapshot(backlog.snapshot());
+    expect(openColumns()).toEqual(["col-ready"]);
+    expect(scrolled()).toEqual([]);
+    close();
   });
 });
 

@@ -1,8 +1,9 @@
 /**
  * Remembered UI state: what the Backlog keeps in the Backend's memory so a Package switch does not
- * lose the view, the lanes, the filters, the selection, the panel layout or an unsaved title or
- * body draft. The whole state is one blob
- * (`backlog.draft.put`); a saved or cancelled draft is also removed at once with `backlog.draft.clear`.
+ * lose the view, the lanes, the filters, the selection (one for every view, or each view's own while
+ * they are unlinked), the Ticket each view last showed, the panel layout or an unsaved title or body
+ * draft. The whole state is one blob (`backlog.draft.put`); a saved or cancelled draft is also removed
+ * at once with `backlog.draft.clear`.
  */
 import type { TypedPackageClient } from "@cloudless/package-ui-sdk";
 import type { BacklogContract, Draft, RememberedState, Ticket } from "./contract.generated";

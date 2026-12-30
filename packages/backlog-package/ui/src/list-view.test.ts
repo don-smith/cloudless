@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
-import { backlogMounts, settle } from "./test-support/mount-backlog";
+import { backlogMounts, scrolledTickets, settle } from "./test-support/mount-backlog";
 
 const ALPHA = recordId(1);
 const BETA = recordId(2);
@@ -31,6 +31,10 @@ function seed() {
 }
 
 const { mounted } = backlogMounts({ view: "list" });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function ticketOf(backlog: FakeBacklog, title: string) {
   return [...backlog.tickets.values()].find((ticket) => ticket.title === title)!;
@@ -116,6 +120,43 @@ describe("List view", () => {
     expect(all('.ticket-title[aria-current="true"]')).toHaveLength(1);
     expect(q('.ticket-title[aria-current="true"] .ticket-title-text').textContent).toBe("High ready");
     expect(q(".ticket-detail-title").textContent).toBe("High ready");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the List scrolls to a Ticket chosen in another view, and only then
+  it("scrolls to the row of a Ticket chosen on the Board, but not on a return or a choice in the List", async () => {
+    const view = await mounted(createFakeBacklog(seed()));
+    const show = async (label: string) => {
+      view.all<HTMLButtonElement>(".backlog-view-button").find((button) => button.textContent === label)!.click();
+      await settle();
+    };
+    const scrolled = scrolledTickets();
+    await view.select("High ready");
+    expect(scrolled()).toEqual([]);
+    await show("Board");
+    scrolled();
+    await show("List");
+    expect(scrolled()).toEqual([]);
+    await show("Board");
+    await view.select("Low ready");
+    const switcher = view.all<HTMLButtonElement>(".backlog-view-button").find((button) => button.textContent === "List")!;
+    switcher.focus();
+    await show("List");
+    const low = ticketOf(view.backlog, "Low ready").ticketId;
+    expect(scrolled()).toEqual([low]);
+    expect(view.root.activeElement).toBe(switcher);
+    // A later snapshot rebuilds the rows without scrolling again.
+    view.backlog.remoteChange(low, { title: "Low ready, renamed" });
+    await view.backlog.publish();
+    await settle();
+    expect(scrolled()).toEqual([]);
+    // The Status filter hides a done Ticket: the filter stays, and there is no row to scroll to.
+    await show("Board");
+    await view.select("High done");
+    scrolled();
+    await show("List");
+    expect(view.current()).toBeNull();
+    expect(view.labelled("Status filter").textContent).toBe("Not done");
+    expect(scrolled()).toEqual([]);
   });
 
   it("keeps the scroll position and focus when a remote change rebuilds the list", async () => {

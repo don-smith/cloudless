@@ -127,6 +127,28 @@ describe("Backlog page", () => {
     expect(rings[0]![0]).toMatch(/\.backlog-card/);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the selected Ticket stands out in every view, with theme tokens only
+  it("tints the selected card and List row with a bar on the left, and hover does not wash it out", () => {
+    const rule = (selector: string) => {
+      const found = [...backlogCss.matchAll(/([^{}]*)\{([^}]*)\}/g)]
+        .filter(([, selectors]) => selectors!.replace(/\/\*[\s\S]*?\*\//g, "").trim() === selector);
+      expect(found, selector).toHaveLength(1);
+      return { body: found[0]![2]!, at: found[0]!.index };
+    };
+    const card = rule('.backlog-card[aria-current="true"]');
+    const row = rule('.ticket-title[aria-current="true"]');
+    for (const { body } of [card, row]) {
+      expect(body).toContain("background: color-mix(in srgb, var(--cloudless-color-accent) 16%, var(--cloudless-color-panel))");
+      expect(body).toContain("box-shadow: inset 3px 0 0 var(--cloudless-color-accent)");
+      expect(body).not.toMatch(/#[0-9a-f]{3}|rgb\(/i);
+    }
+    expect(row.body).toMatch(/(^|[\s;])color: var\(--cloudless-color-text\)/);
+    expect(row.body).toMatch(/font-weight: 600/);
+    // As specific as its hover rule and later, so the selected style also wins under the pointer.
+    expect(row.at).toBeGreaterThan(rule(".ticket-title:hover").at);
+    expect(rule(".backlog-card:hover").body).not.toMatch(/background/);
+  });
+
   // Verifies: TEAM.SYS.BACKLOG-R02 — Archive and Restore are in the Ticket pane only; the List row menu's styles are gone
   it("keeps no List row actions menu styles", () => {
     expect(backlogCss).not.toMatch(/\.action-menu/);

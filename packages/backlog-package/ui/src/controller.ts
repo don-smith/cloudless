@@ -19,6 +19,9 @@ export type View = RememberedState["view"];
 /** How the Board groups its cards into lanes. */
 export type Lanes = RememberedState["lanes"];
 
+/** Each view's own selected Ticket while the views are unlinked, or `null` for none. */
+export type ViewSelections = Readonly<Record<View, string | null>>;
+
 /**
  * The filter row: the Epic (`null` for All Epics), Priority, Assignee (a Principal ID,
  * `"unassigned"`, or `null` for anyone), Status (List only) and the find text.
@@ -166,8 +169,18 @@ export type ControllerState = Readonly<{
   lanes: Lanes;
   /** Every view's panel layout (SDK `PanelLayoutState`) the view applies, or `null` for the defaults. */
   layout: PanelLayoutState | null;
-  /** The Ticket chosen in any view; the detail pane shows it. */
+  /** The current view's Ticket, which every view shares while they are linked; the detail pane shows it. */
   selectedTicketId: string | null;
+  /**
+   * Each view's Ticket while the views are unlinked, or `null` while they are linked. The current
+   * view's entry is always `selectedTicketId`.
+   */
+  viewSelections: ViewSelections | null;
+  /**
+   * Whether the current view opened on a Ticket it did not last show, and has not brought it into
+   * view yet (`arrival`).
+   */
+  arriving: boolean;
   /** The selected Ticket in full, with any edit in progress. */
   detail: DetailState | null;
   names: NamesState;
@@ -180,7 +193,8 @@ export type ControllerState = Readonly<{
 
 /**
  * The remembered parts a Person can change before the remembered state loads, each with how to
- * tell that an update changed it. Restore leaves a part the Person changed as they set it.
+ * tell that an update changed it. Restore leaves a part the Person changed as they set it. Each
+ * view's selected Ticket is such a part too, tracked by the view it was chosen in (`chosenIn`).
  */
 const REMEMBERED_PARTS = {
   layout: (before, after) => before.layout !== after.layout,
@@ -192,10 +206,13 @@ const REMEMBERED_PARTS = {
   statusFilter: (before, after) => before.filters.status !== after.filters.status,
   textFilter: (before, after) => before.filters.text !== after.filters.text,
   showArchived: (before, after) => before.showArchived !== after.showArchived,
-  selection: (before, after) => before.selectedTicketId !== after.selectedTicketId,
+  linked: (before, after) => (before.viewSelections === null) !== (after.viewSelections === null),
 } satisfies Record<string, (before: ControllerState, after: ControllerState) => boolean>;
 
 export type RememberedPart = keyof typeof REMEMBERED_PARTS;
+
+/** State changes that say which Ticket is selected after them. */
+type TicketChange = Partial<ControllerState> & Pick<ControllerState, "selectedTicketId">;
 
 export const PRIORITIES: readonly Priority[] = ["high", "medium", "low"];
 export const STATUSES: readonly Status[] = ["not_ready", "ready", "in_progress", "done", "cancelled"];
@@ -208,6 +225,11 @@ export const STATUS_LABEL: Readonly<Record<Status, string>> = {
 const EMPTY: Snapshot = { availability: "catching_up", warnings: [], epics: [], tickets: [] };
 
 const titleCollator = new Intl.Collator(undefined, { sensitivity: "accent" });
+
+/** `tickets` without the views that have none, as remembered. */
+function withTicket(tickets: Partial<ViewSelections>): Partial<Record<View, string>> {
+  return Object.fromEntries(Object.entries(tickets).filter(([, ticketId]) => ticketId !== null));
+}
 
 function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -304,6 +326,8 @@ export class BacklogController {
     lanes: DEFAULT_LANES,
     layout: null,
     selectedTicketId: null,
+    viewSelections: null,
+    arriving: false,
     detail: null,
     names: { available: false, cursor: "0", principals: [] },
     busy: false,
@@ -319,8 +343,8 @@ export class BacklogController {
   private readonly pendingFields = new Map<string, Map<WriteField, number>>();
   /** An Epic this Installation just created, chosen in the Epic filter once its record is listed. */
   private pendingEpicId: string | null = null;
-  /** A Ticket this Installation just created, selected once its record is listed. */
-  private pendingTicketId: string | null = null;
+  /** Tickets this Installation just created, by the view they were created in, selected there once listed. */
+  private readonly pendingTickets = new Map<View, string>();
   /** A roster arriving in parts, held until its last part. */
   private pendingNames: { cursor: string; parts: number; nextPart: number; principals: Principal[] } | null = null;
   /** Orders `backlog.ticket.get` answers; only the latest request may fill the detail pane. */
@@ -335,6 +359,12 @@ export class BacklogController {
   private restoreSettled = false;
   /** Remembered parts the Person changed before restore settled. */
   private readonly touched = new Set<RememberedPart>();
+  /** Views the Person chose a Ticket in before restore settled. */
+  private readonly chosenIn = new Set<View>();
+  /** The view a link opened in before restore settled, until another Ticket is chosen. */
+  private linkOpenedIn: View | null = null;
+  /** The Ticket each view showed when it was last left, or before the Package switch; none if not known. */
+  private lastShown: Partial<ViewSelections> = {};
   /** Drafts the Person saved or cancelled before restore settled; their remembered copies stay gone. */
   private readonly forgotten = new Set<string>();
 
@@ -349,10 +379,12 @@ export class BacklogController {
 
   /**
    * Restores remembered state: the view, the lanes, every filter, show-archived, the panel layout,
-   * the drafts, and, unless a link is being opened, the selected Ticket. The selected Ticket's
-   * draft reopens in edit mode once the Ticket is read. A part the Person already changed stays as
-   * they set it, and so do their own drafts and open edit. Restore then settles, and held changes
-   * may be sent.
+   * the drafts, whether the views are linked, and the selected Ticket: each view's own while they
+   * are unlinked. A link being opened keeps the current view's Ticket from being restored. The
+   * selected Ticket's draft reopens in edit mode once the Ticket is read. A part the Person already
+   * changed stays as they set it, and so do their own drafts and open edit. Restore then settles,
+   * and held changes may be sent. A view that shows again what it showed before arrives at nothing,
+   * so the remembered layout stays.
    */
   restore(state: RememberedState, restoreSelection = true): void {
     if (this.disposed) return;
@@ -362,9 +394,17 @@ export class BacklogController {
     const { filters } = this._state;
     const remembered = state.filters;
     const pick = <K extends keyof Filters>(key: K, part: RememberedPart): Filters[K] => untouched(part) ? remembered[key] : filters[key];
-    const selection = restoreSelection && untouched("selection");
-    this.update({
-      ...(untouched("view") ? { view: state.view } : {}),
+    const view = untouched("view") ? state.view : this._state.view;
+    const selection = this.restoredSelection(state, view, restoreSelection);
+    // A state that does not say what each view showed still had its Ticket in the view that was open.
+    // A Ticket shown before restore is newer than what is remembered.
+    this.lastShown = { ...(state.shownTickets ?? { [state.view]: state.selectedTicketId ?? null }), ...withTicket(this.lastShown) };
+    const { selectedTicketId } = this._state;
+    this.showTicket({
+      view,
+      ...selection,
+      // A Ticket kept through restore was opened by a link, which is no arrival, or is arriving already.
+      arriving: selection.selectedTicketId === selectedTicketId ? this._state.arriving : this.arrivesAt(view, selection.selectedTicketId),
       ...(untouched("lanes") ? { lanes: state.lanes } : {}),
       ...(untouched("showArchived") ? { showArchived: state.showArchived } : {}),
       filters: {
@@ -377,9 +417,33 @@ export class BacklogController {
       // One map holds every view's Panels: the Person's own entries win, the others are restored.
       layout: untouched("layout") ? state.layout ?? null : { ...(state.layout ?? {}), ...(this._state.layout ?? {}) },
     });
-    if (selection) this.selectTicket(state.selectedTicketId ?? null);
     this.reopenDraft();
     this.remember?.release();
+  }
+
+  /**
+   * The Tickets to select on restore, with `view` shown. A Ticket the Person chose stays in the view
+   * they chose it in, or in every view when the views are linked. A link that opened, or is about
+   * to, belongs to the view shown; the other views restore their own Tickets.
+   */
+  private restoredSelection(state: RememberedState, view: View, restoreSelection: boolean): Pick<ControllerState, "selectedTicketId" | "viewSelections"> {
+    const before = this._state;
+    const linkOpened = this.linkOpenedIn === before.view;
+    const keepCurrent = linkOpened || !restoreSelection;
+    const remembered = (each: View) => (state.viewSelections === undefined ? state.selectedTicketId : state.viewSelections[each]) ?? null;
+    const linked = this.touched.has("linked") ? before.viewSelections === null : state.viewSelections === undefined;
+    if (linked) {
+      return { selectedTicketId: keepCurrent || this.chosenIn.size > 0 ? before.selectedTicketId : remembered(view), viewSelections: null };
+    }
+    // The link moves to the view shown, so the view it opened in has nothing of the Person's to keep.
+    if (linkOpened) this.chosenIn.delete(before.view);
+    const pick = (each: View): string | null => {
+      if (each === view && keepCurrent) return before.selectedTicketId;
+      if (!this.chosenIn.has(each)) return remembered(each);
+      return before.viewSelections === null ? before.selectedTicketId : before.viewSelections[each];
+    };
+    const viewSelections = { board: pick("board"), ticket: pick("ticket"), list: pick("list") };
+    return { selectedTicketId: viewSelections[view], viewSelections };
   }
 
   /**
@@ -425,7 +489,7 @@ export class BacklogController {
    * when they hold changes.
    */
   rememberedState(): { state: RememberedState; keep: string | null } {
-    const { detail, filters, showArchived, view, lanes, layout, selectedTicketId } = this._state;
+    const { detail, filters, showArchived, view, lanes, layout, selectedTicketId, viewSelections } = this._state;
     const drafts: Record<string, Draft> = Object.fromEntries(this.drafts);
     const edit = detail?.edit ?? null;
     if (detail !== null && edit !== null) drafts[detail.ticketId] = draftOf(edit);
@@ -436,6 +500,11 @@ export class BacklogController {
         text: boundFind(filters.text) },
       showArchived,
       ...(selectedTicketId === null ? {} : { selectedTicketId }),
+      // Present, even when empty, means unlinked.
+      ...(viewSelections === null ? {}
+        : { viewSelections: withTicket(viewSelections) }),
+      // Present, even when empty: without it, the open view counts as having shown its Ticket.
+      shownTickets: withTicket(this.shownTickets),
       ...(layout === null ? {} : { layout }),
       drafts,
     };
@@ -566,14 +635,65 @@ export class BacklogController {
     this.update({ filters });
   }
 
-  /** Clears the filters, the Epic, find and Show archived. The view and the lanes stay. */
+  /** Clears the filters, the Epic, find and Show archived. The view, the lanes and the selected Tickets stay. */
   clearFilters(): void {
     this.update({ filters: DEFAULT_FILTERS, showArchived: false });
   }
 
-  /** Shows another view. The selected Ticket stays. */
+  /**
+   * Shows another view, with its own Ticket when the views are unlinked. The view and its Ticket
+   * change in one update, so no view shows another's Ticket. The view arrives at a Ticket that is
+   * not the one it last showed.
+   */
   setView(view: View): void {
-    if (view !== this._state.view) this.update({ view });
+    const { view: current, viewSelections, selectedTicketId } = this._state;
+    if (view === current) return;
+    this.lastShown = this.shownTickets;
+    const ticketId = viewSelections === null ? selectedTicketId : viewSelections[view];
+    this.showTicket({ view, selectedTicketId: ticketId, arriving: this.arrivesAt(view, ticketId) });
+  }
+
+  /**
+   * The Ticket each view last showed. The current view shows its own, unless it is still arriving at
+   * it: left before the Ticket is listed, the view arrives again next time.
+   */
+  private get shownTickets(): Partial<ViewSelections> {
+    const { view, selectedTicketId, arriving } = this._state;
+    return arriving ? this.lastShown : { ...this.lastShown, [view]: selectedTicketId };
+  }
+
+  /** Whether opening `view` on a Ticket is an arrival: the view last showed another, or none. */
+  private arrivesAt(view: View, ticketId: string | null): boolean {
+    return ticketId !== null && this.lastShown[view] !== ticketId;
+  }
+
+  /**
+   * The Ticket the current view just opened on and must bring into view: one chosen in another view.
+   * `null` until it is listed. The view calls `arrived` once it has shown it.
+   */
+  get arrival(): TicketSummary | null {
+    return this._state.arriving ? this.selectedTicket : null;
+  }
+
+  /** The current view brought its `arrival` into view. A view calls this while it renders. */
+  arrived(): void {
+    this.apply({ arriving: false });
+  }
+
+  /** Whether the views share one selected Ticket. */
+  get linked(): boolean {
+    return this._state.viewSelections === null;
+  }
+
+  /**
+   * Links the views, so each shows the current view's Ticket, or unlinks them, so each keeps its
+   * own, starting from the current one. Nothing on screen changes but the toggle.
+   */
+  toggleLinked(): void {
+    const { selectedTicketId } = this._state;
+    // Either way every view now has the current Ticket, so a choice made before restore is every view's.
+    if (this.chosenIn.size > 0) for (const view of VIEWS) this.choseIn(view);
+    this.update({ viewSelections: this.linked ? { board: selectedTicketId, ticket: selectedTicketId, list: selectedTicketId } : null });
   }
 
   /** Groups the Board's cards another way. */
@@ -581,9 +701,14 @@ export class BacklogController {
     if (lanes !== this._state.lanes) this.update({ lanes });
   }
 
-  /** Applies a panel layout the person changed. */
+  /** Applies a panel layout the person changed. What they did wins over an arrival still waiting. */
   setLayout(layout: PanelLayoutState): void {
-    this.update({ layout });
+    this.update({ layout, arriving: false });
+  }
+
+  /** Remembers a panel layout the current view already shows. A view calls this while it renders. */
+  keepLayout(layout: PanelLayoutState): void {
+    this.apply({ layout });
   }
 
   get selectedTicket(): TicketSummary | null {
@@ -607,14 +732,11 @@ export class BacklogController {
       this.update({ error: "Unsupported Backlog link." });
       return;
     }
+    this.choseIn(this._state.view);
+    if (!this.restoreSettled) this.linkOpenedIn = this._state.view;
     // Re-select even an unchanged failed destination so explicit retry performs a fresh read.
-    this.stashEdit();
-    this.loadSequence++;
-    this.requestedVersion = null;
-    this.navigationSignal = signal;
     // The linked Ticket opens whatever the filters, and the filters stay (TEAM.SYS.BACKLOG-R13).
-    this.update({ selectedTicketId: id, detail: { ticketId: id, ticket: null, edit: null }, error: null });
-    void this.loadTicket(id, this.ticket(id)?.version ?? null);
+    this.openTicket({ selectedTicketId: id }, signal);
   }
 
   /**
@@ -744,16 +866,13 @@ export class BacklogController {
       filters = { ...filters, epicId: this.pendingEpicId };
       this.pendingEpicId = null;
     }
-    let selectedTicketId = this._state.selectedTicketId;
-    const pending = this.pendingTicketId;
-    const created = pending === null ? undefined : snapshot.tickets.find((ticket) => ticket.ticketId === pending);
-    if (created !== undefined) {
-      this.pendingTicketId = null;
-      selectedTicketId = created.ticketId;
-    }
     this.update({ snapshot, loaded: true, filters });
-    if (selectedTicketId !== this._state.selectedTicketId) this.selectTicket(selectedTicketId);
-    else this.refreshDetail();
+    for (const [view, ticketId] of [...this.pendingTickets]) {
+      if (this.ticket(ticketId) === null) continue;
+      this.pendingTickets.delete(view);
+      this.selectIn(view, ticketId);
+    }
+    this.refreshDetail();
   }
 
   /** Applies a roster event, reassembling multi-part rosters by cursor and part order. */
@@ -831,8 +950,9 @@ export class BacklogController {
   }
 
   /**
-   * Selects a Ticket and reads it in full. An unsaved edit with changes on the Ticket left behind
-   * is kept as its draft and reopens when that Ticket is selected again.
+   * Selects a Ticket and reads it in full: in every view while they are linked, or in the current
+   * view only. An unsaved edit with changes on the Ticket left behind is kept as its draft and
+   * reopens when that Ticket is selected again.
    */
   selectTicket(ticketId: string | null): void {
     if (this.navigationSignal) {
@@ -841,19 +961,50 @@ export class BacklogController {
       this.requestedVersion = null;
     }
     this.navigationSignal = undefined;
+    if (ticketId !== this._state.selectedTicketId) this.choseIn(this._state.view);
     if (ticketId === this._state.selectedTicketId && (ticketId === null || this._state.detail?.ticket != null)) {
       this.refreshDetail();
       this.update({ error: null });
       return;
     }
+    this.openTicket({ selectedTicketId: ticketId });
+  }
+
+  /** Selects a Ticket in `view`, which need not be the current one; while the views are linked, in all. */
+  private selectIn(view: View, ticketId: string): void {
+    const { view: current, viewSelections, selectedTicketId } = this._state;
+    if (viewSelections === null || view === current) {
+      if (ticketId !== selectedTicketId) this.selectTicket(ticketId);
+      return;
+    }
+    this.choseIn(view);
+    this.update({ viewSelections: { ...viewSelections, [view]: ticketId } });
+  }
+
+  /** Notes a Ticket chosen in `view` before restore settles, so restore keeps it. */
+  private choseIn(view: View): void {
+    if (this.restoreSettled) return;
+    this.chosenIn.add(view);
+    if (this.linkOpenedIn === view) this.linkOpenedIn = null;
+  }
+
+  /** Applies `changes`, opening their Ticket unless it is the one already shown. */
+  private showTicket(changes: TicketChange): void {
+    if (changes.selectedTicketId === this._state.selectedTicketId) this.update(changes);
+    else this.openTicket(changes);
+  }
+
+  /**
+   * Applies `changes` with their Ticket not read yet, in one update, and reads it. The edit left
+   * behind is kept as a draft, and reads and links still loading no longer matter.
+   */
+  private openTicket(changes: TicketChange, signal?: AbortSignal): void {
+    const { selectedTicketId: ticketId } = changes;
     this.stashEdit();
     this.loadSequence++;
     this.requestedVersion = null;
-    this.update({
-      selectedTicketId: ticketId,
-      detail: ticketId === null ? null : { ticketId, ticket: null, edit: null },
-      error: null,
-    });
+    this.navigationSignal = signal;
+    this.update({ arriving: false, ...changes, detail: ticketId === null ? null : { ticketId, ticket: null, edit: null }, error: null });
     if (ticketId !== null) void this.loadTicket(ticketId, this.ticket(ticketId)?.version ?? null);
   }
 
@@ -980,15 +1131,17 @@ export class BacklogController {
 
   /**
    * Creates a Ticket with the default priority, and `status` or the default status, and selects it
-   * once it is listed.
+   * once it is listed, in the view it was created in.
    */
   async createTicket(epicId: string, title: string, status?: Status): Promise<boolean> {
+    const { view } = this._state;
     const created = await this.perform(() => this.client.request("backlog.ticket.create",
       { epicId, title: title.trim(), ...(status === undefined ? {} : { status }) }));
     if (created === null) return false;
-    const listed = this._state.snapshot.tickets.some((ticket) => ticket.ticketId === created.ticketId);
-    if (listed) this.selectTicket(created.ticketId);
-    else this.pendingTicketId = created.ticketId;
+    // Linked views share one selection, so only the newest Ticket waits for it.
+    if (this.linked) this.pendingTickets.clear();
+    if (this.ticket(created.ticketId) !== null) this.selectIn(view, created.ticketId);
+    else this.pendingTickets.set(view, created.ticketId);
     return true;
   }
 
@@ -1173,13 +1326,21 @@ export class BacklogController {
     }
   }
 
+  /** Applies `changes` to the state (`apply`) and announces it, so the page renders. */
+  private update(changes: Partial<ControllerState>): void {
+    if (this.disposed) return;
+    this.apply(changes);
+    this.announce();
+  }
+
   /**
-   * Applies `changes` to the state, remembers what the Person changed, and announces it. One rule:
+   * Applies `changes` to the state and remembers what the Person changed, without a render. While the
+   * views are unlinked, the selected Ticket is also recorded as the current view's. One rule:
    * setting a string `error` without an `undo` key in the same `changes` ends the earlier change's
    * Undo (`undo` and its record), because the error is about something else. Pass `undo` with the
    * error to keep it, as a partial save does for the part that was saved.
    */
-  private update(changes: Partial<ControllerState>): void {
+  private apply(changes: Partial<ControllerState>): void {
     if (this.disposed) return;
     if (typeof changes.error === "string" && !("undo" in changes) && this._state.undo !== null) {
       // An error about something else ends the earlier change's Undo, so clearing the error never
@@ -1188,16 +1349,22 @@ export class BacklogController {
       changes = { ...changes, undo: null };
     }
     const before = this._state;
-    this._state = { ...before, ...changes };
-    const after = this._state;
-    let remembered = before.detail?.edit !== after.detail?.edit;
+    let after: ControllerState = { ...before, ...changes };
+    const { view, selectedTicketId, viewSelections } = after;
+    if (viewSelections !== null && viewSelections[view] !== selectedTicketId) {
+      after = { ...after, viewSelections: { ...viewSelections, [view]: selectedTicketId } };
+    }
+    this._state = after;
+    let remembered = before.detail?.edit !== after.detail?.edit || before.selectedTicketId !== after.selectedTicketId
+      || before.viewSelections !== after.viewSelections
+      // Ending an arrival changes what the view last showed (`shownTickets`), even when nothing else changes.
+      || before.arriving !== after.arriving;
     for (const [part, changed] of Object.entries(REMEMBERED_PARTS)) {
       if (!changed(before, after)) continue;
       remembered = true;
       if (!this.restoreSettled) this.touched.add(part as RememberedPart);
     }
     if (remembered) this.remember?.changed();
-    this.announce();
   }
 }
 

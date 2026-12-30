@@ -8,7 +8,8 @@
  * then its cell in every lane. The columns share the Board grid's rows (CSS subgrid), so a lane's
  * cells line up across the columns, and each lane's header row spans the open columns. Lanes and
  * cells are keyed and kept; each cell is a `CardList` that patches its cards in place. A snapshot
- * never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08).
+ * never rebuilds the columns, so focus and scroll are kept (TEAM.SYS.BACKLOG-R08). Only opening the
+ * Board on a Ticket chosen in another view scrolls, to its card; a collapsed column stays collapsed.
  *
  * Each column header has a `+` that creates a Ticket with the column's status, and a collapse
  * button. The New Ticket form drops down from the header, under the `+`, over the column's cards:
@@ -37,7 +38,7 @@ import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
-import { icon, statusIcon } from "./dom";
+import { icon, scrollToTicket, statusIcon } from "./dom";
 import { NewTicketForm } from "./ticket-create";
 import type { BacklogView } from "./view";
 
@@ -254,6 +255,11 @@ export class BoardView implements BacklogView {
     this.renderBoard(state);
     this.detail.render();
     this.mover.refresh();
+    const { arrival } = this.controller;
+    if (arrival !== null) {
+      this.controller.arrived();
+      scrollToTicket(this.card(arrival.ticketId));
+    }
   }
 
   dispose(): void {

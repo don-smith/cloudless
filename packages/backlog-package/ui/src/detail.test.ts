@@ -116,8 +116,9 @@ describe("Ticket detail", () => {
     expect(edit.textContent).toBe("");
     expect(edit.querySelector("svg")).not.toBeNull();
     // Every icon control has its name as its one tooltip: no drawn tooltip beside the platform's.
+    // Link views adds a line that says what it does.
     expect(root.querySelector(".control-tooltip, [role=tooltip]")).toBeNull();
-    for (const control of root.querySelectorAll<HTMLButtonElement>(".backlog-icon")) {
+    for (const control of root.querySelectorAll<HTMLButtonElement>(".backlog-icon:not(.link-toggle)")) {
       expect(control.title).toBe(control.getAttribute("aria-label"));
     }
     // Hover: primary-coloured, with no border or background.

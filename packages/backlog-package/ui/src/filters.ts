@@ -1,7 +1,7 @@
 /**
  * The filter row above every view, left to right: the view switch, find, the Epic dropdown with the
- * Epic actions, Priority, Status (List only), Lanes (Board only), Assignee, a link-style Clear, and
- * Show archived at the far right. Built once and patched, so a remote change never discards what a
+ * Epic actions, Priority, Status (List only), Lanes (Board only), Assignee, Link views, a link-style
+ * Clear, and Show archived at the far right. Built once and patched, so a remote change never discards what a
  * Person is typing.
  */
 import type { Epic, Priority } from "./contract.generated";
@@ -13,6 +13,9 @@ import { KIT, button, icon, inlineForm, rebuildKeepingPlace, statusIcon, svgIcon
 import { Listbox } from "./listbox";
 
 type FilterValue<V extends string> = V | "all";
+
+const LINK_VIEWS = "Link views";
+const LINK_VIEWS_TOOLTIP = `${LINK_VIEWS}\nApply the selected ticket to the board, ticket and list views.`;
 
 const CHEVRON = "M6 9l6 6 6-6";
 
@@ -29,6 +32,7 @@ export class FilterRow {
   private readonly status: Listbox<FilterValue<StatusFilter>>;
   private readonly lanes: Listbox<Lanes>;
   private readonly archivedToggle: HTMLButtonElement;
+  private readonly linkToggle: HTMLButtonElement;
   private readonly clear: HTMLButtonElement;
   private assigneeOptionsKey = "";
 
@@ -90,6 +94,8 @@ export class FilterRow {
     this.archivedToggle = icon("eyeOff", "Show archived", () => controller.toggleArchived());
     this.archivedToggle.classList.add("archived-toggle");
     this.archivedToggle.setAttribute("aria-pressed", "false");
+    this.linkToggle = icon("link", LINK_VIEWS, () => controller.toggleLinked());
+    this.linkToggle.classList.add("link-toggle");
     this.clear = button("Clear", "backlog-link backlog-clear", () => {
       controller.clearFilters();
       this.find.focus();
@@ -103,7 +109,8 @@ export class FilterRow {
       return group;
     };
     this.element.append(views, this.find, filter(this.epicMenu.element), filter(this.priority.element),
-      filter(this.status.element), filter(this.lanes.element), filter(this.assignee.element), this.clear, this.archivedToggle);
+      filter(this.status.element), filter(this.lanes.element), filter(this.assignee.element),
+      this.linkToggle, this.clear, this.archivedToggle);
   }
 
   render(): void {
@@ -120,6 +127,10 @@ export class FilterRow {
     // Lanes apply to the Board only.
     this.lanes.setValue(this.controller.state.lanes);
     (this.lanes.element.parentElement as HTMLElement).hidden = shown !== "board";
+    // The name stays; the icon and the pressed state say whether the views are linked.
+    const { linked } = this.controller;
+    updateIcon(this.linkToggle, linked ? "link" : "unlink", LINK_VIEWS, LINK_VIEWS_TOOLTIP);
+    this.linkToggle.setAttribute("aria-pressed", String(linked));
     updateIcon(this.archivedToggle, showArchived ? "eye" : "eyeOff", showArchived ? "Hide archived" : "Show archived");
     this.archivedToggle.setAttribute("aria-pressed", String(showArchived));
     this.clear.disabled = !this.controller.filtered;

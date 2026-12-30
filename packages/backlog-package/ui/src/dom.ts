@@ -30,6 +30,8 @@ const ICON_PATHS = {
   restore: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   eyeOff: "M3 3l18 18 M10.5 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3.1 4.1 M6.1 6.1C3.4 8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1",
+  link: "M10 7H7a5 5 0 0 0 0 10h3 M14 7h3a5 5 0 0 1 0 10h-3 M8 12h8",
+  unlink: "M8 7H7a5 5 0 0 0 0 10h1 M16 7h1a5 5 0 0 1 0 10h-1 M11 8.5L9.5 4 M13 15.5l1.5 4.5",
   collapse: "M11 17l-5-5 5-5 M18 17l-5-5 5-5",
 } as const;
 
@@ -57,9 +59,10 @@ export function icon(name: IconName, label: string, onClick: () => void): HTMLBu
   return control;
 }
 
-export function updateIcon(control: HTMLButtonElement, name: IconName, label: string): void {
+/** Changes an icon button's icon and name, and its tooltip when that says more than the name. */
+export function updateIcon(control: HTMLButtonElement, name: IconName, label: string, title = label): void {
   control.setAttribute("aria-label", label);
-  control.title = label;
+  control.title = title;
   control.querySelector("path")?.setAttribute("d", ICON_PATHS[name]);
 }
 
@@ -136,6 +139,14 @@ export function inlineForm(options: {
     });
   });
   return { form, input, submit };
+}
+
+/**
+ * Scrolls a Ticket's card or row just into view, if it is shown: not one the filters leave out
+ * (`null`), nor one in a collapsed column or Panel. The focus stays where it is.
+ */
+export function scrollToTicket(element: HTMLElement | null): void {
+  if (element !== null && element.closest("[hidden]") === null) element.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /** Rebuilds a list, keeping where it was scrolled to and the focus (by its `data-focus-key`). */

@@ -8,7 +8,7 @@ import type { BacklogContract } from "./contract.generated";
 import { BacklogController } from "./controller";
 import { createFakeBacklog, order, recordId } from "./test-support/fake-backend";
 import type { FakeBacklog } from "./test-support/fake-backend";
-import { backlogMounts, settle } from "./test-support/mount-backlog";
+import { backlogMounts, scrolledTickets, settle } from "./test-support/mount-backlog";
 import type { MountedBacklog } from "./test-support/mount-backlog";
 import { dragCard, key, pointAt, pointer } from "./test-support/pointer";
 
@@ -38,6 +38,7 @@ function seed() {
 const { mounted } = backlogMounts();
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 
@@ -223,6 +224,62 @@ describe("Board view", () => {
     expect(view.q('.backlog-card[aria-current="true"] .card-title').textContent).toBe("Beta medium not ready");
     expect(view.panel("board-ticket").dataset.collapsed).toBe("false");
     expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Beta medium not ready");
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Board scrolls to a Ticket chosen in another view, and opens no column for it
+  it("scrolls to the card of a Ticket chosen in the List, unless its column is collapsed", async () => {
+    const view = await board();
+    const scrolled = scrolledTickets();
+    const show = async (label: string) => {
+      viewButton(view, label).click();
+      await settle();
+    };
+    await view.select("Alpha high ready");
+    view.labelled("Collapse In progress").click();
+    expect(scrolled()).toEqual([]);
+    await show("List");
+    scrolled();
+    await show("Board");
+    expect(scrolled()).toEqual([]);
+    await show("List");
+    await view.select("Beta medium not ready");
+    scrolled();
+    await show("Board");
+    expect(scrolled()).toEqual([ticketId(view.backlog, "Beta medium not ready")]);
+    await show("List");
+    await view.select("Beta in progress");
+    scrolled();
+    await show("Board");
+    expect(scrolled()).toEqual([]);
+    expect(view.q('.board-column[data-status="in_progress"]').classList.contains("is-collapsed")).toBe(true);
+    // Opening the column later does not scroll to it either.
+    view.labelled("Open In progress").click();
+    await settle();
+    expect(scrolled()).toEqual([]);
+  });
+
+  // Verifies: TEAM.SYS.BACKLOG-R08 — unlinked views keep their own Ticket; linking applies the current one
+  it("keeps the Board's and the List's own Ticket while unlinked, and shares the current one once linked", async () => {
+    const view = await board();
+    await view.select("Alpha high ready");
+    view.labelled("Link views").click();
+    expect(view.q(".ticket-detail-title").textContent).toBe("Alpha high ready");
+    viewButton(view, "List").click();
+    await settle();
+    expect(view.current()).toContain("Alpha high ready");
+    await view.select("Beta medium not ready");
+    viewButton(view, "Board").click();
+    await settle();
+    expect(view.q('.backlog-card[aria-current="true"] .card-title').textContent).toBe("Alpha high ready");
+    expect(view.q(".board-ticket .ticket-detail-title").textContent).toBe("Alpha high ready");
+    viewButton(view, "List").click();
+    await settle();
+    expect(view.current()).toContain("Beta medium not ready");
+    expect(view.q(".ticket-detail-title").textContent).toBe("Beta medium not ready");
+    view.labelled("Link views").click();
+    viewButton(view, "Board").click();
+    await settle();
+    expect(view.q('.backlog-card[aria-current="true"] .card-title').textContent).toBe("Beta medium not ready");
   });
 
   // Verifies: TEAM.SYS.BACKLOG-R08 — a snapshot patches cards in place, keeping the columns, focus and scroll

@@ -6,8 +6,12 @@
  * width in the one remembered `layout` map (TEAM.SYS.BACKLOG-R07). Each column's `+` creates a
  * Ticket with the column's status, which opens as the main view.
  *
+ * Opening the view on a Ticket chosen in another view opens that Ticket's column, remembers it, and
+ * scrolls to its card. Coming back to the same Ticket leaves the open column as it was.
+ *
  * In a narrow frame the open column overlays the Ticket, so there it may be collapsed, and
- * selecting a card collapses it to show the Ticket.
+ * selecting a card, or opening the view on a Ticket chosen in another view, collapses it to show the
+ * Ticket.
  *
  * Each column is a keyed `CardList`, patched in place, so focus and scroll are kept
  * (TEAM.SYS.BACKLOG-R08). Drop targets for moving cards are the column Panels and their strips:
@@ -15,14 +19,14 @@
  * A card dragged or moved by keyboard (`drag.ts`) to another column changes its status, and that
  * column opens so the card stays in view (and keeps the focus after a keyboard move).
  */
-import { createPanelLayout } from "@cloudless/package-ui-sdk";
+import { PANEL_OVERLAY_BELOW_PX, createPanelLayout } from "@cloudless/package-ui-sdk";
 import type { PanelLayout, PanelLayoutEntry, PanelLayoutState } from "@cloudless/package-ui-sdk";
 import type { Status, TicketSummary } from "./contract.generated";
 import { STATUSES, STATUS_LABEL } from "./controller";
 import type { BacklogController } from "./controller";
 import { CardList } from "./cards";
 import { TicketDetailView } from "./detail";
-import { icon, statusIcon } from "./dom";
+import { icon, scrollToTicket, statusIcon } from "./dom";
 import { CardMover } from "./drag";
 import type { DropTarget } from "./drag";
 import { NewTicketForm } from "./ticket-create";
@@ -66,6 +70,7 @@ function remembersColumns(state: PanelLayoutState | null): boolean {
 }
 
 export class TicketView implements BacklogView {
+  private readonly host: HTMLElement;
   private readonly controller: BacklogController;
   private readonly layout: PanelLayout;
   private readonly columns: ReadonlyMap<Status, Column>;
@@ -81,6 +86,7 @@ export class TicketView implements BacklogView {
   private readonly newTicket: NewTicketForm;
 
   constructor(host: HTMLElement, controller: BacklogController, follow: (href: string) => void) {
+    this.host = host;
     this.controller = controller;
     this.newTicket = new NewTicketForm(controller, () => this.render());
 
@@ -153,12 +159,15 @@ export class TicketView implements BacklogView {
       this.open = openColumn(state.layout) ?? (remembersColumns(state.layout) ? this.open : this.defaultColumn());
       this.layout.restore(this.oneOpen(state.layout, this.open));
     }
+    const { arrival } = this.controller;
+    if (arrival !== null) this.openArrival(arrival);
     this.followSelection();
     this.renderColumns();
     // `+` in each column, and the New Ticket form in the column it was opened from.
     this.newTicket.renderColumns(this.columns);
     this.detail.render();
     this.mover.refresh();
+    if (arrival !== null) scrollToTicket(this.card(arrival.ticketId));
   }
 
   dispose(): void {
@@ -206,17 +215,55 @@ export class TicketView implements BacklogView {
   }
 
   /**
+   * Whether the open column overlays the Ticket. The Panels only learn the frame's width after they
+   * are first shown, so the frame itself is measured.
+   */
+  private narrow(): boolean {
+    const width = this.host.clientWidth;
+    return width > 0 ? width < PANEL_OVERLAY_BELOW_PX : this.layout?.isOverlay() === true;
+  }
+
+  /**
    * `state` with exactly `open` open among the columns, keeping each column's width. In a narrow
    * frame a layout with no column open stays that way.
    */
   private oneOpen(state: PanelLayoutState | null, open: Status): PanelLayoutState {
-    const none = this.layout?.isOverlay() === true && remembersColumns(state) && openColumn(state) === null;
+    const none = remembersColumns(state) && openColumn(state) === null && this.narrow();
+    return this.withOpen(state, none ? null : open);
+  }
+
+  /** `state` with only `open` open among the columns, or none, keeping each column's width. */
+  private withOpen(state: PanelLayoutState | null, open: Status | null): PanelLayoutState {
     const next: Record<string, PanelLayoutEntry> = { ...state };
     for (const status of STATUSES) {
       const id = COLUMN_PANEL_ID[status];
-      next[id] = { width: state?.[id]?.width ?? COLUMN_PANEL.defaultWidth, collapsed: none || status !== open };
+      next[id] = { width: state?.[id]?.width ?? COLUMN_PANEL.defaultWidth, collapsed: status !== open };
     }
     return next;
+  }
+
+  /** Opens the column of the Ticket the view arrived at; in a narrow frame, collapses them all. */
+  private openArrival(ticket: TicketSummary): void {
+    this.open = ticket.status;
+    const next = this.withOpen(this.layout.state(), this.narrow() ? null : ticket.status);
+    this.layout.restore(next);
+    this.keep(next);
+    this.controller.arrived();
+  }
+
+  /**
+   * Remembers the columns as the view shows them now, without another render, so a return finds them
+   * the same. Not before the first listing: what is remembered may not be restored yet.
+   */
+  private keep(state: PanelLayoutState): void {
+    if (!this.controller.state.loaded) return;
+    this.shownLayout = this.merged(state);
+    this.controller.keepLayout(this.shownLayout);
+  }
+
+  /** One layout map remembers every view's Panels; this view changes only its own. */
+  private merged(state: PanelLayoutState): PanelLayoutState {
+    return { ...this.controller.state.layout, ...state };
   }
 
   /** A Person changed the layout: keep one column open, then remember it. */
@@ -237,31 +284,29 @@ export class TicketView implements BacklogView {
       const chevron = this.columns.get(this.open)?.chevron;
       queueMicrotask(() => chevron?.focus());
     }
-    // One layout map remembers every view's Panels; this view changes only its own.
-    const merged = { ...this.controller.state.layout, ...next };
-    this.shownLayout = merged;
-    this.controller.setLayout(merged);
+    this.shownLayout = this.merged(next);
+    this.controller.setLayout(this.shownLayout);
   }
 
   /**
    * Keeps one column open in a wide frame. In a narrow frame, where the open column covers the
-   * Ticket, selecting a Ticket collapses it. Neither is remembered as a Person's layout change.
+   * Ticket, selecting a Ticket collapses it. Either is remembered, and so is the column open by
+   * default, so coming back to the Ticket finds the columns as they were left.
    */
   private followSelection(): void {
     const { selectedTicketId } = this.controller.state;
     const selected = selectedTicketId !== this.shownSelection && selectedTicketId !== null;
     this.shownSelection = selectedTicketId;
     const current = this.layout.state();
-    const open = openColumn(current);
-    if (this.layout.isOverlay()) {
-      if (selected && open !== null) {
-        const next: Record<string, PanelLayoutEntry> = { ...current };
-        for (const status of STATUSES) next[COLUMN_PANEL_ID[status]] = { ...current[COLUMN_PANEL_ID[status]]!, collapsed: true };
-        this.layout.restore(next);
-      }
-    } else if (open === null) {
-      this.layout.restore(this.oneOpen(current, this.open));
+    let open = openColumn(current);
+    if (open === null) {
+      if (!this.narrow()) open = this.open;
+    } else if (selected && this.narrow()) {
+      open = null;
     }
+    if (open !== openColumn(current)) this.layout.restore(this.withOpen(current, open));
+    const { layout } = this.controller.state;
+    if (!remembersColumns(layout) || open !== openColumn(layout)) this.keep(this.layout.state());
   }
 
   private renderColumns(): void {

@@ -126,12 +126,12 @@ describe("the filter row", () => {
     expect(labelled("Epic filter").textContent).toBe("All Epics");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — the row's order: views, Find, the dropdowns ending with Assignee, Clear, then Show archived
-  it("orders the row: view buttons, Find, the dropdowns ending with Assignee, a link-style Clear, and Show archived last", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the row's order: views, Find, the dropdowns ending with Assignee, Link views, Clear, then Show archived
+  it("orders the row: view buttons, Find, the dropdowns ending with Assignee, Link views, a link-style Clear, and Show archived last", async () => {
     const { q } = await mounted(createFakeBacklog(seed()));
     const name = (element: Element) => element.getAttribute("aria-label") ?? element.querySelector("[aria-label]")?.getAttribute("aria-label");
     expect([...q(".backlog-filter-row").children].map(name)).toEqual([
-      "View", "Find Tickets", "Epic filter", "Priority filter", "Status filter", "Lanes", "Assignee filter", "Clear filters", "Show archived",
+      "View", "Find Tickets", "Epic filter", "Priority filter", "Status filter", "Lanes", "Assignee filter", "Link views", "Clear filters", "Show archived",
     ]);
     const clear = q<HTMLButtonElement>('[aria-label="Clear filters"]');
     expect(clear.tagName).toBe("BUTTON");
@@ -147,6 +147,35 @@ describe("the filter row", () => {
     expect(backlogCss).toMatch(/\.backlog-page :is\(button[^)]*\):focus-visible \{\s*outline:\s*2px solid var\(--cloudless-color-focus\)/);
   });
 
+  // Verifies: TEAM.SYS.BACKLOG-R08 — the Link views toggle: its place, name, tooltip, state and icon in every view
+  it("shows Link views between Assignee and Clear in every view, with a chain link or a broken link", async () => {
+    const view = await mounted(createFakeBacklog(seed()));
+    const toggle = view.labelled("Link views");
+    const drawn = () => toggle.querySelector("path")!.getAttribute("d");
+    const linkedIcon = drawn();
+    expect(toggle.tagName).toBe("BUTTON");
+    expect(toggle.type).toBe("button");
+    for (const name of ["Board", "Ticket", "List"]) {
+      view.all<HTMLButtonElement>(".backlog-view-button").find((button) => button.textContent === name)!.click();
+      await settle();
+      expect(view.labelled("Link views")).toBe(toggle);
+      expect(toggle.previousElementSibling!.contains(view.labelled("Assignee filter"))).toBe(true);
+      expect(toggle.nextElementSibling).toBe(view.labelled("Clear filters"));
+      expect(toggle.title).toBe("Link views\nApply the selected ticket to the board, ticket and list views.");
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(drawn()).toBe(linkedIcon);
+      // The keyboard's Enter and Space click a button; focus stays on it.
+      toggle.focus();
+      toggle.click();
+      expect(view.root.activeElement).toBe(toggle);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      expect(toggle.getAttribute("aria-label")).toBe("Link views");
+      expect(toggle.title).toBe("Link views\nApply the selected ticket to the board, ticket and list views.");
+      expect(drawn()).not.toBe(linkedIcon);
+      toggle.click();
+    }
+  });
+
   it("shows status icons in the Status filter", async () => {
     const { labelled, options } = await mounted(createFakeBacklog(seed()));
     labelled("Status filter").click();
@@ -159,13 +188,14 @@ describe("the filter row", () => {
     expect(labelled("Status filter").querySelector(".status-icon")?.getAttribute("data-status")).toBe("in_progress");
   });
 
-  // Verifies: TEAM.SYS.BACKLOG-R08 — Clear resets the filters, the Epic, find and Show archived, not the view or lanes
-  it("Clear resets the filters, the Epic, find and Show archived, and leaves the view and the lanes", async () => {
+  // Verifies: TEAM.SYS.BACKLOG-R08 — Clear resets the filters, the Epic, find and Show archived, not the view, lanes or linking
+  it("Clear resets the filters, the Epic, find and Show archived, and leaves the view, the lanes and each view's Ticket", async () => {
     const backlog = createFakeBacklog(seed());
+    const viewSelections = { board: ticketOf(backlog, "Plan beta").ticketId, list: ticketOf(backlog, "Cancelled idea").ticketId };
     await backlog.client.request("backlog.draft.put", { state: {
       view: "list", lanes: "assignee",
       filters: { epicId: BETA, priority: "low", assignee: "unassigned", status: "cancelled", text: "idea" },
-      showArchived: true, drafts: {},
+      showArchived: true, selectedTicketId: viewSelections.list, viewSelections, drafts: {},
     } });
     const view = await withNames(backlog);
     const { labelled, listed } = view;
@@ -179,11 +209,12 @@ describe("the filter row", () => {
     expect(labelled<HTMLInputElement>("Find Tickets").value).toBe("");
     expect(labelled("Show archived").getAttribute("aria-pressed")).toBe("false");
     expect(labelled("Clear filters").disabled).toBe(true);
+    expect(labelled("Link views").getAttribute("aria-pressed")).toBe("false");
     expect(view.root.activeElement).toBe(labelled("Find Tickets"));
     expect(listed()).toEqual(["Write the guide", "Fix the build", "Plan beta"]);
     await view.unmount();
     expect(backlog.remembered).toMatchObject({
-      view: "list", lanes: "assignee", showArchived: false,
+      view: "list", lanes: "assignee", showArchived: false, selectedTicketId: viewSelections.list, viewSelections,
       filters: { epicId: null, priority: null, assignee: null, status: "not_done", text: "" },
     });
   });
