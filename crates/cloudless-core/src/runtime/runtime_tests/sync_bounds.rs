@@ -196,7 +196,18 @@ async fn session_stops_at_the_send_budget_and_reports_truncation() {
 /// Verifies: TEAM.SYS.TRANS-R07
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_does_not_load_the_whole_scope() {
-    let cluster = SyncCluster::start("no-whole-scope-load", &["a", "b"]).await;
+    // This counts reads, not time. A disk with slow commits, such as a hosted Windows
+    // runner's, needs longer than one normal session to store 300 records.
+    let limits = SessionLimits {
+        session_timeout: Duration::from_secs(300),
+        ..SessionLimits::CURRENT
+    };
+    let cluster = SyncCluster::start_with_limits(
+        "no-whole-scope-load",
+        &["a", "b"],
+        &[("a", limits), ("b", limits)],
+    )
+    .await;
     let workspace = cluster.node("a").create_workspace("Lazy").unwrap();
     let id = workspace.id();
     cluster.admit("a", "b", id).await;

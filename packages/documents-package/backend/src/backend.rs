@@ -7112,7 +7112,8 @@ mod tests {
                 .send(json!({"kind":"replay_end","cursor":hex(50, 1000 + crate::body::MAX_RECENT_IDENTITIES as u64),"gapFree":true}))
                 .await
         );
-        tokio::time::timeout(Duration::from_secs(2), async {
+        // Each replayed record is a commit, and a hosted Windows disk is slow at those.
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !restarted.handles.bodies.lock().unwrap()[&document].editable() {
                 tokio::task::yield_now().await;
             }
@@ -7120,7 +7121,7 @@ mod tests {
         .await
         .unwrap();
         // The SDK delivers the callback after the credited marker; wait for absence.
-        let absent = tokio::time::timeout(Duration::from_secs(2), async {
+        let absent = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let event = restarted
                     .harness

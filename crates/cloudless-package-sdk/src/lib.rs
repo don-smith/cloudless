@@ -322,6 +322,29 @@ enum InputSource {
     ),
 }
 
+#[cfg(unix)]
+async fn process_stdio() -> std::io::Result<(tokio::fs::File, tokio::fs::File)> {
+    Ok((
+        tokio::fs::File::open("/dev/stdin").await?,
+        tokio::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/stdout")
+            .await?,
+    ))
+}
+
+/// Windows has no path for these, so this duplicates the handles the Host passed.
+#[cfg(windows)]
+async fn process_stdio() -> std::io::Result<(tokio::fs::File, tokio::fs::File)> {
+    use std::os::windows::io::AsHandle as _;
+    let input = std::io::stdin().as_handle().try_clone_to_owned()?;
+    let output = std::io::stdout().as_handle().try_clone_to_owned()?;
+    Ok((
+        tokio::fs::File::from_std(input.into()),
+        tokio::fs::File::from_std(output.into()),
+    ))
+}
+
 async fn control_loop(
     backend: Arc<dyn Backend>,
     source: InputSource,
@@ -335,20 +358,10 @@ async fn control_loop(
         Box<dyn AsyncWrite + Unpin + Send>,
     ) = match source {
         InputSource::Supplied(input, output) => (input, output),
-        InputSource::ProcessStdio => (
-            Box::new(
-                tokio::fs::File::open("/dev/stdin")
-                    .await
-                    .map_err(|_| SdkError::ParentClosed)?,
-            ),
-            Box::new(
-                tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .open("/dev/stdout")
-                    .await
-                    .map_err(|_| SdkError::ParentClosed)?,
-            ),
-        ),
+        InputSource::ProcessStdio => {
+            let (input, output) = process_stdio().await.map_err(|_| SdkError::ParentClosed)?;
+            (Box::new(input), Box::new(output))
+        }
     };
     let (writer, control, data) = priority_writer::PriorityWriter::channels();
     let writer = Arc::new(writer);

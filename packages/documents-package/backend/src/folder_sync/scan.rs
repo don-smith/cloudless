@@ -326,8 +326,12 @@ mod tests {
         fs::create_dir_all(root.path().join(format!("{deep}/too-deep"))).unwrap();
         fs::write(root.path().join(format!("{deep}/Yes.md")), "yes").unwrap();
         fs::write(root.path().join(format!("{deep}/too-deep/No.md")), "no").unwrap();
-        fs::create_dir(root.path().join("bad:name")).unwrap();
-        fs::write(root.path().join("bad:name/No.md"), "no").unwrap();
+        // Windows itself refuses this name.
+        #[cfg(unix)]
+        {
+            fs::create_dir(root.path().join("bad:name")).unwrap();
+            fs::write(root.path().join("bad:name/No.md"), "no").unwrap();
+        }
         fs::write(root.path().join(".Evicted.icloud"), "placeholder").unwrap();
         let scanned = scan(root.path(), ScanMode::Recursive).unwrap();
         assert_eq!(
@@ -339,6 +343,7 @@ mod tests {
             [format!("{deep}/Yes.md")]
         );
         assert!(scanned.protects("a/b/c/d/e/f/g/h/too-deep/No.md"));
+        #[cfg(unix)]
         assert!(scanned.protects("bad:name/No.md"));
         assert!(scanned.protects("Evicted/Note.md"));
     }

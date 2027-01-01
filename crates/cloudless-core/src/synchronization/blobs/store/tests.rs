@@ -898,7 +898,7 @@ fn person_scope_blob_promotion_refuses_other_scope_envelope_even_with_equal_key(
     store
         .retain([3; 32], "reader", &[blob], true, &mut admit_workspace)
         .unwrap();
-    let (download, _lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
+    let (download, lease) = store.next_download([3; 32], peer(9), 1).unwrap().unwrap();
     store
         .receive_frame(download, 0, &encoded, &mut admit_workspace)
         .unwrap();
@@ -913,5 +913,7 @@ fn person_scope_blob_promotion_refuses_other_scope_envelope_even_with_equal_key(
         Err(BlobError::NotPresent)
     );
     assert!(!store.file_path([3; 32], blob.id).exists());
+    // Windows refuses to delete a database that is still open.
+    drop((lease, store));
     fs::remove_dir_all(dir).unwrap();
 }

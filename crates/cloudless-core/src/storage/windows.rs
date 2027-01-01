@@ -71,6 +71,11 @@ pub(crate) fn prepare_private_directory(path: &Path) -> Result<(), StorageError>
 
 fn restrict_to_current_user(path: &Path) -> Result<(), StorageError> {
     let user = current_user_sid()?;
+    // A directory can carry entries of its own, which ending inheritance keeps. Resetting first
+    // leaves only inherited ones, which the next command drops.
+    let mut reset = system_tool("icacls.exe")?;
+    reset.arg(path).args(["/reset", "/q"]);
+    run(reset)?;
     let mut command = system_tool("icacls.exe")?;
     command
         .arg(path)

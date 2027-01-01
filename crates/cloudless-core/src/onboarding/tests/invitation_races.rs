@@ -85,7 +85,8 @@ async fn concurrent_exact_redemption_recovers_one_shared_admission() {
     issuer.shutdown().await.unwrap();
     other_issuer.shutdown().await.unwrap();
     invitee.shutdown().await.unwrap();
-    drop(invitee);
+    // Windows refuses to delete a database that is still open.
+    drop((issuer, other_issuer, invitee));
     fs::remove_dir_all(issuer_directory).unwrap();
     fs::remove_dir_all(invitee_directory).unwrap();
 }
