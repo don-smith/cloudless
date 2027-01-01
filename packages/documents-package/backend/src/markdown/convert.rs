@@ -8,7 +8,7 @@
 //! are last-writer-wins, so two Installations converting the same body concurrently converge on
 //! one node, never two. They converge on one side's containers, though: edits a Member made
 //! inside a converted node on the Installation whose conversion loses are lost without notice.
-//! That is accepted (ADR 0060).
+//! That is accepted (ADR 0032).
 
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, LoroDoc, LoroError, LoroList, LoroMap,
@@ -496,7 +496,7 @@ mod tests {
         run
     }
 
-    // Verifies: TEAM.SYS.DOCS-R11 (ADR 0060, accepted behaviour) — two Installations converting the same
+    // Verifies: TEAM.SYS.DOCS-R11 (ADR 0032, accepted behaviour) — two Installations converting the same
     // stored body before they sync converge on one node per block, but on one side's containers:
     // Loro keeps the `attributes` and `children` written by the peer that wins the map keys (the
     // higher peer for concurrent writes). An edit made inside a converted table or front matter on
@@ -541,7 +541,7 @@ mod tests {
         }
     }
 
-    // Verifies: TEAM.SYS.DOCS-R11 (ADR-0042 re-evaluation) — a table the editor still cannot carry
+    // Verifies: TEAM.SYS.DOCS-R11 (ADR 0032 re-evaluation) — a table the editor still cannot carry
     // stays a Preserved Block: inline HTML in a cell, a row with extra cells, more than
     // MAX_TABLE_CELLS cells. Front matter that is not first and text that only looks like a task
     // stay as they are.

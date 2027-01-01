@@ -197,7 +197,7 @@ function checkoutRevision() {
 /**
  * Compares a project's vendored trees with what this checkout would generate today.
  *
- * It is read-only, on purpose: ADR 0010 leaves a generated project without an SDK updater, so this
+ * It is read-only, on purpose: ADR 0016 leaves a generated project without an SDK updater, so this
  * reports a difference and leaves the decision to the author.
  */
 export async function vendorReport(project) {

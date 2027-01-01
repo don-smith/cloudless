@@ -42,7 +42,7 @@ impl CoreRuntime {
     }
 
     /// Renames a Workspace on this Installation only; other Members keep their own name for it
-    /// (ADR 0049). Names follow [`Self::create_workspace`]'s rules.
+    /// (ADR 0050). Names follow [`Self::create_workspace`]'s rules.
     pub fn rename_workspace(
         &self,
         workspace_id: WorkspaceId,

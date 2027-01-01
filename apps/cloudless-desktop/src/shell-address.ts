@@ -3,7 +3,7 @@ import { boundedLinkLabel, formatInternalLink, MAX_INTERNAL_LINK_BYTES, type Pac
 /**
  * Shell-owned addresses (ADR 0055). Shell pages use the reserved `shell` authority, which has no
  * dot and so can never be a Package identity; the SDK parser keeps rejecting it, which keeps
- * Shell addresses out of Packages. Bounds and encoding follow ADR 0054.
+ * Shell addresses out of Packages. Bounds and encoding follow ADR 0055.
  */
 export const SHELL_AUTHORITY = "shell";
 
@@ -52,7 +52,7 @@ export function formatShellAddress(address: ShellAddress): string {
   return `cloudless://${SHELL_AUTHORITY}/settings${address.tab === "general" ? "" : `/${address.tab}`}`;
 }
 
-/** A Shell address as a Markdown link, with the label bounded and escaped like a Package link's (ADR 0054). */
+/** A Shell address as a Markdown link, with the label bounded and escaped like a Package link's (ADR 0055). */
 export function formatShellLinkMarkdown(address: ShellAddress, label: string): string {
   const escaped = boundedLinkLabel(label).replace(/[\\`*_{}[\]()<>#+.!|~=&-]/g, "\\$&");
   return `[${escaped}](${formatShellAddress(address)})`;

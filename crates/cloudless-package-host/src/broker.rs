@@ -58,7 +58,7 @@ pub(crate) struct PortBroker {
         std::sync::Mutex<Vec<Weak<crate::port_access::SubscriptionLease>>>,
     pub(crate) access: crate::port_access::PortAccess,
     /// The admission-derived routing every operation reads. Replaced whole by
-    /// [`PortBroker::publish`], never changed in place (ADR 0035, ADR 0036).
+    /// [`PortBroker::publish`], never changed in place (ADR 0064, ADR 0036).
     snapshot: RwLock<Arc<PortSnapshot>>,
     observations: broadcast::Sender<PortObservation>,
     pub(crate) instances: RwLock<BTreeMap<PackageInstanceKey, Weak<InstanceActor>>>,
@@ -88,7 +88,7 @@ pub(crate) struct CallerPorts {
 /// One immutable view of the admission-derived Port graph.
 ///
 /// Every resolve, metadata page or chunk, and access check clones the current
-/// snapshot once and reads only it (ADR 0035). A Personal change builds the
+/// snapshot once and reads only it (ADR 0064). A Personal change builds the
 /// next snapshot, which copies every Team entry unchanged, and publishes it in
 /// one swap with a fresh `revision` (ADR 0036). Metadata cursors hash the
 /// revision, so a cursor from an earlier snapshot is refused.

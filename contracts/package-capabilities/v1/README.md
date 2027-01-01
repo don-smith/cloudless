@@ -45,7 +45,7 @@ Only current Installations of the owner Person discover private scopes or receiv
 
 ## `cloudless.package-ports` 3.0
 
-The closed [3.0 schema](package-ports-3.0.schema.json) adds Person access beside unchanged 2.0. Both majors remain supported with no removal scheduled here (ADR 0044). Negotiation matches family, then major, then the highest common minor. A grant's major controls wire validation. Unknown families return `capability_unavailable`; unsupported majors return `capability_version_unsupported`. Process Protocol 1.0, UI Host version, and Provider contract versions do not change.
+The closed [3.0 schema](package-ports-3.0.schema.json) adds Person access beside unchanged 2.0. Both majors remain supported with no removal scheduled here (ADR 0064). Negotiation matches family, then major, then the highest common minor. A grant's major controls wire validation. Unknown families return `capability_unavailable`; unsupported majors return `capability_version_unsupported`. Process Protocol 1.0, UI Host version, and Provider contract versions do not change.
 
 `available` accepts `access: declared | agent | person` and an optional cursor. Major-3 summaries retain every major-2 field and require:
 
@@ -65,7 +65,7 @@ Use SDK `ports_v3::PortClientV3::from_initialization`, `PortAccessV3`, and `Port
 
 ## `cloudless.package-ports` 2.0
 
-The closed [2.0 wire schema](package-ports-2.0.schema.json) defines the final request and result shapes, with examples under each definition. Family versions are independent of this `v1` collection, Package Process 1.0, and each Provider's Port Contract version. The Host offers 2.0 alongside 3.0 without changing this wire contract. Major-1 manifests fail negotiation with `capability_version_unsupported` and must be rebuilt; there is no legacy dispatcher (ADR 0035).
+The closed [2.0 wire schema](package-ports-2.0.schema.json) defines the final request and result shapes, with examples under each definition. Family versions are independent of this `v1` collection, Package Process 1.0, and each Provider's Port Contract version. The Host offers 2.0 alongside 3.0 without changing this wire contract. Major-1 manifests fail negotiation with `capability_version_unsupported` and must be rebuilt; there is no legacy dispatcher (ADR 0064).
 
 **Repository qualification:** complete metadata, durable self-scoped settings, shared dispatch and lifecycle revocation are exercised by Host integration tests. The source-built [generic consumer](../../../tests/system/src/bin/generic_port_consumer.rs) has no Provider dependencies or consumed-Port manifest. Its [system proof](../../../tests/system/tests/agent_port_discovery.rs) discovers Conversations, validates complete schemas, loads its guide after explicit enablement, posts as the bound Agent and reconciles after reconnect. This is scripted interface evidence, not a release, external harness rebuild, real-model compatibility or Steward UI qualification.
 
@@ -117,7 +117,7 @@ A Package opens `capability.stream` with its membership grant, method `subscribe
 
 ## `cloudless.principals` 1.0
 
-This Package-neutral presentation capability is scoped by its grant to one Workspace. It delivers Workspace Principals: the Workspace Persons and Workspace Agents whose keys Canonical Membership authorizes. It replaces the names capability of ADR 0022, which no longer exists (ADR 0023).
+This Package-neutral presentation capability is scoped by its grant to one Workspace. It delivers Workspace Principals: the Workspace Persons and Workspace Agents whose keys Canonical Membership authorizes. It replaces an earlier names capability, which no longer exists (ADR 0023).
 
 `current` returns `{workspaceId, cursor, principals}`. Each Principal row contains an opaque `principalId`, `kind` (`person` or `agent`), `stewardPrincipalId` (the Steward's Principal ID for an agent, `null` for a person), `keys` (the Principal's current signing keys as 64-hex identities; exactly one in version 1), nullable `name`, and a fingerprint (the first 12 hex characters of its current signing key). `lookup` accepts exactly one of `identity` (a current member key) or `principalId` and returns `{principal}` or `{principal:null}` when no current Principal matches; a missing name is not a membership error. The current roster comes from Core, not from the Package. Names are non-unique, bounded Unicode text; a Person names itself and a Steward names its Agents. Authorization remains in `cloudless.membership` 1.0, which is unchanged: an Agent appears there as a Member with role `Member`, and a Package that needs kind or steward resolves them here.
 

@@ -17,7 +17,7 @@ export interface CloudlessBridge {
   joinWorkspace(invitation: string, personName: string): Promise<WorkspaceState>;
   createDevicePairingInvitation(workspaceId: string): Promise<Invitation>;
   linkDevice(invitation: string, label: string): Promise<LinkedDevice>;
-  /** Renames a Workspace on this Installation only (ADR 0049). */
+  /** Renames a Workspace on this Installation only (ADR 0050). */
   renameWorkspace(workspaceId: string, name: string): Promise<Workspace>;
   /** Deletes a Workspace and its data on this Installation; only its sole creator may (ADR 0050). */
   deleteWorkspace(workspaceId: string): Promise<void>;

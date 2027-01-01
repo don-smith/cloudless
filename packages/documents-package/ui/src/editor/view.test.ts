@@ -610,7 +610,7 @@ describe("Preserved Blocks", () => {
       expect(frame.draggable).toBe(true);
       expect(frame.getAttribute("title")).toBe(TOOLTIP);
       expect(frame.getAttribute("aria-label")).toBe(`${frame.querySelector("figcaption")?.textContent}. ${TOOLTIP}`);
-      // ADR 0031: every style comes from the declared stylesheet.
+      // ADR 0015: every style comes from the declared stylesheet.
       expect(frame.outerHTML).not.toMatch(/\sstyle=/);
     }
     editor.destroy();
