@@ -9,7 +9,7 @@ use crate::values::{
 };
 
 /// Activates every admitted Package for every Workspace Core lists. Never disposes
-/// instances; see open question `TEAM-DQ9`.
+/// instances; see Backlog #8f00.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileWorkspaces {}

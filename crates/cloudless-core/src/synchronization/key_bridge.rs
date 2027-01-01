@@ -10,7 +10,7 @@
 //! become a key on the other side.
 //!
 //! The duplicate stacks are an upstream constraint, recorded in
-//! DELTA-009 in the Context Collection of Cloudless Documents.
+//! Backlog #1640.
 
 use p2panda_core::VerifyingKey;
 
@@ -181,7 +181,7 @@ mod tests {
         // above is what keeps a divergence fail-closed if that changes.
         assert_eq!(
             disagreements, 0,
-            "the two ed25519 stacks now disagree about an edge encoding; see DELTA-009"
+            "the two ed25519 stacks now disagree about an edge encoding; see Backlog #1640"
         );
     }
 }

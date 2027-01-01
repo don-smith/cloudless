@@ -361,9 +361,9 @@ Forward migrations 0011 and 0012 preserve Document bodies and file associations 
 
 A file move preserves identity only with an unambiguous unchanged-hash match. Moving and editing together, or moving a file across mapped roots, does not guarantee identity. Use **Move to Collection** in the app for an identity-preserving Collection move. Hidden paths, temporary files, and extensions other than lowercase `.md` are excluded; unsafe or unrepresentable folder paths are refused rather than renamed silently.
 
-A missing or unreadable root archives nothing. Deleting the only populated subtree also marks the mapping unavailable and archives nothing. Deleting a safely scanned subtree archives its Documents when eligible files remain elsewhere; restore recreates files and parents. Repeating archive after restore as the same author remains an accepted limitation. Filesystem race limits and other retained debt are documented in DELTA-023 in the Context Collection.
+A missing or unreadable root archives nothing. Deleting the only populated subtree also marks the mapping unavailable and archives nothing. Deleting a safely scanned subtree archives its Documents when eligible files remain elsewhere; restore recreates files and parents. Repeating archive after restore as the same author remains an accepted limitation. Filesystem race limits and other retained debt are documented in Backlog #b59b.
 
-Local macOS automation covers recursive sync and the folder controls. Don observed subfolders, filesystem edits across app instances, renames and archives working, and accepted the folders-first alphabetical UI after creating new Documents and folders. The final UI-only change passed all 162 Documents UI tests; Don approved scoped testing and manual acceptance instead of another full validation round. Directory replacement by a regular file and case-only directory moves on case-sensitive storage remain accepted limitations. Broader manual, platform and storage checks are deferred in DELTA-023 group 12 in the Context Collection. See ADR 0043 (Document folders) in the Context Collection for contracts and evidence. This local acceptance is not release qualification.
+Local macOS automation covers recursive sync and the folder controls. Don observed subfolders, filesystem edits across app instances, renames and archives working, and accepted the folders-first alphabetical UI after creating new Documents and folders. The final UI-only change passed all 162 Documents UI tests; Don approved scoped testing and manual acceptance instead of another full validation round. Directory replacement by a regular file and case-only directory moves on case-sensitive storage remain accepted limitations. Broader manual, platform and storage checks are deferred in Backlog #b59b. See ADR 0043 (Document folders) in the Context Collection for contracts and evidence. This local acceptance is not release qualification.
 
 ## Publish a stable release
 
@@ -426,7 +426,7 @@ The runtime exclusively owns one private `core.sqlite3`. Uncertain commit outcom
 
 ## Repository intent
 
-- The canonical requirements, ontology, roadmap, decisions (ADRs) and deltas live in the **Context** Collection of Cloudless Documents in the Cloudless Workspace, not in this repository. Manage them there (ADR 0053 in the Context Collection).
+- The canonical requirements, ontology, roadmap, delivery rules and decisions (ADRs) live in the **Context** Collection of Cloudless Documents in the Cloudless Workspace, not in this repository. Begin at its **Start here** page, and manage them there (ADR 0065 in the Context Collection). Known gaps and open questions are Backlog tickets.
 - `crates/cloudless-core/` contains the Core Runtime library, API documentation, and tests.
 - `crates/cloudless-package-host/`, `crates/cloudless-package-protocol/`, and `crates/cloudless-package-sdk/` contain the Package runtime and supported Rust tooling.
 - `packages/conversations-package/`, `packages/documents-package/`, `packages/exhibits-package/`, and `packages/backlog-package/` are the bundled Packages, and `packages/cloudless-package-ui-sdk/` is the TypeScript UI SDK.

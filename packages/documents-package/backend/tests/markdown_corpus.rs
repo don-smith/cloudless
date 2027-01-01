@@ -426,7 +426,7 @@ fn cost<T>(run: impl FnOnce() -> T) -> (T, usize, Duration) {
     (out, parse_count() - parses, start.elapsed())
 }
 
-/// DELTA-023 #1, #b59b item 1. A representable table of [`MAX_TABLE_CELLS`] cells is structured,
+/// Backlog #b59b item 1. A representable table of [`MAX_TABLE_CELLS`] cells is structured,
 /// and import and export each parse it a bounded number of times, not once per placement.
 #[test]
 fn a_wide_representable_table_imports_cheaply() {

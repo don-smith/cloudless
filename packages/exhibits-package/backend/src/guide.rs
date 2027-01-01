@@ -77,7 +77,7 @@ Sharing makes a Draft revision visible to every Workspace Member, who can read a
 - `snapshot.status` is passive. `ready` requires every descriptor present. States distinguish waiting for key, queued/fetching, unavailable/no_peer and failed/storage/integrity/capacity. Unavailable is the current search, not permanent loss; a later holder can satisfy durable demand. `exhibits.content_pending` means continuation has not committed: inspect status and retry the identical command after availability changes.
 - All new mutations require one operation ID per deliberate action; changed payload or actor reuse fails with `exhibits.operation_conflict`. Successful continuation receipts outlive deletion without recreating a Draft. Requery after `snapshots.changed` and reconnect. Queries, live refresh and archive never request foreground fetch. Background projection fetches only totals at most 8 MiB. Explicit open/Restore/continuation prefer an already retained owner.
 
-Protected transfer is not rendered-content network denial. DELTA-015 remains open: navigation and WebRTC can disclose content or viewer input. There is no secure-erasure, future availability or replication guarantee.
+Protected transfer is not rendered-content network denial. The content policy does not control navigation or WebRTC, which can disclose content or viewer input. There is no secure-erasure, future availability or replication guarantee.
 
 ## Person workflow and private history
 

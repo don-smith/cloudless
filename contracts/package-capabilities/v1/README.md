@@ -41,7 +41,7 @@ Import opens each Package-relative component with no-follow directory handles an
 
 For Rust Backends, use `RecordLog::create_person_scope`, `list_person_scopes`, and `subscribe_person_scopes`. `RecordLog::person_scope` and `Blobs::person_scope` take a typed `PersonScopeId` and return handles requiring the respective 1.2 grant. These handles do not retry through a Workspace default. Keep log cursors and retention policy per scope. To fetch, replay a descriptor in its exact scope and retain it with `fetch:true`; passive status and reads do not request data.
 
-Only current Installations of the owner Person discover private scopes or receive their key metadata/grants, authors, records and blob bytes. The private Iroh routes never fall back to Workspace routes. Reachable authorized holders are required for replication; retention improves availability, but is not a delivery guarantee. Removal takes effect on each serving Installation when it accepts the membership change. Previously admitted transport bytes, cached data and granted keys are not recalled or rotated (DELTA-003). The feature does not hide traffic timing or size or prevent a current holder or native Package from exporting data.
+Only current Installations of the owner Person discover private scopes or receive their key metadata/grants, authors, records and blob bytes. The private Iroh routes never fall back to Workspace routes. Reachable authorized holders are required for replication; retention improves availability, but is not a delivery guarantee. Removal takes effect on each serving Installation when it accepts the membership change. Previously admitted transport bytes, cached data and granted keys are not recalled or rotated (Backlog #5781). The feature does not hide traffic timing or size or prevent a current holder or native Package from exporting data.
 
 ## `cloudless.package-ports` 3.0
 
@@ -145,7 +145,7 @@ A Package Instance's own Agent Binding: Installation-local configuration, held b
 
 The [additive schema](content-views-1.1.schema.json) adds `open_blobs {entry,files:[{path,blobId,sha256,size}]}` with the unchanged view/URL result and `close`. No owner or scope selector is accepted. Scope comes from the grant; every blob must already be authenticated present with matching plaintext expectations. Opening does not fetch or retain. Core decrypts directly during serving; Host stores no persistent plaintext cache. Every read authenticates actual bytes again and the Host rechecks token/generation after asynchronous work, including close/read races. Already delivered renderer bytes cannot be recalled.
 
-File and blob views share the media/path/file/total bounds, token table, 32-view cap and generation closure. Existing 1.0 file `open` is unchanged, and a 1.0 grant refuses `open_blobs`. SDK `ContentViews::open_blobs` accepts `BlobContentFile` and requires minor 1. Native media/range/isolation observations remain separate: no Shell content policy or DELTA-015 network denial changes here.
+File and blob views share the media/path/file/total bounds, token table, 32-view cap and generation closure. Existing 1.0 file `open` is unchanged, and a 1.0 grant refuses `open_blobs`. SDK `ContentViews::open_blobs` accepts `BlobContentFile` and requires minor 1. Native media/range/isolation observations remain separate: no Shell content policy or Backlog #a8d1 network denial changes here.
 
 ## `cloudless.content-views` 1.0
 

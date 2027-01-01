@@ -2023,7 +2023,7 @@ impl ProcessClient {
         // never reaches the wire, so it needs neither a tombstone nor a
         // `cancel`. Retiring it here would make the writer read the request,
         // when it gets to it, as a `duplicate_id` of one already retired, and
-        // fail the generation (DELTA-024).
+        // fail the generation.
         if self.withdraw_if_unwritten(target).await {
             let removed = self.pending.lock().await.remove(target);
             if let Some(sender) = removed {

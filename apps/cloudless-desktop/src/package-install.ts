@@ -405,7 +405,7 @@ export class PackageManagementController {
     let feedback: RegistrationFeedback;
     try {
       const change = await operation();
-      // A change that needs a restart carries the only Restart control, so it stays (DELTA-018 SF-304).
+      // A change that needs a restart carries the only Restart control, so it stays (Backlog #c9f5, SF-304).
       feedback = { source: "registration", identity, name, message: success(change), failed: false, restart: change.restartRequired, persistent: change.restartRequired };
     } catch (error: unknown) {
       feedback = { source: "registration", identity, name, message: refusalMessage(error), failed: true, restart: false };

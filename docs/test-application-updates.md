@@ -9,7 +9,7 @@ npm run check
 cargo build --workspace --locked
 ```
 
-Stop on failure and retain the result. Do not treat a later focused pass as a full-check pass. The unresolved Host deadline failure is tracked in DELTA-022 (Context Collection in Cloudless Documents).
+Stop on failure and retain the result. Do not treat a later focused pass as a full-check pass. The unresolved Host deadline failure is tracked in Backlog #9fc9.
 
 ## 2. Preview the consent and recovery screens locally
 
