@@ -10,7 +10,7 @@
 //! A revise is one Markdown merge from a fresh peer and exactly one `document.edit` record,
 //! through the same validation as an editor session's update. The local Installation Person's
 //! revise takes the editor's write path; a bound Agent's (1.1) is appended with its Principal ID
-//! before the body adopts it (ADR 0030, ADR 0033). A create is one `document.create` record with
+//! before the body adopts it (ADR 0030, ADR 0038). A create is one `document.create` record with
 //! an empty body, signed the same way (ADR 0038); a non-root folder adds a placement record
 //! as that same actor (ADR 0043). Every 1.5 command is exactly one metadata record.
 

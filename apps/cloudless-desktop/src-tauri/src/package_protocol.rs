@@ -47,14 +47,14 @@ const FRAME_RUNTIME: &[u8] = include_bytes!(concat!(
 /// Carried on every Package resource response, so a Package UI Frame can load
 /// only Shell-owned and Package-declared resources and can reach no network.
 /// `'wasm-unsafe-eval'` lets it compile WebAssembly from bytes it already holds
-/// (ADR 0031); `eval` and `new Function` stay refused.
+/// (ADR 0015); `eval` and `new Function` stay refused.
 const FRAME_DOCUMENT_CSP: &str = "default-src 'none'; script-src cloudless-package: 'wasm-unsafe-eval'; style-src cloudless-package:; img-src cloudless-package: data:; font-src cloudless-package:; media-src cloudless-package:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /// The one directive a mount's frame policy varies on.
 const DENIED_FRAME_SRC: &str = "frame-src 'none'";
 
 /// A mount whose Package declares `cloudless.content-views` may nest
-/// Shell-served content frames, and nothing else (ADR 0034).
+/// Shell-served content frames, and nothing else (ADR 0015).
 const NESTED_CONTENT_FRAME_SRC: &str = "frame-src cloudless-content:";
 
 static NESTED_CONTENT_FRAME_DOCUMENT_CSP: LazyLock<String> =

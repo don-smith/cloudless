@@ -1,4 +1,4 @@
-//! Installation-local Workspace rename (ADR 0049).
+//! Installation-local Workspace rename (ADR 0050).
 
 use std::fs;
 #[path = "../test-support/test_directory.rs"]

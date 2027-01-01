@@ -8,7 +8,7 @@ const address = "cloudless://dev.example.notes.personal/items/a%28b%29%20%C3%A9#
 const target = { packageIdentity: "dev.example.notes", tier: "personal" as const,
   segments: ["items", "a(b) é"], fragment: "h?#" };
 
-describe("Internal Link grammar (ADR 0054)", () => {
+describe("Internal Link grammar (ADR 0055)", () => {
   it("parses decoded targets and formats independent canonical literals", () => {
     expect(parseInternalLink(address)).toEqual(target);
     expect(formatInternalLink(target)).toBe(address);

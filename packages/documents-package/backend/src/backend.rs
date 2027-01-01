@@ -1121,13 +1121,13 @@ async fn open_session(
 
 /// Converts the Preserved Block tables and front matter, and the literal task items, that an
 /// older build stored in `document`'s body into the structured nodes the editor edits, before a
-/// session takes its snapshot (ADR 0060). It runs on every opening, on any Installation, and
+/// session takes its snapshot (ADR 0032). It runs on every opening, on any Installation, and
 /// writes only when something converts: one local update from a fresh peer, authored by this
 /// Installation as a folder sync import is, under a fresh request ID. Installations converting
 /// the same body concurrently converge on one node per block, because each rewrites the same node
 /// maps in place; but the node keeps the containers of the Installation whose conversion wins
 /// (Loro's last writer wins on its `attributes` and `children`), so edits made inside that node
-/// on the other Installation before they sync are lost. That is accepted (ADR 0060).
+/// on the other Installation before they sync are lost. That is accepted (ADR 0032).
 ///
 /// Conversion is best effort. A body that is not editable, a refused write or a failed append
 /// leaves the body as it is (a staged record is still retried by the flusher), the session opens
@@ -2730,7 +2730,7 @@ async fn reopen_metadata(
 }
 
 /// Re-evaluates what an older build paused or quarantined, once per [`FORMAT_GENERATION`] and
-/// before any body opens (ADR 0042). It opens retained rows only; nothing is delivered again.
+/// before any body opens (ADR 0032). It opens retained rows only; nothing is delivered again.
 async fn reevaluate_after_upgrade(
     store: &DocumentStore,
     log: &RecordLog,
@@ -5267,7 +5267,7 @@ mod tests {
     }
 
     /// A concurrent peer's update that leaves front matter below the genesis paragraph, which
-    /// stays a schema violation under every build so far (ADR 0042).
+    /// stays a schema violation under every build so far (ADR 0032).
     fn front_matter_below_a_block() -> Vec<u8> {
         let doc = loro::LoroDoc::new();
         doc.import(&TEST_GENESIS).unwrap();
@@ -5435,7 +5435,7 @@ mod tests {
 
     // Verifies: TEAM.SYS.DOCS-R05 — re-evaluation cures only what this build can read. A tree that
     // is still invalid is marked again and shows its last good text, a record that still does not
-    // decode stays quarantined, and non-first front matter stays a violation (ADR 0042).
+    // decode stays quarantined, and non-first front matter stays a violation (ADR 0032).
     #[tokio::test]
     async fn still_failing_record_stays_failed() {
         let directory = tempfile::tempdir().unwrap();
@@ -10479,7 +10479,7 @@ mod tests {
             ),
             format!("at most {} per page", ports::MAX_COMMENT_PAGE),
             "document.move, then document.place".into(),
-            "collection.create makes a second Collection".into(),
+            "A repeated collection.create by the same author returns the same Collection".into(),
             "comment.resolve and comment.reopen".into(),
             "Ports do not configure mappings".into(),
         ] {
@@ -11447,7 +11447,7 @@ mod tests {
         doc.export(loro::ExportMode::updates(&before)).unwrap()
     }
 
-    // Verifies: TEAM.SYS.DOCS-R11/R13 (ADR-0042 re-evaluation, ADR 0060) — a Document an older
+    // Verifies: TEAM.SYS.DOCS-R11/R13 (ADR 0032 re-evaluation) — a Document an older
     // build stored with Preserved Block front matter and tables and a literal task item converts
     // when an editor session opens it: one record, authored by this Installation, before the
     // session's snapshot, so the session sees the structured nodes. A table the editor still

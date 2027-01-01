@@ -90,7 +90,7 @@ pub async fn list_workspaces(
         .await?
 }
 
-/// Renames a Workspace on this Installation only (ADR 0049). Running Package Instances see the
+/// Renames a Workspace on this Installation only (ADR 0050). Running Package Instances see the
 /// new name from their next start.
 #[tauri::command]
 pub async fn rename_workspace(

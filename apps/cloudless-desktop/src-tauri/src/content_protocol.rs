@@ -1,4 +1,4 @@
-//! The generic `cloudless-content:` scheme (ADR 0034).
+//! The generic `cloudless-content:` scheme (ADR 0015).
 //!
 //! Serves `cloudless-content://localhost/<token>/<path>` from a Host content
 //! view. The Shell owns the response policy: every response, including every
