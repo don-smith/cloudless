@@ -18,6 +18,9 @@ mod diag;
 mod host_store;
 #[path = "../src/manifest.rs"]
 mod manifest;
+#[path = "../src/platform.rs"]
+#[allow(dead_code)]
+mod platform;
 
 fn ids(
     package: &str,

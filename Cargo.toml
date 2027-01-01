@@ -54,6 +54,7 @@ tokio = { version = "=1.53.1", default-features = false, features = ["macros", "
 comrak = { version = "=0.57.0", default-features = false }
 proptest = "=1.12.0"
 curve25519-dalek = { version = "=5.0.0", default-features = false }
+win32job = "=2.1.0"
 hpke-rs = "=0.7.0"
 hpke-rs-crypto = "=0.7.0"
 hpke-rs-rust-crypto = "=0.7.0"

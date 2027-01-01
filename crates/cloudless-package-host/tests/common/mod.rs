@@ -4,7 +4,6 @@
 pub(crate) mod tempfile;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -109,7 +108,11 @@ pub fn write_node_package_with_capabilities(
     let backend = fs::read(source).unwrap();
     let backend_path = root.join("backend/package.mjs");
     fs::write(&backend_path, &backend).unwrap();
-    fs::set_permissions(&backend_path, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&backend_path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let entrypoint = b"export function mount() { return async () => {}; }";
     let mut contract = serde_json::json!({
         "schemaVersion": 1,

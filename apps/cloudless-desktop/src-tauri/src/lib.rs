@@ -343,7 +343,12 @@ pub fn run() {
             package_commands::app_restart,
         ])
         .setup(|app| {
+            #[cfg(not(windows))]
             let ordinary_directory = app.path().app_data_dir()?;
+            // The ordinary folder roams with a Windows account, and an Installation belongs to
+            // one computer. WebView2 keeps its own files beside this one, hence the subfolder.
+            #[cfg(windows)]
+            let ordinary_directory = app.path().app_local_data_dir()?.join("data");
             let selected =
                 data_dir::resolve_data_directory(std::env::args_os(), &ordinary_directory)
                     .map_err(|_| "invalid --data-dir option")?;

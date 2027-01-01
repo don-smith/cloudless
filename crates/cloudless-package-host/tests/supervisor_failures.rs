@@ -6,6 +6,9 @@ mod host_protocol;
 #[path = "../src/manifest.rs"]
 mod manifest;
 #[allow(dead_code)]
+#[path = "../src/platform.rs"]
+mod platform;
+#[allow(dead_code)]
 #[path = "../src/ui.rs"]
 mod ui;
 

@@ -25,6 +25,9 @@ pub use cloudless_package_host::{
 mod catalog;
 #[path = "../src/manifest.rs"]
 mod manifest;
+#[path = "../src/platform.rs"]
+#[allow(dead_code)]
+mod platform;
 
 const RISKS: [&str; 3] = ["filesystem", "network", "process"];
 

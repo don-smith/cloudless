@@ -17,7 +17,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use crate::admission::{self, AdmissionMode};
@@ -32,7 +31,7 @@ use crate::values::{
 };
 use crate::{
     PackageErrorCode, PackageErrorEnvelope, PackageErrorStage, PackageHostConfig, PackageIdentity,
-    RecoveryAction,
+    RecoveryAction, platform,
 };
 
 /// Reads a Package Directory for a preview without running any Package code.
@@ -338,11 +337,7 @@ pub(crate) fn write_entries(
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(fault!(unavailable()))?;
+            platform::create_private_directories(parent).map_err(fault!(unavailable()))?;
         }
         Err(error) => {
             crate::diag::record(concat!(file!(), ":", line!()), &error);
@@ -355,17 +350,13 @@ pub(crate) fn write_entries(
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let temporary = parent.join(format!(".registrations.v1.json.{suffix}.tmp"));
     let written = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let mut file = platform::new_private_file().open(&temporary)?;
+        platform::set_mode(&temporary, 0o600)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, &path)?;
-        fs::File::open(parent)?.sync_all()
+        platform::sync_directory(parent)
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temporary);

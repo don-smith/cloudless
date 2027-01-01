@@ -5,13 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use cloudless_package_contract::ui_contract as contract;
 
 use crate::manifest::{LoadedManifest, VerifiedFile, sha256};
-use crate::{PackageErrorCode, PackageValue};
+use crate::{PackageErrorCode, PackageValue, platform};
 
 // The protocol layer bounds UI payloads with the shared constant; a `#[path]`-included test
 // module may not use it.
@@ -218,7 +217,7 @@ impl UiCacheRecord {
         let metadata = fs::symlink_metadata(&path).map_err(|_| failure())?;
         if metadata.file_type().is_symlink()
             || !metadata.is_file()
-            || metadata.permissions().mode() & 0o777 != 0o400
+            || platform::mode_or(&metadata, 0o400) != 0o400
             || metadata.len() != resource.size
         {
             return Err(failure());
@@ -257,7 +256,7 @@ fn verify_cache_root(root: &Path) -> Result<(), UiContractFailure> {
     let metadata = fs::symlink_metadata(root).map_err(|_| failure())?;
     if metadata.file_type().is_symlink()
         || !metadata.is_dir()
-        || metadata.permissions().mode() & 0o777 != 0o500
+        || platform::mode_or(&metadata, 0o500) != 0o500
     {
         return Err(failure());
     }
@@ -271,10 +270,11 @@ fn verify_cached_file(root: &Path, file: &VerifiedFile) -> Result<(), UiContract
         path.push(component.as_os_str());
         let metadata = fs::symlink_metadata(&path).map_err(|_| failure())?;
         let is_file = index + 1 == components.len();
+        let sealed = if is_file { 0o400 } else { 0o500 };
         if metadata.file_type().is_symlink()
             || (is_file && !metadata.is_file())
             || (!is_file && !metadata.is_dir())
-            || metadata.permissions().mode() & 0o777 != if is_file { 0o400 } else { 0o500 }
+            || platform::mode_or(&metadata, sealed) != sealed
         {
             return Err(failure());
         }
@@ -314,7 +314,7 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>, UiContractFailure> {
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<(), UiContractFailure> {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|_| failure())
+    platform::set_mode(path, mode).map_err(|_| failure())
 }
 
 fn failure() -> UiContractFailure {
@@ -323,8 +323,10 @@ fn failure() -> UiContractFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     struct PublicationFixture {

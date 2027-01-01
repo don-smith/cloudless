@@ -1,3 +1,4 @@
+import { packageFrameUrl } from "./package-frame-url";
 import type { CurrentResource, CopyLinkResult, LinkTarget, PackageTier } from "@cloudless/package-ui-sdk";
 import type { NavigationOutcome } from "./package-frame/protocol";
 import { FRAME_CONNECT_TIMEOUT_MS } from "./package-frame/deadline";
@@ -274,7 +275,7 @@ export class PackageMountController {
     };
 
     const frame = this.dom.create(target, {
-      src: `cloudless-package://localhost/${loader.token}/__cloudless/frame.html`,
+      src: packageFrameUrl(loader.token),
       title: loader.view === "settings" ? `${loader.package.displayName} settings` : `${loader.package.displayName} interface`,
     });
     const origin: PackageLinkOrigin = Object.freeze({

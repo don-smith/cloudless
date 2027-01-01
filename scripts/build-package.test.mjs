@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { BUNDLED_PACKAGES_PATH, readBundledPackages, repositoryRoot } from "./bundled-packages.mjs";
 import { nativeBackendTarget } from "./package-directory.mjs";
-import { buildPackage, cargoTargetDirectory, resolveBundledPackage } from "./build-package.mjs";
+import { backendBuildEnvironment, buildPackage, cargoTargetDirectory, resolveBundledPackage } from "./build-package.mjs";
 
 const bundledPackages = await readBundledPackages(repositoryRoot);
 
@@ -201,6 +201,21 @@ test("builder writes only the selected native Backend target without editing its
     assert.equal(staged.backends[0].path, `backend/${entry.cargoPackage}-x86_64-unknown-linux-gnu`);
     assert.deepEqual(await readFile(join(output, staged.backends[0].path)), await readFile(backend));
     assert.deepEqual(JSON.parse(await readFile(join(root, entry.sourceDirectory, "cloudless.package.json"))), source);
+  });
+});
+
+test("a Windows Backend is an .exe and carries its own C runtime", async () => {
+  await withRoot("cloudless-package-windows-", async (root) => {
+    const [entry] = bundledPackages;
+    const { backend } = await packageFixture(root, entry);
+    const output = await buildPackage({ repositoryRoot: root, sourceDirectory: entry.sourceDirectory,
+      backendPath: backend, skipBuilds: true, skipUiBuild: true, target: "x86_64-pc-windows-msvc" });
+    const staged = JSON.parse(await readFile(join(output, "cloudless.package.json")));
+    assert.equal(staged.backends[0].path, `backend/${entry.cargoPackage}-x86_64-pc-windows-msvc.exe`);
+  });
+  assert.deepEqual(backendBuildEnvironment("x86_64-unknown-linux-gnu", { A: "1" }), { A: "1" });
+  assert.deepEqual(backendBuildEnvironment("x86_64-pc-windows-msvc", {}), {
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static",
   });
 });
 

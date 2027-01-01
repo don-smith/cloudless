@@ -11,8 +11,14 @@ export function nativeBackendTarget() {
   return validateBackendTarget(target);
 }
 
+export const WINDOWS_TARGET = "x86_64-pc-windows-msvc";
+
+export function executableSuffix(target) {
+  return target === WINDOWS_TARGET ? ".exe" : "";
+}
+
 export function validateBackendTarget(target) {
-  if (!["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"].includes(target)) {
+  if (!["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", WINDOWS_TARGET].includes(target)) {
     throw new Error(`Unsupported Backend target: ${target}`);
   }
   return target;
@@ -50,9 +56,9 @@ export async function stagePackageDirectory({
   const template = manifest.backends.find((backend) => backend.target === target)
     ?? (manifest.backends.length === 1 ? manifest.backends[0] : undefined);
   if (!template) throw new Error(`No unambiguous Backend template for ${target}`);
-  const suffix = `-${template.target}`;
+  const suffix = `-${template.target}${executableSuffix(template.target)}`;
   const path = template.path.endsWith(suffix)
-    ? `${template.path.slice(0, -suffix.length)}-${target}` : template.path;
+    ? `${template.path.slice(0, -suffix.length)}-${target}${executableSuffix(target)}` : template.path;
   manifest.backends = [{ ...template, target, path }];
   if (backendSigner && target !== "aarch64-apple-darwin") throw new Error("Backend signing is only supported for macOS");
   let backend;

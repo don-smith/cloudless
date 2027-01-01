@@ -25,7 +25,6 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -358,8 +357,13 @@ impl ExhibitStore {
                 return Err(error);
             }
         }
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o400))
-            .map_err(fault("seal_content"))?;
+        // Windows cannot replace a read-only file; the Host checks the hash of what it serves.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o400))
+                .map_err(fault("seal_content"))?;
+        }
         fs::rename(&temporary, self.complete_path(sha256)).map_err(fault("promote_content"))?;
         connection
             .execute(

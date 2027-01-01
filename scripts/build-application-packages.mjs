@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -59,7 +59,7 @@ export async function buildApplicationPackages({
   await rm(debugRoot, { recursive: true, force: true });
   await mkdir(debugRoot, { recursive: true, mode: 0o700 });
   for (const directory of directories) {
-    const debugDirectory = join(debugRoot, directory.split("/").at(-1));
+    const debugDirectory = join(debugRoot, basename(directory));
     await copyPackageDirectory(directory, debugDirectory);
     await compareDeclaredPackageBytes(directory, debugDirectory);
   }

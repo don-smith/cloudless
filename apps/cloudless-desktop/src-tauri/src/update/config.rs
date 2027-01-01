@@ -7,8 +7,11 @@ pub(super) const ARCHIVE_LIMIT: usize = 512 * 1024 * 1024;
 
 pub(super) const MAC_TARGETS: [&str; 2] = ["darwin-aarch64", "darwin-aarch64-app"];
 pub(super) const LINUX_TARGETS: [&str; 2] = ["linux-x86_64", "linux-x86_64-appimage"];
+pub(super) const WINDOWS_TARGETS: [&str; 2] = ["windows-x86_64", "windows-x86_64-nsis"];
 pub(super) const TARGETS: [&str; 2] = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     LINUX_TARGETS
+} else if cfg!(windows) {
+    WINDOWS_TARGETS
 } else {
     MAC_TARGETS
 };

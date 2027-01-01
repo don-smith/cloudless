@@ -29,6 +29,7 @@ mod host;
 mod host_store;
 mod instance;
 mod manifest;
+mod platform;
 mod protocol;
 mod registrations;
 mod subscriptions;
@@ -319,6 +320,7 @@ mod tests {
 
     /// Verifies: TEAM.SYS.TRANS-R07
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Backend fixture is a Unix script")]
     async fn host_store_is_opened_once_across_spawn_and_shutdown() {
         let fixture = host_fixture::Fixture::node(&[
             ("one", "team.cloudless.one"),

@@ -5,6 +5,8 @@
 //! refusal, carries the same sandboxed content policy, whatever the Package
 //! or the frame that loads it asks for.
 
+use std::sync::LazyLock;
+
 use cloudless_package_host::{
     ContentViewToken, PackageHostCommand, PackageHostOutcome, ReadContent,
 };
@@ -17,7 +19,7 @@ use tauri::http::{
 };
 
 use crate::DesktopState;
-use crate::package_protocol::parse_resource_request;
+use crate::package_protocol::{parse_resource_request, webview_policy};
 
 const NOSNIFF: HeaderName = HeaderName::from_static("x-content-type-options");
 
@@ -28,6 +30,8 @@ const REFUSAL_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 /// sets no `sandbox` attribute. `connect-src` is where network denial will
 /// be tightened later.
 pub(crate) const CONTENT_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src cloudless-content: 'unsafe-inline' 'wasm-unsafe-eval'; style-src cloudless-content: 'unsafe-inline'; img-src cloudless-content: data: blob:; font-src cloudless-content: data:; media-src cloudless-content: blob:; connect-src cloudless-content:; frame-src 'none'; worker-src 'none'; object-src 'none'; form-action 'none'";
+
+static WEBVIEW_CONTENT_POLICY: LazyLock<String> = LazyLock::new(|| webview_policy(CONTENT_POLICY));
 
 #[derive(Debug)]
 struct ContentRequest {
@@ -198,7 +202,7 @@ fn builder(status: StatusCode, media_type: &str) -> tauri::http::response::Build
         .header(NOSNIFF, "nosniff")
         .header(CACHE_CONTROL, "no-store")
         .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(CONTENT_SECURITY_POLICY, CONTENT_POLICY)
+        .header(CONTENT_SECURITY_POLICY, WEBVIEW_CONTENT_POLICY.as_str())
 }
 
 #[cfg(test)]

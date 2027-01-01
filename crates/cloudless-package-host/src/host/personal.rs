@@ -1060,6 +1060,7 @@ mod tests {
 
     /// Verifies: TEAM.SYS.PKG-R09
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Backend fixture is a Unix script")]
     async fn reconciliation_waits_for_an_install_that_is_creating_instances() {
         let fixture = host_fixture::Fixture::node(&[("team", "com.example.team")]).await;
         let host = PackageHost::open(fixture.config.clone(), fixture.core.clone())
@@ -1130,6 +1131,7 @@ mod tests {
     ///
     /// Verifies: TEAM.SYS.PKG-R09
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Backend fixture is a Unix script")]
     async fn actor_restart_reports_not_running_for_a_suspended_instance() {
         let fixture = host_fixture::Fixture::node(&[("team", "com.example.team")]).await;
         let host = PackageHost::open(fixture.config.clone(), fixture.core.clone())
@@ -1167,6 +1169,7 @@ mod tests {
 
     /// Verifies: TEAM.SYS.PKG-R09
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Backend fixture is a Unix script")]
     async fn an_override_write_waits_for_a_live_install_and_keeps_both_entries() {
         let fixture = host_fixture::Fixture::node(&[("team", "com.example.team")]).await;
         let host = PackageHost::open(fixture.config.clone(), fixture.core.clone())

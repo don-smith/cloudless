@@ -253,6 +253,11 @@ impl BlobStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(crate::storage::FILE_FLAG_OPEN_REPARSE_POINT);
+        }
         let file = options.open(self.file_path(scope, id)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 BlobError::NotPresent
@@ -410,7 +415,7 @@ impl BlobStore {
         fs::rename(&staging.path, &final_path)?;
         staging.path = final_path;
         self.checkpoint(Boundary::Rename)?;
-        File::open(&self.root)?.sync_all()?;
+        crate::storage::sync_directory(&self.root)?;
         self.checkpoint(Boundary::DirectorySync)?;
         admit(&mut || {
             let tx = conn.transaction()?;
@@ -556,7 +561,7 @@ impl BlobStore {
                     return Err(error.into());
                 }
                 self.checkpoint(Boundary::Unlink)?;
-                File::open(&self.root)?.sync_all()?;
+                crate::storage::sync_directory(&self.root)?;
                 self.checkpoint(Boundary::CleanupSync)?;
                 conn.execute(
                     "DELETE FROM blob_files WHERE scope=?1 AND id=?2",
@@ -616,7 +621,7 @@ impl BlobStore {
                 fs::remove_file(entry.path())?;
             }
         }
-        File::open(&self.root)?.sync_all()?;
+        crate::storage::sync_directory(&self.root)?;
         // A fetching row is resumable, not evidence that a session survived.
         conn.execute(
             "UPDATE blob_downloads SET state='queued' WHERE state='fetching'",

@@ -6,6 +6,9 @@ pub use cloudless_package_host::{PackageErrorCode, PackageIdentity, PackageValue
 
 #[path = "../src/manifest.rs"]
 mod manifest;
+#[allow(dead_code)]
+#[path = "../src/platform.rs"]
+mod platform;
 #[path = "../src/ui.rs"]
 mod ui;
 

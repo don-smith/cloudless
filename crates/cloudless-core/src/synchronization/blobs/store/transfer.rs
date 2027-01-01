@@ -253,6 +253,11 @@ impl BlobStore {
                 .mode(0o600)
                 .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(crate::storage::FILE_FLAG_OPEN_REPARSE_POINT);
+        }
         let mut file = options.open(self.partial_path(d.token))?;
         if !file.metadata()?.is_file() || file.metadata()?.len() < offset {
             return Err(BlobError::Integrity);
@@ -306,7 +311,7 @@ impl BlobStore {
         fs::rename(self.partial_path(d.token), &final_path)?;
         let result = (|| {
             self.checkpoint(Boundary::Rename)?;
-            File::open(&self.root)?.sync_all()?;
+            crate::storage::sync_directory(&self.root)?;
             self.checkpoint(Boundary::DirectorySync)?;
             let mut publish = || {
                 let tx =
@@ -330,7 +335,7 @@ impl BlobStore {
                 // An ordinary failure after rename must remain resumable even
                 // without restart. Uncertain committed metadata is never unlinked.
                 fs::rename(&final_path, self.partial_path(d.token))?;
-                File::open(&self.root)?.sync_all()?;
+                crate::storage::sync_directory(&self.root)?;
             } else {
                 conn.execute(
                     "INSERT OR IGNORE INTO blob_cleanup(scope,id) VALUES(?1,?2)",
@@ -503,7 +508,7 @@ impl BlobStore {
                         Err(e)
                     }
                 })?;
-                File::open(&self.root)?.sync_all()?;
+                crate::storage::sync_directory(&self.root)?;
                 conn.execute(
                     "DELETE FROM blob_partial_cleanup WHERE token=?1",
                     [token.as_slice()],

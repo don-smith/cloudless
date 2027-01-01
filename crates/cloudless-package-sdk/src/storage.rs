@@ -3,7 +3,7 @@
 //! These are ordinary synchronous file operations on the Package's own Data Directory, not a
 //! host-proxied store, so they are called inside [`crate::blocking`] or `Context::blocking`.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,7 @@ fn write_and_rename(temporary: &Path, path: &Path, parent: &Path, bytes: &[u8]) 
     #[cfg(unix)]
     {
         // The rename itself is durable only once the directory entry is flushed.
-        File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_all()?;
     }
     #[cfg(not(unix))]
     let _ = parent;

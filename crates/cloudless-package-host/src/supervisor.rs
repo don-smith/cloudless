@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +13,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+mod process_group;
+
+use self::process_group::ProcessGroup;
 use crate::capability::{
     AppendFence, CapabilityRequirement, CapabilityScope, GenerationCapabilities, GenerationGuards,
 };
@@ -78,7 +80,7 @@ pub(crate) struct ProcessGeneration {
     pub(crate) client: ProcessClient,
     pub(crate) port_routes: Arc<tokio::sync::Semaphore>,
     child: Arc<Mutex<Child>>,
-    process_group: i32,
+    process_group: ProcessGroup,
     package: PackageIdentity,
     workspace: WorkspaceId,
     store: HostStoreHandle,
@@ -139,7 +141,7 @@ pub(crate) async fn spawn(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     command.kill_on_drop(true);
-    command.as_std_mut().process_group(0);
+    ProcessGroup::prepare(&mut command);
     let child = match command.spawn() {
         Ok(child) => Arc::new(Mutex::new(child)),
         Err(_) => return Err(WireFailure::new(PackageErrorCode::SpawnFailed)),
@@ -148,16 +150,15 @@ pub(crate) async fn spawn(
         Some(pid) => pid,
         None => return Err(WireFailure::new(PackageErrorCode::SpawnFailed)),
     };
-    let process_group = match i32::try_from(pid) {
-        Ok(process_group) => process_group,
-        Err(_) => return Err(WireFailure::new(PackageErrorCode::SpawnFailed)),
+    let Some(process_group) = ProcessGroup::of(&*child.lock().await) else {
+        return Err(WireFailure::new(PackageErrorCode::SpawnFailed));
     };
     let stdin = {
         let mut child = child.lock().await;
         child.stdin.take()
     };
     let Some(stdin) = stdin else {
-        cleanup_failed_spawn(&child, spec, process_group, None).await;
+        cleanup_failed_spawn(&child, spec, &process_group, None).await;
         return Err(WireFailure::new(PackageErrorCode::SpawnFailed));
     };
     let stdout = {
@@ -165,7 +166,7 @@ pub(crate) async fn spawn(
         child.stdout.take()
     };
     let Some(stdout) = stdout else {
-        cleanup_failed_spawn(&child, spec, process_group, None).await;
+        cleanup_failed_spawn(&child, spec, &process_group, None).await;
         return Err(WireFailure::new(PackageErrorCode::SpawnFailed));
     };
     let stderr = {
@@ -191,7 +192,7 @@ pub(crate) async fn spawn(
         workspace_id: spec.workspace_id.to_string(),
         process_generation: generation,
         pid,
-        process_group,
+        process_group: process_group.id(),
         start_time,
         canonical_executable: executable.to_string_lossy().into_owned(),
         executable_digest: spec.template.backend_digest.clone(),
@@ -203,7 +204,7 @@ pub(crate) async fn spawn(
         .run(move |store| store.record_process_lease(&recorded))
         .await;
     if !matches!(stored, Ok(Ok(()))) {
-        cleanup_failed_spawn(&child, spec, process_group, None).await;
+        cleanup_failed_spawn(&child, spec, &process_group, None).await;
         return Err(WireFailure::new(PackageErrorCode::DataDirectoryUnavailable));
     }
 
@@ -213,12 +214,12 @@ pub(crate) async fn spawn(
     let initialized = match client.initialize(initialize).await {
         Ok(initialized) => initialized,
         Err(error) => {
-            cleanup_failed_spawn(&child, spec, process_group, Some(&lease)).await;
+            cleanup_failed_spawn(&child, spec, &process_group, Some(&lease)).await;
             return Err(error);
         }
     };
     if !handshake_matches(&initialized, spec, generation, &launch_token) {
-        cleanup_failed_spawn(&child, spec, process_group, Some(&lease)).await;
+        cleanup_failed_spawn(&child, spec, &process_group, Some(&lease)).await;
         return Err(WireFailure::new(PackageErrorCode::HandshakeMismatch));
     }
     let operation = if recovering {
@@ -237,16 +238,16 @@ pub(crate) async fn spawn(
         )
         .await
     {
-        cleanup_failed_spawn(&child, spec, process_group, Some(&lease)).await;
+        cleanup_failed_spawn(&child, spec, &process_group, Some(&lease)).await;
         return Err(error);
     }
     let health_client = client.clone();
-    let health_process_group = process_group;
+    let health_process_group = process_group.clone();
     let health = tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             if health_client.health_probe().await.is_err() {
-                terminate_group(health_process_group, false);
+                health_process_group.terminate(false);
                 return;
             }
         }
@@ -334,13 +335,13 @@ impl ProcessGeneration {
     pub(crate) async fn shutdown(&self) {
         self.health.abort();
         self.client.shutdown().await;
-        stop_process_group(&self.child, self.process_group).await;
+        stop_process_group(&self.child, &self.process_group).await;
         self.remove_lease().await;
     }
 
     pub(crate) async fn terminate(&self) {
         self.health.abort();
-        stop_process_group(&self.child, self.process_group).await;
+        stop_process_group(&self.child, &self.process_group).await;
         self.remove_lease().await;
     }
 
@@ -367,12 +368,12 @@ async fn wait_for_exit(child: &Mutex<Child>, duration: Duration) -> bool {
     }
 }
 
-async fn stop_process_group(child: &Mutex<Child>, process_group: i32) {
-    terminate_group(process_group, false);
+async fn stop_process_group(child: &Mutex<Child>, process_group: &ProcessGroup) {
+    process_group.terminate(false);
     let leader_exited = wait_for_exit(child, Duration::from_secs(2)).await;
     // The leader may have exited while descendants remained in its process group.
-    terminate_group(process_group, false);
-    terminate_group(process_group, true);
+    process_group.terminate(false);
+    process_group.terminate(true);
     if !leader_exited {
         let _ = tokio::time::timeout(Duration::from_secs(2), async {
             let _ = child.lock().await.wait().await;
@@ -384,7 +385,7 @@ async fn stop_process_group(child: &Mutex<Child>, process_group: i32) {
 async fn cleanup_failed_spawn(
     child: &Arc<Mutex<Child>>,
     spec: &ProcessSpec,
-    process_group: i32,
+    process_group: &ProcessGroup,
     lease: Option<&ProcessLease>,
 ) {
     stop_process_group(child, process_group).await;
@@ -398,21 +399,7 @@ async fn cleanup_failed_spawn(
     }
 }
 
-#[cfg(unix)]
-fn terminate_group(process_group: i32, force: bool) {
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
-    let _ = killpg(
-        Pid::from_raw(process_group),
-        if force {
-            Signal::SIGKILL
-        } else {
-            Signal::SIGTERM
-        },
-    );
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
@@ -592,9 +579,10 @@ async fn observed_start_time(pid: u32) -> Option<String> {
     linux_identity::start_time(pid)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// A Windows lease needs no start time: see [`inspect_lease`].
+#[cfg(windows)]
 async fn observed_start_time(_pid: u32) -> Option<String> {
-    Some("unsupported-target".into())
+    Some("job-object".into())
 }
 
 pub(crate) fn reconcile_orphans(store: &HostStore) -> Result<Vec<ProcessLease>, PackageErrorCode> {
@@ -606,10 +594,12 @@ pub(crate) fn reconcile_orphans(store: &HostStore) -> Result<Vec<ProcessLease>, 
         let evidence = inspect_lease(&lease);
         match evidence {
             LeaseEvidence::Gone | LeaseEvidence::Exact => {
+                #[cfg(unix)]
                 if matches!(evidence, LeaseEvidence::Exact) {
-                    terminate_group(lease.process_group, false);
+                    let group = ProcessGroup::recorded(lease.process_group);
+                    group.terminate(false);
                     std::thread::sleep(Duration::from_millis(100));
-                    terminate_group(lease.process_group, true);
+                    group.terminate(true);
                 }
                 store
                     .delete_process_lease(&lease.package_identity, &lease.workspace_id)
@@ -622,6 +612,10 @@ pub(crate) fn reconcile_orphans(store: &HostStore) -> Result<Vec<ProcessLease>, 
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "a job object leaves no live or doubtful process")
+)]
 enum LeaseEvidence {
     Gone,
     Exact,
@@ -672,13 +666,11 @@ fn inspect_lease(lease: &ProcessLease) -> LeaseEvidence {
     linux_identity::inspect(lease)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn inspect_lease(lease: &ProcessLease) -> LeaseEvidence {
-    if Path::new(&format!("/proc/{}", lease.pid)).exists() {
-        LeaseEvidence::Ambiguous
-    } else {
-        LeaseEvidence::Gone
-    }
+/// Every leased process was in a job that ended when its Host's handle closed. This Host holds
+/// the data directory's ownership lock, so that earlier Host, and its job, are gone.
+#[cfg(windows)]
+fn inspect_lease(_lease: &ProcessLease) -> LeaseEvidence {
+    LeaseEvidence::Gone
 }
 
 #[cfg(target_os = "linux")]

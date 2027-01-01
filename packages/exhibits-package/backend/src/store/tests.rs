@@ -136,11 +136,12 @@ fn a_repeated_chunk_is_idempotent_and_the_last_chunk_promotes_the_file() {
     );
     assert!(fixture.complete(&sha256));
     assert!(!fixture.partial(&sha256));
-    let mode = fs::metadata(fixture.root.join(CONTENT_DIRECTORY).join(&sha256))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o400);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = fs::metadata(fixture.root.join(CONTENT_DIRECTORY).join(&sha256)).unwrap();
+        assert_eq!(sealed.permissions().mode() & 0o777, 0o400);
+    }
     assert_eq!(
         fs::read(fixture.root.join(CONTENT_DIRECTORY).join(&sha256)).unwrap(),
         bytes

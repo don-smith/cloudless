@@ -4,7 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { STAGING_ROOT, readBundledPackages } from "./bundled-packages.mjs";
-import { nativeBackendTarget, requireNativeBackendTarget, validateBackendTarget, stagePackageDirectory, verifyPackageDirectory } from "./package-directory.mjs";
+import { npmCommand } from "./npm-command.mjs";
+import { WINDOWS_TARGET, executableSuffix, nativeBackendTarget, requireNativeBackendTarget, validateBackendTarget, stagePackageDirectory, verifyPackageDirectory } from "./package-directory.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 export const repositoryRoot = resolve(dirname(scriptPath), "..");
@@ -37,12 +38,12 @@ export async function buildPackage({
   let builtBackend = backendPath;
   if (!skipBuilds) {
     if (!cargoPackage) throw new Error(`Package ${identity} cargoPackage is required to build its Backend`);
-    run(root, "cargo", ["build", "-p", cargoPackage, "--release", "--locked", "--target", target]);
-    builtBackend = join(cargoTargetDirectory(root), target, "release", cargoPackage);
+    run(root, "cargo", ["build", "-p", cargoPackage, "--release", "--locked", "--target", target], backendBuildEnvironment(target));
+    builtBackend = join(cargoTargetDirectory(root), target, "release", `${cargoPackage}${executableSuffix(target)}`);
   }
   if (!skipUiBuild) {
     const uiPackage = JSON.parse(await readFile(join(source, "ui/package.json"), "utf8"));
-    run(root, "npm", ["--workspace", uiPackage.name, "run", "build"]);
+    run(root, ...npmCommand(["--workspace", uiPackage.name, "run", "build"]));
   }
   if (!builtBackend || !(await isFile(builtBackend))) throw new Error(`Package ${identity} Backend was not built`);
 
@@ -104,8 +105,15 @@ async function isFile(path) {
   return (await stat(path).catch(() => undefined))?.isFile() === true;
 }
 
-function run(root, command, args) {
-  const result = spawnSync(command, args, { cwd: root, stdio: "inherit", shell: false });
+// A Backend ships alone, so on Windows it must not need the Visual C++ runtime installed.
+export function backendBuildEnvironment(target, env = process.env) {
+  if (target !== WINDOWS_TARGET) return env;
+  const key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
+  return { ...env, [key]: `${env[key] ?? ""} -C target-feature=+crt-static`.trim() };
+}
+
+function run(root, command, args, env = process.env) {
+  const result = spawnSync(command, args, { cwd: root, env, stdio: "inherit", shell: false });
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status ?? "unknown"}`);
 }
 

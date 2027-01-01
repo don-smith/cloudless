@@ -1,11 +1,11 @@
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::diag::fault;
+use crate::platform;
 use crate::{PackageErrorCode, PackageErrorEnvelope, PackageSourceKind};
 
 #[derive(Debug)]
@@ -96,13 +96,12 @@ impl HostStore {
         ensure_private_directory(&packages)?;
         let database = packages.join("package-host.sqlite3");
         if let Ok(metadata) = fs::symlink_metadata(&database)
-            && (metadata.file_type().is_symlink() || metadata.file_type().is_socket())
+            && (metadata.file_type().is_symlink() || platform::is_socket(&metadata))
         {
             return Err(storage_failure());
         }
         let connection = Connection::open(&database).map_err(fault!(storage_failure()))?;
-        fs::set_permissions(&database, fs::Permissions::from_mode(0o600))
-            .map_err(fault!(storage_failure()))?;
+        platform::set_mode(&database, 0o600).map_err(fault!(storage_failure()))?;
         connection
             .execute_batch(include_str!("../migrations/0001_package_host.sql"))
             .map_err(fault!(storage_failure()))?;
@@ -491,19 +490,19 @@ fn ensure_private_directory(path: &Path) -> Result<(), HostStoreFailure> {
     let expected_owner = path
         .parent()
         .and_then(|parent| fs::metadata(parent).ok())
-        .map(|metadata| metadata.uid());
+        .map(|metadata| platform::owner(&metadata));
     if path.exists() {
         let metadata = fs::symlink_metadata(path).map_err(fault!(storage_failure()))?;
         if metadata.file_type().is_symlink()
             || !metadata.is_dir()
-            || expected_owner.is_some_and(|owner| metadata.uid() != owner)
+            || expected_owner.is_some_and(|owner| platform::owner(&metadata) != owner)
         {
             return Err(storage_failure());
         }
     } else {
         fs::create_dir_all(path).map_err(fault!(storage_failure()))?;
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(fault!(storage_failure()))
+    platform::set_mode(path, 0o700).map_err(fault!(storage_failure()))
 }
 
 const fn storage_failure() -> HostStoreFailure {

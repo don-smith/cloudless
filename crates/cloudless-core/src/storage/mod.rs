@@ -1,6 +1,10 @@
 mod migrations;
+#[cfg(windows)]
+mod windows;
 
-use std::fs::{self, OpenOptions};
+#[cfg(any(unix, test))]
+use std::fs;
+use std::fs::OpenOptions;
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,7 +21,10 @@ pub(crate) const DATABASE_FILE_NAME: &str = "core.sqlite3";
 /// Marks a directory as one the Core Runtime owns, so a directory holding
 /// unrelated files is never adopted or restricted.
 pub(crate) const PRIVATE_DIRECTORY_MARKER: &str = ".cloudless-private-directory";
-#[cfg_attr(not(unix), expect(dead_code, reason = "the marker is Unix-only"))]
+#[cfg_attr(
+    not(any(unix, windows)),
+    expect(dead_code, reason = "no other system can restrict the directory")
+)]
 const PRIVATE_DIRECTORY_MARKER_CONTENT: &[u8] = b"cloudless private data directory v1\n";
 
 pub(crate) struct StoredRuntime {
@@ -218,7 +225,10 @@ pub(crate) fn update_display_name(
 /// A pure predicate so the rule can be tested without `chown`. `Ok(true)`
 /// means the directory is acceptable and needs its marker; `Ok(false)` means
 /// it is already marked.
-#[cfg_attr(not(unix), expect(dead_code, reason = "the rule is Unix-only"))]
+#[cfg_attr(
+    not(any(unix, windows)),
+    expect(dead_code, reason = "no other system can restrict the directory")
+)]
 fn directory_acceptable(
     is_symlink: bool,
     is_dir: bool,
@@ -302,10 +312,23 @@ fn prepare_private_directory_inner(
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) use windows::{FILE_FLAG_OPEN_REPARSE_POINT, prepare_private_directory};
+
 /// Fails closed where the directory cannot be restricted to its owner.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn prepare_private_directory(_path: &Path) -> Result<(), StorageError> {
     Err(StorageError::Permission)
+}
+
+/// Flushes a directory entry, where the system can. Windows opens no directory for that, and
+/// NTFS journals the rename itself.
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -372,6 +395,7 @@ fn set_database_permissions(path: &Path) -> Result<(), StorageError> {
         .map_err(fault!(StorageError::Permission))
 }
 
+/// On Windows the file inherits the private directory's access list.
 #[cfg(not(unix))]
 fn set_database_permissions(_path: &Path) -> Result<(), StorageError> {
     Ok(())

@@ -225,3 +225,25 @@ test("push to main audits the proof and warms the cache without running tests", 
   assert.ok(!JSON.stringify(workflow).includes("continue-on-error"));
   assert.ok(!JSON.stringify(workflow).includes("pull_request_target"));
 });
+// Verifies: TEAM.DEL-R04
+test("the Windows workflow builds and tests with reviewed pins and no secrets", async () => {
+  const workflow = await load("windows");
+  assert.deepEqual(workflow.on, { pull_request: {}, push: { branches: ["ci/**"] } });
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["installer", "tests"]);
+  const keys = new Set();
+  for (const job of Object.values(workflow.jobs)) {
+    assert.equal(job["runs-on"], "windows-2025");
+    assert.deepEqual(job.permissions, { contents: "read" });
+    assert.equal(job.environment, undefined);
+    assert.ok(job.steps.some((step) => step.run?.startsWith("rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy\n")));
+    for (const step of job.steps.filter((step) => step.uses)) {
+      if (step.uses.startsWith("Swatinem/rust-cache@")) { assert.equal(step.uses, RUST_CACHE); keys.add(step.with["shared-key"]); continue; }
+      const [action, sha] = step.uses.split("@");
+      assert.equal(sha, pins[action.slice("actions/".length)]);
+      if (action === "actions/checkout") assert.equal(step.with["persist-credentials"], false);
+    }
+  }
+  assert.deepEqual([...keys], ["windows-installer", "windows-tests"]);
+  for (const forbidden of ["secrets.", "continue-on-error", "pull_request_target"]) assert.ok(!JSON.stringify(workflow).includes(forbidden), forbidden);
+});

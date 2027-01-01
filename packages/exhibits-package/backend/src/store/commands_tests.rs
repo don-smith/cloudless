@@ -162,11 +162,15 @@ fn continuation_refuses_a_corrupted_existing_plaintext_file_without_committing_a
     let mut source = crate::snapshots::tests::snapshot();
     source.files[0].sha256 = hash.clone();
     source.files[0].size = 8;
-    fs::set_permissions(
-        store.complete_path(&hash),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            store.complete_path(&hash),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
     fs::write(store.complete_path(&hash), b"tampered").unwrap();
     let r = crate::snapshots::ContinueRequest {
         snapshot_id: "33".repeat(32),

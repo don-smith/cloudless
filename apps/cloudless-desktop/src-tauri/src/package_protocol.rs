@@ -57,16 +57,31 @@ const DENIED_FRAME_SRC: &str = "frame-src 'none'";
 /// Shell-served content frames, and nothing else (ADR 0015).
 const NESTED_CONTENT_FRAME_SRC: &str = "frame-src cloudless-content:";
 
-static NESTED_CONTENT_FRAME_DOCUMENT_CSP: LazyLock<String> =
-    LazyLock::new(|| FRAME_DOCUMENT_CSP.replacen(DENIED_FRAME_SRC, NESTED_CONTENT_FRAME_SRC, 1));
+static FRAME_POLICY: LazyLock<String> = LazyLock::new(|| webview_policy(FRAME_DOCUMENT_CSP));
+
+static NESTED_CONTENT_FRAME_POLICY: LazyLock<String> = LazyLock::new(|| {
+    webview_policy(&FRAME_DOCUMENT_CSP.replacen(DENIED_FRAME_SRC, NESTED_CONTENT_FRAME_SRC, 1))
+});
+
+/// A policy as this system's webview matches it. WebView2 serves a custom scheme only as a
+/// `.localhost` host, so there each scheme source names that one host instead.
+pub(crate) fn webview_policy(policy: &str) -> String {
+    if cfg!(windows) {
+        policy
+            .replace("cloudless-package:", "http://cloudless-package.localhost")
+            .replace("cloudless-content:", "http://cloudless-content.localhost")
+    } else {
+        policy.to_owned()
+    }
+}
 
 /// The frame document policy for one mount: the base policy, with
 /// `frame-src cloudless-content:` only when the mount reports nested content.
 pub(crate) fn frame_document_policy(nested_content: bool) -> &'static str {
     if nested_content {
-        NESTED_CONTENT_FRAME_DOCUMENT_CSP.as_str()
+        NESTED_CONTENT_FRAME_POLICY.as_str()
     } else {
-        FRAME_DOCUMENT_CSP
+        FRAME_POLICY.as_str()
     }
 }
 

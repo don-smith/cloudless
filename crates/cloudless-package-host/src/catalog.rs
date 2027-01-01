@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::strict_json;
-use crate::{PackageErrorCode, PackageHostConfig};
+use crate::{PackageErrorCode, PackageHostConfig, platform};
 
 #[derive(Debug)]
 pub(crate) struct CatalogFailure {
@@ -134,9 +133,9 @@ pub(crate) fn read_installation_entries(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(invalid_registration()),
     };
-    let expected_owner = fs::metadata(config.private_data_directory())
-        .map_err(|_| invalid_registration())?
-        .uid();
+    let expected_owner = platform::owner(
+        &fs::metadata(config.private_data_directory()).map_err(|_| invalid_registration())?,
+    );
     let kind = if metadata.file_type().is_symlink() {
         RegistrationFileKind::Symlink
     } else if metadata.is_file() {
@@ -144,7 +143,12 @@ pub(crate) fn read_installation_entries(
     } else {
         RegistrationFileKind::Other
     };
-    validate_registration_file_policy(metadata.mode(), metadata.uid(), expected_owner, kind)?;
+    validate_registration_file_policy(
+        platform::mode_or(&metadata, 0o600),
+        platform::owner(&metadata),
+        expected_owner,
+        kind,
+    )?;
     let bytes = fs::read(path).map_err(|_| invalid_registration())?;
     parse_installation_entries(&bytes).map(Some)
 }

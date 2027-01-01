@@ -15,7 +15,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -40,8 +39,12 @@ pub(crate) const MAX_VIEWS_PER_GENERATION: usize = 32;
 /// keeps one `open` request well inside a process frame: 1,000 files at every bound is about
 /// 540 KB of JSON.
 pub(crate) const MAX_SOURCE_PATH_BYTES: usize = 256;
-/// The scheme and host every view URL starts with.
+/// The scheme and host every view URL starts with. WebView2 serves a custom scheme only as a
+/// `.localhost` host, and the Shell receives the request as `cloudless-content://localhost/`.
+#[cfg(not(windows))]
 const URL_PREFIX: &str = "cloudless-content://localhost/";
+#[cfg(windows)]
+const URL_PREFIX: &str = "http://cloudless-content.localhost/";
 
 /// The Package Instance generation a view belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,13 +115,29 @@ enum ReadStamp {
 }
 
 impl Fingerprint {
+    #[cfg(unix)]
     fn of(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
         Self {
             dev: metadata.dev(),
             ino: metadata.ino(),
             len: metadata.len(),
             mtime: (metadata.mtime(), metadata.mtime_nsec()),
             ctime: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    /// Windows gives no stable file index, so the creation time stands in for the identity. A
+    /// read still verifies the listed size and hash.
+    #[cfg(windows)]
+    fn of(metadata: &fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt as _;
+        Self {
+            dev: 0,
+            ino: metadata.creation_time(),
+            len: metadata.len(),
+            mtime: (metadata.last_write_time().cast_signed(), 0),
+            ctime: (i64::from(metadata.file_attributes()), 0),
         }
     }
 }
@@ -559,6 +578,7 @@ fn parse_file(value: &Value, blobs: bool) -> Result<RequestedFile, PackageErrorC
 
 /// Resolves a validated source path under `root`, refusing a symlink anywhere on the way, a
 /// missing component, and a last component that is not a regular file.
+#[cfg(unix)]
 pub(crate) fn open_source(root: &Path, source: &str) -> Result<fs::File, PackageErrorCode> {
     use nix::fcntl::{OFlag, open, openat};
     use nix::sys::stat::Mode;
@@ -593,6 +613,52 @@ pub(crate) fn open_source(root: &Path, source: &str) -> Result<fs::File, Package
         directory = fd;
     }
     Err(refused)
+}
+
+/// As on Unix, but checked by path: Windows has no `openat`. The walk runs again after the open,
+/// so a directory swapped for a link in between is refused. `:` would name a drive or a stream.
+#[cfg(windows)]
+pub(crate) fn open_source(root: &Path, source: &str) -> Result<fs::File, PackageErrorCode> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let refused = PackageErrorCode::InvalidContentPath;
+    if source.len() > MAX_SOURCE_PATH_BYTES
+        || !is_normalized_relative_path(source)
+        || source.contains(':')
+        || source.chars().any(char::is_control)
+    {
+        return Err(refused);
+    }
+    let walk = || {
+        let mut path = root.to_owned();
+        let mut segments = source.split('/').peekable();
+        loop {
+            let metadata = fs::symlink_metadata(&path).map_err(|_| refused)?;
+            let last = segments.peek().is_none();
+            // A junction also counts as a symbolic link here.
+            if metadata.file_type().is_symlink()
+                || (last && !metadata.is_file())
+                || (!last && !metadata.is_dir())
+            {
+                return Err(refused);
+            }
+            match segments.next() {
+                Some(segment) => path.push(segment),
+                None => return Ok(path),
+            }
+        }
+    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(walk()?)
+        .map_err(|_| refused)?;
+    let metadata = file.metadata().map_err(|_| refused)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(refused);
+    }
+    walk()?;
+    Ok(file)
 }
 
 fn exact_fields(object: &Map<String, Value>, expected: &[&str]) -> Result<(), PackageErrorCode> {
@@ -715,11 +781,11 @@ mod tests {
         let token = ContentViewToken::new("0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(
             content_url(&token, "pages/index.html"),
-            "cloudless-content://localhost/0123456789abcdef0123456789abcdef/pages/index.html"
+            format!("{URL_PREFIX}0123456789abcdef0123456789abcdef/pages/index.html")
         );
         assert_eq!(
             content_url(&token, "a b/é.html"),
-            "cloudless-content://localhost/0123456789abcdef0123456789abcdef/a%20b/%C3%A9.html"
+            format!("{URL_PREFIX}0123456789abcdef0123456789abcdef/a%20b/%C3%A9.html")
         );
     }
 

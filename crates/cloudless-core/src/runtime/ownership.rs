@@ -57,7 +57,34 @@ impl ApplicationOwnership {
         Ok(Self { file: Some(file) })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub(super) fn acquire(directory: &Path) -> Result<Self, StorageError> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // The directory's access list is what keeps another user from planting the lock.
+        crate::storage::prepare_private_directory(directory)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(crate::storage::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(directory.join("application.lock"))
+            .map_err(|_| StorageError::InvalidApplicationLock)?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| StorageError::InvalidApplicationLock)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(StorageError::InvalidApplicationLock);
+        }
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => StorageError::ApplicationAlreadyOwned,
+            TryLockError::Error(_) => StorageError::Io,
+        })?;
+        Ok(Self { file: Some(file) })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub(super) fn acquire(_directory: &Path) -> Result<Self, StorageError> {
         Err(StorageError::Permission)
     }

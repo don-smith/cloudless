@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { describeBuild, buildApplication } from "./build-application.mjs";
 
-const mac = "aarch64-apple-darwin", linux = "x86_64-unknown-linux-gnu";
+const mac = "aarch64-apple-darwin", linux = "x86_64-unknown-linux-gnu", windows = "x86_64-pc-windows-msvc";
 const select = (app, target) => ["--app", app, "--target", target];
 
 // Verifies: TEAM.DEL-R07
@@ -13,6 +13,8 @@ test("exact native matrix describes one application before execution", () => {
     outputDirectory: "target/release/bundle",
   });
   assert.deepEqual(describeBuild(select("desktop", linux), linux).args, ["run", "tauri", "build", "--", "--bundles", "appimage"]);
+  assert.deepEqual(describeBuild(select("desktop", windows), windows).args, ["run", "tauri", "build", "--", "--bundles", "nsis"]);
+  assert.throws(() => describeBuild(select("headless", windows), windows), /macOS and Linux only/);
   for (const target of [mac, linux]) {
     assert.deepEqual(describeBuild(select("headless", target), target), {
       app: "headless", target, command: "node", args: ["scripts/build-headless.mjs", "--target", target],
