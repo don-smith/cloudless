@@ -980,7 +980,7 @@ fn front_matter_a_member_types_exports_as_markdown_can_carry_it() {
     }
 }
 
-/// Verifies: TEAM.SYS.DOCS-R11 (DELTA-023 #2). Whitespace after either delimiter no longer turns
+/// Verifies: TEAM.SYS.DOCS-R11. Whitespace after either delimiter no longer turns
 /// front matter into a rule and a heading: it is front matter, and the delimiters are written
 /// without it.
 #[test]

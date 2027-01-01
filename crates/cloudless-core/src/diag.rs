@@ -4,9 +4,8 @@
 //! The public error enums are fieldless and `Copy`, so a cause cannot travel
 //! with them. Rather than lose it, the boundary that erases it writes it once
 //! to stderr. There is no logging dependency and no log sink: this is the whole
-//! observability surface of the crate until the Observability Requirements
-//! (Context Collection, `02-system/08-observability`) are authored and a
-//! facade is chosen.
+//! observability surface of the crate until the Observability requirements
+//! (Context Collection, `TEAM.SYS.OBS`) are authored and a facade is chosen.
 
 /// Records an internal failure cause once, at the boundary where it becomes a
 /// public code.

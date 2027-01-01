@@ -535,7 +535,7 @@ fn names(frame: &Frame, id: &str) -> bool {
         || frame.field("targetId").and_then(Value::as_str) == Some(id)
 }
 
-/// DELTA-024: a request cancelled while its frame is still queued is withdrawn.
+/// A request cancelled while its frame is still queued is withdrawn.
 ///
 /// `cancel` used to retire the ID in the classifier before the writer reached
 /// the request frame, so the writer then read the Host's own request as a
