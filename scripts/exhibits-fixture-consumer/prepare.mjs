@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nativeBackendTarget } from "../package-directory.mjs";
+import { executableSuffix, nativeBackendTarget, WINDOWS_TARGET } from "../package-directory.mjs";
 import { resolveDevelopmentDataDir } from "../dev-profile.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,9 @@ const source = join(repository, "tests/system/exhibits-consumer");
 export const EXHIBITS_FIXTURE_CONSUMER_IDENTITY = "team.cloudless.exhibits-fixture-consumer";
 export const EXHIBITS_FIXTURE_CONSUMER_DISPLAY_NAME = "Exhibits fixture consumer";
 export const EXHIBITS_FIXTURE_CONSUMER_BINARY = "exhibits-port-consumer-under-test";
-export const DEFAULT_CONSUMER_BACKEND = join(repository, "target/debug", EXHIBITS_FIXTURE_CONSUMER_BINARY);
+export const DEFAULT_CONSUMER_BACKEND = join(
+  repository, "target/debug", `${EXHIBITS_FIXTURE_CONSUMER_BINARY}${process.platform === "win32" ? executableSuffix(WINDOWS_TARGET) : ""}`,
+);
 const PACKAGE_DIRECTORY = "exhibits-fixture-consumer-package";
 // Written by the Core Runtime when it first opens a data directory.
 const PRIVATE_DIRECTORY_MARKER = ".cloudless-private-directory";
@@ -64,6 +66,8 @@ export function buildExhibitsFixtureConsumer() {
 export async function prepareExhibitsFixtureConsumer(dataDirectory, { backend = DEFAULT_CONSUMER_BACKEND } = {}) {
   const packageDirectory = join(dataDirectory, PACKAGE_DIRECTORY);
   const manifest = JSON.parse(await readFile(join(source, "cloudless.package.json"), "utf8"));
+  const target = nativeBackendTarget();
+  manifest.backends[0].path += executableSuffix(target);
   // Keep the original 1.0 system-consumer template frozen; native sharing opts in explicitly.
   const exhibits = manifest.consumedPorts.find(({ identity }) => identity === "team.cloudless.exhibits");
   exhibits.minMinor = 3;
@@ -83,7 +87,7 @@ export async function prepareExhibitsFixtureConsumer(dataDirectory, { backend = 
   await writeFile(join(packageDirectory, manifest.ui.entrypoint.path), entrypoint, { mode: 0o600 });
   await writeFile(join(packageDirectory, manifest.ui.contract.path), contract, { mode: 0o600 });
 
-  manifest.backends[0].target = nativeBackendTarget();
+  manifest.backends[0].target = target;
   manifest.backends[0].size = backendBytes.length;
   manifest.backends[0].sha256 = digest(backendBytes);
   manifest.ui.entrypoint.size = entrypoint.length;

@@ -19,6 +19,30 @@ pub(crate) struct DataDirectoryGrant {
     pub(crate) continuity_id: String,
 }
 
+/// Windows refuses an ordinary path of 260 characters or more, and SQLite, which Packages keep in
+/// these directories, does not get around that. Both identifiers are random or digests, so a
+/// prefix still tells them apart and leaves a Package room for its own file names.
+const SHORTEN: bool = cfg!(windows);
+const SHORT_INSTALLATION: usize = 16;
+const SHORT_PACKAGE: usize = 32;
+
+fn segment(value: &str, short: usize) -> &str {
+    if SHORTEN {
+        value.get(..short).unwrap_or(value)
+    } else {
+        value
+    }
+}
+
+/// The directory that holds the data of every Package in one Workspace.
+fn workspace_path(installation: &InstallationPublicIdentity, workspace: &WorkspaceId) -> String {
+    format!(
+        "packages/data/v1/{}/{}",
+        segment(installation.as_str(), SHORT_INSTALLATION),
+        workspace.as_str()
+    )
+}
+
 pub(crate) fn allocate(
     store: &HostStore,
     private_data_directory: &Path,
@@ -30,11 +54,11 @@ pub(crate) fn allocate(
         .data_directory_mapping(installation.as_str(), workspace.as_str(), package.as_str())
         .map_err(|_| unavailable())?;
     let (relative_path, continuity_id) = mapping.unwrap_or_else(|| {
+        let digest = sha256(package.as_str().as_bytes());
         let relative_path = format!(
-            "packages/data/v1/{}/{}/{}",
-            installation.as_str(),
-            workspace.as_str(),
-            sha256(package.as_str().as_bytes())
+            "{}/{}",
+            workspace_path(installation, workspace),
+            segment(&digest, SHORT_PACKAGE)
         );
         let continuity_digest = sha256(
             format!(
@@ -153,11 +177,7 @@ pub(crate) fn remove_workspace_data(
         let relative = validate_relative_mapping(&relative_path)?;
         remove_tree(private_data_directory, &relative)?;
     }
-    let default_root = validate_relative_mapping(&format!(
-        "packages/data/v1/{}/{}",
-        installation.as_str(),
-        workspace.as_str()
-    ))?;
+    let default_root = validate_relative_mapping(&workspace_path(installation, workspace))?;
     remove_tree(private_data_directory, &default_root)?;
     store
         .forget_workspace(installation.as_str(), workspace.as_str())
@@ -189,5 +209,31 @@ fn remove_tree(root: &Path, relative: &Path) -> Result<(), DataDirectoryFailure>
             fs::remove_dir_all(&path).map_err(fault!(unavailable()))
         }
         Ok(_) => fs::remove_file(&path).map_err(fault!(unavailable())),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    // Verifies: TEAM.SYS.PKG-R05
+    #[test]
+    fn a_package_database_fits_the_windows_path_limit() {
+        const MAX_PATH: usize = 260;
+        let profile = format!(
+            r"C:\Users\{}\AppData\Local\team.cloudless.desktop\data\",
+            "u".repeat(20)
+        );
+        let workspace = workspace_path(
+            &InstallationPublicIdentity::new("a".repeat(64)).unwrap(),
+            &WorkspaceId::new("b".repeat(32)).unwrap(),
+        );
+        let digest = sha256(b"team.cloudless.conversations");
+        let journal = format!(
+            "{profile}{workspace}/{}/{}.sqlite3-journal",
+            segment(&digest, SHORT_PACKAGE),
+            "n".repeat(40)
+        );
+        assert!(journal.len() < MAX_PATH, "{}", journal.len());
     }
 }

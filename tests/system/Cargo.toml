@@ -77,7 +77,6 @@ name = "headless-cli-under-test"
 path = "../../apps/cloudless-headless/src/main.rs"
 
 [dependencies]
-cloudless-headless = { path = "../../apps/cloudless-headless" }
 base64.workspace = true
 cloudless-backlog-package = { path = "../../packages/backlog-package/backend" }
 cloudless-conversations-package = { path = "../../packages/conversations-package/backend" }
@@ -88,6 +87,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+
+# The headless application is Unix only. Windows builds just the Exhibits fixture consumer.
+[target.'cfg(unix)'.dependencies]
+cloudless-headless = { path = "../../apps/cloudless-headless" }
 
 [dev-dependencies]
 loro.workspace = true

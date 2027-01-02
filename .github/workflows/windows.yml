@@ -24,8 +24,9 @@
         { "name": "Build the installer (updates disabled, unsigned)", "run": "npm run build:app -- --app desktop --target x86_64-pc-windows-msvc" },
         { "name": "Keep the installer", "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": { "name": "cloudless-windows-installer", "path": "target/release/bundle/nsis/*-setup.exe", "if-no-files-found": "error", "retention-days": 14 } },
         { "name": "Admit each staged Package and start its Backend", "shell": "bash", "run": "for directory in target/cloudless-packages/team.cloudless.*; do\n  cargo run --quiet --release --locked -p cloudless-package-contract --bin cloudless-package-validate -- directory \"$directory\" --target x86_64-pc-windows-msvc --smoke --json || exit 1\ndone" },
-        { "name": "Install, launch and close the application", "shell": "bash", "run": "node scripts/release/smoke-windows-desktop.mjs target/release/bundle/nsis/*-setup.exe target/windows-smoke/desktop.png" },
-        { "name": "Keep the smoke picture", "if": "always()", "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": { "name": "windows-smoke", "path": "target/windows-smoke", "if-no-files-found": "ignore", "retention-days": 14 } }
+        { "name": "Open WebView2's debugging port for the smoke", "run": "$key = 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments'\nNew-Item -Path $key -Force | Out-Null\nNew-ItemProperty -Path $key -Name 'cloudless-desktop.exe' -Value '--remote-debugging-port=9333' -Force | Out-Null" },
+        { "name": "Install the application, open every Package and view an Exhibit", "shell": "bash", "run": "node scripts/release/smoke-windows-desktop.mjs target/release/bundle/nsis/*-setup.exe target/windows-smoke" },
+        { "name": "Keep the smoke pictures", "if": "always()", "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": { "name": "windows-smoke", "path": "target/windows-smoke", "if-no-files-found": "ignore", "retention-days": 14 } }
       ]
     },
     "tests": {

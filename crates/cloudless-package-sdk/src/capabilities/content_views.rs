@@ -23,6 +23,12 @@ pub const IDENTITY: &str = "cloudless.content-views";
 /// The most files one view may list.
 pub const MAX_FILES: usize = 1_000;
 
+/// The two forms of a view URL. Windows serves a custom scheme only as a `.localhost` host.
+const URL_PREFIXES: [&str; 2] = [
+    "cloudless-content://localhost/",
+    "http://cloudless-content.localhost/",
+];
+
 /// Where the Host reads one file's bytes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContentSource {
@@ -56,7 +62,8 @@ pub struct BlobContentFile {
 pub struct OpenedView {
     /// The opaque view token, which `close` takes.
     pub view: String,
-    /// `cloudless-content://localhost/<view>/<entry>`, ready to use as a frame `src`.
+    /// `cloudless-content://localhost/<view>/<entry>`, or on Windows
+    /// `http://cloudless-content.localhost/<view>/<entry>`, ready to use as a frame `src`.
     pub url: String,
 }
 
@@ -83,7 +90,9 @@ fn decode_opened(value: &JsonValue) -> Result<OpenedView, BackendError> {
     let view = string_field(value, "view")?;
     let url = string_field(value, "url")?;
     if !is_lower_hex(&view, 32)
-        || !url.starts_with(&format!("cloudless-content://localhost/{view}/"))
+        || !URL_PREFIXES
+            .iter()
+            .any(|prefix| url.starts_with(&format!("{prefix}{view}/")))
         || value.as_object().is_none_or(|fields| fields.len() != 2)
     {
         return Err(invalid_response());
@@ -244,7 +253,16 @@ mod tests {
                 url: url.clone()
             }
         );
+        let windows = format!("http://cloudless-content.localhost/{view}/index.html");
+        assert_eq!(
+            decode_opened(&json!({"view":view,"url":windows}))
+                .unwrap()
+                .url,
+            windows
+        );
         assert!(decode_opened(&json!({"view":"short","url":url})).is_err());
+        let lookalike = format!("http://cloudless-content.localhost.example/{view}/index.html");
+        assert!(decode_opened(&json!({"view":view,"url":lookalike})).is_err());
         assert!(
             decode_opened(&json!({"view":view,"url":"https://example.com/index.html"})).is_err()
         );

@@ -159,7 +159,7 @@ A Package serves files from its own Package Data Directory to a nested frame wit
 - `source` 1.0 is only `{kind:"file", path}`: a relative path of at most 256 bytes inside the caller's Package Data Directory. The Host refuses a symlink anywhere on the path, a missing file, a file that is not regular, and a path outside the directory.
 - `entry` is one of the listed paths.
 
-It returns `{view, url}`. `view` is an opaque token of 128 random bits as 32 lowercase hexadecimal characters. `url` is `cloudless-content://localhost/<view>/<entry>`, with every entry byte outside the URL unreserved characters and `/` percent-encoded. Relative references inside the content resolve against it.
+It returns `{view, url}`. `view` is an opaque token of 128 random bits as 32 lowercase hexadecimal characters. `url` is `cloudless-content://localhost/<view>/<entry>`, or `http://cloudless-content.localhost/<view>/<entry>` on Windows, with every entry byte outside the URL unreserved characters and `/` percent-encoded. Relative references inside the content resolve against it.
 
 `close` takes exactly `{view}` and returns `{closed}`: `false` when the view had already ended or belongs to another generation. A generation holds at most 32 open views; opening a 33rd closes the least recently opened one. Every view of an Instance closes when its process generation ends.
 
