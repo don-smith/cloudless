@@ -235,6 +235,19 @@ mod tests {
         assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     }
 
+    /// WebView2 does not hand the application the requests of a content frame that site isolation
+    /// moved to its own process: they go to the network, and the Exhibit stays blank. The setting
+    /// replaces wry's own arguments, so it repeats them. WebView2 alone reads it.
+    #[test]
+    fn webview2_keeps_content_frames_within_reach_of_the_content_scheme() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["app"]["windows"][0]["additionalBrowserArgs"],
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-site-isolation-trials"
+        );
+    }
+
     #[test]
     fn content_policy_is_exactly_the_reviewed_sandboxed_directive_set() {
         let directives: Vec<(&str, Vec<&str>)> = CONTENT_POLICY

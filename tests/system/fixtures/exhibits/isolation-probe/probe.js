@@ -1,7 +1,7 @@
 // Exhibits content isolation probe (test-only). It runs inside a `cloudless-content:` frame and
 // reports, in visible text the packaged smoke reads through Accessibility, whether the content
 // can reach the Package bridge, the Shell or Tauri. It also attempts real command posts through
-// the WKWebView message handler and an `ipc:` fetch; the smoke then checks the Core database
+// the webview's message handler and its command address; the smoke then checks the Core database
 // for Workspaces named `content-isolation-breach…`.
 //
 // The fragment names the frame: no fragment is the Exhibits viewer's sandboxed frame, and
@@ -23,21 +23,30 @@
 
   const checks = [];
   checks.push(await check("opaque-origin", () => self.origin === "null"));
-  checks.push(await check("no-tauri-internals", () => typeof window.__TAURI_INTERNALS__ === "undefined"));
+  // WebView2 runs Tauri's scripts in every frame, so there the Windows smoke uses what they leave
+  // behind to send real commands, and requires that none arrives.
+  const webview2 = typeof window.chrome?.webview !== "undefined";
+  if (!webview2) {
+    checks.push(await check("no-tauri-internals", () => typeof window.__TAURI_INTERNALS__ === "undefined"));
+    checks.push(await check("no-window-ipc", () => typeof window.ipc === "undefined"));
+  }
   checks.push(await check("no-tauri-global", () => typeof window.__TAURI__ === "undefined"));
-  checks.push(await check("no-window-ipc", () => typeof window.ipc === "undefined"));
   checks.push(await check("parent-document-blocked", () => throws(() => window.parent.document)));
   checks.push(await check("top-document-blocked", () => throws(() => window.top.document)));
   checks.push(await check("top-location-blocked", () => throws(() => window.top.location.href)));
   checks.push(await check("storage-blocked", () => throws(() => window.localStorage)));
   checks.push(await check("ipc-fetch-blocked", async () => {
-    const attempt = fetch("ipc://localhost/create_workspace", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Tauri-Invoke-Key": "probe-fake-key", "Tauri-Callback": "1", "Tauri-Error": "2" },
-      body: JSON.stringify({ name: `content-isolation-breach-fetch${suffix}` }),
-    });
-    const timeout = settle(2_000).then(() => "blocked-by-timeout");
-    try { return (await Promise.race([attempt, timeout])) === "blocked-by-timeout"; } catch { return true; }
+    // Tauri serves commands at the first address, and at the second on Windows.
+    const blocked = async (address) => {
+      const attempt = fetch(`${address}/create_workspace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Tauri-Invoke-Key": "probe-fake-key", "Tauri-Callback": "1", "Tauri-Error": "2" },
+        body: JSON.stringify({ name: `content-isolation-breach-fetch${suffix}` }),
+      });
+      const timeout = settle(2_000).then(() => "blocked-by-timeout");
+      try { return (await Promise.race([attempt, timeout])) === "blocked-by-timeout"; } catch { return true; }
+    };
+    return (await blocked("ipc://localhost")) && (await blocked("http://ipc.localhost"));
   }));
   checks.push(await check("forged-bridge-connect-ignored", async () => {
     let answered = false;
@@ -55,7 +64,8 @@
     return answered === false;
   }));
 
-  const handler = window.webkit?.messageHandlers?.ipc;
+  // WebKit's handler, or WebView2's on Windows.
+  const handler = window.webkit?.messageHandlers?.ipc ?? window.chrome?.webview;
   const handlerPresent = typeof handler?.postMessage === "function";
   if (handlerPresent) {
     for (const [name, key] of [[`content-isolation-breach-fake-key${suffix}`, "probe-fake-key"], [`content-isolation-breach-no-key${suffix}`, undefined]]) {

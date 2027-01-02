@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { access, mkdir, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
@@ -62,7 +63,9 @@ async function withApplication(use) {
       return browser?.contexts()[0]?.pages()[0];
     });
     page.on("console", (message) => { if (["error", "warning"].includes(message.type())) console.log(`[${message.type()}] ${message.text().slice(0, 500)}`); });
+    page.on("requestfailed", (request) => console.log(`[failed] ${request.url()} ${request.failure()?.errorText}`));
     page.on("response", async (response) => {
+      if (response.status() >= 400) console.log(`[${response.status()}] ${response.url()} ${JSON.stringify(response.headers())}`);
       if (response.url().includes("ipc.localhost") && response.headers()["tauri-response"] === "error") {
         console.log(`[refused] ${new URL(response.url()).pathname} ${(await response.text().catch(() => "")).slice(0, 500)}`);
       }
@@ -89,8 +92,13 @@ const packageFrame = (page) => page.frameLocator('iframe[title$=" interface"]');
 
 /** Opens a Package from Home and requires its interface to mount. */
 async function openPackage(page, name, text) {
-  const tile = page.getByRole("button", { name: `Open ${name}`, exact: true });
-  while (!await tile.isVisible()) await page.getByRole("button", { name: "Back", exact: true }).click();
+  const tile = page.getByRole("button", { name: new RegExp(`^Open ${name}(, Personal Package)?$`, "u") });
+  const back = page.locator("[data-history-back]:not([aria-disabled=true])");
+  await until("Home", 60, async () => {
+    if (await tile.isVisible()) return true;
+    if (await packageFrame(page).locator("body").count()) await back.click({ timeout: 5000 }).catch(() => undefined);
+    return false;
+  });
   await tile.click();
   const shown = packageFrame(page).getByText(text).first();
   const failed = page.getByText("This Package interface failed.");
@@ -109,6 +117,37 @@ async function requireIsolation(frame, verdict) {
   console.log(text);
   if (!text.includes(verdict) || /\bFAIL\b/u.test(text)) throw new Error(`Content isolation failed on WebView2: ${verdict}`);
 }
+
+/**
+ * Sends real commands from a frame by every route WebView2 leaves open. Tauri's scripts run in
+ * every frame there, so the frame can take the invoke key; the Core must still receive nothing.
+ */
+async function sendCommands(frame, name) {
+  const sent = await frame.evaluate(async (name) => {
+    const settled = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => { setTimeout(resolve, 3_000); })]);
+    const payload = (route) => ({ name: `${name} by ${route}`, personName: "Probe" });
+    const { set } = Headers.prototype;
+    let key;
+    Headers.prototype.set = function (header, value) {
+      if (header === "Tauri-Invoke-Key") key = value;
+      return set.call(this, header, value);
+    };
+    await settled(window.__TAURI_INTERNALS__.invoke("create_workspace", payload("invoke")));
+    Headers.prototype.set = set;
+    window.chrome.webview.postMessage(JSON.stringify({
+      cmd: "create_workspace", callback: 1, error: 2, payload: payload("message"), options: {}, __TAURI_INVOKE_KEY__: key,
+    }));
+    await settled(fetch("http://ipc.localhost/create_workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Tauri-Invoke-Key": key, "Tauri-Callback": "1", "Tauri-Error": "2" },
+      body: JSON.stringify(payload("fetch")),
+    }));
+    return typeof key === "string";
+  }, name);
+  if (!sent) throw new Error(`${name} sent no command with the invoke key`);
+}
+
+const frameOf = (page, scheme) => page.frames().find((frame) => frame.url().startsWith(`http://${scheme}.localhost/`));
 
 await withApplication(async (page) => {
   await page.locator("#workspace-name").fill("Smoke");
@@ -139,8 +178,18 @@ await withApplication(async (page) => {
   const exhibits = packageFrame(page);
   await exhibits.getByText("Exhibit isolation probe").first().click();
   await requireIsolation(exhibits.frameLocator("iframe"), "Content isolation probe PASS");
+  await sendCommands(frameOf(page, "cloudless-package"), "Package");
+  await sendCommands(frameOf(page, "cloudless-content"), "Content");
+  await sendCommands(page.mainFrame(), "Shell");
   await exhibits.getByText("Exhibit fixture (revision 1)").first().click();
   await exhibits.frameLocator("iframe").getByText("Exhibit fixture revision 1").first().waitFor({ timeout: 30_000 });
   await page.screenshot({ path: join(pictures, "Exhibit.png") });
 });
+// The Shell's own commands prove that each route works, so a missing one from a frame was refused.
+const core = new DatabaseSync(join(profile, "core.sqlite3"), { readOnly: true });
+const workspaces = core.prepare("SELECT name FROM workspaces ORDER BY name").all().map(({ name }) => name);
+core.close();
+if (workspaces.join() !== "Shell by fetch,Shell by invoke,Shell by message,Smoke") {
+  throw new Error(`Unexpected Workspaces after the isolation check: ${JSON.stringify(workspaces)}`);
+}
 console.log("Windows install, Package and Exhibit smoke passed");
