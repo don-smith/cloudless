@@ -476,6 +476,8 @@ A Package Backend is trusted native code. It has the current user's ambient file
 
 A Package UI runs in a sandboxed frame with an opaque origin, so it reaches neither the Shell's DOM nor any Tauri command, and it has no storage and no network. Frame isolation separates realms, DOM, storage, and Tauri access; it does not separate threads, so a Package UI that blocks its thread freezes the Shell, and it places no limit on what the Package Backend can do. Review both Backend and UI code before trusting a Package.
 
+The sandbox also forbids submitting forms, and the frame's policy blocks it again. Forms still work as an interface: the frame delivers one `submit` event when a submit button is pressed, when Enter in a field presses that button, or when you call `requestSubmit()`, and nothing is ever sent. Give each form a submit button and handle its `submit` event. This is the same on every platform.
+
 ## Bundled and local Package Source kinds
 
 `packages/backlog-package/` is checked-in Backlog source. The application builder turns it into the bundled `team.cloudless.backlog` Package Directory under `packages/team.cloudless.backlog/`. A generated learner project such as `team.cloudless.emojart` remains installation-local: you install it from the Shell, which writes the owner-only registration file. Package Source values `bundled` and `local` remain canonical technical source data; the Shell presents them as `Team` and `Personal`. `Team` and `Personal` are UI aliases, not trust verdicts, and do not define registration scope or imply Workspace enablement, synchronization, sharing, networking, or collaboration.

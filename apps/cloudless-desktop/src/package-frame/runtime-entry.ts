@@ -1,6 +1,8 @@
+import { deliverFormEvents } from "./forms";
 import { startSettingsLayout } from "./frame-layout";
 import { runPackageFrame, type FrameDocument, type FrameWindow } from "./runtime";
 
+deliverFormEvents(window);
 runPackageFrame({
   window: window as unknown as FrameWindow,
   document: document as unknown as FrameDocument,

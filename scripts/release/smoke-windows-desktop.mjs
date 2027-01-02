@@ -108,6 +108,45 @@ async function openPackage(page, name, text) {
   console.log(`${name} opened`);
 }
 
+// Chromium drops a form in a sandboxed frame without a word, so these forms prove that the frame
+// runtime delivers their submit events, by a press and by Enter.
+async function useBacklogForms(backlog) {
+  await backlog.getByRole("button", { name: "Epic filter" }).click();
+  await backlog.getByRole("button", { name: "New Epic" }).click();
+  await backlog.getByRole("textbox", { name: "New Epic title" }).fill("Smoke Epic");
+  await backlog.getByRole("button", { name: "Add", exact: true }).click();
+  await backlog.getByRole("textbox", { name: "New Epic title" }).waitFor({ state: "hidden", timeout: 30_000 });
+  await backlog.getByRole("button", { name: /^New Ticket/u }).first().click();
+  const epic = backlog.getByRole("combobox", { name: "Epic for the new Ticket" });
+  if (await epic.isVisible()) {
+    await epic.click();
+    await backlog.getByRole("option", { name: "Smoke Epic" }).click();
+  }
+  const title = backlog.getByRole("textbox", { name: /^New Ticket title/u });
+  await title.fill("Smoke Ticket");
+  await title.press("Enter");
+  await backlog.getByText("Smoke Ticket").first().waitFor({ timeout: 30_000 });
+  console.log("Backlog created an Epic and a Ticket");
+}
+
+async function useConversationsForms(conversations) {
+  const message = conversations.getByPlaceholder("Write a message…");
+  for (const [text, send] of [
+    ["Sent with the button", () => conversations.getByRole("button", { name: "Send", exact: true }).click()],
+    ["Sent with Enter", () => message.press("Enter")],
+  ]) {
+    await message.fill(text);
+    await send();
+    await conversations.getByText(text, { exact: true }).first().waitFor({ timeout: 30_000 });
+    await until("an empty composer", 30, async () => await message.inputValue() === "");
+  }
+  await conversations.getByRole("button", { name: "Create Channel" }).click();
+  await conversations.getByRole("textbox", { name: "New Channel name" }).fill("smoke");
+  await conversations.getByRole("button", { name: "Create", exact: true }).click();
+  await conversations.getByRole("button", { name: "#smoke" }).waitFor({ timeout: 30_000 });
+  console.log("Conversations sent two messages and created a Channel");
+}
+
 async function requireIsolation(frame, verdict) {
   const report = frame.locator("body");
   const text = await until(verdict, 45, async () => {
@@ -154,7 +193,11 @@ await withApplication(async (page) => {
   await page.locator("#create-person-name").fill("Tester");
   await page.locator("#create-workspace button").click();
   await openPackage(page, "Backlog", "Ticket");
+  await useBacklogForms(packageFrame(page));
+  await page.screenshot({ path: join(pictures, "Backlog forms.png") });
   await openPackage(page, "Conversations", "#general");
+  await useConversationsForms(packageFrame(page));
+  await page.screenshot({ path: join(pictures, "Conversations forms.png") });
   await openPackage(page, "Documents", "Comments");
   await openPackage(page, "Exhibits", "No Exhibits yet.");
 });
